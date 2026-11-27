@@ -169,9 +169,10 @@ class DraftTests(WorkbenchCase):
         self.assertEqual(report_fields([(2,'',page2)])['number']['value'],'DEMO-2024-R7')
         self.assertEqual(report_fields([(1,'',page1),(2,'',page2)]),{
             'number':dict(value='DEMO-2024-R7',page=1,raw='DEMO-2024-R7'),
-            'issued':dict(value='2024-03-05',page=1,raw='2024/03/05')})
+            'issued':dict(value='2024-03-05',page=1,raw='2024/03/05'),
+            'expires':dict(value='2025-03-05',page=1,raw='2025-03-05')})
         conflicting="报告编号: DEMO-2024-R8\n生效日期: 2024-03-06"
-        self.assertEqual(report_fields([(1,'',page1),(2,'',conflicting)]),{})
+        self.assertEqual(report_fields([(1,'',page1),(2,'',conflicting)]),{'expires':dict(value='2025-03-05',page=1,raw='2025-03-05')})
         historic="Previous  Issue date: 2023/01/01\nOriginal Report No.: OLD-7011\nReport No.: ABC12 - 77"
         self.assertEqual(report_fields([(1,'',historic)]),{})
 

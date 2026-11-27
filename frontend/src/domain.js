@@ -86,7 +86,7 @@ export const forms = {
   receive:[terms.requestReceipt,'task'],close:['认证结案','task customer'],sla:['配置下发后期限','kind days'],
   freeze:['冻结 / 解冻','supplier frozen reason'],exception:['限期放行','supplier action until reason'],
   chemical:['新增 CAS 条目','cas name source_ref?'],link:[terms.linkSection,'item material path? quantity weight unit'],
-  approve:['审核发布','material'],a17_review:['物料认证第一阶段 A17 条款复核','material'],reject:['驳回','material reason'],revise:['发起变更重认','material reason'],
+  approve:['审核发布','material'],a17_review:['物料认证第一阶段特殊条款复核','material'],reject:['驳回','material reason'],revise:['发起变更重认','material reason'],
   change:['接收物料变更','event_id item reason before after'],bom_change:['接收 BOM 变更','event_id project bom reason old_items new_items'],
   evaluate:['逐料判定','item customer'],contact:['保存联系人','supplier name job email phone id?'],remove_contact:['移除联系人','supplier id'],
   standard:['发布受控标准','customer version anchor rules'],template:['发布客户模板','customer version mapping surveys'],

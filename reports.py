@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unicodedata
 from calendar import monthrange
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 from pathlib import Path
 
@@ -28,8 +28,8 @@ ROHS_ITEMS = (
     ("DIBP", "邻苯二甲酸二异丁酯", ("Diisobutyl phthalate", "Di-iso-butyl phthalate")),
 )
 ROHS_KEYS = tuple(key for key, _, _ in ROHS_ITEMS)
-REPORT_YEARS = {"TEST": 1, "MSDS": 5}
-REPORT_KINDS = (*REPORT_YEARS, "HALOGEN", "REACH")
+REPORT_YEARS = {"TEST": 1, "MSDS": 5, "HALOGEN": 1, "REACH": 1}
+REPORT_KINDS = tuple(REPORT_YEARS)
 
 
 def permits_report_page(kind, permissions):
@@ -60,12 +60,10 @@ def max_expiry(kind, issued):
     year = start.year + REPORT_YEARS[kind]
     if year > date.max.year:
         return date.max.isoformat()
-    if start.month == 2 and start.day == 29:
-        try:
-            return start.replace(year=year).isoformat()
-        except ValueError:
-            return start.replace(year=year, day=28).isoformat()
-    return start.replace(year=year).isoformat()
+    if start.day > monthrange(year, start.month)[1]:
+        return date(year, 2, 28).isoformat()
+    anniversary = start.replace(year=year)
+    return (anniversary if kind == "MSDS" else anniversary - timedelta(days=1)).isoformat()
 
 
 def effective_expiry(report):
@@ -135,7 +133,7 @@ def add_library_status(db, materials, today=None):
             status = "EXPIRED"
         elif not all(
             kind in reports and due[kind] and (reports[kind]["issued"] or "") <= today <= due[kind]
-            for kind in REPORT_YEARS
+            for kind in ("TEST", "MSDS")
         ):
             status = "PENDING_UPDATE"
         else:

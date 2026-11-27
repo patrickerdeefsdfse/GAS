@@ -56,7 +56,8 @@ IAM 回调地址为 `https://gas.megmeet.com/api/iam/callback`。服务端配置
 
 | 项目 | 配置位置和用途 |
 | --- | --- |
-| 公司 A17 正式 PDF 原件 | 放到 `references/standard-a17.pdf`，或通过 `ENV_A17_REFERENCE` 指向受控副本。新环境安装后执行 `sudo bash /opt/env-workbench/deploy/manage.sh publish-a17`，该命令会核对 SHA-256。缺少原件时，员工无法打开标准 PDF，新库也无法用该命令发布 A17。 |
+| 公司 A18 正式 Word 原件 | 恢复服务时将 2026-11-16 发行的受控文件放到 `references/standard-a18.docx`。新库或从 A17 升级时执行 `sudo bash /opt/env-workbench/deploy/manage.sh publish-a18`。命令核对原件 SHA-256 和第 4.1 节目录，再启用新版。数据库备份已含 A18 时，同一命令可复核当前内容。 |
+| 公司 A17 历史 PDF 原件 | 放到 `references/standard-a17.pdf`，或通过 `ENV_A17_REFERENCE` 指向受控副本，供历史流程查看。 |
 | 「老板」客户的 Word 空白声明模板 | 将客户批准的模板放到 `references/customer-boss-blank.docx`。缺少模板会影响该客户的 Word 声明试生成和包含声明的交付包。 |
 | 生产配置和 HTTPS 证书 | 使用服务器上的 `/etc/env-workbench.env` 配置环境，按其中的路径供应 IAM、ERP、模型和会话凭据。HTTPS 使用公司签发的证书链和配套私钥，按下文的 `deploy/enable-https.sh` 步骤配置。 |
 | 历史业务与上传原件 | 从同一批内部备份恢复 `ENV_DATABASE_URL` 对应的 PostgreSQL 库及 `ENV_ATTACHMENT_DIR` 对应的附件目录。默认附件目录为 `/data/env-workbench/attachments`（独立数据盘）或 `/var/lib/env-workbench/attachments`。恢复后抽查同一报告能否按历史版本下载并核对摘要。 |

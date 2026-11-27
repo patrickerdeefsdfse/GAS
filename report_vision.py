@@ -81,10 +81,22 @@ _PROMPTS.update({kind: _COMMON + _FIELD_PROMPT + '若明确标注结论，照录
                  '逐项照录该页检测结果表，不能把结论、阈值、MDL、参考值、总量或未列项目变成读数。'
                  '仅当检测结果列的样品归属明确且唯一时 sample_scope="single"，多样品为"multiple"，不明为"unknown"。'
                  '每行照抄物质名称 name、CAS 号 cas、样品编号 sample、检测结果原文 raw、原件单位 unit。'
+                 '如 wt%、% (w/w)、vol% 或单独 %，原样保留，不猜质量基准、不自行换算；限值与检出限另有单位时一并照录。'
                  '氯、溴、氟仅单独项目，SVHC 按报告逐项列出。有总括声明但无明确逐项原始检测值时 rows=[]。'
                  '格式 {"sample_scope":"single","fields":{"number":null,"issued":null,"issuer":null,"conclusion":null},'
                  '"rows":[{"name":"原文名","cas":"","sample":"","raw":"原始读数","unit":"原始单位"}]}。'
                  for kind in ("HALOGEN", "REACH")})
+
+_SUPPLIER_READING = (
+    "供应商原件识别 V1.4。fields.number 保留 R1/R1X1C 等后缀；原件明确注明该报告失效日期才填 fields.expires。"
+    "仅把原文直接标出的报告总体结论照抄到 fields.conclusion。没有结论或看不清均填 null。"
+    "未测/不适用与未检出分别保留原文；缺页、列不清或未见项目不得推成 NA 或 ND。"
+    "检测行的 mdl 与 limit 各自照录，不能将检出限当作样品读数。"
+    "额外输出 observations 数组：报告明确引用豁免时写 {type:'exemption',code,quote,sample}；"
+    "其他检测到的项目，包括碘、锑或未收录的 SVHC，写 {type:'assay',name,cas,raw,unit,quote,sample}。"
+    "quote 抄能支持条款或结果的短原文，不把检测方法、法规限值或仅列为检测目标的物质当成实测。"
+    "未见则返回空数组；不要判断机构真伪、公司符合性或审批结论。"
+)
 
 
 def configured():
@@ -112,6 +124,14 @@ def _str(row,key,limit, *, optional=True):
 
 
 _MISSING_ROHS_READING = "原件该栏未识别出明确结果"
+def _constraint(row,key):
+    """Optional limit cells cannot invalidate an otherwise legible sample reading."""
+    value=row.get(key)
+    if type(value) in (int,float):
+        return str(value)[:80]
+    return value.strip() if isinstance(value,str) and len(value)<=80 and value.isprintable() else ""
+
+
 _UNCONFIRMED_GROUP = "未确认原件印有该组别的测试结果，请核对组别结果行。"
 _UNCONFIRMED_RESULT_ROW = "未核实本页有该项目的样品结果行，请对照原件。"
 _PHTHALATES = {"DEHP","BBP","DBP","DIBP"}
@@ -134,8 +154,9 @@ def _rohs(row,page):
         annotated=re.fullmatch(r"([µμu]g\s*/\s*cm(?:²|\^?2))\s*\(LOQ\)",unit,re.I)
         if annotated:
             unit=annotated[1]
-    markers={"ND":"ND","N.D.":"ND","N.D":"ND","NA":"NA","N.A.":"NA","N/A":"NA"}
-    mdl=_MDL.fullmatch(normalize("NFKC",_str(row,"mdl",80))) if token in markers else None
+    from supplier_interpretation import non_detect_marker
+    markers={token:non_detect_marker(token)} if non_detect_marker(token) else {}
+    mdl=_MDL.fullmatch(normalize("NFKC",_constraint(row,"mdl"))) if token in markers else None
     if not unit and mdl:
         unit=mdl[1]
     unit_token=normalize("NFKC",unit).lower().replace(" ","").replace("μ","u")
@@ -148,13 +169,14 @@ def _rohs(row,page):
     issue="" if value is not None else (_MISSING_ROHS_READING if not raw else "请核对原文限定符、单位或读数")
     if key=="Cr6+" and value is not None and mdl and ("cm" in mdl[1].lower())!=("cm" in unit_token):
         value,issue=None,"本行单位与方法检出限单位不一致，请核对原件。"
+    basis=dict(mdl_raw=_constraint(row,"mdl"),limit_raw=_constraint(row,"limit"))
     if key in ("PBB","PBDE"):
         label=_str(row,"group_label",160)
         if printed_group_key(label)!=key or row.get("group_result") is not True:
             value=None
             issue=_UNCONFIRMED_GROUP
-        return dict(key=key,sample=sample,raw=raw,unit=unit,value=value,issue=issue,page=page,group_label=label)
-    return dict(key=key,sample=sample,raw=raw,unit=unit,value=value,issue=issue,page=page)
+        return dict(key=key,sample=sample,raw=raw,unit=unit,value=value,issue=issue,page=page,group_label=label,**basis)
+    return dict(key=key,sample=sample,raw=raw,unit=unit,value=value,issue=issue,page=page,**basis)
 
 
 _COLUMN_NAMES={
@@ -165,10 +187,12 @@ _COLUMN_NAMES={
     "limit":("limit","limit(s)","限值","限量"),
 }
 _COLUMN_ROLE={label:role for role,labels in _COLUMN_NAMES.items() for label in labels}
+_HEADER_UNIT=re.compile(r"\s*\(\s*(mg\s*/\s*kg|ppm|[µμu]g\s*/\s*cm\^?2)\s*\)\s*$",re.I)
+_TABLE_SAMPLE=re.compile(r"(?:sample\s*(?:id|no\.?|number)|样品(?:编号|号)|樣品(?:編號|號))\s*[:：]\s*((?:[a-z]{0,4})\d{1,8})",re.I)
 
 
 def _column_role(header):
-    label=normalize("NFKC"," ".join(header.split())).casefold()
+    label=_HEADER_UNIT.sub("",normalize("NFKC"," ".join(header.split()))).strip().casefold()
     if label in _COLUMN_ROLE:
         return _COLUMN_ROLE[label]
     # Both halves of a bilingual cell must designate the same field.
@@ -189,11 +213,12 @@ def _table_rows(tables,page,*,groups_only=False):
             continue
         headers=table.get("headers")
         body=table.get("rows")
-        if (not isinstance(headers,list) or not 3<=len(headers)<=28
+        if (not isinstance(headers,list) or not 2<=len(headers)<=28
                 or not all(isinstance(h,str) and len(h)<=80 for h in headers)
                 or not isinstance(body,list)):
             continue
         labels=[_column_role(h) or normalize("NFKC",h).strip().casefold() for h in headers]
+        header_units=[m[1] if (m:=_HEADER_UNIT.search(normalize("NFKC",h))) else "" for h in headers]
         if labels[0]!="item":
             continue
         units=[i for i,h in enumerate(labels) if h=="unit"]
@@ -212,11 +237,13 @@ def _table_rows(tables,page,*,groups_only=False):
         if single and {i for i,_ in samples}!=set(single):
             if samples or len(single)!=1:
                 continue
-            samples=[(single[0],"")]
+            quote=table.get("sample_quote")
+            tag=_TABLE_SAMPLE.fullmatch(quote.strip()) if isinstance(quote,str) and len(quote)<=100 else None
+            samples=[(single[0],tag[1] if tag else "")]
         mdl=[i for i,h in enumerate(labels) if h=="mdl"]
         resolved=dict(samples)
         identity_headers=[resolved.get(i) or h for i,h in enumerate(labels)]
-        if len(units)>1 or (not units and len(mdl)!=1) or not samples or len(set(identity_headers))!=len(identity_headers):
+        if len(units)>1 or not samples or (not units and len(mdl)!=1 and not all(header_units[i] for i,_ in samples)) or len(set(identity_headers))!=len(identity_headers):
             continue
         for cells in body[:30]:
             if (not isinstance(cells,list) or len(cells)!=len(headers)
@@ -230,14 +257,25 @@ def _table_rows(tables,page,*,groups_only=False):
                 raw=cells[index].strip()
                 if raw in ("","-","–","—"):
                     continue
-                unit=cells[units[0]].strip() if units else ""
+                unit=cells[units[0]].strip() if units else header_units[index]
+                if units and header_units[index]:
+                    def dimension(text):
+                        cleaned=normalize("NFKC",text).casefold().replace(" ","")
+                        return "mass" if cleaned in ("ppm","mg/kg") else cleaned.replace("μ","u").replace("^","")
+                    if unit and dimension(unit)!=dimension(header_units[index]):
+                        continue
+                    unit=unit or header_units[index]
                 if not unit:
                     attached=re.fullmatch(r"(\d+(?:\.\d+)?)\s*(mg\s*/\s*kg|ppm|[μµu]g\s*/\s*cm(?:²|\^?2))",raw,re.I)
                     if attached:
                         raw,unit=attached.groups()
                 try:
+                    def bound(cell):
+                        body=cells[cell].strip()
+                        return body+" "+header_units[cell] if re.fullmatch(r"\d+(?:\.\d+)?",body) and header_units[cell] else body
                     record=_rohs(dict(key=key,sample=sample,raw=raw,unit=unit,
-                                      mdl=cells[mdl[0]] if mdl else "",group_label=label,group_result=True),page)
+                                      mdl=bound(mdl[0]) if mdl else "",limit=bound(labels.index("limit")) if "limit" in labels else "",
+                                      group_label=label,group_result=True),page)
                     yield {**record,"table_item":label,"result_column":headers[index]}
                 except ValueError:
                     continue
@@ -315,7 +353,7 @@ def validate_rows(result,kind,page, *, whole_report=False):
             candidate=_rohs(row,page)
             key=candidate["key"]
             area_mdl=(key=="Cr6+" and "cm" in candidate["unit"].lower()
-                      and _MDL.fullmatch(normalize("NFKC",_str(row,"mdl",80))))
+                      and _MDL.fullmatch(normalize("NFKC",_constraint(row,"mdl"))))
             if (whole_report and key in _PHTHALATES|{"Cr6+"} and candidate["value"] is not None and not area_mdl
                     and table_reading_key(_str(row,"item_label",160).rstrip("▼").strip())!=key):
                 # A scope checklist may name all four phthalates on a page where
@@ -341,7 +379,7 @@ def validate_rows(result,kind,page, *, whole_report=False):
 
 def _assay_rows(result,kind,page):
     entries=result.get("rows",[])
-    if not isinstance(entries,list) or len(entries)>253 or any(not isinstance(row,dict) for row in entries):
+    if not isinstance(entries,list) or len(entries)>2000 or any(not isinstance(row,dict) for row in entries):
         raise ValueError("报告补读返回格式无效")
     records=[]
     for entry in entries:
@@ -352,6 +390,7 @@ def _assay_rows(result,kind,page):
         except ValueError:
             continue
         if row:=assay_row(kind,*fields,page):
+            row.update(mdl_raw=_constraint(entry,"mdl"),limit_raw=_constraint(entry,"limit"),cas=fields[1])
             records.append(row)
     return assess_rows(records,result.get("sample_scope")!="single")
 
@@ -367,7 +406,7 @@ def validated_response(result, kind, page, *, whole_report=False):
         if kind!="TEST" or not records:
             raise ValueError("报告补读返回格式无效")
         supplied={}
-    names = {"number":("Report No.: ",80),"issued":("Date of Issue: ",40),"issuer":("Testing Laboratory: ",180)}
+    names = {"number":("Report No.: ",80),"issued":("Date of Issue: ",40),"expires":("Expiry Date: ",40),"issuer":("Testing Laboratory: ",180)}
     if kind=="MSDS":
         names = {"issued":names["issued"]}
     def metadata_value(key, limit):
@@ -390,7 +429,7 @@ def validated_response(result, kind, page, *, whole_report=False):
                             r"(?:\s*[:：]\s*|\s+)(.+)",quote,re.I)
         if signed and _issuer_id(signed[1])==_issuer_id(fields["issuer"]["value"]):
             fields["issuer"]["issuer_quote"]=quote
-    if kind in ("HALOGEN","REACH") and (value := metadata_value("conclusion",500)):
+    if kind!="MSDS" and (value := metadata_value("conclusion",500)):
         if conclusion := report_conclusion([(page,"","Conclusion: "+value)]):
             fields["conclusion"] = conclusion
     for row in records:
@@ -409,18 +448,24 @@ def extract_vision(original,kind,page, *, automatic=False, legacy=False):
     try:
         image=_render_image(original,page,kind=kind,timeout=4 if automatic and not queued_rohs else 12)
         prompt=_PROMPTS[kind]
+        if kind!="MSDS":
+            prompt+=_SUPPLIER_READING
         if kind=="TEST":
             prompt+=(" 若本页有明确的机构签发栏，在 fields.issuer_quote 逐字抄下完整签发标签和紧随其后的机构全名，"
                      "换行以空格连接。封面 Signed for and on behalf of 引出的机构是签发方；页脚集团声明、"
                      "测试中心地址、申请人和签字人姓名均不可填作签发引文。没有该栏原文就填 null。")
+            prompt+=(" 单一结果列若仅写 Result 或 Result (mg/kg)，而本页明确写明本表唯一的样品号（例如 Sample ID: S1），"
+                     "请保留原表头，同时把完整的原文标签及编号逐字抄入该 test_tables 对象的 sample_quote。"
+                     "样品归属不清、多个编号或只在别页见到编号时，不填 sample_quote。")
         if kind=="MSDS":
             prompt += ('fields.issued 仅填明确签发或生效日期，fields.issued_label 照抄对应的原文标签'
                        '（例如 Issue Date、生效日期），未见则两项均填 null。修订日期、印制日期一律不可作为生效日期。')
         def validate(value):
             records,fields=validated_response(value,kind,page,whole_report=queued_rohs)
-            return records,fields,kind in ASSAYS and value.get("sample_scope")=="multiple"
+            from supplier_interpretation import observations
+            return records,fields,kind in ASSAYS and value.get("sample_scope")=="multiple",observations(value.get("observations"),page) if kind!="MSDS" else []
 
-        records,fields,multiple=_request_json(_credential(),prompt,"report_vision",validate,
+        records,fields,multiple,observed=_request_json(_credential(),prompt,"report_vision",validate,
                                      image=image,max_tokens=2100,timeout=9 if automatic and not queued_rohs else 25)
     finally:
         _slot.release()
@@ -434,7 +479,7 @@ def extract_vision(original,kind,page, *, automatic=False, legacy=False):
             if reason:
                 records,_=_merge_rohs_records([],records,[],unchecked_groups=reason)
     return dict(read_source="vision",read_status="EXTRACTED" if records else "METADATA_ONLY" if fields else "MANUAL_REVIEW",
-                source_sha=hashlib.sha256(original).hexdigest(),records=records,fields=fields,
+                source_sha=hashlib.sha256(original).hexdigest(),records=records,fields=fields,observations=observed,
                 **({"supplemental_ambiguous":multiple} if kind in ASSAYS else {}),
                 samples=sorted({r["sample"] for r in records if r.get("sample")}),
                 warning="" if records or fields else "该页没有找到可确认的项目，请对照原件填写。")
@@ -698,6 +743,14 @@ def _group_review_reason(issuer, names):
 
 
 def _merge_drafts(local, supplements, kind, *, whole_report=False):
+    observed=[]
+    seen=set()
+    for source in [local,*supplements]:
+        for entry in source.get("observations",[]):
+            identity=(entry["type"],entry["page"],entry.get("sample"),entry.get("code"),entry.get("key"),entry["quote"])
+            if identity not in seen:
+                observed.append(entry)
+                seen.add(identity)
     fields = dict(local.get("fields",{}))
     possible_fields = defaultdict(dict)
     for supplement in supplements:
@@ -735,12 +788,13 @@ def _merge_drafts(local, supplements, kind, *, whole_report=False):
         seen_samples=set(samples)
         for source in supplements:
             seen_samples.update(source.get("samples",[]))
-        multiple=len(seen_samples)>1 or local.get("supplemental_ambiguous") or any(s.get("supplemental_ambiguous") for s in supplements)
+        row_samples={r.get("sample") or "" for r in [*records,*model_rows]}
+        multiple=len(seen_samples)>1 or len(row_samples)>1 or local.get("supplemental_ambiguous") or any(s.get("supplemental_ambiguous") for s in supplements)
         combined=assess_rows([*records,*model_rows],multiple)
         changed=combined!=records
         samples=sorted(seen_samples|{r["sample"] for r in combined if r["sample"]})
-        return dict(records=combined,samples=samples,fields=fields,supplemental_ambiguous=bool(multiple)),bool(changed or set(fields)-local.get("fields",{}).keys())
-    return dict(records=records,samples=samples,fields=fields), bool(changed or set(fields)-local.get("fields",{}).keys())
+        return dict(records=combined,samples=samples,fields=fields,observations=observed,supplemental_ambiguous=bool(multiple)),bool(changed or set(fields)-local.get("fields",{}).keys())
+    return dict(records=records,samples=samples,fields=fields,observations=observed), bool(changed or set(fields)-local.get("fields",{}).keys())
 
 
 def summarize_rohs_pages(local, results, errors, *, attempted=None, unrendered=()):

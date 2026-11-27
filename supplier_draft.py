@@ -52,6 +52,9 @@ _CHINESE_COLUMNS={"测试项目":"item","检测项目":"item","测定项目":"it
 
 
 def _reading(raw):
+    from supplier_interpretation import non_detect_marker
+    if marker:=non_detect_marker(raw):
+        return marker
     marker=raw.upper().replace(".","")
     if marker in ("ND","NA"):
         return marker
@@ -163,7 +166,7 @@ def _table_rows(layout,page):
                 elif key=="Cr6+" and re.fullmatch(_AREA_UNIT,unit,re.I):
                     unit="µg/cm²"
                     value=_reading(raw)
-                rows.append(_row(key,raw,unit,value,sample,page,label=cells[0]))
+                rows.append(dict(_row(key,raw,unit,value,sample,page,label=cells[0]),mdl_raw=mdl,limit_raw=limit))
         elif kind=="CTI":
             issue=_cti_issue(key,cells)
             if (key=="Cr6+" and len(cells)==len(names)+4 and re.fullmatch(r"\d+(?:\.\d+)?",cells[-3])
@@ -181,7 +184,9 @@ def _table_rows(layout,page):
                         value=marked if not area else _reading(area[1])
                         if value is not None:
                             actual_unit="µg/cm²"
-                    rows.append(_row(key,raw,actual_unit,value,sample,page,issue if value is None else None,label=cells[0]))
+                    if value is None and (_reading(raw) in ("ND","NA")) and re.fullmatch(r"mg\s*/\s*kg|ppm",actual_unit,re.I):
+                        value=_reading(raw)
+                    rows.append(dict(_row(key,raw,actual_unit,value,sample,page,issue if value is None else None,label=cells[0]),mdl_raw=mdl,limit_raw=limit))
             elif issue:
                 # A group label or split area unit explains a missing field,
                 # but it does not identify a per-sample numerical result.
@@ -240,6 +245,8 @@ _META_PATTERNS={
                         r"(?:\s*[:：#]\s*|\s{2,})([A-Z0-9][A-Z0-9._/-]{2,78}[A-Z0-9])\b",re.I),
     "issued":re.compile(r"(?<!\w)(?:date\s+of\s+issue|issue\s+date|issued\s+on|effective\s+date|report\s+date|date\s+of\s+report|签发日期|簽發日期|出具日期|报告日期|生效日期)"
                         r"\s*[:：]\s*("+_DATE_TEXT+r")(?![\w/.-])",re.I),
+    "expires":re.compile(r"(?<!\w)(?:expir(?:ation|y)\s+date|valid\s+(?:until|through)|失效日期|报告有效期至)"
+                         r"\s*[:：]\s*("+_DATE_TEXT+r")(?![\w/.-])",re.I),
     "issuer":re.compile(r"(?<!\w)(?:检测机构(?:名称)?|出具机构|检验检测机构|test(?:ing)? laboratory|issued by)"
                         r"\s*[:：]\s*(.{2,180})",re.I),
 }
@@ -290,7 +297,7 @@ def report_fields(pages):
                     if field=="number":
                         if not any(c.isdigit() for c in value):
                             continue
-                    elif field=="issued":
+                    elif field in ("issued","expires"):
                         normalized=(re.sub(r"[年/.月]\s*","-",raw.rstrip("日")) if re.match(r"\d{4}[-/.年]",raw)
                                     else raw.replace(".","").replace(",","").replace("-"," "))
                         dt=None
@@ -300,7 +307,7 @@ def report_fields(pages):
                                 break
                             except ValueError:
                                 pass
-                        if not dt or dt>date.today():
+                        if not dt or (field=="issued" and dt>date.today()):
                             continue
                         value=dt.isoformat()
                     else:
@@ -407,7 +414,9 @@ def _run(kind, *, pages_only=False):
         from supplemental_results import assay_table
         result=assay_table(kind,pages)
     result["fields"]=report_fields(pages)
-    if kind not in ("MSDS","TEST"):
+    if kind!="MSDS":
+        from supplier_interpretation import document_exemptions
+        result["observations"]=[*result.get("observations",[]),*document_exemptions(pages)]
         conclusion=report_conclusion(pages)
         if conclusion:
             result["fields"]["conclusion"]=conclusion

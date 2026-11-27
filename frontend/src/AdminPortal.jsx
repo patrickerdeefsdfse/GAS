@@ -8,6 +8,7 @@ import {AnnouncementContent,AnnouncementDialog,AnnouncementList,AttachmentLinks,
 import {SupplierLearningFile} from './LearningCenter';
 import PriorityTasks from './PriorityTasks';
 import TaskA17Review from './TaskA17Review';
+import EngineerReportReview from './EngineerReportReview';
 
 const tables = {
   account: {name:'账号', role:'权限', account_status:'账号状态',display_name:'员工姓名',display_source:'姓名来源'},
@@ -408,6 +409,9 @@ function needsA17(card){
 
 function materialAction(card){
   if(card.manual?.decision==='确认')return {status:'已确认',target:'conclusion'};
+  const verification=card.engineer_reports?.find(report=>report.third_party?.blocking)?.third_party;
+  if(verification)return {status:verification.label,target:'verification',
+    hint:verification.status==='AWAITING_COMPARISON'?'机构原件已经取得，请完成两份文件的比对。':'请查看机构核验明细，并退回有差异的报告补正。'};
   if(card.report_state!=='有效')return {status:'RoHS 报告'+card.report_state,target:'report',
     hint:'核对报告编号和有效期。需要供应商更新报告时，可退回整单。'};
   const association=card.gaps?.find(gap=>gap.includes('使用位置')||gap.includes('先审核通过该均质材料'));
@@ -416,7 +420,7 @@ function materialAction(card){
   if(card.verdict==='FAIL')return {status:'检测结果超限',target:'readings',hint:'核对检测结果与适用限值，再决定是否退回供应商。'};
   const a17=card.a17_review;
   if(a17?.record&&card.verdict!=='PASS'){
-    const unresolved=(card.details||[]).filter(rule=>rule.source==='公司'&&rule.version==='A17'&&rule.path==='test'&&rule.verdict==='PENDING');
+    const unresolved=(card.details||[]).filter(rule=>rule.source==='公司'&&rule.version===(a17.version||'A17')&&rule.path==='test'&&rule.verdict==='PENDING');
     const keys=(a17.nd_by_application?.[a17.record.application]||[]).filter(key=>
       unresolved.some(rule=>rule.substances?.includes(key)));
     if(keys.length)return {status:'待核对 '+keys.join('、')+' 检出限',target:'bounds',key:keys[0],
@@ -580,7 +584,7 @@ function TaskMaterialChecks({task,result,customer,route,history,readOnly,reviewa
     {cards.map(card=>{
       const action=materialAction(card);
       const gaps=(card.gaps||[]).filter(gap=>!needsA17(card)||
-        !(gap.includes('本轮物料认证第一阶段登记 A17')||gap.endsWith('：此材质及判定路径缺少适用的公司标准')));
+        !(gap.includes('本轮物料认证第一阶段登记 '+(card.a17_review?.version||'A17'))||gap.endsWith('：此材质及判定路径缺少适用的公司标准')));
       const editable=reviewable&&!result.snapshot;
       return <details className="review-material-card" key={card.material} ref={node=>{
         if(node)cardNodes.current.set(card.material,node);else cardNodes.current.delete(card.material);
@@ -590,6 +594,9 @@ function TaskMaterialChecks({task,result,customer,route,history,readOnly,reviewa
           <div className="cert-report-line" data-review-part="report" tabIndex={-1}><span>{card.material} · 第 {card.revision} 版</span>
             <span>RoHS 报告 {card.evidence?<a href={'/api/evidence/'+card.evidence+'?inline=1'} target="_blank" rel="noreferrer">{card.number||'打开原件'}</a>:'未提交'}</span>
             <span>{card.report_state}{card.expires?' · 有效至 '+card.expires:''}</span></div>
+          {!!card.engineer_reports?.length&&<div data-review-part="verification" tabIndex={-1}>
+            <EngineerReportReview card={card} task={task.id} customer={customer} editable={editable} refresh={refreshChecks}/>
+          </div>}
           {!!gaps.length&&<div data-review-part="gaps" tabIndex={-1}><ul className="cert-gaps">{gaps.map((gap,i)=><li key={i}>{reviewInstruction(gap,card.material)}</li>)}</ul></div>}
           {card.a17_review&&(card.a17_review.required||card.a17_review.record)&&<TaskA17Review
             key={'a17|'+card.basis+'|'+customer} task={task} card={card} customer={customer} versions={result.versions}
@@ -597,6 +604,11 @@ function TaskMaterialChecks({task,result,customer,route,history,readOnly,reviewa
           <details className="cert-disclosure" data-review-part="readings"><summary>原始检测读数与判定依据</summary>
             <p>{Object.entries(card.readings).map(([k,v])=>k+' '+(typeof v==='number'?v+' ppm':fmt(v))).join('　')}</p>
             {!!card.details.length&&<Table rows={card.details} cols={['source','version','substances','measured','op','limit','verdict']}/>}
+            {card.details.filter(r=>r.scope_limits?.length).map((r,index)=><details key={index}>
+              <summary>{r.substances.join('、')} · {r.reference}</summary>
+              <p>{r.note}</p>
+              <ul>{r.scope_limits.map((s,i)=><li key={i}>{s.scope}：{s.requirement}</li>)}</ul>
+            </details>)}
             {!!card.gaps?.length&&<ul>{card.gaps.map((gap,i)=><li key={i}>{gap}</li>)}</ul>}
           </details>
           {card.manual&&<p className="cert-saved">已保存 · {card.manual.decision==='确认'?'已确认该材料':'已标记该材料需补正'}
@@ -605,7 +617,8 @@ function TaskMaterialChecks({task,result,customer,route,history,readOnly,reviewa
             key={card.basis+'|'+customer+'|'+card.verdict} onSubmit={event=>decide(event,card)}>
             <label>本材料结论<select name="decision" defaultValue={card.manual?.decision||(card.verdict==='PASS'?'确认':'需补正')}>
               {card.verdict==='PASS'&&<option value="确认">确认该材料</option>}<option value="需补正">标记该材料需补正</option></select></label>
-            <label>核对意见<input name="note" maxLength={2000} placeholder="需补正时，写明要补什么" defaultValue={card.manual?.note||''}/></label>
+            <label>核对意见<input name="note" maxLength={2000} required={card.engineer_reports?.some(r=>r.needs_note)}
+              placeholder={card.engineer_reports?.some(r=>r.needs_note)?'填写差异核实依据及原件页码':'需补正时，写明要补什么'} defaultValue={card.manual?.note||''}/></label>
             <button disabled={busy||!editable}>保存材料结论</button>
             <small>标记需补正只记录本材料意见。需要供应商补交时，请在整单上选择「驳回供应商」。</small>
           </form>}
@@ -833,21 +846,19 @@ export function StandardsPage() {
   const [selection,setSelection]=useState(null);
   const current=selection&&standards.find(r=>r.customer===selection.customer&&r.version===selection.version);
   const rules=current?.rules?decode(current.rules,[]):[];
-  const a17=current?.customer==='公司'&&current.version==='A17';
-  const requirements=Array.isArray(rules)?rules.map(r=>({...r,rule_path:r.path,limit:r.ppm,
+  const originals={A17:'2025-06-20',A18:'2026-11-16'};
+  const hasOriginal=current?.customer==='公司'&&Object.hasOwn(originals,current.version);
+  const requirements=Array.isArray(rules)?rules.map(r=>({...r,rule_path:r.path,limit:r.ppm??r.op,
     review_method:r.manual?'人工核对适用条件与原件':'按适用用途与基材自动比对'})):[];
   const publishedCompany=standards.find(r=>r.customer==='公司'&&r.active);
   const publishedCustomers=standards.filter(r=>r.customer!=='公司'&&r.active);
   return <div className="admin-workspace">
     <Panel title="麦米物料环保认证规范">
-      <p>M-3-WI-QA-019 · A17 · 仅用于物料认证第一阶段审核 · 2025 年 6 月 20 日发行 · {publishedCompany?.version==='A17'?'系统当前生效':'参考文件'}</p>
-      <a href="/api/standard-reference/a17" target="_blank" rel="noreferrer">打开认证规范原件</a>
-      <ul>
-        <li>第 8–14 页表一按材质、用途和单位规定限值。包装材料核对四项重金属合计；金属镀层的六价铬须查单位面积量（μg/cm²）。</li>
-        <li>第 14–19 页列明无卤、申报物质、VOC、风险等级与产品用途等要求。审核应结合材料实际用途选择报告或符合性声明。</li>
-        <li>第 21–22 页第 6 节规定新物料资料与第三方报告要求。第 9 页表一与第 23 页附录一的 DBP、BBP CAS 记载有差异，审核时须核对物质身份并记下依据。</li>
-      </ul>
-      <p className="hint">系统按已发布的公司和所选客户版本校验数值。适用条件、特殊单位和需查原件的条款由审核员在材料档案填写复核依据。</p>
+      {publishedCompany&&Object.hasOwn(originals,publishedCompany.version)?<>
+        <p>M-3-WI-QA-019 · {publishedCompany.version} · 发行日期 {originals[publishedCompany.version]}</p>
+        <a href={'/api/standard-reference/'+publishedCompany.version.toLowerCase()} target="_blank" rel="noreferrer">打开认证规范原件</a>
+      </>:<p>当前公司标准：{publishedCompany?.version||'尚未发布'}</p>}
+      <p className="hint">在物料认证第一阶段，按第 4.1 节核对报告的检测值、单位和适用范围。同一物质有多个限值时，先按最严值筛查，再由审核员按实际用途确定适用条款。</p>
     </Panel>
     <Actions names={['standard']}/>
     {data.user.role==='reviewer'&&<ExemptionAdmin/>}
@@ -859,7 +870,8 @@ export function StandardsPage() {
     </Panel>
     {current&&<Panel title={`${current.customer} · ${current.version}`}>
       <p>{current.anchor}</p>
-      {requirements.length>0?<Table rows={requirements} cols={['scope','rule_path','substances','op','limit',...(a17?['review_method','reference']:[])]}
+      {hasOriginal&&<a href={'/api/standard-reference/'+current.version.toLowerCase()} target="_blank" rel="noreferrer">打开 {current.version} 原件</a>}
+      {requirements.length>0?<Table rows={requirements} cols={['scope','rule_path','substances','op','limit',...(hasOriginal?['review_method','reference']:[])]}
         columnLabels={{review_method:'核对方式',reference:'原件依据'}}/>:
         <p className="hint">当前列表记录此标准的版本和依据。</p>}
       <Btn quiet onClick={()=>setSelection(null)}>收起版本</Btn>

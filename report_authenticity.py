@@ -23,6 +23,7 @@ def report_state(db, report_id):
     previous = rows(db, """select version,status,reference,actor,created_at from evidence_pdf_comparison
                            where evidence_id=? and sha=? order by version desc limit 12""",report_id,report["sha"])
     return dict(report=report,portals=PORTALS,history=history,status=history[0]["status"] if history else "PENDING",
+                verification_result=verification_result(db,report),
                 version=history[0]["version"] if history else 0,
                 comparison={**json.loads(latest["details"]), **{k:v for k,v in latest.items() if k!="details"}} if latest else None,
                 comparison_version=latest["version"] if latest else 0, comparison_history=previous)
@@ -30,13 +31,58 @@ def report_state(db, report_id):
 
 def rohs_report(db, report_id):
     report=one(db,"select id,sha,kind from evidence where id=?",report_id)
-    require(report and report["sha"] and report["kind"] in ("TEST","ROHS"),"请选择有原件的 RoHS 报告")
+    require(report and report["sha"] and report["kind"] in ("TEST","ROHS","REACH","HALOGEN"),"请选择有原件的 RoHS、卤素或 REACH 报告")
     return report
 
 
 def latest_comparison(db, report):
     return one(db, """select version,status,official_sha,reference,details,actor,created_at from evidence_pdf_comparison
                      where evidence_id=? and sha=? order by version desc limit 1""",report["id"],report["sha"])
+
+
+def verification_result(db, report):
+    """Use issuer evidence for this exact original only. A failed retrieval cannot undo a known difference."""
+    key=(report["id"],report["sha"])
+    comparison=one(db,"""select version,status,official_sha,reference,details from evidence_pdf_comparison
+        where evidence_id=? and sha=? order by case status when 'DIFFERENT' then 1 when 'IDENTICAL' then 2 else 3 end,
+        version desc limit 1""",*key) or {}
+    manual=one(db,"""select version,status,reference,note from evidence_verification where evidence_id=? and sha=?
+        order by case when status='UNCONFIRMED' then 1 else 0 end,version desc limit 1""",*key) or {}
+    pending=rows(db,"""select official_sha,reference from evidence_official_pending where evidence_id=? and sha=?
+        order by official_sha""",*key)
+    details=json.loads(comparison.get("details") or "{}")
+    c,m=comparison.get("status"),manual.get("status")
+    reference=""
+    if c=="DIFFERENT" or m=="MISMATCH":
+        status="DIFFERENT"
+        reason=details.get("summary") if c=="DIFFERENT" else manual.get("note")
+        label="机构原件有差异" if c=="DIFFERENT" else "与出具机构记录不一致"
+        reference=comparison.get("reference") if c=="DIFFERENT" else manual.get("reference")
+    elif pending:
+        status,label,reason="AWAITING_COMPARISON","已取得机构原件，待完成比对","请重新提交已取得的机构件完成比对。"
+        reference="；".join(dict.fromkeys(row["reference"] for row in pending if row["reference"]))
+    elif c=="IDENTICAL":
+        status,label,reason="IDENTICAL","与机构原件完全一致",details.get("summary")
+        reference=comparison.get("reference")
+    elif m=="MATCH":
+        status,label,reason="ISSUER_MATCH","机构回执一致，尚未比对原件","机构回执已登记，未取得可比对的机构原件。"
+        reference=manual.get("reference")
+    elif c=="NOT_OBTAINED" or m=="UNCONFIRMED":
+        status,label="UNVERIFIABLE","机构原始报告无法获取"
+        reason=details.get("summary") if c=="NOT_OBTAINED" else manual.get("note")
+        reference=comparison.get("reference") if c=="NOT_OBTAINED" else manual.get("reference")
+    else:
+        status,label,reason="NOT_CHECKED","尚无机构核验记录","尚未登记机构原件或官方回执。"
+    return dict(status=status,label=label,note=reason or "",blocking=status in ("DIFFERENT","AWAITING_COMPARISON"),
+                reference=reference or "",
+                manual_reference=manual.get("reference") or "", manual_note=manual.get("note") or "",
+                comparison_version=comparison.get("version",0), manual_version=manual.get("version",0),pending=pending)
+
+
+def note_official_received(db, report, official_sha, reference, actor):
+    db.execute("""insert into evidence_official_pending(evidence_id,sha,official_sha,reference,actor,created_at)
+                  values(?,?,?,?,?,?) on conflict(evidence_id,sha,official_sha) do nothing""",
+               (report["id"],report["sha"],official_sha,reference,actor,datetime.now(timezone.utc).isoformat(timespec="seconds")))
 
 
 def field(data, key, maximum, label, *, multiline=False):
@@ -85,6 +131,9 @@ def save_comparison(db, report_id, sha, version, details, official_sha, referenc
     db.execute("""insert into evidence_pdf_comparison(evidence_id,sha,version,status,official_sha,reference,details,actor,created_at)
                   values(?,?,?,?,?,?,?,?,?)""",(report_id,sha,version+1,result,official_sha,reference,js(details),actor,
                                                datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    if official_sha:
+        db.execute("delete from evidence_official_pending where evidence_id=? and sha=? and official_sha=?",
+                   (report_id,sha,official_sha))
     audit(db,actor,"机构原件比对",{"evidence_id":report_id,"status":result,"version":version+1})
     return report_state(db,report_id),200
 

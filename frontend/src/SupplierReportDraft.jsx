@@ -64,7 +64,7 @@ function DraftTable({kind,rows,pageUrl,components=false,label='原件读数'}) {
   </thead><tbody>{rows.map((r,i)=><tr key={i}>
     {kind==='MSDS'?<><td>{r.name||t('待核实')}<br/>{r.cas||t('CAS 待核实')}{r.component&&<small>{r.component}</small>}</td>
       <td>{r.content||t('待核实')}</td><td>{components&&!r.component?t('部件归属待核实'):r.issues?.length?r.issues.map(t).join(' · '):r.mass_basis!==true?t('核对是否为重量百分比'):!exactPercent(r.content)?t('按原件保留范围或单位'):t('核对百分比')}</td></>:
-      <><td>{r.key}{r.group_label&&r.group_label!==r.key&&<small>{r.group_label}</small>}</td><td>{r.raw}{r.unit&&!String(r.raw).includes(r.unit)?' '+r.unit:''}{r.issue&&<small>{t('核对 ·')} {t(r.issue)}</small>}</td>
+      <><td>{r.key}{r.group_label&&r.group_label!==r.key&&<small>{r.group_label}</small>}</td><td>{r.raw}{(r.source_unit||r.unit)&&!String(r.raw).includes(r.source_unit||r.unit)?' '+(r.source_unit||r.unit):''}{r.issue&&<small>{t('核对 ·')} {t(r.issue)}</small>}</td>
         <td>{r.sample||t('原件未标注样品')}</td></>}
     <td><ReportPage url={pageUrl} page={r.page}/>
       {r.read_source==='MODEL'&&<small>{t('模型补读')}</small>}
@@ -102,20 +102,6 @@ function mergeRohs(prior,model,sample) {
     sample_proofs:{...prior.sample_proofs,...model.sample_proofs}}}:null;
 }
 
-function mergeAssays(prior,reading) {
-  const records=[...(prior.records||[]),...(reading.records||[])];
-  const samples=new Set(records.map(row=>row.sample||''));
-  const ambiguous=Boolean(prior.supplemental_ambiguous||reading.supplemental_ambiguous||samples.size>1);
-  const values=new Map();
-  for(const r of records){
-    if(!values.has(r.key))values.set(r.key,new Set());
-    values.get(r.key).add(r.issue||r.value==null?'? '+r.raw:String(r.value));
-  }
-  const reviewed=records.map(r=>ambiguous||values.get(r.key).size>1?
-    {...r,value:null,issue:ambiguous?'多个样品，请逐项核对':'不同读数或单位，请核对原件'}:r);
-  return {scope:'',count:(reading.records||[]).length,draft:{...prior,records:reviewed,supplemental_ambiguous:ambiguous}};
-}
-
 function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,selected,pageUrl,apply}) {
   const t=useSupplierText();
   const {vision}=localView;
@@ -133,7 +119,8 @@ function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,
   const sampleChoices=kind==='TEST'&&!prior.samples?.length?result?.samples||[]:[];
   const proposal=editable&&result&&(kind==='MSDS'?mergeMsds(prior,result,selected,part):kind==='TEST'&&
     (!sampleChoices.length||modelSample)&&mergeRohs(prior,result,sampleChoices.length?modelSample:selected) ||
-    ['HALOGEN','REACH'].includes(kind)&&(result.records?.length||result.supplemental_ambiguous)&&mergeAssays(prior,result));
+    result.merged&&(rows.length||result.observations?.length||Object.keys(result.fields||{}).some(key=>!prior.fields?.[key]))&&
+      {scope:'',count:rows.length+(result.observations?.length||0),draft:{...prior,...result.merged}});
   const additionalFields=Object.fromEntries(Object.entries(result?.fields||{}).filter(([key,field])=>
     !prior.fields?.[key]&&field?.value&&(kind!=='MSDS'||key==='issued')));
   const additionalCount=Object.keys(additionalFields).length;
@@ -150,6 +137,14 @@ function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,
       },ctrl.signal);
       if(ctrl.signal.aborted)return;
       if(localView.source_sha&&localView.source_sha!==supplement.source_sha)throw Error('原件已更换，请重新读取当前报告。');
+      if(editable&&['HALOGEN','REACH'].includes(kind)){
+        const pageReading=Object.values(supplement.interpretations||{})[0];
+        const previous=Object.values(prior.interpretations||{})[0];
+        if(!pageReading||!previous&&(prior.records?.length||prior.observations?.length))throw Error('报告解读凭据无效，请重新识别当前报告');
+        supplement.merged=await api('/api/supplier/report-draft/merge-page',{kind,source_sha:supplement.source_sha,
+          prior:previous||null,page:pageReading},ctrl.signal);
+        if(ctrl.signal.aborted)return;
+      }
       showResult(supplement);
       const components=componentNames(supplement.records||[]);
       selectPart(components.includes(selected)?selected:components.length===1?components[0]:'');
@@ -416,7 +411,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       <p className="gap-note">{t('部分 CAS 尚未匹配物质库。请核对原件；确需新增时，请联系麦米环保专员维护该 CAS，再提交材料。')}</p>}
     {fieldsShown.length>0&&<p className="hint">
       {fieldsShown.map(([key,field])=><span className="draft-origin-field" key={key}>
-        {t({number:'报告编号',issued:'签发 / 生效日期',issuer:kind==='MSDS'?'文件出具方':'检测机构名称',conclusion:'报告结论（按原件）'}[key]||key)} {field.raw||field.value}
+        {t({number:'报告编号',issued:'签发 / 生效日期',expires:'失效日期',issuer:kind==='MSDS'?'文件出具方':'检测机构名称',conclusion:'报告结论（按原件）'}[key]||key)} {field.raw||field.value}
         {field.page&&<> · <ReportPage url={pageUrl} page={field.page} prefix="原件"/></>}
         {field.read_source==='MODEL'&&t(' · 模型补读')}{' '}</span>)}</p>}
     {parts.length>0&&<label>{t('本次填报的原件部件')}<select value={selection} onChange={e=>{

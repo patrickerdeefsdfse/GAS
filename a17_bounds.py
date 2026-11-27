@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from threading import Lock
 import unicodedata
 
-from a17_policy import VERSION, applies_to
+from a18_policy import CONTROLLED_VERSIONS, VERSION as A18_VERSION, applications_for, applies_to
 from reports import ROHS_KEYS, test_key
 
 
@@ -86,10 +86,11 @@ def nd_applications(rules, category, values, chromium_unit):
     if chromium_unit:
         observed.add("Cr6+")
     by_application, notes = {}, {}
-    for usage in ("普通","包装","电池"):
+    uses=applications_for(category) if any(s=="公司" and v==A18_VERSION for s,v,_,_ in rules) else ("普通","包装","电池")
+    for usage in uses:
         eligible = {test_key(name) for source,version,_,rule in rules if
-                    source=="公司" and version==VERSION and rule["path"]=="test" and
-                    rule["op"] in ("<","<=") and applies_to(rule,category,usage)
+                    source=="公司" and version in CONTROLLED_VERSIONS and rule["path"]=="test" and
+                    rule["op"] in ("<","<=") and applies_to(version,rule,category,usage)
                     for name in rule["substances"]}
         keys = eligible & observed
         notes[usage] = []
@@ -114,7 +115,7 @@ def validate_nd_bounds(payload, raw_test_values, *, page_count=None, chromium_un
             raise ValueError("请填写 ND 项目的检出限和原件页码")
         unit = proof.get("unit")
         if unit is not None and _unit_kind(unit)!="ppm":
-            raise ValueError("用于 A17 质量限值的检出限单位必须是 ppm 或 mg/kg")
+            raise ValueError("用于质量限值的检出限单位必须是 ppm 或 mg/kg")
         if key=="Cr6+":
             if chromium_unit in ("area","conflict"):
                 raise ValueError("六价铬原件的面积单位或冲突单位不能用于 ppm 限值")
@@ -152,7 +153,7 @@ def same_stored_bound(previous, supplied):
 def resolve_a17_nd(details, raw_test_values, bounds, *, chromium_unit=None):
     readings = _readings(raw_test_values)
     for row in details:
-        if (row["source"]!="公司" or row["version"]!=VERSION or row["path"]!="test"
+        if (row["source"]!="公司" or row["version"] not in CONTROLLED_VERSIONS or row["path"]!="test"
                 or row["op"] not in ("<","<=") or row["verdict"]!="PENDING"):
             continue
         known = Decimal(0)
@@ -187,6 +188,9 @@ def resolve_a17_nd(details, raw_test_values, bounds, *, chromium_unit=None):
             continue
         upper += known
         row["upper_bound_ppm"] = float(upper)
+        if row["version"]==A18_VERSION and any(Decimal(str(proof["ppm"]))>=threshold for proof in used.values()):
+            row["note"]="原件标为 ND，但方法检出限达到或超过适用限值；请补充检出限更低的检测依据。"
+            continue
         if upper<threshold or upper==threshold and row["op"]=="<=":
             row["verdict"] = "PASS"
             row["missing"] = []

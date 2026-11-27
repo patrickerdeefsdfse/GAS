@@ -309,12 +309,13 @@ def task_material_checks(db, task, customer, assessment=None):
         links=catalog_links(db,task["item"],task["supplier"])["links"]
         assessment=assessment or assess(db,task["item"],customer,supplier=task["supplier"],review_round=active_round)
     from a17_bounds import cr6_nd_unit, nd_applications, nd_substances
-    from a17_policy import VERSION, review_requirements
+    from a18_policy import CONTROLLED_VERSIONS, review_requirements
     from core import standards_for
-    scoped=active_round and assessment["versions"].get(COMPANY)==VERSION
+    version=assessment["versions"].get(COMPANY)
+    scoped=active_round and version in CONTROLLED_VERSIONS
     rules=standards_for(db,customer)[0] if scoped else ()
-    reviews={r["material"]:r for r in rows(db,"select * from task_a17_review where task_id=? and round_token=? and customer=?",
-            *active_round,customer)} if scoped else {}
+    reviews={r["material"]:r for r in rows(db,"select * from task_a17_review where task_id=? and round_token=? and customer=? and standard_version=?",
+            *active_round,customer,version)} if scoped else {}
     manual=assessment.get("material_decisions",{}) if closed else {row["material"]:row for row in rows(db,
         "select material,basis,decision,note,actor,decided_at from task_material_decision where task_id=? and round_token=? and customer=?",
         task["id"],round_token or "",customer)}
@@ -324,7 +325,8 @@ def task_material_checks(db, task, customer, assessment=None):
         if mid in by_material:
             continue
         revision=link["revision"]
-        report=(link["reports"] if closed else latest(db,mid,revision)).get("TEST") or {}
+        current_reports=link["reports"] if closed else latest(db,mid,revision)
+        report=current_reports.get("TEST") or {}
         readings={test_key(k):v for k,v in json.loads(report.get("values_json") or "{}").items()}
         matches=[entry for entry in assessment["details"] if entry["material"]==mid]
         issues=[gap for gap in assessment["gaps"] if gap.startswith(mid+"：") or gap.startswith(mid+" 第 ")
@@ -334,13 +336,27 @@ def task_material_checks(db, task, customer, assessment=None):
         row={"material":mid,"revision":revision,"readings":{key:readings.get(key) for key in ROHS_KEYS},
             "number":report.get("number"),"expires":report.get("expires"),"evidence":report.get("id"),
             "details":matches,"gaps":issues,"report_state":state,"verdict":verdict_for(matches,issues)}
+        if active_round and assessment["versions"].get(COMPANY)=="A18":
+            from engineer_report import TITLES, review_report
+            report_reviews=[review_report(db,current_reports[kind],today) for kind in TITLES if kind in current_reports]
+            row["engineer_reports"]=report_reviews
+            for review_entry in report_reviews:
+                for blocker in review_entry["blockers"]:
+                    issues.append(f"{mid}：{TITLES[review_entry['kind']]} {review_entry['number'] or ''} · {blocker}")
+            row["verdict"]=verdict_for(matches,issues)
         if scoped:
             review=reviews.get(mid)
             if review and (review["revision"]!=revision or review["report_sha"]!=report.get("sha")):
                 review=None
             record={**review,"nd_bounds":json.loads(review["nd_bounds"])} if review else None
-            row["a17_review"]=dict(required=True,version=VERSION,record=record,nd_substances=nd_substances(readings),
-                                   requirements=review_requirements(link["class"]))
+            if record:
+                record.pop("standard_version",None)  # Already carried by the card; retain signed A17 basis shape.
+                if version=="A18":
+                    record["scope_checks"]=json.loads(record["scope_checks"])
+                else:
+                    record.pop("scope_checks",None)
+            row["a17_review"]=dict(required=True,version=version,record=record,nd_substances=nd_substances(readings),
+                                   requirements=review_requirements(version,link["class"]))
         basis=json.dumps([row,assessment["versions"]],sort_keys=True,ensure_ascii=False)
         row["basis"]=hashlib.sha256(basis.encode()).hexdigest()
         if scoped:
@@ -348,6 +364,12 @@ def task_material_checks(db, task, customer, assessment=None):
             unit=cr6_nd_unit(db,report,readings)
             applicable,notes=nd_applications(rules,link["class"],readings,unit)
             row["a17_review"].update(nd_by_application=applicable,cr6_nd_unit=unit,nd_unit_notes=notes)
+            if version=="A18":
+                from a18_policy import composition_checks, required_scopes
+                composition={part["cas"]:part["ppm"] for part in rows(db,
+                             "select cas,ppm from composition where material=? and revision=?",mid,revision)}
+                row["a17_review"]["scope_by_application"]={purpose:required_scopes(
+                    composition_checks(composition,link["class"],purpose,{},mid,revision)) for purpose in applicable}
         review=manual.get(mid)
         row["manual"]=review if review and (closed or review["basis"]==row["basis"]) else None
         by_material[mid]=row
@@ -370,14 +392,16 @@ def save_material_decision(db,task,customer,user,data):
     note=data.get("note","")
     require(isinstance(note,str) and len(note)<=2000 and (decision=="确认" or note.strip()),"请填写补正说明（不超过 2000 字）")
     require(decision!="确认" or card["verdict"]=="PASS","本材料仍有缺项或不符合标准，请核对或记录需补正")
+    if decision=="确认" and any(r["needs_note"] for r in card.get("engineer_reports",[])):
+        require(note.strip(),"请记录如何核实报告差异及对应原件页码，再确认本材料")
     db.execute("""insert into task_material_decision(task_id,round_token,customer,material,basis,decision,note,actor,decided_at)
                   values(?,?,?,?,?,?,?,?,?) on conflict(task_id,round_token,customer,material) do update set
                   basis=excluded.basis,decision=excluded.decision,note=excluded.note,actor=excluded.actor,decided_at=excluded.decided_at""",
                (task["id"],active["round_token"],customer,card["material"],card["basis"],decision,note.strip(),user["name"],utc_now()))
     audit(db,user["name"],"逐项核对认证材料",{"task_id":task["id"],"material":card["material"],"decision":decision,"note":note.strip()})
-    from a17_policy import VERSION
+    from a18_policy import CONTROLLED_VERSIONS
     from core import assess
-    if checks["versions"].get(COMPANY)!=VERSION:
+    if checks["versions"].get(COMPANY) not in CONTROLLED_VERSIONS:
         return task_material_checks(db,task,customer)
     key=(task["id"],active["round_token"],customer)
     db.execute("delete from task_first_stage_approval where task_id=? and round_token=? and customer=?",key)

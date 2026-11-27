@@ -137,6 +137,10 @@ CREATE TABLE IF NOT EXISTS evidence_pdf_comparison(
     official_sha TEXT, reference TEXT NOT NULL, details TEXT NOT NULL,
     actor TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY(evidence_id,sha,version));
+CREATE TABLE IF NOT EXISTS evidence_official_pending(
+    evidence_id BIGINT NOT NULL REFERENCES evidence(id), sha TEXT NOT NULL, official_sha TEXT NOT NULL,
+    reference TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(evidence_id,sha,official_sha));
 CREATE TABLE IF NOT EXISTS msds_review_ack(
     evidence_id BIGINT NOT NULL REFERENCES evidence(id),source_sha TEXT NOT NULL,actor TEXT NOT NULL,
     PRIMARY KEY(evidence_id,source_sha,actor));
@@ -148,6 +152,8 @@ CREATE TABLE IF NOT EXISTS task_final_material_checks(task_id INTEGER PRIMARY KE
     result TEXT NOT NULL, structure TEXT NOT NULL, closed_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task_a17_review(task_id INTEGER NOT NULL REFERENCES task(id), round_token TEXT NOT NULL,
     customer TEXT NOT NULL, material TEXT NOT NULL, revision INTEGER NOT NULL, report_sha TEXT NOT NULL,
+    standard_version TEXT NOT NULL DEFAULT 'A17',
+    scope_checks TEXT NOT NULL DEFAULT '{}',
     note TEXT NOT NULL, application TEXT NOT NULL, nd_bounds TEXT NOT NULL, reviewer TEXT NOT NULL, reviewed_at TEXT NOT NULL,
     PRIMARY KEY(task_id,round_token,customer,material));
 CREATE TABLE IF NOT EXISTS task_first_stage_approval(task_id INTEGER NOT NULL REFERENCES task(id), round_token TEXT NOT NULL,
@@ -223,6 +229,8 @@ CREATE TABLE IF NOT EXISTS material_draft_form(
     PRIMARY KEY(material,revision));
 CREATE TABLE IF NOT EXISTS report_metadata(
     evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), issuer TEXT NOT NULL, conclusion TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS supplier_report_reading(
+    evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), summary_json TEXT NOT NULL, supplier_note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS evidence_rohs_limits(evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), limits_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS erp_bom_snapshot(project TEXT NOT NULL,bom TEXT NOT NULL,version TEXT NOT NULL,
     source_version BIGINT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(project,bom));

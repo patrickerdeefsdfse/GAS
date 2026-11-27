@@ -98,7 +98,7 @@ function RohsResults({report,compact=false,collapsible=false,comparison,reading,
   if(!report) return null;
   const values=decode(report.values_json,{});
   const notes=new Map((comparison?.records||[]).map(row=>[row.key,row]));
-  const policy=report.rohs_policy?.version&&report.rohs_policy.version!=='A17'?report.rohs_policy:null;
+  const policy=report.rohs_policy?.version&&!['A17','A18'].includes(report.rohs_policy.version)?report.rohs_policy:null;
   const findings=testItems.flatMap(([key,name],i)=>{
     const value=values[key],rule=policy?.limits?.[key],review=notes.get(key);
     if(value===undefined&&!review)return [];

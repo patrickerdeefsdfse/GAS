@@ -10,7 +10,7 @@ from itertools import groupby
 from pathlib import Path
 from files import evidence_bytes
 from reports import effective_expiry, test_key
-from a17_policy import VERSION as A17_VERSION, applies_to as a17_applies
+from a18_policy import CONTROLLED_VERSIONS, applies_to as controlled_rule_applies
 from a17_bounds import cr6_nd_unit, resolve_a17_nd
 
 ROOT = Path(__file__).resolve().parent
@@ -109,7 +109,7 @@ def schedule_reminder(db, policy, kind, reference, supplier, today):
 
 def active_reports_due(db, today, cutoff, *, supplier=None, report_id=None):
     """Use the last published revision while the supplier prepares an update."""
-    where = ["e.issued <> ''", "e.issued <= ?", "(e.expires is not null or e.kind in ('TEST','MSDS'))"]
+    where = ["e.issued <> ''", "e.issued <= ?", "(e.expires is not null or e.kind in ('TEST','MSDS','HALOGEN','REACH'))"]
     params = [today]
     if supplier is not None:
         where.append("m.supplier=?")
@@ -202,8 +202,17 @@ def certification_basis(db, source, customer):
     customers = [COMPANY] if customer==COMPANY else [COMPANY,customer]
     standards = [one(db,"select customer,version,anchor,rules from standard where customer=? and active=1",name)
                  for name in customers]
-    return dict(source=dict(item=item,supplier=supplier,mpn=mpn,brand=brand),customer=customer,
-                links=links,standards=standards)
+    basis=dict(source=dict(item=item,supplier=supplier,mpn=mpn,brand=brand),customer=customer,
+               links=links,standards=standards)
+    if standards[0] and standards[0]["version"]=="A18":
+        from engineer_report import verify_fingerprint
+        from a18_policy import documented_exemptions
+        basis["report_review_fingerprint"]=verify_fingerprint(db,links)
+        for link in links:
+            approved=documented_exemptions(db,link["reports"].get("TEST",{}),link["class"],customer)
+            if approved:
+                link["approved_exemptions"]=approved
+    return basis
 
 
 def record_certification(db, task, assessment):
@@ -260,14 +269,15 @@ def current_certificates(db, source, customer_filter=None, checked=None):
 
 
 def valid_certification_reports(db, basis, checked):
+    supplemental=any(s and s["customer"]==COMPANY and s["version"]=="A18" for s in basis["standards"])
     return all(link["state"]=="PUBLISHED" and link["revision"]==link["valid_revision"]
-               and not checked_reports(db,link["material"],link["revision"],checked)[1]
+               and not checked_reports(db,link["material"],link["revision"],checked,review_supplemental=supplemental)[1]
                for link in basis["links"])
 
 
 def reusable_certification(db, source):
     for certificate,approved in current_certificates(db,source):
-        if approved.get("versions",{}).get(COMPANY)==A17_VERSION or assess(db,source[0],approved["customer"],supplier=source[1])["verdict"]=="PASS":
+        if approved.get("versions",{}).get(COMPANY) in CONTROLLED_VERSIONS or assess(db,source[0],approved["customer"],supplier=source[1])["verdict"]=="PASS":
             return dict(status="REUSED",task=certificate["task_id"],reason="复用同来源仍有效的已审核认证",
                         approved_at=certificate["approved_at"],fingerprint=certificate["fingerprint"],
                         assessment=approved.get("assessment"),versions=approved["versions"])
@@ -535,12 +545,15 @@ def coverage_gaps(rules, material_class, details, customer=COMPANY, path=None, *
     return gaps
 
 
-def checked_reports(db, mid, rev, checked):
+def checked_reports(db, mid, rev, checked, *, review_supplemental=False):
     available = {}
     issues = []
     today = date.today().isoformat()
     files = latest(db,mid,rev)
-    for kind in ("MSDS","TEST"):
+    kinds=["MSDS","TEST"]
+    if review_supplemental:
+        kinds.extend(kind for kind in ("HALOGEN","REACH") if kind in files)
+    for kind in kinds:
         report = files.get(kind)
         if not report or not report["issued"] or not report["expires"] or not report["issued"] <= today <= report["expires"]:
             issues.append(mid + "：缺有效 " + kind)
@@ -598,11 +611,25 @@ def rule_detail(rule, values, evidence):
             missing.append(substance)
         else:
             measurements.append(amount)
-    limit = Decimal(str(rule["ppm"]))
     op = rule["op"]
     verdict = "PENDING"
     measured = None
-    if not missing:
+    if op in ("ND","禁用"):
+        # These are qualitative requirements. Neither NA nor a numeric zero attests non-detection.
+        raw=values.get(test_key(rule["substances"][0]))
+        normalized=str(raw).strip().upper()
+        if normalized=="ND" or rule["substances"]==["Cr6+"] and normalized=="ND ΜG/CM²":
+            verdict="PASS"
+            missing=[]
+        elif measurements and measurements[0]>0:
+            measured=measurements[0]
+            verdict="FAIL"
+        elif rule["substances"]==["Cr6+"] and isinstance(raw,str) and raw.endswith(" µg/cm²"):
+            token=raw.split()[0]
+            if re.fullmatch(r"\d+(?:\.\d+)?",token) and Decimal(token)>0:
+                verdict="FAIL"
+    elif not missing:
+        limit = Decimal(str(rule["ppm"]))
         measured = sum(measurements, Decimal(0))
         if op in (">", ">="):
             triggered = measured > limit if op == ">" else measured >= limit
@@ -616,15 +643,15 @@ def rule_detail(rule, values, evidence):
                 sha=evidence.get("sha"))
 
 
-def material_rules(rules, material_class, readings, evidence, mid, revision, *, a17_application=None):
+def material_rules(rules, material_class, readings, evidence, mid, revision, *, a17_application=None, scope_proofs=None):
     """Evaluate only the supplied paths; draft input and certified items share the comparisons."""
     details = []
     for source, version, anchor, rule in rules:
         path = rule["path"]
         if path not in readings:
             continue
-        if source==COMPANY and version==A17_VERSION:
-            if not a17_applies(rule,material_class,a17_application):
+        if source==COMPANY and version in CONTROLLED_VERSIONS:
+            if not controlled_rule_applies(version,rule,material_class,a17_application):
                 continue
         elif material_key(rule["scope"]) not in ("*", material_key(material_class)):
             continue
@@ -633,6 +660,10 @@ def material_rules(rules, material_class, readings, evidence, mid, revision, *, 
         if rule.get("reference"):
             row["reference"]=rule["reference"]
         details.append(row)
+    if "composition" in readings and any(s==COMPANY and v=="A18" for s,v,_,_ in rules):
+        from a18_policy import composition_checks
+        details.extend(composition_checks(readings["composition"],material_class,a17_application,
+                                          evidence.get("composition",{}),mid,revision,scope_proofs))
     return details
 
 
@@ -687,7 +718,8 @@ def assess(db, item, customer, actor=None, supplier=None, checked=None, review_r
         gaps.append("缺少均质材料拆分")
     if checked is None:
         checked = {}
-    if versions.get(COMPANY)==A17_VERSION and review_round is None:
+    version=versions.get(COMPANY)
+    if version in CONTROLLED_VERSIONS and review_round is None:
         suppliers=required|{link["supplier"] for link in links}
         for vendor in sorted(suppliers):
             relations=rows(db,"select mpn,brand from relation where item=? and supplier=? and active=1",item,vendor)
@@ -703,9 +735,9 @@ def assess(db, item, customer, actor=None, supplier=None, checked=None, review_r
                     versions=versions,gaps=gaps,details=details)
         return save_assessment(db,result,actor) if actor else result
     a17_checked = None
-    if versions.get(COMPANY)==A17_VERSION:
+    if version in CONTROLLED_VERSIONS:
         a17_checked = {(r["material"],r["revision"]):r for r in rows(db,"""select *
-            from task_a17_review where task_id=? and round_token=? and customer=?""",*review_round,customer)}
+            from task_a17_review where task_id=? and round_token=? and customer=? and standard_version=?""",*review_round,customer,version)}
     for link in links:
         mid, rev = link["material"], link["revision"]
         if link["grams"] is None:
@@ -722,22 +754,26 @@ def assess(db, item, customer, actor=None, supplier=None, checked=None, review_r
         if review and review["report_sha"]!=valid.get("TEST",{}).get("sha"):
             review=None
         if a17_checked is not None and not review:
-            gaps.append(f"{mid} 第 {rev} 版尚未在本轮物料认证第一阶段登记 A17 复核依据")
+            gaps.append(f"{mid} 第 {rev} 版尚未在本轮物料认证第一阶段登记 {version} 复核依据")
         values = json.loads(valid["TEST"]["values_json"]) if "TEST" in valid else {}
         comps = {r["cas"]:r["ppm"] for r in rows(db,"select cas,ppm from composition where material=? and revision=?",mid,rev)} if "MSDS" in valid else {}
         matches = material_rules(rules, link["class"], {"test":values, "composition":comps},
                                  {"test":valid.get("TEST", {}), "composition":valid.get("MSDS", {})},
-                                 mid, rev, a17_application=review["application"] if review else None)
+                                 mid, rev, a17_application=review["application"] if review else None,
+                                 scope_proofs=json.loads(review["scope_checks"]) if review and version=="A18" else None)
         if review:
             bounds=json.loads(review["nd_bounds"])
             chromium_unit=cr6_nd_unit(db,valid.get("TEST",{}),values) if "Cr6+" in bounds else None
             resolve_a17_nd(matches,values,bounds,chromium_unit=chromium_unit)
-            if not any(row["source"]==COMPANY and row["version"]==A17_VERSION for row in matches):
-                gaps.append(mid+"：当前分类和用途无法对应到 A17 数值判据，请修正分类或核实实际用途")
+            if version=="A18":
+                from a18_policy import apply_documented_exemptions
+                apply_documented_exemptions(db,matches,valid.get("TEST",{}),link["class"],review["application"],customer)
+            if not any(row["source"]==COMPANY and row["version"]==version and row["path"]=="test" for row in matches):
+                gaps.append(f"{mid}：当前分类和用途无法对应到 {version} 判据，请修正分类或核实实际用途")
             # A recorded human conclusion covers only manual clauses. Numeric
             # failures, missing measurements and customer rules still decide independently.
-            matches.append(dict(source=COMPANY,version=A17_VERSION,path="人工复核",material=mid,revision=rev,
-                anchor="A17 专项复核",substances=["特殊条款（"+review["application"]+"用途）"],verdict="PASS",
+            matches.append(dict(source=COMPANY,version=version,path="人工复核",material=mid,revision=rev,
+                anchor=f"{version} 专项复核",substances=["特殊条款（"+review["application"]+"用途）"],verdict="PASS",
                 measured=None,limit=None,op="",qualifiers={},missing=[],
                 report=valid["TEST"]["number"],evidence=valid["TEST"]["id"],sha=review["report_sha"],
                 note=review["note"],reviewer=review["reviewer"],nd_bounds=json.loads(review["nd_bounds"])))

@@ -1,5 +1,6 @@
 import json
 import re
+from decimal import Decimal
 from collections import defaultdict
 from unicodedata import normalize
 from pathlib import Path
@@ -16,6 +17,8 @@ def values_for(kind, raw):
 
 _CAS = re.compile(r"(?<!\d)\d{2,7}-\d\d-\d(?!\d)")
 _PPM = re.compile(r"\b(?:mg\s*/\s*kg|ppm)\b", re.I)
+MASS_PERCENT = re.compile(r"(?:wt\.?\s*%|(?:mass|weight)\s*%|(?:w/w|m/m)\s*%|%\s*(?:\(\s*(?:w/w|m/m)\s*\)|w/w|m/m|by\s+(?:weight|mass))|质量(?:百分比|分数)\s*[%％]?|重量百分比)",re.I)
+_HEADER_UNIT = re.compile(r"\s*\((.+)\)\s*$")
 _MULTI = "报告含多个样品或样品归属不明确，请对照原件填写"
 _CONFLICT = "同一项目有不同读数或单位，请对照原件填写"
 
@@ -40,6 +43,28 @@ def _index(kind):
 
 _INDEX = {kind:_index(kind) for kind in CATALOG}
 
+def assay_value(raw,unit):
+    from supplier_interpretation import non_detect_marker
+    unit=normalize("NFKC",unit).strip()
+    percent=MASS_PERCENT.fullmatch(unit)
+    value=None
+    if percent or _PPM.fullmatch(unit):
+        token=normalize("NFKC",raw).strip()
+        if marker:=non_detect_marker(token):
+            value=marker
+        elif re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d{1,7})(?:\.\d{1,12})?|\.\d{1,12}",token):
+            ppm=Decimal(token.replace(",",""))*(10000 if percent else 1)
+            if ppm<=1_000_000:
+                value=float(ppm)
+    return {"value":value,"unit":"ppm" if percent else unit,**({"source_unit":unit} if percent else {})}
+
+
+def _column(label):
+    match=_HEADER_UNIT.search(label)
+    if match and (_PPM.fullmatch(match[1]) or MASS_PERCENT.fullmatch(match[1])):
+        return label[:match.start()].strip(),match[1]
+    return label,""
+
 
 def assay_row(kind, name, cas, raw, unit, sample, page):
     names, numbers = _INDEX[kind]
@@ -52,16 +77,9 @@ def assay_row(kind, name, cas, raw, unit, sample, page):
     if not matched or any(len(keys)!=1 for keys in matched) or len(set.union(*matched))!=1:
         return None
     key=next(iter(matched[0]))
-    token=normalize("NFKC",raw).strip().upper()
-    unit=normalize("NFKC",unit).strip()
-    value=None
-    if _PPM.fullmatch(unit):
-        if token in ("ND","N.D.","N.D","NA","N/A"):
-            value="ND" if token.startswith(("ND","N.D")) else "NA"
-        elif re.fullmatch(r"(?:\d{1,7}(?:\.\d{1,12})?|\.\d{1,12})",token) and float(token)<=1_000_000:
-            value=float(token)
-    return dict(key=key,raw=raw,unit=unit,sample=sample,value=value,page=page,
-                issue="" if value is not None else "请核对单位、限定符或检测结果")
+    reading=assay_value(raw,unit)
+    return dict(key=key,raw=raw,sample=sample,page=page,cas=cas,**reading,
+                issue="" if reading["value"] is not None else "请核对单位、限定符或检测结果")
 
 
 def assess_rows(records, multiple=False):
@@ -88,7 +106,8 @@ _SAMPLE = re.compile(r"(?:sample|样品)(?:\s*(?:no\.?|id|编号))?(?:\s*[:：#]
 
 
 def assay_table(kind,pages):
-    records=[]; multiple=False; known_samples=set()
+    from supplier_interpretation import observations
+    records=[]; multiple=False; known_samples=set(); extras=[]
     for page,_,layout in pages:
         header=None
         page_sample=""
@@ -103,7 +122,8 @@ def assay_table(kind,pages):
                 if re.search(r"(?:samples?|样品)(?:\s*(?:ids?|nos?\.?|编号))?\s*[:：]\s*[\w-]+\s*(?:,|、|/|&|\band\b)\s*[\w-]+",line,re.I):
                     multiple=True
                 continue
-            labels=[re.sub(r"\s*[（(]\s*(?:ppm|mg\s*/\s*kg)\s*[）)]\s*$","",c,flags=re.I).strip() for c in cells]
+            columns=[_column(normalize("NFKC",c)) for c in cells]
+            labels=[name for name,unit in columns]
             ids=[i for i,c in enumerate(labels) if _ITEM.fullmatch(c)]
             numbers=[i for i,c in enumerate(labels) if re.fullmatch(r"CAS(?:\s*(?:No\.?|number|RN|号))?",c,re.I)]
             if ids or numbers:
@@ -123,25 +143,34 @@ def assay_table(kind,pages):
                     sample=(sample[1] or "") if sample else labels[column] if not _RESULT.fullmatch(labels[column]) else ""
                     if sample: known_samples.add(sample)
                     header=(len(cells),ids,numbers,column,next((i for i,c in enumerate(labels) if re.fullmatch(r"unit(?:s|\(s\))?|单位",c,re.I)),None),
-                            (u[0] if (u:=_PPM.search(cells[column])) else ""),sample or page_sample,sample_col)
+                            columns[column][1],sample or page_sample,sample_col,
+                            next((i for i,c in enumerate(labels) if re.fullmatch(r"limit(?:s|\(s\))?|限值",c,re.I)),None),
+                            next((i for i,c in enumerate(labels) if re.fullmatch(r"mdl|loq|检出限|方法检出限",c,re.I)),None),
+                            [u for _,u in columns])
                 continue
             if any(_RESULT.fullmatch(c) or re.fullmatch(r"(?:detection )?limit(?:s|\(s\))?|MDL|LOQ|参考限值|限值",c,re.I) for c in labels):
                 header=None
             if not header:continue
-            size,ids,numbers,column,unit_col,default_unit,sample,sample_col=header
+            size,ids,numbers,column,unit_col,default_unit,sample,sample_col,limit_col,mdl_col,column_units=header
             if len(cells)!=size:continue
             if sample_col is not None:
                 sample=cells[sample_col]
                 known_samples.add(sample)
             unit=cells[unit_col] if unit_col is not None else default_unit
             raw=cells[column]
-            if inline:=re.fullmatch(r"(.*?)\s+(mg\s*/\s*kg|ppm)",raw,re.I):
+            if (inline:=re.fullmatch(r"([\d.,]+|ND|NA|N/D)\s*(\D.*)",raw,re.I)) and (_PPM.fullmatch(inline[2]) or MASS_PERCENT.fullmatch(inline[2])):
                 raw=inline[1]
-                if not unit or _PPM.fullmatch(unit):unit=inline[2]
+                unit=inline[2] if not unit or (bool(MASS_PERCENT.fullmatch(unit))==bool(MASS_PERCENT.fullmatch(inline[2])) and
+                                                (_PPM.fullmatch(unit) or MASS_PERCENT.fullmatch(unit))) else ""
             name=cells[ids[0]] if ids else ""
             cas=cells[numbers[0]] if numbers else ""
             if row:=assay_row(kind,name,cas,raw,unit,sample,page):
+                for field,col in (("limit_raw",limit_col),("mdl_raw",mdl_col)):
+                    value=cells[col] if col is not None else ""
+                    row[field]=f"{value} {column_units[col]}" if value and column_units[col] and re.fullmatch(r"[\d.]+",value) else value
                 records.append(row)
+            elif name or cas:
+                extras.extend(observations([dict(type="assay",name=name or cas,cas=cas,raw=raw,unit=unit,sample=sample,quote=line.strip())],page))
     multiple=multiple or len(known_samples)>1
-    return dict(records=assess_rows(records,multiple),samples=sorted(known_samples),supplemental_ambiguous=multiple,
+    return dict(records=assess_rows(records,multiple),samples=sorted(known_samples),supplemental_ambiguous=multiple,observations=extras,
                 warning=_MULTI if multiple else "" if records else "未找到可逐项核对的检测结果，请按原件填写。")

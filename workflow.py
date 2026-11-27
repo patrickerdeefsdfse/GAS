@@ -12,6 +12,7 @@ from history import capture_link, capture_material, record_event
 from reports import REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, document_page_count, max_expiry, test_key, validate_pdf
 from material_policy import MATERIAL_CLASSES, check_composition_total, required_results, save_other_remark, save_policy
 from a17_policy import VERSION as A17_VERSION, company_standard as a17_company_standard, is_metal_plating
+import a18_policy
 from a17_bounds import cr6_nd_unit, nd_applications, resolve_a17_nd, same_stored_bound, validate_nd_bounds
 
 SUPPLIER_ACTIONS = {"material","delete_material","composition","evidence","link","batch_link","submit","revise","contact","remove_contact","surveys","receive","preview"}
@@ -129,7 +130,7 @@ def preview(db, d, user):
     require(path in ("test", "composition"), "请选择检测或成分比对路径")
     values = readings(d.get("values"), path, allow_blank=True)
     rules, versions, gaps = standards_for(db, customer)
-    deferred=versions.get(COMPANY)==A17_VERSION
+    deferred=versions.get(COMPANY) in a18_policy.CONTROLLED_VERSIONS
     if deferred:
         rules=[entry for entry in rules if entry[0]!=COMPANY]
         versions={key:value for key,value in versions.items() if key!=COMPANY}
@@ -145,31 +146,34 @@ def preview(db, d, user):
 
 
 def record_a17_review(db, m, data, actor, reports, key):
+    rules,versions,gaps=standards_for(db,data.get("customer") or COMPANY)
+    version=versions.get(COMPANY)
+    require(version in a18_policy.CONTROLLED_VERSIONS,"请重新读取当前物料认证标准")
+    require(not gaps,"；".join(gaps))
     note=data.get("a17_review_note")
     require(isinstance(note,str) and 0<len(note.strip())<=2000
             and all(c.isprintable() or c in "\r\n\t" for c in note),
-            "请填写 A17 专项复核依据（报告编号、页码或受控记录，最多 2000 字）")
+            f"请填写 {version} 专项复核依据（报告编号、页码或受控记录，最多 2000 字）")
     mid,rev=m["id"],m["revision"]
     application=data.get("a17_application")
-    require(application in ("普通","包装","电池"),"请依据原件确认材料用途（普通、包装或电池）；用途待核实不能通过")
+    uses=a18_policy.applications_for(m["class"]) if version==a18_policy.VERSION else ("普通","包装","电池")
+    require(application in uses,"请依据原件确认材料用途；用途待核实不能通过")
     report=reports["TEST"]
     values=json.loads(report["values_json"])
     raw_bounds=data.get("a17_nd_bounds",{})
     require(isinstance(raw_bounds,dict),"请按检测项目填写 ND 检出限及原件页码")
     cr6=values.get("Cr6+")
-    if application=="普通" and is_metal_plating(m["class"]) and isinstance(cr6,str) and cr6.endswith(" µg/cm²"):
+    if version==A17_VERSION and application=="普通" and is_metal_plating(m["class"]) and isinstance(cr6,str) and cr6.endswith(" µg/cm²"):
         amount=cr6.split()[0]
         if amount not in ("ND","NA"):
             require(Decimal(amount)<=Decimal("0.1"),"金属镀层六价铬超过 A17 表一的面积限值 0.1 µg/cm²")
-    rules,_,gaps=standards_for(db,data.get("customer") or COMPANY)
-    require(not gaps,"；".join(gaps))
     unit=cr6_nd_unit(db,report,values)
     applications,unit_notes=nd_applications(rules,m["class"],values,unit)
     require(not unit_notes[application],"；".join(unit_notes[application]))
     eligible=set(applications[application])
-    prior=one(db,"""select reviewer,note,application,nd_bounds from task_a17_review where
-              task_id=? and round_token=? and customer=? and material=? and revision=? and report_sha=?""",
-              *key,mid,rev,report["sha"])
+    prior=one(db,"""select reviewer,note,application,nd_bounds,scope_checks from task_a17_review where
+              task_id=? and round_token=? and customer=? and material=? and revision=? and report_sha=? and standard_version=?""",
+              *key,mid,rev,report["sha"],version)
     stored=json.loads(prior["nd_bounds"]) if prior else {}
     inactive=set(raw_bounds)-eligible
     require(all(same_stored_bound(stored.get(k),raw_bounds[k]) for k in inactive),
@@ -182,25 +186,42 @@ def record_a17_review(db, m, data, actor, reports, key):
     parts={r["cas"]:r["ppm"] for r in rows(db,"select cas,ppm from composition where material=? and revision=?",mid,rev)}
     details=material_rules(rules,m["class"],{"test":values,"composition":parts},
                            {"test":report,"composition":reports["MSDS"]},mid,rev,a17_application=application)
-    require(any(row["source"]==COMPANY and row["version"]==A17_VERSION for row in details),
-            "现有材料分类和用途无法对应到 A17 数值判据，请核实实际用途或由供应商修正均质材料分类后提交")
+    scope_proofs={}
+    if version==a18_policy.VERSION:
+        scope_proofs=a18_policy.check_scope_proofs(data.get("scope_checks",{}),a18_policy.required_scopes(details),reports,
+                                                  lambda eid:document_page_count(evidence_bytes(db,eid)))
+        for row in details:
+            required=row.get("required_scopes")
+            if required and all(s["key"] in scope_proofs for s in required):
+                row["verdict"]="PASS"
+    require(any(row["source"]==COMPANY and row["version"]==version and row["path"]=="test" for row in details),
+            f"现有材料分类和用途无法对应到 {version} 判据，请核实实际用途或由供应商修正均质材料分类后提交")
     resolve_a17_nd(details,values,bounds,chromium_unit=unit)
+    if version==a18_policy.VERSION:
+        a18_policy.apply_documented_exemptions(db,details,report,m["class"],application,key[2])
     failed=[", ".join(row["substances"]) for row in details if row["verdict"]=="FAIL"]
     require(not failed,"已录数值超出适用标准，无法确认通过："+"、".join(failed))
     unresolved=[", ".join(row["substances"]) for row in details
                 if row["source"]==COMPANY and row["verdict"]=="PENDING"]
-    require(not unresolved,"适用的 A17 检测项目缺少足以判定的证据："+ "、".join(unresolved)
+    require(not unresolved,f"适用的 {version} 检测项目缺少足以判定的证据："+ "、".join(unresolved)
             +"。ND 请补充原件的检出限及页码；NA、缺值或检出限过高请补充适用报告。")
     # Preserve prior evidence which the current use cannot edit. Only this use's supplied
     # evidence was evaluated above; changing use is not an implicit attestation.
     bounds={**{k:v for k,v in stored.items() if k not in eligible},**bounds}
-    if prior and prior["reviewer"]==actor and prior["application"]==application and prior["note"]==note.strip() and stored==bounds:
+    if (prior and prior["reviewer"]==actor and prior["application"]==application and prior["note"]==note.strip()
+            and stored==bounds and json.loads(prior["scope_checks"])==scope_proofs):
         return
-    db.execute("""insert into task_a17_review(task_id,round_token,customer,material,revision,reviewer,reviewed_at,note,application,report_sha,nd_bounds)
-                  values(?,?,?,?,?,?,?,?,?,?,?) on conflict(task_id,round_token,customer,material) do update set
+    if not prior:
+        superseded=one(db,"select * from task_a17_review where task_id=? and round_token=? and customer=? and material=? and standard_version<>?",
+                       *key,mid,version)
+        if superseded:
+            audit(db,actor,"标准换版前复核留档",superseded)
+    db.execute("""insert into task_a17_review(task_id,round_token,customer,material,revision,reviewer,reviewed_at,note,application,report_sha,nd_bounds,standard_version,scope_checks)
+                  values(?,?,?,?,?,?,?,?,?,?,?,?,?) on conflict(task_id,round_token,customer,material) do update set
                   revision=excluded.revision,reviewer=excluded.reviewer,reviewed_at=excluded.reviewed_at,note=excluded.note,
-                  application=excluded.application,report_sha=excluded.report_sha,nd_bounds=excluded.nd_bounds""",
-               (*key,mid,rev,actor,datetime.now(timezone.utc).isoformat(timespec="seconds"),note.strip(),application,report["sha"],js(bounds)))
+                  application=excluded.application,report_sha=excluded.report_sha,nd_bounds=excluded.nd_bounds,
+                  standard_version=excluded.standard_version,scope_checks=excluded.scope_checks""",
+               (*key,mid,rev,actor,datetime.now(timezone.utc).isoformat(timespec="seconds"),note.strip(),application,report["sha"],js(bounds),version,js(scope_proofs)))
     db.execute("delete from task_first_stage_approval where task_id=? and round_token=? and customer=?",key)
     db.execute("delete from task_material_decision where task_id=? and round_token=? and customer=? and material=?",(*key,mid))
 
@@ -256,6 +277,9 @@ def supplier_revision(db, m, d, actor):
                           from evidence where id=?""", (new_rev, report["id"]))
             db.execute("""insert into report_metadata(evidence_id,issuer,conclusion)
                           select ?,issuer,conclusion from report_metadata where evidence_id=?""",(copied.lastrowid,report["id"]))
+            db.execute("""insert into supplier_report_reading(evidence_id,summary_json,supplier_note)
+                          select ?,summary_json,supplier_note from supplier_report_reading where evidence_id=?""",
+                       (copied.lastrowid, report["id"]))
             db.execute("""insert into material_file_version(material,revision,kind,slot,version,sha,filename,actor,created)
                 select material,?,kind,slot,1,sha,filename,?,? from material_file_version f
                 where material=? and revision=? and kind=? and slot<>'primary' and sha<>'' and not exists
@@ -531,13 +555,15 @@ def apply(db, action, d, user):
             flow_review.approval_versions(db,d)
         customer=d.get("customer") or COMPANY
         checks=None
-        if standards_for(db,customer)[1].get(COMPANY)==A17_VERSION:
+        if standards_for(db,customer)[1].get(COMPANY) in a18_policy.CONTROLLED_VERSIONS:
             from portal import first_stage_basis
             active=flow_review.stage(db,t) or {}
             saved=one(db,"select * from task_first_stage_approval where task_id=? and round_token=? and customer=?",
                       t["id"],active.get("round_token"),customer)
             require(t["state"]=="REVIEW" and saved,"请在本轮物料认证第一阶段逐项确认全部材料后结案")
-            require(first_stage_basis(db,t,customer)==saved["fingerprint"],"第一阶段核对后材料、来源或标准已变化，请刷新并重新逐项确认")
+            current_basis=first_stage_basis(db,t,customer)
+            require(current_basis,"请检查本次审核所用报告的有效期、原件和关联材料，补齐有效依据后重新确认")
+            require(current_basis==saved["fingerprint"],"第一阶段核对后材料、来源或标准已变化，请刷新并重新逐项确认")
             checks=json.loads(saved["checks"])
             a=json.loads(saved["assessment"])
             for row in a["details"]:
@@ -547,7 +573,7 @@ def apply(db, action, d, user):
                     unit=cr6_nd_unit(db,original,json.loads(original["values_json"])) if original else None
                     # Protect pending legacy approvals without performing another A17 numeric assessment at close.
                     require(unit=="ppm" or unit=="unknown" and proof.get("unit")=="ppm",
-                            "请重新核对六价铬检出限的原件单位及页码，再确认本轮 A17 材料")
+                            "请重新核对六价铬检出限的原件单位及页码，再确认本轮材料")
             a["first_stage_checks"]={**checks,"snapshot":True,"round_token":None}
             save_assessment(db,a,actor)
         else:
@@ -640,7 +666,7 @@ def apply(db, action, d, user):
     elif action=="a17_review":
         from portal import task_material_checks
         task=one(db,"select * from task where id=?",d.get("task")) if type(d.get("task")) is int else None
-        require(task and task["state"]=="REVIEW" and task["kind"]!="环保调查","A17 仅用于待审物料认证的第一阶段")
+        require(task and task["state"]=="REVIEW" and task["kind"]!="环保调查","物料认证规范仅用于待审物料认证的第一阶段")
         active=flow_review.check_round(db,task,d,actor)
         require(active.get("reviewer")==actor and active.get("round_token") and active["round_token"]==d.get("expected_round"),
                 "请先开始本轮物料认证审核")
@@ -649,7 +675,7 @@ def apply(db, action, d, user):
                 "材料版本已变化，请刷新本轮物料认证")
         require(isinstance(d.get("expected_versions"),dict),"请重新读取当前标准版本")
         versions=flow_review.approval_versions(db,d)
-        require(versions.get(COMPANY)==A17_VERSION,"公司当前未启用 A17 标准")
+        require(versions.get(COMPANY) in a18_policy.CONTROLLED_VERSIONS,"公司当前未启用物料环保认证规范")
         customer=d.get("customer") or COMPANY
         checks=task_material_checks(db,task,customer)
         card=next((row for row in checks["materials"] if row["material"]==m["id"]),None)
@@ -713,7 +739,7 @@ def apply(db, action, d, user):
                 if action=="approve":
                     flow_review.check_round(db,m,d,actor)
                     standard=one(db,"select version from standard where customer=? and active=1",COMPANY)
-                    if (not standard or standard["version"]!=A17_VERSION) and "expected_versions" in d:
+                    if (not standard or standard["version"] not in a18_policy.CONTROLLED_VERSIONS) and "expected_versions" in d:
                         result["approval_versions"]=flow_review.approval_versions(db,d)
                     flow_review.clear_stage(db,m)
                     capture_material(db,mid,actor,"审核发布")
@@ -754,7 +780,7 @@ def apply(db, action, d, user):
                 value=d.get(field,"")
                 require(isinstance(value,str) and len(value.strip())<=maximum and (not value.strip() or value.strip().isprintable()),
                         "请填写有效的"+label)
-            require(kind not in REPORT_YEARS or not d.get("conclusion","").strip(),"RoHS 和 MSDS 请按项目填写")
+            require(kind not in ("TEST","MSDS") or not d.get("conclusion","").strip(),"RoHS 和 MSDS 请按项目填写")
             filename = string(d,"filename")
             require(filename.lower().endswith(".pdf"),"仅接受 PDF 原件")
             data = decode_report_pdf(d.get("data"))
@@ -772,7 +798,9 @@ def apply(db, action, d, user):
             expiry_cap = max_expiry(kind, issued) if kind in REPORT_YEARS else None
             expires = day(string(d, "expires")) if d.get("expires") else expiry_cap
             require(issued<=date.today().isoformat() and (expires is None or issued<=expires),"生效日期或失效日期有误")
-            require(not expiry_cap or expires<=expiry_cap,"RoHS 报告有效期最长 1 年，MSDS 有效期最长 5 年")
+            require(not expiry_cap or expires<=expiry_cap,"请核对有效期：RoHS、卤素和 REACH 报告从签发日起计一年，MSDS 最长五年")
+            if user["role"] == "supplier" and kind in ("TEST", "HALOGEN", "REACH"):
+                require(expires >= date.today().isoformat(), "报告已过期，请上传有效的报告原件")
             values_json = js(values)
             digest = hashlib.sha256(data).hexdigest()
             report_number = ("MSDS-"+digest[:24].upper()) if kind=="MSDS" and d.get("number") in (None,"") else string(d,"number")
@@ -845,7 +873,9 @@ def apply(db, action, d, user):
         require(isinstance(rules,list) and rules,"判据不能为空")
         for r in rules:
             require(isinstance(r,dict), "每条判据需指定物质、适用范围与限值")
-            require(r.get("path") in ("test","composition") and r.get("op") in ("<=","<",">",">="),"比较方式无效")
+            qualitative=(d.get("customer")==COMPANY and d.get("version")==a18_policy.VERSION
+                         and r.get("path")=="test" and r.get("op") in ("ND","禁用") and r.get("ppm") is None)
+            require(r.get("path") in ("test","composition") and (qualitative or r.get("op") in ("<=","<",">",">=")),"比较方式无效")
             chemicals = r.get("substances")
             require(isinstance(chemicals,list) and chemicals and all(isinstance(s,str) and s.strip() for s in chemicals),"物质组合无效")
             r["substances"] = [s.strip() for s in chemicals]
@@ -854,12 +884,18 @@ def apply(db, action, d, user):
             if r["path"]=="composition":
                 require(all(cas_ok(s) for s in r["substances"]),"成分判据以 CAS 号为键")
             r["scope"] = string(r,"scope")
-            r["ppm"] = number(r["ppm"],ceiling=1e6)
+            if not qualitative:
+                r["ppm"] = number(r["ppm"],ceiling=1e6)
         customer=string(d,"customer")
-        if customer==COMPANY and string(d,"version")==A17_VERSION:
-            official=a17_company_standard()
+        if customer==COMPANY and string(d,"version") in a18_policy.CONTROLLED_VERSIONS:
+            official=(a18_policy.company_standard() if d["version"]==a18_policy.VERSION else a17_company_standard())
             require(string(d,"anchor")==official["anchor"] and rules==official["rules"],
-                    "公司 A17 版本只允许使用受控原件对应的完整判据")
+                    f"公司 {d['version']} 版本只允许使用受控原件对应的完整判据")
+            if d["version"]==a18_policy.VERSION:
+                try:
+                    a18_policy.catalogue()
+                except (OSError,ValueError):
+                    require(False,"请先安装并核对 A18 受控规范原件")
         db.execute("update standard set active=0 where customer=?",(customer,))
         db.execute("insert into standard values(?,?,?,?,?,1)",(customer,string(d,"version"),string(d,"anchor"),js(rules),actor))
     elif action=="template":

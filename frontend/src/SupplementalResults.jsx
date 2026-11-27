@@ -4,17 +4,18 @@ import {fmt} from './domain';
 import {Btn} from './ui';
 import {SupplierLanguage} from './SupplierLanguage';
 
-export default function SupplementalResults({kind,values={},change}) {
+export default function SupplementalResults({kind,values={},change,readings=[]}) {
   const [search,setSearch]=useState('');
   const [page,setPage]=useState(0);
   const en=useContext(SupplierLanguage)==='en';
   const entries=catalog[kind];
   const matches=entries.filter(row=>Object.values(row).join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   const missing=entries.filter(row=>String(values[row.key]??'').trim()==='');
-  const heading=kind==='REACH'?(en?'SVHC (253 substances)':'SVHC 253 项'):(en?'Halogens (3 substances)':'卤素 3 项');
+  const heading=kind==='REACH'?'SVHC':(en?'Halogens':'卤素');
+  const confirmedND=[...new Set(readings.filter(r=>r.value==='ND'&&!r.issue&&values[r.key]==='NA').map(r=>r.key))];
   return <fieldset><legend>{heading}{en?' test results':'检测结果'}</legend>
-    <p>{en?'Enter ND, NA or the reported value in ppm. Leave untested items blank. Completed':'按原件填写 ND、NA 或数值（ppm），未检测项可留空。已填写'} {entries.length-missing.length} / {entries.length}</p>
-    {change&&<Btn quiet disabled={!missing.length} onClick={()=>change({...values,...Object.fromEntries(missing.map(row=>[row.key,'ND']))})}>{en?'Fill blanks with ND':'一键 ND（仅填空项）'}</Btn>}
+    <p>{en?'Use ND for not detected, NA for explicitly untested or inapplicable items, or enter the measured value in ppm. Completed':'未检出填 ND，原件明确未测或不适用填 NA，有实测值按 ppm 填写。已填写'} {entries.length-missing.length} / {entries.length}</p>
+    {change&&confirmedND.length>0&&<Btn quiet onClick={()=>change({...values,...Object.fromEntries(confirmedND.map(key=>[key,'ND']))})}>{en?'Apply ND confirmed in the report':'填入原件已确认的 ND'}</Btn>}
     {entries.length>20&&<label>{en?'Search by substance name or CAS number':'查找物质名称或 CAS 号'}<input value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/></label>}
     <div className="scroll"><table><thead><tr><th>{en?'Item':'项目'}</th><th>{en?'Substance name':'中文物质名称'}</th><th>{en?'CAS number':'CAS 号'}</th><th>{en?'Result (ppm)':'结果（ppm）'}</th></tr></thead><tbody>
       {matches.slice(page*20,page*20+20).map(row=><tr key={row.key}><td>{row.key}</td><td title={en?row.zh:row.en}>{en?row.en||row.zh:row.zh||row.en}</td><td>{row.cas}</td>

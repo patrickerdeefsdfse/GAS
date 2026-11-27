@@ -36,9 +36,15 @@ def draft_form(raw):
     limits={"number":1000,"issued":10,"expires":10,"issuer":200,"conclusion":500,"sample":32,"part":200,"sample_proof":64}
     require(isinstance(reports,dict) and set(reports).issubset(REPORT_KINDS),"材料草稿的报告类别无效")
     for kind,report in reports.items():
-        require(isinstance(report,dict) and set(report)<=limits.keys(),"材料草稿的报告字段无效")
+        require(isinstance(report,dict) and set(report)<=limits.keys()|{"reading","supplier_note"},"材料草稿的报告字段无效")
+        if "reading" in report:
+            from supplier_interpretation import validate_envelope
+            validate_envelope(report["reading"])
+        if "supplier_note" in report:
+            note=report["supplier_note"]
+            require(isinstance(note,str) and len(note)<=2000 and all(c.isprintable() or c in "\n\r\t" for c in note),"报告解读备注最多 2000 字")
         require(all(isinstance(value,str) and len(value)<=limits[key] and (not value or value.isprintable())
-                    for key,value in report.items()), "材料草稿的报告字段无效")
+                    for key,value in report.items() if key in limits), "材料草稿的报告字段无效")
         if "sample_proof" in report:
             proof=report["sample_proof"]
             require(kind=="TEST" and report.get("sample") and len(proof)==64 and
@@ -173,7 +179,7 @@ def amend_draft_report(db, current, correction, actor):
     """Correct metadata in the unsubmitted revision while retaining its stored original."""
     from portal import material_review_events
 
-    fields = {"kind", "evidence_id", "source_sha", "number", "issued", "expires", "issuer", "conclusion"}
+    fields = {"kind", "evidence_id", "source_sha", "number", "issued", "expires", "issuer", "conclusion","supplier_note"}
     require(isinstance(correction,dict) and set(correction) <= fields
             and correction.get("kind") in REPORT_KINDS and type(correction.get("evidence_id")) is int,
             "报告草稿信息格式无效")
@@ -186,10 +192,18 @@ def amend_draft_report(db, current, correction, actor):
             and report["sha"]==correction.get("source_sha"),"已保存的报告原件已变更，请重新打开档案核对")
     evidence_bytes(db,report["id"])
     issued = day(string(correction,"issued"))
+    if "supplier_note" in correction:
+        from supplier_interpretation import save
+        save(db,report,correction["supplier_note"],None,None)
     cap = max_expiry(kind,issued) if kind in REPORT_YEARS else None
     expires = day(string(correction,"expires")) if correction.get("expires") else cap
+    from supplier_interpretation import read_saved,check_source_expiry
+    if saved_reading:=read_saved(db,report["id"]):
+        check_source_expiry({"issued":issued,"expires":expires},saved_reading)
     require(issued<=date.today().isoformat() and (expires is None or issued<=expires)
             and (not cap or expires<=cap),"请核对报告的生效日期和有效期")
+    if kind in ("TEST", "HALOGEN", "REACH"):
+        require(expires >= date.today().isoformat(), "报告已过期，请上传有效的报告原件")
     number_value = report["number"] if kind=="MSDS" else string(correction,"number")
     require(not one(db,"select id from evidence where material=? and revision=? and kind=? and number=? and id<>?",
                     material,revision,kind,number_value,report["id"]),"本版本已保存该报告编号")
@@ -309,6 +323,20 @@ def save_packet(db, payload, user):
         staged=stage_draft_attachments(db,payload,staged,report_kinds,user["name"])
     elif not submit:
         staged={kind:file for kind,file in staged.items() if kind not in report_kinds}
+    if form:
+        for kind,fields in form["reports"].items():
+            if fields.get("reading") is not None:
+                verify_reading=user.get("verify_supplier_reading")
+                require(callable(verify_reading),"请重新识别当前报告")
+                summary=verify_reading(fields["reading"])
+                file=staged.get(kind) or latest(db,material,current["revision"]).get(kind)
+                if not file and kind in report_kinds:
+                    # The same request may save a complete evidence object instead of a staged PDF.
+                    reported=next(entry for entry in reports if entry["kind"]==kind)
+                    require(reported.get("reading")==fields["reading"],"报告原件或样品已变更，请重新识别")
+                else:
+                    require(file and summary.get("source_sha")==file["sha"] and summary.get("kind")==kind and
+                            (kind!="TEST" or summary["sample"]==fields.get("sample","")),"报告原件或样品已变更，请重新识别")
     # Record every saved draft original, including replaced or removed uploads.
     if "draft_uploads" in payload or "draft_remove_files" in payload:
         from datetime import datetime, timezone
@@ -376,7 +404,13 @@ def save_packet(db, payload, user):
         if report["kind"] == "TEST":
             document["values"] = fixed_rohs(report.get("values"),current["class"],
                                             all_ten=from_staged or form is not None or bool(user.get("require_rohs10")))
-        apply(db, "evidence", document, user)
+        reading=document.pop("reading",None)
+        note=document.pop("supplier_note","")
+        result=apply(db, "evidence", document, user)
+        if reading is not None or note:
+            from supplier_interpretation import save
+            evidence=one(db,"select id,kind,sha,issued,expires from evidence where id=?",result["id"])
+            save(db,evidence,note,reading,user.get("verify_supplier_reading"),sample=document.get("sample",""),submitted=submit)
     if "file_changes" in payload:
         from material_intake import apply_file_changes
         apply_file_changes(db,material,current["revision"],user["name"],payload["file_changes"])

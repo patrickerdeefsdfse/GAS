@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from flask import g, jsonify, request
 
-from a17_policy import VERSION as A17_VERSION
+from a18_policy import CONTROLLED_VERSIONS
 from core import COMPANY, audit, js, material_key, one, require, rows, standards_for, string
 from reports import ROHS_KEYS, test_key
 
@@ -47,7 +47,7 @@ def limit_policy(db, category, application=None):
     limits = {}
     version = versions.get(COMPANY)
     policy = {"version": version, "limits": limits}
-    if version == A17_VERSION:
+    if version in CONTROLLED_VERSIONS:
         return {"version":None,"limits":{}}
     scopes = {"*", material_key(category)}
     for _, _, _, rule in rules:

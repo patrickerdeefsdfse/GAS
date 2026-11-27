@@ -101,6 +101,10 @@ def migrate(db, is_postgres):
     task_migration = "task_issued_v1"
     monitor_migration = "request_log_peer_v1"
     applied = {row["name"] for row in db.execute("select name from workbench_migration")}
+    if "first_stage_standard_revision_v1" not in applied:
+        add_columns(db, is_postgres, {"task_a17_review": {"standard_version": "TEXT NOT NULL DEFAULT 'A17'",
+                                                          "scope_checks": "TEXT NOT NULL DEFAULT '{}'"}})
+        db.execute("insert into workbench_migration(name) values('first_stage_standard_revision_v1')")
     if "supplier_rotation_v1" not in applied:
         import time
         db.execute("""insert into supplier_password_policy(name,changed_at,first_contacts)

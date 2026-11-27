@@ -32,6 +32,27 @@ def publish_a17(db, source):
     return True
 
 
+def publish_a18(db, source):
+    import a18_policy
+    from workflow import apply
+
+    with Path(source).open("rb") as document:
+        require(hashlib.file_digest(document,"sha256").hexdigest()==a18_policy.SHA256,
+                "A18 原件与已核对的正式文件不一致")
+    a18_policy.catalogue(source)
+    standard=a18_policy.company_standard()
+    current=one(db,"select version,anchor,rules from standard where customer=? and active=1",standard["customer"])
+    if current and current["version"]==standard["version"]:
+        require(current["anchor"]==standard["anchor"] and json.loads(current["rules"])==standard["rules"],
+                "已生效的 A18 与受控版本不符，请核对")
+        return False
+    require(not current or current["version"]=="A17","请先核对当前公司标准，A18 仅自动接替 A17")
+    require(not one(db,"select 1 from standard where customer=? and version=?",standard["customer"],standard["version"]),
+            "该 A18 版本已归档，请核对版本记录")
+    apply(db,"standard",standard,{"name":"运维代办：A18 正式启用","role":"reviewer"})
+    return True
+
+
 def update_account(db, name, command, password=None):
     current = one(db, "select enabled,role from account where name=?", name)
     require(current, "账号不存在")
@@ -83,6 +104,7 @@ def main():
     sample.add_argument("zip_path")
     commands.add_parser("import-rohs-catalog", help="导入 RoHS 豁免申报参考清单，保留现有条款及状态")
     commands.add_parser("publish-a17", help="校验指定的 A17 原件并启用公司认证依据")
+    commands.add_parser("publish-a18", help="核对 A18 受控原件，将第一阶段认证依据从 A17 更新为 A18")
     commands.add_parser("import-customer-layouts", help="安装已验证的客户样表，保留现有生效版本")
     args = parser.parse_args()
     database = os.environ.get("ENV_DATABASE_URL", str(__import__("pathlib").Path(__file__).parent / "data" / "workbench.sqlite"))
@@ -111,6 +133,9 @@ def main():
         elif args.command == "publish-a17":
             source = os.environ.get("ENV_A17_REFERENCE") or ROOT/"references"/"standard-a17.pdf"
             print("公司 A17 标准已启用" if publish_a17(db, source) else "公司 A17 标准已启用且内容一致")
+        elif args.command == "publish-a18":
+            from a18_policy import reference_path
+            print("公司 A18 标准已启用" if publish_a18(db,reference_path()) else "公司 A18 标准已启用且内容一致")
         elif args.command == "import-customer-layouts":
             from customer_layouts import install
             installed=install(db,"运维代办：客户模板初始化")

@@ -16,7 +16,7 @@ const differenceLabels={
 const differenceColumns={page:'位置',kind:'差异类型',official:'机构原件',submitted:'供应商提交件'};
 
 function ComparisonResult({comparison,history}) {
-  const status=comparison?.status||'NOT_OBTAINED';
+  const status=comparison?.status;
   const differences=(comparison?.differences||[]).map(item=>({...item,
     page:item.page?('第 '+item.page+' 页'):'整份报告',
     kind:differenceLabels[item.kind]||item.kind
@@ -24,7 +24,7 @@ function ComparisonResult({comparison,history}) {
   const pageCount=comparison?.page_count;
   return <>
     <p className={'pdf-comparison-result '+(status==='IDENTICAL'?'good':status==='DIFFERENT'?'gap-note':'hint')} role="status">
-      <strong>{statuses[status]}</strong>
+      <strong>{statuses[status]||'尚无已完成的比对'}</strong>
       {' '}{comparison?.summary||(!comparison?'可上传从检测机构取得的 PDF 原件进行比对。':'')}
     </p>
     {comparison&&<dl className="pdf-comparison-facts">
@@ -108,7 +108,10 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
         if(value)value.open=false;
       }
     }catch(cause){
-      if(!request.signal.aborted)setError(cause);
+      if(!request.signal.aborted){
+        setError(cause);
+        if(kind==='compare'&&(cause.status===400||cause.status===503))onReload();
+      }
     }finally{
       active.current=null;
       if(!request.signal.aborted){setOperation('');onBusy(false);}

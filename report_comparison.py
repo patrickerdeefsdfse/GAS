@@ -29,6 +29,10 @@ class ComparisonUnavailable(RuntimeError):
     """The local PDF worker could not complete the requested operation."""
 
 
+class InvalidOfficialPDF(ValueError):
+    """The uploaded issuer file itself could not be opened for comparison."""
+
+
 def _check_blob(data):
     if not report_pdf_signature(data) or len(data) > MAX_REPORT_BYTES:
         raise ValueError("请选择 20 MB 以内的 PDF 原件")
@@ -50,6 +54,8 @@ def _run_worker(mode, *files):
         raise ComparisonUnavailable("本地 PDF 核验暂未完成，请稍后重试。") from None
     finally:
         _pdf_worker_slot.release()
+    if result.returncode == 4:
+        raise InvalidOfficialPDF("这份机构 PDF 损坏或需要打开密码，未完成验真。请换传可正常打开的机构原件。")
     if result.returncode == 2:
         raise ValueError("PDF 损坏、加密或没有可读取的页面，请重新取得原件。")
     if result.returncode != 0 or not 0 < len(result.stdout) <= MAX_WORKER_OUTPUT:
@@ -134,7 +140,11 @@ def _compare(fitz, submitted_pdf, official_pdf):
                         submitted_sha=submitted_sha, official_sha=official_sha,
                         page_count={"submitted":count, "official":count}, differences=[],
                         detail_complete=True, checked_pages=0)
-        with closing(_open_pdf(fitz, official_pdf)) as official:
+        try:
+            issuer_document = _open_pdf(fitz, official_pdf)
+        except ValueError as exc:
+            raise InvalidOfficialPDF() from exc
+        with closing(issuer_document) as official:
             page_count = {"submitted":count, "official":official.page_count}
             total_pages = max(page_count.values())
             checked = min(total_pages, MAX_COMPARE_PAGES)
@@ -233,6 +243,8 @@ def _main(mode):
             return 1
         sys.stdout.buffer.write(json.dumps(result,ensure_ascii=False).encode("utf-8"))
         return 0
+    except InvalidOfficialPDF:
+        return 4
     except ValueError:
         return 2
     except (ImportError, MemoryError, OSError, RuntimeError):

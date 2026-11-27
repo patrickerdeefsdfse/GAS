@@ -76,12 +76,16 @@ export function EvidenceAuthenticity({id,close}) {
     {error&&<button type="button" className="quiet" disabled={editing} onClick={reloadHistory}>重新读取核验历史</button>}
     {!fresh&&!error&&<p role="status">正在读取核验记录…</p>}
     {data&&<>
-      <p><strong>{data.report.number}</strong> · {data.report.lab||'出具方待确认'} · {states[data.status]||states.PENDING}</p>
+      <p><strong>{data.report.number}</strong> · {data.report.lab||'出具方待确认'}</p>
+      <p><strong>第三方验真结果　{data.verification_result?.label}</strong>　{data.verification_result?.note}</p>
+      {data.history?.length>0&&<p>最近一次人工登记　{states[data.history[0].status]}</p>}
+      {!!data.verification_result?.pending?.length&&<ul>{data.verification_result.pending.map(file=>
+        <li key={file.official_sha}>待比对机构件 · {file.reference} · 指纹 {file.official_sha.slice(0,12)}</li>)}</ul>}
       <p><a href={'/api/evidence/'+id+'?inline=1'} target="_blank" rel="noopener noreferrer">打开本份原件</a></p>
       <p className="hint">请在出具方官方渠道查询报告编号，核对样品、签发日期和报告内容。外部入口由你手动打开，原件保存在工作台内。</p>
       {portals.length>0?<ul>{portals.map(p=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{p.label}</a>{p.hint&&' · '+p.hint}</li>)}</ul>:
         <p className="gap-note">本份报告暂无已配置的机构入口。可通过出具方官方渠道取得书面回复后登记。</p>}
-      {['TEST','ROHS'].includes(data.report.kind)&&<ReportPdfComparison key={data.report.sha} path={path} data={data} onResult={setData}
+      {['TEST','ROHS','HALOGEN','REACH'].includes(data.report.kind)&&<ReportPdfComparison key={data.report.sha} path={path} data={data} onResult={setData}
         onReload={reloadHistory} disabled={busy||!fresh} onBusy={setComparing}/>}
       <form onSubmit={record} className="admin-form">
         <fieldset disabled={editing||!fresh}><legend>登记本次人工核验</legend>

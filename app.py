@@ -188,7 +188,7 @@ def app_for(path, ticket=None):
         if request.method == "POST" and not multipart_report:
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
-        writable = (request.method=="POST" and request.endpoint not in ("deliver", "delivery_advice", "report_review", "report_review_ai", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "help_ask")
+        writable = (request.method=="POST" and request.endpoint not in ("deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "help_ask")
                     or request.method=="GET" and request.path.startswith("/api/tasks/"))
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
@@ -534,6 +534,9 @@ def app_for(path, ticket=None):
         if action=="task_material_detach":
             return jsonify(portal.detach_task_material(g.db,data,g.user))
         user={**g.user,"verify_report_sample":verified_report_sample} if action in ("material_packet","evidence") else g.user
+        if action=="material_packet":
+            from supplier_interpretation import verify
+            user["verify_supplier_reading"]=lambda reading:verify(reading,app.secret_key)
         if action == "material_packet":
             from packet import save_packet
             return jsonify(save_packet(g.db, data, user))
@@ -686,6 +689,28 @@ def app_for(path, ticket=None):
             return jsonify(portal.save_material_decision(g.db,task,customer,g.user,request.get_json()))
         return jsonify(portal.task_material_checks(g.db,task,customer))
 
+    @app.post("/api/tasks/<int:task_id>/report-advice")
+    def engineer_report_advice(task_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司审核员可请求审核提示"),403
+        from ai_review import AIUnavailable
+        from engineer_report import model_review_guide
+        from monitoring import capture_ai_calls
+        data=request.get_json()
+        task=portal.task_for(g.db,task_id,g.user)
+        require(task and task["state"]=="REVIEW","请选择待审核的认证流程")
+        checks=portal.task_material_checks(g.db,task,data.get("customer") or COMPANY)
+        card=next((card for card in checks["materials"] if card["material"]==data.get("material")),None)
+        require(card and card["basis"]==data.get("basis"),"报告依据已变化，请重新打开审核")
+        report=next((r for r in card.get("engineer_reports",[]) if r["id"]==data.get("evidence")),None)
+        require(report,"本轮没有这份报告的审核依据")
+        g.db.commit()
+        try:
+            with capture_ai_calls(path):
+                return jsonify(model_review_guide(report))
+        except AIUnavailable:
+            return jsonify(error="模型暂时不可用，可继续按页面的报告差异和原件依据审核"),503
+
     @app.get("/api/tasks/<int:task_id>/download")
     def download_task(task_id):
         if g.user["role"]!="supplier" and not employee():
@@ -752,6 +777,20 @@ def app_for(path, ticket=None):
             return jsonify(error="A17 原文尚未配置"),404
         return send_file(source,mimetype="application/pdf",download_name="M-3-WI-QA-019_A17.pdf")
 
+    @app.get("/api/standard-reference/a18")
+    def a18():
+        from a18_policy import SHA256, reference_path
+        if not employee():
+            return jsonify(error="仅公司员工可查看标准原文"),403
+        try:
+            document=reference_path().read_bytes()
+        except FileNotFoundError:
+            return jsonify(error="A18 原文尚未配置"),404
+        if hashlib.sha256(document).hexdigest()!=SHA256:
+            return jsonify(error="A18 原文校验失败，请联系标准管理员"),503
+        return send_file(io.BytesIO(document),as_attachment=True,download_name="M-3-WI-QA-019_A18.docx",
+                         mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
     def recognition_owner():
         if not (g.user["role"]=="reviewer" and employee() or g.user["role"]=="supplier" and g.user["supplier"]):
             return None
@@ -762,6 +801,16 @@ def app_for(path, ticket=None):
         samples={row["sample"] for row in draft["records"] if row.get("read_source")=="MODEL"
                  and row.get("sample") and row.get("value") is not None and not row.get("issue")}
         draft["sample_proofs"]={sample:report_sample_proof(draft["source_sha"],sample) for sample in sorted(samples)}
+
+    @app.post("/api/supplier/report-draft/merge-page")
+    def merge_supplier_page():
+        if recognition_owner() is None:
+            return jsonify(error="当前账号不可识别报告"),403
+        from supplier_interpretation import merge_supplemental_readings
+        data=request.get_json()
+        require(isinstance(data,dict),"请提供报告识别参数")
+        return jsonify(merge_supplemental_readings(data.get("kind"),data.get("source_sha"),data.get("prior"),
+                                                   data.get("page"),app.secret_key,g.db))
 
     @app.get("/api/supplier/report-draft/jobs/<job_id>")
     @app.post("/api/supplier/report-draft/jobs/<job_id>/retry")
@@ -781,6 +830,8 @@ def app_for(path, ticket=None):
             return jsonify(error="识别任务不存在或已过期，请重新打开报告"),404
         if "result" in state:
             sign_report_samples(state["result"])
+            from supplier_interpretation import attach
+            attach(state["result"],"TEST",app.secret_key,db=g.db)
         return jsonify(state)
 
     @app.post("/api/supplier/report-draft")
@@ -919,6 +970,8 @@ def app_for(path, ticket=None):
             ids=sorted({r["cas"] for r in draft["records"] if r.get("cas")})
             draft["chemicals"]=rows(g.db,"""select c.cas,c.name,l.name_zh,l.name_en from chemical c
                 left join chemical_labels l on l.cas=c.cas where c.cas in ("""+",".join("?" for _ in ids)+")",*ids) if ids else []
+        from supplier_interpretation import attach
+        attach(draft,kind,app.secret_key,db=g.db)
         return jsonify(draft)
 
     @app.post("/api/report-review/<int:report_id>")
@@ -948,8 +1001,8 @@ def app_for(path, ticket=None):
     def report_comparison(report_id,mode):
         if not employee() or g.user["role"]!="reviewer":
             return jsonify(error="仅公司审核员可以识别二维码或比对机构原件"),403
-        from report_authenticity import comparison_preflight, comparison_submission, rohs_report, save_comparison
-        from report_comparison import ComparisonUnavailable, compare_pdfs, find_qr
+        from report_authenticity import comparison_preflight, comparison_submission, note_official_received, rohs_report, save_comparison
+        from report_comparison import ComparisonUnavailable, InvalidOfficialPDF, compare_pdfs, find_qr
         from monitoring import record_local_ai
         data=request.get_json()
         report=rohs_report(g.db,report_id)
@@ -959,10 +1012,21 @@ def app_for(path, ticket=None):
         if mode=="compare":
             version,official,reference,reason=comparison_submission(data)
             official_sha=hashlib.sha256(official).hexdigest() if official else None
+            if official_sha:
+                g.db.commit()
+                g.db.execute("begin immediate")
+                if not one(g.db,"select 1 from account where name=? and credential_version=? and enabled=1 and role='reviewer'",
+                           g.user["name"],session.get("credential_version",1)):
+                    return jsonify(error="审核权限已变更，请重新登录"),403
+                report=rohs_report(g.db,report_id)
+                if report["sha"]!=sha:
+                    return jsonify(error="原件已更新，请重新打开核验记录"),409
             existing=comparison_preflight(g.db,report,version,official_sha,reference,reason,g.user["name"])
             if existing is not None:
                 result,status=existing
                 return jsonify(result),status
+            if official_sha:
+                note_official_received(g.db,report,official_sha,reference,g.user["name"])
         submitted=None if mode=="compare" and reason else evidence_bytes(g.db,report_id)
         g.db.commit()
         try:
@@ -977,6 +1041,14 @@ def app_for(path, ticket=None):
                      else compare_pdfs(submitted,official))
         except ComparisonUnavailable as exc:
             return jsonify(error=str(exc)),503,{"Retry-After":"5"}
+        except InvalidOfficialPDF as exc:
+            # Undo only this unreadable upload. Unfinished comparisons and prior findings still apply.
+            g.db.execute("begin immediate")
+            g.db.execute("delete from evidence_official_pending where evidence_id=? and sha=? and official_sha=?",
+                         (report_id,sha,official_sha))
+            audit(g.db,g.user["name"],"机构原件不可读取",{"evidence_id":report_id,"official_sha":official_sha,"reference":reference})
+            g.db.commit()
+            return jsonify(error=str(exc)),400
         except ValueError as exc:
             raise Problem(str(exc)) from None
         if official:
@@ -1208,10 +1280,12 @@ def app_for(path, ticket=None):
         m=get_material(g.db,mid,g.user)
         items=rows(g.db,"select distinct item from link where material=?",mid)
         files=rows(g.db,"""select e.id,e.revision,e.kind,e.number,e.issued,e.expires,e.filename,e.values_json,e.sha,
-                                 coalesce(i.issuer,'') as issuer,coalesce(i.conclusion,'') as conclusion
+                                 coalesce(i.issuer,'') as issuer,coalesce(i.conclusion,'') as conclusion,r.summary_json,r.supplier_note
                           from evidence e left join report_metadata i on i.evidence_id=e.id
+                          left join supplier_report_reading r on r.evidence_id=e.id
                           where e.material=? order by e.issued desc nulls last,e.id desc""",mid)
         from reports import add_library_status, effective_expiry
+        from supplier_interpretation import saved_summary
         from substances import material_components
         from material_policy import attach_exemptions
         review_evidence=None
@@ -1221,6 +1295,7 @@ def app_for(path, ticket=None):
         add_library_status(g.db,[m])
         for report in files:
             report["effective_expires"]=effective_expiry(report)
+            report["supplier_reading"]=saved_summary(report.pop("summary_json"),report.pop("supplier_note"))
         review_token=None
         if g.user["role"]=="reviewer" and m["state"] in ("REVIEW","PUBLISHED"):
             from workflow import material_review_token

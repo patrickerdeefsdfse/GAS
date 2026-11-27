@@ -77,6 +77,8 @@ const messages = {
   '本版本已保存该报告编号':'This report number is already saved in this revision.',
   '请核对报告的生效日期和有效期':'Check the report effective date and validity period.',
   '生效日期或失效日期有误':'Check the effective date and expiry date.',
+  '请核对有效期：RoHS、卤素和 REACH 报告从签发日起计一年，MSDS 最长五年':'Check the expiry date. RoHS, halogen and REACH reports are valid for one year from issue. An MSDS is valid for up to five years.',
+  '报告已过期，请上传有效的报告原件':'This report has expired. Upload a current original report.',
   'RoHS 报告有效期最长 1 年，MSDS 有效期最长 5 年':'The maximum validity is one year for RoHS and five years for MSDS.',
   '上传报告的生效日期早于本修订当前报告，请核对后上传':'The effective date is earlier than the current report for this revision. Check the report and upload again.',
   '请填写有效的检测机构或报告结论':'Check the testing laboratory or report conclusion.',
