@@ -1,0 +1,283 @@
+import React, {useContext,useEffect,useState} from 'react';
+import {api,EMPTY_DISPLAY,isBlankValue,localMinute,reportLibraryStatus,terms} from './domain';
+import {Actions, Btn, ErrorText, Panel, SearchTable, Table, useApp} from './ui';
+import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
+
+const {itemCertification:certification,materialCertification:material,survey}=terms;
+const types=[certification,material,survey];
+const columnLabels={flow_id:terms.flowNumber,flow_type:terms.flowType,status_name:terms.flowStatus,item:'物料编码',
+  item_name:'物料名称',mpn:'厂家型号',brand:'品牌',supplier:'供应商',survey_title:terms.surveyTheme,
+  issued:terms.flowIssued,due:terms.flowDue,overdue:'时限',revision:'版本',submitted_at:'供应商送审时间',
+  review_note:'驳回原因',report_status:'报告状态',current_handler:'当前处理人'};
+
+export function taskFlowType(task) {
+  return task.kind==='环保调查'?survey:certification;
+}
+
+export function statusName(task) {
+  if(task.state==='CLOSED'||task.state==='PUBLISHED') return '通过';
+  if(task.state==='CANCELED'||task.state==='CANCELLED') return '已终止';
+  if(task.state==='REVIEW') return '待审核';
+  if(task.state==='DRAFT'||task.state==='OPEN') {
+    if(task.review_note||task.returned)return '驳回';
+    return task.state==='DRAFT'?'草稿':'待提交';
+  }
+  return '待核实';
+}
+
+export function isSupplierPending(record) {
+  return (record.state==='OPEN'||record.state==='DRAFT')&&['待提交','草稿','驳回'].includes(statusName(record));
+}
+
+export function expiryText(material, kind, t=value=>value) {
+  const expiry=material[kind+'_expires'], revision=material[kind+'_expiry_revision'];
+  if(!expiry) {
+    if(revision!=null)return t('失效日期待核实');
+    return t(kind+'_expiry_revision' in material?'暂无报告记录':'尚未上传或日期待核实');
+  }
+  if(revision && Number(revision)!==Number(material.revision)) return expiry+t('（已发布第 {revision} 版）').replace('{revision}',revision);
+  return material.state==='PUBLISHED'?expiry:expiry+t('（未发布）');
+}
+
+const formatSubmission=localMinute;
+
+function emptyReason(row,column) {
+  if(column==='survey_title'&&row.flow_type!==survey)return '不适用';
+  if(row.flow_type===survey && ['item','item_name','brand','mpn'].includes(column))return '不适用';
+  if(row.flow_type===material && ['brand','mpn','due','overdue'].includes(column))return '不适用';
+  if(row.flow_type===certification && ['brand','mpn'].includes(column))return '待 ERP 回填';
+  if(column==='submitted_at')return '尚无送审时间';
+  if(column==='review_note')return '暂无驳回记录';
+  return '未填写';
+}
+
+function currentHandler(task,t) {
+  const reviewer=task.reviewer_name&&task.current_reviewer?
+    task.reviewer_name+' ('+task.current_reviewer.replace(/^iam:/,'')+')':task.current_reviewer;
+  if(task.state==='REVIEW')return reviewer||t('待审核员领取');
+  if(['OPEN','DRAFT'].includes(task.state))return task.supplier;
+  return t('已办结');
+}
+
+function staffReviewAccess(row,user) {
+  if(row.state!=='REVIEW'||row.historyRevision)return {actionable:false};
+  if(user.role!=='reviewer')return {actionable:false,reason:'当前账号仅可查看'};
+  const owner=row.source||row;
+  if(!owner.current_reviewer||owner.current_reviewer===user.name)return {actionable:true};
+  if(owner.can_reassign)return {actionable:true,reason:'原审核员已无办理权限，可接手'};
+  return {actionable:false,reason:'由 '+row.current_handler.replace(/^iam:/,'')+' 办理，当前仅可查看'};
+}
+
+function asTask(task,today,reportStates,t) {
+  const status=statusName(task);
+  const active=['OPEN','REVIEW'].includes(task.state);
+  return {...task,flow_id:task.id,flow_type:taskFlowType(task),
+    brand:task.kind==='环保调查'?'':task.brand,mpn:task.kind==='环保调查'?'':task.mpn,
+    report_status:task.kind==='环保调查'?t('不适用'):task.state==='CLOSED'?t('见结案报告记录'):reportStates||t('未关联均质材料'),
+    current_handler:currentHandler(task,t),
+    review_note:task.review_note||'',
+    flow_name:task.survey_title,status_name:status==='草稿'?'待提交':status,submitted_at:task.submitted_at_local||formatSubmission(task.submitted_at),
+    overdue:active?(!task.due?'待核实':task.due<today?'已逾期':task.due===today?'今日到期':'期限内'):'已办结'};
+}
+
+function asMaterial(entry,t,today) {
+  const links=entry.linked_items||[];
+  const reportStatus=reportLibraryStatus(entry,today);
+  return {source:entry,flow_id:entry.id,flow_type:material,flow_name:entry.name,material_id:entry.id,state:entry.state,
+    item:links.map(x=>x.code).join('、'),item_name:links.map(x=>x.description).join('、'),
+    material_model:entry.model,supplier:entry.supplier,revision:entry.revision,submitted_at:formatSubmission(entry.submitted_at),
+    status_name:statusName(entry),returned:entry.returned,review_note:entry.review_note||(entry.returned?t('请查看审核记录'):''),
+    current_handler:currentHandler(entry,t),report_status:t(reportStatus)};
+}
+
+function exportFlows(rows,cols,labels,t) {
+  const escape=value=>{
+    const text=String(value??'');
+    return '"'+(/^[\s\uFEFF]*[=+\-@]|^[\t\r]/.test(text)?"'":'')+text.replaceAll('"','""')+'"';
+  };
+  const lines=[[...cols.map(column=>t(labels[column]||column)),t('空值原因')],...rows.map(row=>{
+    const hideMaterialItem=key=>row.flow_type===material&&['item','item_name'].includes(key);
+    const missing=cols.filter(key=>!hideMaterialItem(key)&&isBlankValue(row[key]));
+    const values=cols.map(key=>hideMaterialItem(key)||isBlankValue(row[key])?EMPTY_DISPLAY:
+      ['status_name','flow_type','overdue'].includes(key)?t(row[key]??''):row[key]);
+    return [...values,missing.map(key=>t(labels[key]||key)+' · '+t(emptyReason(row,key))).join(' / ')];
+  })];
+  const url=URL.createObjectURL(new Blob(['\uFEFF',lines.map(row=>row.map(escape).join(',')).join('\r\n')],
+    {type:'text/csv;charset=utf-8'}));
+  const file=document.createElement('a');
+  file.href=url;
+  file.download=t('导出流程清单')+'.csv';
+  file.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+export default function TaskCenter({history=false, renderTask}) {
+  const {data,open,refresh,initialTask,clearInitialTask} = useApp();
+  const english=useContext(SupplierLanguage)==='en';
+  const t=useSupplierText(),supplier=data.user.role==='supplier';
+  const [group,setGroup]=useState(certification),[selected,select]=useState(()=>
+    initialTask!=null?{id:initialTask,readOnly:history}:null);
+  const [historyFilters,setHistoryFilters]=useState({});
+  const [notice,setNotice]=useState(''),[editError,setEditError]=useState(''),[editing,setEditing]=useState(null);
+  const selectedTask=data.tasks.find(row=>row.id===selected?.id);
+  const available=selectedTask&&(!supplier||history||isSupplierPending(selectedTask));
+  useEffect(()=>{
+    if(selected&&!available){select(null);clearInitialTask();}
+  },[selected,available,clearInitialTask]);
+  if(available) return renderTask(selectedTask,message=>{
+    select(null);clearInitialTask();
+    if(typeof message==='string')setNotice(message);
+  },selected.readOnly);
+  const reportsBySource=new Map();
+  const source=(supplier,item)=>JSON.stringify([supplier,item]);
+  for(const m of data.materials){
+    if(!m.linked_items?.length)continue;
+    const info=[];
+    if(!m.rohs_expires||!m.msds_expires)info.push(t('报告缺项'));
+    if(m.report_status)info.push(t(m.report_status));
+    const state=info.join(' / ')||t('日期待核实');
+    const reports=[['rohs','RoHS'],['msds','MSDS']].map(([key,name])=>{
+      const field=key+'_expires',expiry=m[field];
+      return name+' '+(expiry?t(reportLibraryStatus({[field]:expiry},data.today))+' ':'')+expiryText(m,key,t);
+    });
+    const summary=m.id+' · '+state+' ('+reports.join(' / ')+')';
+    for(const item of m.linked_items){
+      const key=source(m.supplier,item.code);
+      if(!reportsBySource.has(key))reportsBySource.set(key,[]);
+      reportsBySource.get(key).push(summary);
+    }
+  }
+  const records=[...data.tasks.map(row=>asTask(row,data.today,reportsBySource.get(source(row.supplier,row.item))?.join(english?', ':'、'),t)),
+    ...data.materials.map(m=>asMaterial(m,t,data.today))];
+  if(history) for(const m of data.materials) for(const revision of m.published_flows||[]) {
+    records.push({...asMaterial(m,t,data.today),flow_name:revision.name,material_model:revision.model,revision:revision.revision,
+      item:revision.items.join('、'),item_name:'',status_name:'通过',state:'PUBLISHED',review_note:'',submitted_at:'',
+      current_handler:t('已办结'),report_status:t('见该版本的报告'),
+      historyRevision:revision.revision});
+  }
+  const active=records.filter(row=>supplier?isSupplierPending(row):row.state==='REVIEW');
+  const shown=history?records:active.filter(row=>row.flow_type===group);
+  const filterValues=key=>[...new Set(shown.map(row=>row[key]).filter(Boolean))];
+  const historyStatuses=({flow_type:type})=>['待审核','驳回','通过',
+    ...(type===material?['草稿']:type?['待提交']:['待提交','草稿']),
+    ...(shown.some(row=>(!type||row.flow_type===type)&&row.status_name==='已终止')?['已终止']:[])];
+  const materialList=!history&&group===material;
+  const staffInbox=!supplier&&!history;
+  const staffReview=staffInbox&&group!==survey;
+  const labels={...columnLabels,material_model:terms.materialModel,...(materialList?{flow_id:terms.materialCode}:{})};
+  const selectedType=history?historyFilters.flow_type:group;
+  const surveyList=selectedType===survey;
+  const mixedList=history&&!selectedType;
+  const cols=['flow_id','flow_type','status_name'];
+  if(surveyList||mixedList)cols.push('survey_title');
+  if(!surveyList){
+    cols.push('item','item_name');
+    if(history||(!supplier&&materialList))cols.push('revision');
+    cols.push(...(materialList?['material_model']:['brand','mpn']));
+  }
+  cols.push('supplier');
+  cols.push('submitted_at','due','overdue');
+  if(!materialList)cols.push('review_note',...(!surveyList?['report_status']:[]),'current_handler');
+  const materialFlow=selectedType===material;
+  const subjectColumns=mixedList?['survey_title','item']:surveyList?['survey_title']:
+    materialFlow?[materialList?'material_model':'revision']:['item','item_name'];
+  const mobileColumns=['flow_id','flow_type','status_name',...(mixedList?subjectColumns:subjectColumns.slice(0,1)),
+    staffReview||materialFlow?'submitted_at':'due'];
+  const compactColumns=['flow_id','status_name',...(mixedList?['flow_type']:[]),...subjectColumns,
+    ...(!supplier?['supplier']:[]),staffInbox||materialFlow?'submitted_at':'due'];
+  const searchLabel=surveyList?'按环保调查主题、流程编号或供应商搜索':mixedList?'按流程编号、物料、环保调查主题或供应商搜索':'按流程编号、物料编码、名称或供应商搜索';
+  function view(row,readOnly=false) {
+    setNotice('');setEditError('');
+    if(row.flow_type===material) open('material',{material:row.material_id,readOnly:supplier||readOnly,historyRevision:row.historyRevision,
+      historyName:row.historyRevision?row.flow_name:undefined,flowQuery:history});
+    else select({id:row.id,readOnly});
+  }
+  async function editCertification(row) {
+    if(editing!==null)return;
+    if(row.state==='OPEN'){view(row);return;}
+    if(!window.confirm(t('编辑会撤回本次送审。调整关联后，请重新提交审核。')))return;
+    setEditing(row.id);setNotice('');setEditError('');
+    try {
+      await api('/api/action/task_edit',{task_id:row.id,expected_round:row.round_token??null});
+      await refresh();
+      view(row);
+    } catch(error) {setEditError(error.message);}
+    finally {setEditing(null);}
+  }
+  function actions(row) {
+    if(supplier&&history)return <>
+      <Btn link onClick={()=>view(row,true)}>{terms.viewFlow}</Btn>
+      {row.flow_type===certification&&row.received&&['OPEN','REVIEW'].includes(row.state)&&!row.current_reviewer&&
+        <Btn link disabled={editing!==null} onClick={()=>editCertification(row)}>{row.state==='REVIEW'?'撤回并编辑':'编辑'}</Btn>}
+    </>;
+    if(!supplier) {
+      const {actionable}=staffReviewAccess(row,data.user);
+      const readOnly=data.user.role!=='reviewer'||(row.state==='REVIEW'&&!actionable);
+      return <Btn link={!actionable} onClick={()=>view(row,readOnly)}>{actionable?'办理审核':terms.viewFlow}</Btn>;
+    }
+    if(row.flow_type===material) return <>
+      <Btn link onClick={()=>view(row)}>查看</Btn>
+      {row.state==='DRAFT'&&<Btn link onClick={()=>open('packet',{material:row.material_id})}>编辑</Btn>}
+    </>;
+    return <>
+      <Btn link onClick={()=>view(row,row.flow_type!==survey||row.state!=='OPEN')}>查看</Btn>
+      {row.state==='OPEN'&&<Btn link onClick={()=>view(row)}>{row.received?'编辑':terms.requestReceipt}</Btn>}
+    </>;
+  }
+  return <div className="flow-list">
+    {notice&&<p className="supplier-success" role="status">{notice}</p>}
+    <ErrorText error={editError}/>
+    {!history&&<div className="workbench-tabs" role="group" aria-label={t(terms.taskList)}>{types.map(type=>
+      <button type="button" key={type} aria-pressed={group===type} onClick={()=>setGroup(type)}>{t(type)}
+        <span>{active.filter(row=>row.flow_type===type).length}</span></button>)}</div>}
+    <Panel title={history?'全部流程':group}>
+      <SearchTable key={history?'history':group} rows={shown} cols={cols}
+        searchColumns={[...cols,'flow_name','material_model']} columnLabels={labels}
+        defaultColumns={staffInbox?['flow_id','status_name',materialList?'material_model':surveyList?'survey_title':'item',...(!materialList&&!surveyList?['item_name']:[]),'supplier','submitted_at','due','current_handler']:undefined}
+        mobileColumns={mobileColumns} compactColumns={compactColumns}
+        selectedFilters={history?historyFilters:undefined} onFiltersChange={history?setHistoryFilters:undefined}
+        filters={staffInbox?{}:history?{flow_type:types,status_name:historyStatuses}:{status_name:filterValues('status_name')}}
+        renderCell={(column,row)=>{
+          if(!supplier&&column==='status_name'){
+            const {reason}=staffReviewAccess(row,data.user);
+            if(reason)return <>{t(row.status_name)}<br/><small className="hint">{reason}</small></>;
+          }
+          if(history&&row.flow_type===material&&['item','item_name'].includes(column))return EMPTY_DISPLAY;
+          if(!isBlankValue(row[column]))return undefined;
+          const why=emptyReason(row,column);
+          return why==='待 ERP 回填'?<span className="error-msg">{t(why)}</span>:<span title={t(why)}>{EMPTY_DISPLAY}</span>;
+        }}
+        searchLabel={searchLabel} searchPlaceholder={searchLabel} empty={history?'暂无流程记录。':'当前没有此类待办流程。'}
+        toolbarActions={!materialList?results=>
+          <><Btn quiet disabled={!results.length} title={!results.length?t('当前没有可导出的流程。'):undefined}
+            aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>exportFlows(results,cols,labels,t)}>导出流程清单</Btn>
+            {!results.length&&<small id="no-flow-export" className="hint">{t('当前没有可导出的流程。')}</small>}</>:undefined}
+        actions={actions}/>
+    </Panel>
+  </div>;
+}
+
+export function TaskEvidence({detail, summary=false}) {
+  const {data}=useApp();
+  const english=useContext(SupplierLanguage)==='en';
+  const t=useSupplierText();
+  const records=(detail.flow_records||[]).map(row=>({...row,basis:row.versions&&Object.entries(row.versions).map(([k,v])=>k+' '+v).join(' / '),when:row.occurred_at?
+    (row.occurred_at.length===10?row.occurred_at:formatSubmission(row.occurred_at)):'历史时间待核实'}));
+  const controls=Object.entries(summary?{}:detail.controls||{}).map(([action,c])=>({
+    operation:action==='purchase'?'采购下单':'交期回复',result:c.allowed?'允许':'阻断',
+    reason:[c.supplier_status?'供应商'+c.supplier_status:'',c.frozen?'供应商已冻结':'',c.overdue?`逾期 ${c.overdue} 项`:'',c.unknown_due?`截止日期待核实 ${c.unknown_due} 项`:'',
+      c.exception_until?`临时放行至 ${c.exception_until}`:''].filter(Boolean).join('，')||'无阻断事项'}));
+  return <>
+    <Panel title={terms.flowHistory}><Table rows={records} cols={['when','node','result','note','actor',...(records.some(r=>r.basis)?['basis']:[])]}
+      mobileColumns={['when','node','result','note','actor']}
+      columnLabels={{when:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}
+      renderCell={(column,row)=>{
+        if(column==='result')return t(english&&row.result==='提交'?'已提交':row.result);
+        if(column==='note'&&row.actor==='系统自动下发'&&row.note==='订单触发')return t(row.note);
+        if(column==='when'||column==='node'||column==='actor'&&row.actor==='系统自动下发')return t(row[column]);
+      }}/></Panel>
+    {!!controls.length&&<Panel title="当前供应商采购与交期卡控"><Table rows={controls} cols={['operation','result','reason']}
+      columnLabels={{operation:'业务操作',result:'卡控状态',reason:'依据'}}/>
+      {data.user.role==='reviewer'&&<Actions names={['gate_check','freeze','exception']} initial={{supplier:detail.task.supplier}}/>}</Panel>}
+  </>;
+}

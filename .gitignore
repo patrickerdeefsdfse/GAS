@@ -1,0 +1,47 @@
+# Local databases, uploads, backups and development output
+/data/
+/tmp/
+/attachments/
+/backups/
+*.sqlite*
+*.db
+*.dump
+*.log
+*.bak
+
+# Dependencies and caches
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage*
+
+# Local authentication and deployment secrets
+.env
+.env.*
+!.env.example
+*.env
+*.key
+*.pem
+*.p12
+*.pfx
+/secrets/
+/credentials/
+
+# Company-provided documents and local replay suites that embed real report data
+/references/standard-a17.pdf
+/references/customer-boss-blank.docx
+/tests/test_erp_report_roundtrip.py
+/tests/test_local_samples.py
+/tests/private_fixtures/
+/tests/integration/erp_history_replay.py
+/tests/integration/erp_history_qa.json
+/tests/integration/ERP历史案例故障演练.md
+
+# Local editor and operating system files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

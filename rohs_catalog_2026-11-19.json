@@ -1,0 +1,393 @@
+{
+  "source": {
+    "filename": "欧盟RoHS豁免_现行有效清单_2026-11-19.xlsx",
+    "sheet": "现行有效（按物质）",
+    "sha256": "3287c075b5333e9714125a56a713f3cd6a93d78103c023e6873b686e4a7da5bb"
+  },
+  "records": [
+    {
+      "row": 2,
+      "substance": "Pb",
+      "code": "5(a)",
+      "summary_zh": "阴极射线管（CRT）玻璃中的铅",
+      "expiry_text": "",
+      "scope_en": "Lead in glass of cathode ray tubes"
+    },
+    {
+      "row": 3,
+      "substance": "Pb",
+      "code": "5(b)",
+      "summary_zh": "荧光灯管玻璃中的铅（≤0.2 wt%）",
+      "expiry_text": "",
+      "scope_en": "Lead in glass of fluorescent tubes not exceeding 0,2 % by weight"
+    },
+    {
+      "row": 4,
+      "substance": "Pb",
+      "code": "6(a)",
+      "summary_zh": "钢中作为合金元素的铅（≤0.35 wt%，含切削用钢及镀锌钢）",
+      "expiry_text": "Expires on 11 december 2026",
+      "scope_en": "Lead as an alloying element in steel for machining purposes and in galvanised steel containing up to 0,35 % lead by weight"
+    },
+    {
+      "row": 5,
+      "substance": "Pb",
+      "code": "6(a)-I",
+      "summary_zh": "切削用钢中作为合金元素的铅（≤0.35 wt%）",
+      "expiry_text": "Expires on 30 June 2027 for all categories.",
+      "scope_en": "Lead as an alloying element in steel for machining purposes containing up to 0,35 % lead by weight (4)"
+    },
+    {
+      "row": 6,
+      "substance": "Pb",
+      "code": "6(a)-II",
+      "summary_zh": "批量热浸镀锌钢部件中作为合金元素的铅（≤0.2 wt%）",
+      "expiry_text": "Expires on 30 June 2027 for all categories.",
+      "scope_en": "Lead as an alloying element in batch hot-dip galvanised steel components containing up to 0,2 % lead by weight (4)"
+    },
+    {
+      "row": 7,
+      "substance": "Pb",
+      "code": "6(b)",
+      "summary_zh": "铝中作为合金元素的铅（≤0.4 wt%）",
+      "expiry_text": "Expires on 11 June 2027",
+      "scope_en": "Lead as an alloying element in aluminium containing up to 0,4 % lead by weight"
+    },
+    {
+      "row": 8,
+      "substance": "Pb",
+      "code": "6(b)-I",
+      "summary_zh": "铝中作为合金元素的铅（≤0.4 wt%），且来自含铅铝废料回收",
+      "expiry_text": "Expires on 11 december 2026 for categories 1-7, 10. Expires on 30 June 2027 for categories 9 industrial monitoring and control instruments, and 11.",
+      "scope_en": "Lead as an alloying element in aluminium containing up to 0,4 % lead by weight, provided it stems from lead-bearing aluminium scrap recycling (4)"
+    },
+    {
+      "row": 9,
+      "substance": "Pb",
+      "code": "6(b)-II",
+      "summary_zh": "切削用铝中作为合金元素的铅（≤0.4 wt%）",
+      "expiry_text": "Expires on 11 June 2027 for categories 1-7, 10. Expires on 30 June 2027 for categories 9 industrial monitoring and control instruments and 11 (4).",
+      "scope_en": "Lead as an alloying element in aluminium for machining purposes with a lead content up to 0,4 % by weight (4)"
+    },
+    {
+      "row": 10,
+      "substance": "Pb",
+      "code": "6(b)-III",
+      "summary_zh": "铝铸合金中的铅（≤0.3 wt%），且来自含铅铝废料回收",
+      "expiry_text": "Expires on 30 June 2027 for categories 1-8, 9 other than industrial monitoring and control instruments, and 10.",
+      "scope_en": "Lead as an alloying element in aluminium casting alloys containing up to 0,3 % lead by weight provided it stems from lead-bearing aluminium scrap recycling (4)"
+    },
+    {
+      "row": 11,
+      "substance": "Pb",
+      "code": "6(c)",
+      "summary_zh": "铜合金中的铅（≤4 wt%）",
+      "expiry_text": "Expires on 30 June 2027.",
+      "scope_en": "Copper alloy containing up to 4 % lead by weight (4)"
+    },
+    {
+      "row": 12,
+      "substance": "Pb",
+      "code": "7(a)",
+      "summary_zh": "高温型焊料中的铅（铅基合金含铅≥85 wt%）",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 30 June 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead)"
+    },
+    {
+      "row": 13,
+      "substance": "Pb",
+      "code": "7(a)-I",
+      "summary_zh": "高温焊料—芯片或其他元件贴装的内部互连用",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 31 December 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead) for internal interconnections for attaching die, or other components along with a die in semiconductor assembly with steady state or transient/impulse currents of 0,1 A or greater or blocking voltages beyond 10 V, or die edge sizes larger than 0,3 mm × 0,3 mm"
+    },
+    {
+      "row": 14,
+      "substance": "Pb",
+      "code": "7(a)-II",
+      "summary_zh": "高温焊料—芯片贴装的整体（内外部）连接用",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 31 December 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead) for integral (meaning internal and external) connections of die attach in electrical and electronic components, if all the following conditions are met: — the thermal conductivity of the cured/sintered die-attach material is > 35 W/(m × K), — the electrical conductivity of the cured/sintered die-attach material is > 4,7 MS/m, — solidus melting temperature is higher than 260 °C"
+    },
+    {
+      "row": 15,
+      "substance": "Pb",
+      "code": "7(a)-III",
+      "summary_zh": "高温焊料—一级焊点（内部或整体连接）用",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 31 December 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead) in first level solder joints (internal or integral connections – meaning internal and external) for manufacturing components so that subsequent mounting of electronic components onto subassemblies (i.e. modules, sub-circuit boards, substrates, or point-to-point soldering) with a secondary solder does not reflow the first level solder. This sub-entry excludes die attach applications and hermetic sealings"
+    },
+    {
+      "row": 16,
+      "substance": "Pb",
+      "code": "7(a)-IV",
+      "summary_zh": "高温焊料—元件与印制板连接的二级焊点用",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 31 December 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead) in second level solder joints for the attachment of components to printed circuit board or lead frames: (1) in solder balls for the attachment of ceramic ball-grid-array (BGA); (2) in high temperature plastic overmouldings (> 220 °C)"
+    },
+    {
+      "row": 17,
+      "substance": "Pb",
+      "code": "7(a)-V",
+      "summary_zh": "高温焊料—陶瓷封装/插头与金属壳体等之间的气密封接用",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 31 December 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead) as a hermetic sealing material between: (1) a ceramic package or plug and a metal case; (2) component terminations and an internal sub-part"
+    },
+    {
+      "row": 18,
+      "substance": "Pb",
+      "code": "7(a)-VI",
+      "summary_zh": "高温焊料—白炽灯内部件之间的电气连接用",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 31 December 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead) for establishing electrical connections between lamp components in incandescent reflector lamps for infrared heating, high intensity discharge lamps, or oven lamps"
+    },
+    {
+      "row": 19,
+      "substance": "Pb",
+      "code": "7(a)-VII",
+      "summary_zh": "高温焊料—峰值工作温度>200 ℃ 的音频换能器用",
+      "expiry_text": "Applies to all categories (except applications covered by point 24 of this Annex) and expires on 31 December 2027.",
+      "scope_en": "Lead in high melting temperature type solders (i.e. lead-based alloys containing 85 % by weight or more lead) for audio transducers where the peak operating temperature exceeds 200 °C"
+    },
+    {
+      "row": 20,
+      "substance": "Pb",
+      "code": "7(b)",
+      "summary_zh": "服务器、存储及存储阵列系统、交换/信号传输/网络管理用电信网络基础设施设备焊料中的铅",
+      "expiry_text": "",
+      "scope_en": "Lead in solders for servers, storage and storage array systems, network infrastructure equipment for switching, signalling, transmission, and network management for telecommunications"
+    },
+    {
+      "row": 21,
+      "substance": "Pb",
+      "code": "7(c)-I",
+      "summary_zh": "玻璃或陶瓷（电容器介质陶瓷除外）中的铅，如压电器件、玻璃/陶瓷基复合材料",
+      "expiry_text": "Applies to all categories and expires on 30 June 2027.",
+      "scope_en": "Electrical and electronic components containing lead in a glass or ceramic other than dielectric ceramic in capacitors, e.g. piezoelectronic devices, or in a glass or ceramic matrix compound"
+    },
+    {
+      "row": 22,
+      "substance": "Pb",
+      "code": "7(c)-II",
+      "summary_zh": "额定电压≥125 V AC 或 250 V DC 的电容器介质陶瓷中的铅",
+      "expiry_text": "Applies to all categories (except applications covered by point 7(c)-I or 7(c)-IV) and expires on 31 December 2027.",
+      "scope_en": "Lead in dielectric ceramic in capacitors for a rated voltage of 125 V AC or 250 V DC or higher"
+    },
+    {
+      "row": 23,
+      "substance": "Pb",
+      "code": "7(c)-V",
+      "summary_zh": "玻璃/玻璃基复合材料中具特定功能（高压二极管玻璃珠绝缘、气密封接、<500 ℃ 粘接、电阻浆料、MCP/CEM/RGP 化学改性玻璃表面）的铅",
+      "expiry_text": "Applies to all categories and expires on 31 December 2027.",
+      "scope_en": "Electrical and electronic components containing lead in a glass or glass matrix compound that fulfils any of the following functions: (1) for protection and electrical insulation in glass beads of high-voltage diodes and glass layers for wafers; (2) for hermetic sealing between ceramic, metal and/or glass parts; (3) for bonding purposes in a process parameter window for < 500 °C combined with a viscosity of 1 013,3 dPas (‘glass-transition temperature’); (4) for use as a resistive material such as ink, with a resistivity range from 1 ohm/square to 100 megohm/square, excluding trimmer potentiometers; (5) for use in chemically modified glass surfaces for microchannel plates (MCPs), channel electron multipliers (CEMs) and resistive glass products (RGPs)."
+    },
+    {
+      "row": 24,
+      "substance": "Pb",
+      "code": "7(c)-VI",
+      "summary_zh": "陶瓷中具特定功能（PZT 压电陶瓷等）的铅",
+      "expiry_text": "Applies to all categories (except applications covered by points 7(c)-II, 7(c)-III and 7(c)-IV of this Annex as well as point 14 of Annex IV) and expires on 31 December 2027.",
+      "scope_en": "Electrical and electronic components containing lead in a ceramic that fulfils any of the following functions: (1) for use in piezoelectric lead zirconium titanate (PZT) ceramics; (2) for providing ceramics with a positive temperature coefficient (PTC)."
+    },
+    {
+      "row": 25,
+      "substance": "Pb",
+      "code": "13(b)-(III)",
+      "summary_zh": "反射标准用釉料中的镉和铅",
+      "expiry_text": "",
+      "scope_en": "Cadmium and lead in glazes used for reflectance standards"
+    },
+    {
+      "row": 26,
+      "substance": "Pb",
+      "code": "17",
+      "summary_zh": "专业复印用高强度放电（HID）灯中作辐射剂的铅卤化物",
+      "expiry_text": "",
+      "scope_en": "Lead halide as radiant agent in high intensity discharge (HID) lamps used for professional reprography applications"
+    },
+    {
+      "row": 27,
+      "substance": "Pb",
+      "code": "25",
+      "summary_zh": "表面传导电子发射显示器（SED）结构件（密封玻璃料、玻璃料环）中的氧化铅",
+      "expiry_text": "",
+      "scope_en": "Lead oxide in surface conduction electron emitter displays (SED) used in structural elements, notably in the seal frit and frit ring"
+    },
+    {
+      "row": 28,
+      "substance": "Pb",
+      "code": "31",
+      "summary_zh": "无汞平板荧光灯（LCD、设计或工业照明用）焊接材料中的铅",
+      "expiry_text": "",
+      "scope_en": "Lead in soldering materials in mercury free flat fluorescent lamps (which, e.g. are used for liquid crystal displays, design or industrial lighting)"
+    },
+    {
+      "row": 29,
+      "substance": "Pb",
+      "code": "33",
+      "summary_zh": "电力变压器中直径≤100 μm 细铜线焊接用焊料中的铅",
+      "expiry_text": "",
+      "scope_en": "Lead in solders for the soldering of thin copper wires of 100 μm diameter and less in power transformers"
+    },
+    {
+      "row": 30,
+      "substance": "Pb",
+      "code": "46",
+      "summary_zh": "电子门窗用回收硬质 PVC 型材中的镉和铅（Cd≤0.1 wt%、Pb≤1.5 wt%）",
+      "expiry_text": "Applies to category 11 and expires on 28 May 2028.",
+      "scope_en": "Cadmium and lead in plastic profiles containing mixtures produced from polyvinyl chloride waste (hereinafter referred to as ‘recovered rigid PVC’), used for electrical and electronic windows and doors, where the concentration in the recovered rigid PVC material does not exceed 0,1 % cadmium by weight and 1,5 % lead by weight. From 28 May 2026, rigid PVC recovered from electrical and electronic windows and doors shall only be used for the production of new articles under the categories specified in entry 63, points 18(a) to (d) of Annex XVII to Regulation (EC) No 1907/2006. Suppliers of PVC articles containing recovered rigid PVC with a concentration of lead equal to or greater than 0,1 % by weight of the PVC material shall ensure, before placing those articles on the market, that they are visibly, legibly and indelibly marked with the statement: ‘Contains ≥ 0,1 % lead’. Where the marking cannot be provided on the article due to the nature of the article, it shall be on the packaging of the article. Suppliers of PVC articles containing recovered rigid PVC shall submit to national enforcement authorities upon request documentary evidence to substantiate the claims on the recovered origin of the PVC in those articles. Certificates issued by schemes to provide proof of traceability and recycled content, such as those developed according to EN 15343:2007 or equivalent recognised standards, may be used to substantiate such claims for PVC articles produced in the Union. Claims made on the recovered origin of the PVC in imported articles shall be accompanied by a certificate that provides equivalent proof of traceability and recycled content, issued by an independent third party."
+    },
+    {
+      "row": 31,
+      "substance": "Hg",
+      "code": "1(f) – I",
+      "summary_zh": "主要发射紫外光谱的灯：5 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "For lamps designed to emit mainly light in the ultraviolet spectrum: 5 mg"
+    },
+    {
+      "row": 32,
+      "substance": "Hg",
+      "code": "2(b)(4)- II",
+      "summary_zh": "主要发射紫外光谱的灯：15 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Lamps emitting mainly light in the ultraviolet spectrum: 15 mg"
+    },
+    {
+      "row": 33,
+      "substance": "Hg",
+      "code": "2(b)(4)- III",
+      "summary_zh": "应急灯：15 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Emergency lamps: 15 mg"
+    },
+    {
+      "row": 34,
+      "substance": "Hg",
+      "code": "4(a)-I",
+      "summary_zh": "无荧光粉涂层的低压放电灯（主光谱在紫外区）：≤15 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Mercury in low pressure non-phosphor coated discharge lamps, where the application requires the main range of the lamp-spectral output to be in the ultraviolet spectrum: up to 15 mg mercury may be used per lamp"
+    },
+    {
+      "row": 35,
+      "substance": "Hg",
+      "code": "4(b)",
+      "summary_zh": "高显色（Ra>80）高压钠灯，P≤105 W：16 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Mercury in High Pressure Sodium (vapour) lamps for general lighting purposes not exceeding (per burner) in lamps with improved colour rendering index Ra > 80: P ≤ 105 W: 16 mg may be used per burner"
+    },
+    {
+      "row": 36,
+      "substance": "Hg",
+      "code": "4(c)-I",
+      "summary_zh": "P≤155 W：20 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "P ≤ 155 W: 20 mg"
+    },
+    {
+      "row": 37,
+      "substance": "Hg",
+      "code": "4(c)-II",
+      "summary_zh": "155 W<P≤405 W：25 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "155 W < P ≤ 405 W: 25 mg"
+    },
+    {
+      "row": 38,
+      "substance": "Hg",
+      "code": "4(c)-III",
+      "summary_zh": "P>405 W：25 mg",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "P > 405 W: 25 mg"
+    },
+    {
+      "row": 39,
+      "substance": "Hg",
+      "code": "4(e)",
+      "summary_zh": "金属卤化物灯（MH）中的汞",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Mercury in metal halide lamps (MH)"
+    },
+    {
+      "row": 40,
+      "substance": "Hg",
+      "code": "4(f) -II",
+      "summary_zh": "投影用高压汞灯（ANSI 输出≥2 000 lm）中的汞",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Mercury in high pressure mercury vapour lamps used in projectors where an output ≥ 2000 lumen ANSI is required"
+    },
+    {
+      "row": 41,
+      "substance": "Hg",
+      "code": "4(f) -III",
+      "summary_zh": "园艺照明用高压钠灯中的汞",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Mercury in high pressure sodium vapour lamps used for horticulture lighting"
+    },
+    {
+      "row": 42,
+      "substance": "Hg",
+      "code": "4(f) -IV",
+      "summary_zh": "发射紫外光谱的灯中的汞",
+      "expiry_text": "Expires on 24 February 2027",
+      "scope_en": "Mercury in lamps emitting light in the ultraviolet spectrum"
+    },
+    {
+      "row": 43,
+      "substance": "Cd",
+      "code": "13(b)-(II)",
+      "summary_zh": "显色（striking）光学滤光玻璃中的镉（第39项除外）",
+      "expiry_text": "",
+      "scope_en": "Cadmium in striking optical filter glass types; excluding applications falling under point 39 of this Annex"
+    },
+    {
+      "row": 44,
+      "substance": "Cd",
+      "code": "13(b)-(III)",
+      "summary_zh": "反射标准用釉料中的镉和铅",
+      "expiry_text": "",
+      "scope_en": "Cadmium and lead in glazes used for reflectance standards"
+    },
+    {
+      "row": 45,
+      "substance": "Cd",
+      "code": "30",
+      "summary_zh": "高功率扬声器音圈电导体焊点用镉合金",
+      "expiry_text": "",
+      "scope_en": "Cadmium alloys as electrical/mechanical solder joints to electrical conductors located directly on the voice coil in transducers used in high-powered loudspeakers with sound pressure levels of 100 dB (A) and more"
+    },
+    {
+      "row": 46,
+      "substance": "Cd",
+      "code": "38",
+      "summary_zh": "铝粘接氧化铍厚膜浆料中的镉及氧化镉",
+      "expiry_text": "",
+      "scope_en": "Cadmium and cadmium oxide in thick film pastes used on aluminium bonded beryllium oxide"
+    },
+    {
+      "row": 47,
+      "substance": "Cd",
+      "code": "39(b)",
+      "summary_zh": "直接沉积于 LED 芯片的降频半导体纳米晶体量子点中的镉（<5 μg Cd/mm²，每器件≤1 mg）",
+      "expiry_text": "Expires for all categories on 31 December 2027",
+      "scope_en": "Cadmium in downshifting semiconductor nanocrystal quantum dots directly deposited on LED semiconductor chips for use in display and projection applications (< 5 μg Cd per mm2 of LED chip surface) with a maximum amount per device of 1 mg"
+    },
+    {
+      "row": 48,
+      "substance": "Cd",
+      "code": "46",
+      "summary_zh": "电子门窗用回收硬质 PVC 型材中的镉和铅（Cd≤0.1 wt%、Pb≤1.5 wt%）",
+      "expiry_text": "Applies to category 11 and expires on 28 May 2028.",
+      "scope_en": "Cadmium and lead in plastic profiles containing mixtures produced from polyvinyl chloride waste (hereinafter referred to as ‘recovered rigid PVC’), used for electrical and electronic windows and doors, where the concentration in the recovered rigid PVC material does not exceed 0,1 % cadmium by weight and 1,5 % lead by weight. From 28 May 2026, rigid PVC recovered from electrical and electronic windows and doors shall only be used for the production of new articles under the categories specified in entry 63, points 18(a) to (d) of Annex XVII to Regulation (EC) No 1907/2006. Suppliers of PVC articles containing recovered rigid PVC with a concentration of lead equal to or greater than 0,1 % by weight of the PVC material shall ensure, before placing those articles on the market, that they are visibly, legibly and indelibly marked with the statement: ‘Contains ≥ 0,1 % lead’. Where the marking cannot be provided on the article due to the nature of the article, it shall be on the packaging of the article. Suppliers of PVC articles containing recovered rigid PVC shall submit to national enforcement authorities upon request documentary evidence to substantiate the claims on the recovered origin of the PVC in those articles. Certificates issued by schemes to provide proof of traceability and recycled content, such as those developed according to EN 15343:2007 or equivalent recognised standards, may be used to substantiate such claims for PVC articles produced in the Union. Claims made on the recovered origin of the PVC in imported articles shall be accompanied by a certificate that provides equivalent proof of traceability and recycled content, issued by an independent third party."
+    },
+    {
+      "row": 49,
+      "substance": "CrVI",
+      "code": "9(a)-III",
+      "summary_zh": "燃气吸收式热泵碳钢密封回路工作流体中作防腐剂的六价铬（≤0.7 wt%）",
+      "expiry_text": "Applies to category 1 and expires on 31 December 2026.",
+      "scope_en": "Up to 0,7 % hexavalent chromium by weight, used as an anticorrosion agent in the working fluid of the carbon steel sealed circuit of gas absorption heat pumps for space and water heating"
+    }
+  ]
+}

@@ -1,0 +1,367 @@
+import SupplierFilePicker from './SupplierFilePicker';
+import React, {useEffect, useRef, useState} from 'react';
+import {Rectification} from './FlowReview';
+import {api, associationUsage, decode, fmt, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, terms} from './domain';
+import {Actions, Btn, Chip, ErrorText, Panel, SearchTable, Table, useApp} from './ui';
+import {TaskMaterials} from './Archive';
+import TaskCenter, {expiryText, isSupplierPending, statusName, taskFlowType, TaskEvidence} from './TaskCenter';
+import MaterialPacket from './MaterialPacket';
+import {clearLegacySupplierDrafts} from './MaterialIntake';
+import {AttachmentLinks,CompanyContact,readAttachmentFiles,SupplierAnnouncements} from './Communications';
+import './supplier-portal.css';
+import PriorityTasks from './PriorityTasks';
+import LearningCenter,{SupplierGuide} from './LearningCenter';
+import {AccountSecurity} from './SupplierAccess';
+import SupplierContacts from './SupplierContacts';
+import {useSupplierText} from './SupplierLanguage';
+
+export const supplierNavigation = ['工作台', terms.taskList, '创建均质', terms.materialLibrary, '账户信息', terms.history,'培训与知识库'];
+
+function reportNeedsUpdate(row,today) {
+  if(row.report_updates_due?.length||['EXPIRED','PENDING_UPDATE'].includes(row.library_status))return true;
+  const hasPublished=row.state==='PUBLISHED'||['rohs','msds'].some(kind=>
+    row[kind+'_expiry_revision']&&Number(row[kind+'_expiry_revision'])<Number(row.revision));
+  return hasPublished&&['已过期','即将过期'].includes(reportLibraryStatus(row,today));
+}
+
+function SupplierHome({tasks, materials, navigate}) {
+  const {data} = useApp();
+  const t=useSupplierText();
+  const openTasks = tasks.filter(isSupplierPending);
+  const metrics = [
+    [terms.taskList, openTasks.length+materials.filter(isSupplierPending).length, terms.taskList],
+    ['均质库报告待更新', materials.filter(row=>reportNeedsUpdate(row,data.today)).length, terms.materialLibrary],
+  ];
+  const announcements = data.announcements || [];
+  return <>
+    <div className="supplier-metrics">
+      {metrics.map(([label, value, page]) => <button className="supplier-metric" type="button" key={label} onClick={() => navigate(page)}>
+        <span>{t(label)}</span><strong>{value}</strong>
+      </button>)}
+    </div>
+    {data.contact_confirmation?.due && <div className="supplier-reminder">
+      <span>{t('请确认环保联系信息，确保能收到任务和报告更新邮件。')}</span>
+      <Btn link onClick={() => navigate('账户信息')}>确认联系信息</Btn>
+    </div>}
+    {materials.some(m=>reportLibraryStatus(m,data.today)==='已过期'&&m.linked_items?.length>0)&&
+      <details className="supplier-reminder"><summary>{t('过期报告影响的物料')}</summary><ul>{materials.filter(m=>reportLibraryStatus(m,data.today)==='已过期'&&m.linked_items?.length>0).map(m=>
+        <li key={m.id}>{m.name}（{m.id}） · {m.linked_items.map(i=>i.code).join('、')}</li>)}</ul></details>}
+    <PriorityTasks tasks={openTasks} today={data.today}/>
+    <CompanyContact/>
+    <SupplierAnnouncements announcements={announcements}/>
+  </>;
+}
+
+function SupplierTasks({history=false}) {
+  return <TaskCenter history={history} renderTask={(task, done, readOnly)=>
+    <SupplierTaskDetail key={task.id} task={task} done={done} readOnly={readOnly} history={history}/>}/>;
+}
+
+function SupplierTaskDetail({task, done, readOnly, history}) {
+  const {data, open, refresh} = useApp();
+  const t = useSupplierText();
+  const id = task.id;
+  const url = '/api/tasks/' + encodeURIComponent(id);
+  const [detail, setDetail] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [working, setWorking] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [reply, setReply] = useState(task.survey_response || task.supplier_feedback || '');
+  const [replyFiles,setReplyFiles]=useState([]);
+  const hasReply=Boolean(reply.trim()||replyFiles.length);
+  const [correction,setCorrection]=useState('');
+  const detailHeading=useRef(null);
+  useEffect(()=>{detailHeading.current?.focus();},[id]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setLoadError('');
+    api(url, undefined, controller.signal)
+      .then(async next => {
+        if(controller.signal.aborted)return;
+        if(!history&&!isSupplierPending(next.task))await refresh();
+        else setDetail(next);
+      })
+      .catch(err => { if (!controller.signal.aborted) setLoadError(err.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [url, data, history, refresh]);
+
+  const record = {...task, ...detail?.task};
+  const editable = !readOnly && Boolean(detail) && !loadError && record.state === 'OPEN';
+  const needsCorrection=Boolean(record.review_note||detail?.rectification);
+  const correctionMissing=needsCorrection&&!correction.trim();
+  const correctionId='task-correction-'+id;
+  const correctionField=needsCorrection&&<label>{t('整改说明')}<textarea id={correctionId} required maxLength={4000}
+    value={correction} onChange={e=>setCorrection(e.target.value)}/></label>;
+  const correctionHint=correctionMissing&&<p className="hint" id={'missing-'+correctionId}>
+    <a href={'#'+correctionId}>{t('请填写本次整改说明，再提交审核。')}</a></p>;
+  const type = taskFlowType(record);
+  const survey = type===terms.survey;
+  const currentMaterials = new Map(data.materials.map(row=>[row.id,row]));
+  const linkedMaterials = (detail?.links || []).map(row=>{
+    const current=detail.evidence_source==='certification_snapshot'?null:currentMaterials.get(row.material);
+    return {...row,...associationUsage(row,t('直接关联')),flow_status:statusName(current||row)};
+  });
+  const associationId='cert-associations-'+id;
+  const certIssues=[];
+  if(!linkedMaterials.length)certIssues.push({text:t('请先关联本物料使用的均质材料。'),target:associationId});
+  const missingWeights=linkedMaterials.filter(row=>!(row.grams>0));
+  if(missingWeights.length)certIssues.push({text:t('请核对使用位置的均质材料使用总重量和重量单位')+' · '+[...new Set(missingWeights.map(r=>r.material))].join(' / '),target:associationId});
+  const pendingMaterials=linkedMaterials.filter(row=>!['REVIEW','PUBLISHED'].includes(row.state));
+  if(pendingMaterials.length)certIssues.push({text:t('请先在均质库将以下材料提交审核')+' · '+[...new Set(pendingMaterials.map(r=>r.material))].join(' / '),page:terms.materialLibrary});
+  if(detail?.training_required)certIssues.push({text:t('请先完成供应商填报员测验。'),page:'培训与知识库'});
+  const weight=Number.isFinite(detail?.item_weight_g)?fmt(detail.item_weight_g)+' g':
+    linkedMaterials.length?t('待核实'):'—';
+
+  async function complete(action, apply, message, finish=false) {
+    if (working) return;
+    setWorking(action);
+    setActionError('');
+    setNotice('');
+    try {
+      await apply();
+      await refresh();
+      if(finish) done(message);
+      else setNotice(message);
+    } catch (error) {
+      setActionError(error.message);
+    } finally {
+      setWorking('');
+    }
+  }
+
+  function acknowledge() {
+    return complete('receive', () => api('/api/action/receive', {task:id}), t('任务已签收。'));
+  }
+
+  function submitReply(event) {
+    event.preventDefault();
+    if (!hasReply||correctionMissing) return;
+    return complete('reply',async()=>{
+      const attachments=await readAttachmentFiles(replyFiles,t('供应商回传文件'));
+      return api('/api/action/survey_reply', {task_id:id,response:reply.trim(),correction_note:correction.trim(),attachments});
+    },t('调查反馈已提交审核。'),true);
+  }
+
+  function submitCertification(event) {
+    event.preventDefault();
+    if(correctionMissing||certIssues.length)return;
+    return complete('certification', () => api('/api/action/task_submit', {task_id:id, response:reply.trim(),correction_note:correction.trim()}), t('认证流程已提交审核。'), true);
+  }
+
+  function detach(row) {
+    if(!window.confirm(t('确认删除这条物料与均质材料的关联？'))) return;
+    return complete('detach', () => api('/api/action/task_material_detach', {task_id:id, link_id:row.id}),
+      t('已删除材料关联。'));
+  }
+
+  return <section ref={detailHeading} className="workspace-detail" tabIndex={-1} aria-label={t(terms.workflow)+' · '+id}>
+    <div className="supplier-task-toolbar"><Btn quiet onClick={()=>done()}>返回流程列表</Btn></div>
+    <Panel title={record.survey_title || record.item || terms.workflow}>
+      <dl className="supplier-facts">
+        <div><dt>{t(terms.flowNumber)}</dt><dd>{id}</dd></div>
+        <div><dt>{t(terms.flowType)}</dt><dd>{t(type)}</dd></div>
+        <div><dt>{t(terms.flowStatus)}</dt><dd>{t(statusName(record))}</dd></div>
+        <div><dt>{t(terms.flowIssued)}</dt><dd>{fmt(record.issued)}</dd></div>
+        <div><dt>{t(terms.flowDue)}</dt><dd>{fmt(record.due)}</dd></div>
+        <div><dt>{t(terms.flowReceived)}</dt><dd>{fmt(record.received)}</dd></div>
+        {!survey&&<div><dt>{t(terms.itemWeight)}</dt><dd>{weight}</dd></div>}
+      </dl>
+      {detail?.description && <p>{detail.description}</p>}
+      {!survey&&<p className={!record.mpn||!record.brand?'error-msg':'hint'}>{t('品牌')} · {record.brand||t('待 ERP 回填')}　{t('厂家型号')} · {record.mpn||t('待 ERP 回填')}</p>}
+      {record.reason && !survey && !history && <p className="supplier-note-text">{t(record.reason)}</p>}
+      {survey && <p className="supplier-note-text">{record.survey_prompt || t('请按本调查要求填写反馈。')}</p>}
+      {survey&&!!detail?.survey_attachments?.length&&<div>
+        <h3>{t('需求附件')}</h3><AttachmentLinks files={detail.survey_attachments} downloadButtons/>
+      </div>}
+      {record.review_note && !history && <p className="gap-note supplier-note-text">{t(terms.flowNote)} {record.review_note}</p>}
+      <Rectification detail={detail?.rectification} record={{task_id:id}}/>
+      {record.state==='REVIEW'&&detail&&(detail.review_stage?.reviewer
+        ?<p className="hint">{t('审核员已开始办理，请联系审核员处理。')}</p>
+        :<Btn quiet disabled={Boolean(working)} onClick={()=>{
+          if(window.confirm(t('撤回本次送审并回到可编辑状态？')))complete('withdraw',()=>api('/api/reviews/withdraw',
+            {task_id:id,expected_round:detail.review_stage?.round_token??null}), t('已撤回送审。'),true);
+        }}>撤回送审</Btn>)}
+      <div className="actions">
+        {editable && !record.received && <Btn id={'receive-'+id} aria-busy={working==='receive'} disabled={Boolean(working)} onClick={acknowledge}>
+          {working === 'receive' ? '正在签收…' : terms.requestReceipt}
+        </Btn>}
+      </div>
+      <ErrorText error={actionError || loadError}/>
+      {notice && <p className="supplier-success" role="status">{notice}</p>}
+      {editable && !record.received && <p className="hint"><a href={'#receive-'+id}>{t('请先签收，再填写资料或调查反馈。')}</a></p>}
+    </Panel>
+    {survey && editable && record.received && <Panel title="填写调查反馈">
+      <form className="supplier-reply" onSubmit={submitReply}>
+        {correctionField}
+        <label>{t('反馈内容')}<textarea id={'survey-feedback-'+id} rows={4} value={reply} onChange={event => setReply(event.target.value)} maxLength={12000}/></label>
+        <fieldset className="survey-reply-files" disabled={Boolean(working)}>
+          <legend>{t('供应商回传文件')}</legend>
+          <label>{t('选择回传文件')}<SupplierFilePicker multiple onChange={event=>{
+            const picked=Array.from(event.currentTarget.files);
+            setReplyFiles(previous=>[...previous.filter(file=>!picked.some(newFile=>newFile.name===file.name)),...picked]);
+            event.currentTarget.value='';
+          }}/></label>
+          <p className="hint">{t('文件随本次反馈提交，每次合计最多 24 MB。')}</p>
+          {!!replyFiles.length&&<ul className="survey-file-list">{replyFiles.map((file,i)=><li key={i}>
+            <span>{file.name}</span><button type="button" className="quiet" aria-label={t('移除')+' '+file.name}
+              onClick={()=>setReplyFiles(files=>files.filter((_,index)=>index!==i))}>{t('移除')}</button></li>)}</ul>}
+        </fieldset>
+        {correctionHint}
+        {!hasReply&&<p className="hint" id={'missing-feedback-'+id}>{t('请填写反馈内容或选择回传文件。')}</p>}
+        <button type="submit" disabled={!hasReply||correctionMissing||Boolean(working)}
+          aria-describedby={[correctionMissing&&'missing-'+correctionId,!hasReply&&'missing-feedback-'+id].filter(Boolean).join(' ')||undefined}
+          title={correctionMissing?t('请填写本次整改说明，再提交审核。'):!hasReply?t('请填写反馈内容或选择回传文件。'):undefined}>
+          {t(working === 'reply' ? '正在提交…' : '提交审核')}</button>
+      </form>
+    </Panel>}
+    {survey && (readOnly || record.state !== 'OPEN') && record.survey_response && <Panel title="已提交的调查反馈"><p className="supplier-note-text">{record.survey_response}</p></Panel>}
+    {survey&&!!detail?.survey_reply_attachments?.length&&<Panel title="已提交的回传文件">
+      <AttachmentLinks files={detail.survey_reply_attachments} downloadButtons/></Panel>}
+    {!survey && detail && <Panel title={terms.linkSection}>
+      {detail.evidence_source==='certification_snapshot'&&<p className="hint">{t('显示认证结案时的记录。')}</p>}
+      {detail.evidence_source==='legacy_current'&&<p className="hint">{t('此历史流程未保存结案快照，以下为当前关联。')}</p>}
+      <Table rows={linkedMaterials}
+        cols={['material','name','subpart','totalWeight','unit','flow_status']}
+        columnLabels={{material:terms.materialCode,name:terms.materialName,subpart:terms.subpart,totalWeight:terms.totalWeight,unit:terms.weightUnit,flow_status:terms.flowStatus}}
+        mobileColumns={['material','name','subpart','totalWeight','unit','flow_status']}
+        actions={row => <>
+          <Btn link onClick={() => open('material', {material:row.material,readOnly:true,compactRelated:true,
+            historyRevision:detail.evidence_source==='certification_snapshot'?row.revision:undefined,historyName:row.name})}>查看</Btn>
+          {editable&&detail.can_unlink&&<Btn link disabled={Boolean(working)} onClick={()=>detach(row)}>删除</Btn>}
+        </>}/>
+    </Panel>}
+    {!survey && editable && record.received && <section className="supplier-material-actions" id={associationId} tabIndex={-1}>
+      <TaskMaterials task={record} canLink={detail.can_unlink}/>
+    </section>}
+    {!survey && editable && record.received && <Panel title={terms.itemSubmit}>
+      <p className="hint">{t('请填写所有关联均质材料的使用重量，并将材料提交审核。')}</p>
+      <form className="supplier-reply" onSubmit={submitCertification}>
+        {correctionField}
+        <label>{t('认证反馈（可选）')}<textarea rows={4} value={reply} onChange={event => setReply(event.target.value)} maxLength={12000}/></label>
+        {correctionHint}
+        {certIssues.length>0&&<ul className="hint" id={'cert-issues-'+id}>{certIssues.map(issue=><li key={issue.text}>
+          <a href={issue.page?'?page='+encodeURIComponent(issue.page):'#'+issue.target}>{issue.text}</a></li>)}</ul>}
+        <button type="submit" disabled={Boolean(working)||correctionMissing||certIssues.length>0}
+          aria-describedby={[correctionMissing&&'missing-'+correctionId,certIssues.length>0&&'cert-issues-'+id].filter(Boolean).join(' ')||undefined}
+          title={correctionMissing?t('请填写本次整改说明，再提交审核。'):certIssues[0]?.text}>{t(working === 'certification' ? '正在提交…' : terms.itemSubmit)}</button>
+      </form>
+    </Panel>}
+    {!survey && (readOnly || record.state !== 'OPEN') && record.supplier_feedback && <Panel title="已提交的认证反馈">
+      <p className="supplier-note-text">{record.supplier_feedback}</p>
+    </Panel>}
+    {loading&&!detail&&<p className="hint" role="status">{t('正在读取流程记录…')}</p>}
+    {detail&&(history||survey)&&<TaskEvidence detail={detail} summary/>}
+  </section>;
+}
+
+function SupplierLibrary({materials}) {
+  const {data,open,refresh}=useApp(),t=useSupplierText();
+  const [selected,setSelected]=useState([]),[busy,setBusy]=useState(false);
+  const [error,setError]=useState(''),[removed,setRemoved]=useState(0);
+  const rows=materials.map(row=>{
+    return {...row,flow_status:statusName(row),report_status:reportLibraryStatus(row,data.today),
+      draft_deletable:row.state==='DRAFT'&&!row.returned&&Number(row.revision)===1&&
+        !row.linked_items?.length&&!row.published_flows?.length&&row.can_delete!==false,
+      'RoHS 失效日期':expiryText(row,'rohs',t),
+      'MSDS 失效日期':expiryText(row,'msds',t),
+      到期提醒:row.report_updates_due?.length?row.report_updates_due.join('、'):'暂无到期提醒'};
+  });
+  const selectedRows=rows.filter(row=>row.draft_deletable&&selected.includes(row.id));
+  async function deleteDrafts(drafts) {
+    if(busy||!drafts.length||!window.confirm(t('确认删除所选草稿？已上传的原件仍会留档。')+'\n'+drafts.map(row=>row.id).join('、')))return;
+    setBusy(true);setError('');setRemoved(0);
+    const done=[],errors=[];
+    try {
+      for(const row of drafts){
+        try {
+          await api('/api/action/delete_material',{material:row.id,revision:row.revision});
+          done.push(row.id);
+        }catch(e){errors.push(row.id+' · '+e.message);}
+      }
+      setSelected(previous=>previous.filter(id=>!done.includes(id)));
+      setRemoved(done.length);
+      await refresh();
+    }catch(e){errors.push(e.message);}
+    finally{setBusy(false);setError(errors.join('；'));}
+  }
+  return <>
+    <Panel title="均质材料与报告">
+      {removed>0&&<p className="good" role="status">{t('已删除草稿')} · {removed}</p>}
+      <ErrorText error={error}/>
+      <SearchTable rows={rows} cols={['select','id','name','report_status','flow_status','到期提醒','class','model','color','revision','RoHS 失效日期','MSDS 失效日期','surveys']}
+        defaultColumns={['select','id','name','report_status','flow_status','到期提醒']}
+        searchLabel="搜索编码、名称、报告编号或状态" searchPlaceholder="搜索编码、名称、报告编号或状态"
+        searchColumns={['id','name','class','model','report_status','flow_status','到期提醒','surveys','report_numbers']}
+        columnLabels={{color:"均质材料颜色",select:'选择',id:terms.materialCode,name:terms.materialName,model:terms.materialModel,class:terms.materialCategory,revision:'版本',report_status:terms.reportStatus,flow_status:terms.flowStatus}}
+        mobileColumns={['select','id','name','report_status','flow_status','到期提醒']}
+        empty="尚未建档。请从材料填报进入创建均质材料。"
+        filters={{report_status:reportLibraryStatuses,flow_status:['草稿','待审核','驳回','通过']}}
+        toolbarActions={()=>rows.some(row=>row.draft_deletable)&&<Btn quiet disabled={busy||!selectedRows.length}
+          onClick={()=>deleteDrafts(selectedRows)}>{t('删除所选草稿')}{selectedRows.length>0&&' ('+selectedRows.length+')'}</Btn>}
+        renderCell={(column,row)=>{
+          if(column==='select')return row.draft_deletable?<input className="material-draft-checkbox" type="checkbox" disabled={busy}
+            aria-label={t('选择草稿')+' '+row.id} checked={selected.includes(row.id)} onChange={e=>{
+              const checked=e.target.checked;
+              setSelected(previous=>checked?[...previous,row.id]:previous.filter(id=>id!==row.id));
+            }}/>:null;
+          if((column==='class'||column==='color')&&row[column])return t(row[column]);
+          return ['report_status','flow_status'].includes(column)?<Chip value={row[column]}/>:undefined;
+        }}
+        actions={row=><>
+          <Btn link onClick={()=>open('material',{material:row.id,readOnly:true})}>{t('查看')}</Btn>
+          {row.state==='DRAFT'&&<Btn link onClick={()=>open('packet',{material:row.id})}>{t('编辑')}</Btn>}
+          {row.state==='PUBLISHED'&&<Btn link onClick={()=>open('material',{material:row.id})}>{t('更新报告')}</Btn>}
+          {row.draft_deletable&&<Btn link disabled={busy} onClick={()=>deleteDrafts([row])}>{t('删除')}</Btn>}
+        </>}/>
+    </Panel>
+  </>;
+}
+
+function SupplierAccount({supplier, contacts}) {
+  const {data}=useApp(),t=useSupplierText();
+  return <>
+    <Panel title="供应商资料">
+      <dl className="supplier-facts">
+        <div><dt>{t('厂商代码')}</dt><dd>{data.user.supplier}</dd></div>
+        <div><dt>{t('供应商名称')}</dt><dd>{fmt(supplier?.name)}</dd></div>
+        <div><dt>{t('地址')}</dt><dd>{fmt(supplier?.address)}</dd></div>
+      </dl>
+    </Panel>
+    <SupplierContacts contacts={contacts} confirmation={data.contact_confirmation||{}}/>
+    <AccountSecurity/>
+  </>;
+}
+
+export default function SupplierPortal({page, navigate}) {
+  const t=useSupplierText();
+  const {data} = useApp();
+  const code = data.user.supplier;
+  useEffect(()=>{
+    if(data.user.role==='supplier')void clearLegacySupplierDrafts(data.user.name,code);
+  },[data.user.name,data.user.role,code]);
+  if (!code || data.user.role !== 'supplier') return null;
+  const tasks = (data.tasks || []).filter(task => task.supplier === code);
+  const materials = (data.materials || []).filter(material => material.supplier === code);
+  const contacts = (data.contacts || []).filter(contact => contact.supplier === code);
+  const supplier = (data.suppliers || []).find(company => company.code === code);
+  let content;
+  if(data.contact_confirmation?.first_required) return <div className="supplier-portal">
+    <p role="status">{t('首次使用请保存并确认三组负责人资料，再进入业务流程。')}</p>
+    <SupplierAccount supplier={supplier} contacts={contacts}/></div>;
+  switch (page) {
+    case '待办任务': content = <SupplierTasks key={page} tasks={tasks}/>; break;
+    case '创建均质': content = <Panel title="填写均质材料"><MaterialPacket/></Panel>; break;
+    case '均质库': content = <><SupplierLibrary materials={materials}/><ChangeNotices/></>; break;
+    case '账户信息': content = <SupplierAccount supplier={supplier} contacts={contacts}/>; break;
+    case '培训与知识库': content = <LearningCenter/>; break;
+    case '流程查询': content = <SupplierTasks key={page} tasks={tasks} history/>; break;
+    default: content = <SupplierHome tasks={tasks} materials={materials} navigate={navigate}/>;
+  }
+  return <div className="supplier-portal">{content}<SupplierGuide navigate={navigate} home={page==='工作台'}/></div>;
+}
+import ChangeNotices from './ChangeNotices';

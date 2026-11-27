@@ -1,2 +1,143 @@
 # GAS
-Green Assessment System
+
+Green Assessment System · 物料环保认证工作台
+
+本项目供内部试用与接口联调。供应商从认证任务进入，同屏填写均质材料、成分和重量，上传成分报告与测试报告。内部审核员发布材料后，可以按料号判定、按 CAS 追溯及按客户模板导出。
+
+前端采用 React 19 和 Vite，构建产物由同一台 Ubuntu 服务器的 Nginx 与 Flask 提供。服务器运行应用时使用已构建的静态文件。本地修改前端后，在 `frontend` 目录执行 `npm ci` 和 `npm run build`，产物写入 `static`。
+
+主机为 `10.4.56.62`，服务域名为 `gas.megmeet.com`。生产配置 `ENV_AUTH_MODE=iam_supplier`。公司员工通过 IAM 登录。首次登录的员工默认只读，已有员工沿用其已配置角色。在 `ENV_IAM_ADMIN_NAMES` 配置负责权限的 IAM 登录名，多个登录名以逗号分隔。指定人员可在「系统设置」调整其他员工角色。审核权限通过独立角色授予。
+
+会话有效期自登录起为 8 小时，退出后立即失效。ERP v1 支持从服务端直接调用。MCP 只读账号使用按料号、材料、CAS 和判定的查询接口。现有对接账号的工作台概览仅返回自身账号和业务日期。
+
+供应商使用 ERP 厂商代码登录。在 ERP 同步供应商后，由审核员进入「供应商管理」为该厂商代码启用独立账号和初始密码。供应商可查看本厂资料、任务和报告，停用主数据或重置密码后原会话失效。
+
+报告复核和客户交付补件通过麦米模型网关 `https://tokenkey.megmeet.com/v1/chat/completions` 调用 `deepseek-v4.1-flash`。网关接收固定的通用复核或补件问题。报告原件、供应商申报值、实际差异和补件清单都在工作台本地处理。审核员可在待审核材料中编辑意见草稿，确认后才执行退回。
+
+运维人员将公司签发的 `tk-` 开头密钥保存到 62 的 `/etc/env-workbench-secrets/company-gateway.key`，授予应用账号读取权限。如需使用其他文件位置，可将 `ENV_COMPANY_MODEL_KEY_FILE` 设为该文件的绝对路径。可选的离线复核建议文件默认为 `/etc/env-workbench-secrets/company-gateway-guide.json`，由 `ENV_COMPANY_MODEL_GUIDE_FILE` 指定替代路径。公司标准、豁免和正式认证结论仍由工作台规则和审核流程处理。
+
+员工可在「监控日志 → AI 模型调用监控」查看当前网关密钥状态、最近成功时间、各环节的请求次数、流量和网关返回的 token 用量。切换前的模型调用保留在对应时段的历史用量中，本地复用与回退另行统计。
+
+供应商的 RoHS 和 MSDS 先在服务器读取 PDF 的文字层，配置 DeepSeek 连接后可在原件填报草稿里用模型补读。供应商选页并点击补读后，系统向模型服务发送该页渲染图。模型结果带原件页码，供核对后用于草稿。限制文字提取的 PDF 由人工核对。监控记录调用状态、耗时、流量和 token 用量。关闭该入口可设置 `ENV_REPORT_VISION_ENABLED=0`。
+
+员工和供应商均可在登录后的「AI 操作问答」下载各自的 Markdown 手册，输入问题，或上传、粘贴工作台截图。手册的对应章节用于生成操作说明，回复会附上可打开的手册章节。用户预览截图并确认已移除业务和个人资料后，62 清除图片元数据并将该截图传给麦米模型网关。视觉模型只返回当前身份手册中匹配的界面标签。手册问答是只读服务。模型暂不可用时，文字问题仍可使用手册节选。问答从回答完成起在当前标签页保留 1 小时，文字问答可在同一登录会话内刷新恢复。退出登录时清除记录。
+
+通过 IAM 登录的员工可在「MCP 插件平台」生成有效期 30 天的个人凭据，复制该页的配置，加入公司 DSH 对应的 profile patch。服务地址为 `https://gas.megmeet.com/mcp`，通过 Streamable HTTP 提供按订单或料号查任务、查任务节点、查认证状态和查材料版本四个工具。换发或撤销后旧凭据失效。DSH 使用单独的个人凭据，服务端按当前员工权限返回流程摘要，调用记录可按员工和请求编号追溯。
+
+审核员可在材料档案对应报告的「真伪核验」查看官方入口，手动登记查询回执或出具方书面回复。核验历史绑定上传原件指纹，记录与机构信息一致、不一致及暂无法核实三种结果。外部核验由审核员主动办理，系统仅保存人工记录。MSDS 核对会在质量基准明确时将同一 CAS 的申报含量与原件区间比较。
+
+RoHS 报告的「机构原件比对」支持本地识别报告二维码，以及比对审核员从机构取得的 PDF。系统按全文件 SHA-256 判断是否完全一致，指纹不同时按页标出文本和画面差异，并注明明细的扫描范围。二维码只显示页码、协议和域名。机构 PDF 只用于本轮处理，比较记录保留来源说明、指纹、结果和摘要，绑定到供应商提交的该版原件。系统在内部处理 PDF 和检测数据。此功能依赖 PyMuPDF 与 zxing-cpp。
+
+IAM 回调地址为 `https://gas.megmeet.com/api/iam/callback`。服务端配置 `ENV_IAM_BASE_URL`、`ENV_IAM_PUBLIC_ORIGIN`、`ENV_IAM_CLIENT_ID` 和 `ENV_IAM_CLIENT_SECRET_FILE`；如公司使用自建 CA，可设置 `ENV_IAM_CA_FILE`。secret 文件留在服务器私密目录，服务用户需可读。该域名的 DNS、HTTPS 入口与 IAM 注册参数由公司现场提供；缺配置时页面明确显示待配置，员工入口不会退回本地密码或匿名访问。
+
+## 按 11 项清单试用
+
+下表对应《11项功能一致性核对表_清晰版.xlsx》中的 R1–R11。
+
+| 项目 | 工作台操作与验收结果 | 接入现场需要的条件 |
+| --- | --- | --- |
+| R1 订单触发 | 在「认证任务」接收订单事件。系统按料号、供应商、厂家型号和品牌核对交易关系，记录订单行与过滤原因，重复事件返回原结果。同一来源未结案时沿用原 OPEN 任务及时限；有效且未变化的认证可复用并记录原任务与认证依据。 | ERP/SCM 提供有效交易关系、免触发原因和稳定的订单事件编号。复用需核对当前材料、关联、证据及标准，失效或变更后重新认证。 |
+| R2 超期卡控 | 系统下发当天开始计时，默认 15 天，晚签收不延长期限，未签收也会逾期。可查看冻结状态和有责任人及有效期的例外放行。 | 采购下单和交期回复两个提交入口均需调用卡控接口，并在返回阻断时停止提交。历史任务下发日无法核实会显示缺口。 |
+| R3 材料建档 | 在已签收任务点「填写资料」，录入材料类别、型号、自身供应商、CAS 成分与检测值，一次提交 MSDS 和测试报告。内部可审核发布或退回。 | 每份原件为 PDF，最大 20 MB。需先登记成分所用 CAS。 |
+| R4 反查与报告对比 | 打开材料档案查看关联料号及历次报告原件。原件长期保留，报告有效期只影响判定；新版上传不会覆盖旧版原件。选同类旧版与新版报告可比较编号、日期、文件摘要和检测值，变化项高亮。 | Ubuntu 定时任务生成到期提醒。通知记录可在工作台内查看；邮件投递依赖公司 SMTP 配置和有效收件人。 |
+| R5 材料关联与重量 | 均质材料可直接挂料号，或经多层子部件关联。填写部件倍数、材料数量、单重和单位，按克汇总并显示占比。编辑既有关联保持原编号，已发布关联变更需内部复核。交付页可按项目、BOM、料号选定供货供应商，交付只计算选中来源的材料、重量及报告。 | 未选源的多供应商物料、失效或已删除的选定交易来源会阻断交付；同一供应商多个有效 MPN/品牌的精确绑定仍待扩展，当前维持待定。BOM 更新会保留仍在清单中的料号选源，移除的料号再次加入后需重新选源。 |
+| R6 CAS 反查 | 在「CAS 影响范围」输入 CAS 号、物质名称或已登记别名的部分内容，查结构化成分记录涉及的材料、料号、BOM 及项目，可导出 Excel。 | 先维护 CAS 字典、成分、物料关联及项目 BOM。PDF 原文的全文检索需另行建设。 |
+| R7 变更重认 | 接收物料或 BOM 变更，保留差异，重开认证任务。供应商也可从已发布材料发起修订，关联料号回到待重认状态，旧原件仍可查阅。 | 接入 PLM/TC、ERP 等变更源，提供准确的前后值及唯一事件编号。 |
+| R8 客户交付 | 选项目 BOM 及一个或多个客户，先检完整性，再下载含各客户 Excel 清单及 PDF 原件的 ZIP。资料缺口、超标或待定会阻断交付。 | 当前模板配置列名、字段映射、必需调查项及版本。客户固定版式、签章或外部系统上传需按各客户样表联调。 |
+| R9 逐料判定 | 审核员发布注明文件与条款的公司或客户标准。按材质分别比对检测值与成分，记录版本、报告和 PASS / FAIL / 待定。 | 环保负责人确认正式版本、材质适用范围和限值。缺标准、缺报告或需申报时可查看依据。 |
+| R10 供应商资料 | 在「供应商资料」查看编码、名称、地址，维护姓名、职位、邮箱和电话。下发和提醒按所属供应商选取收件人。 | 源系统使用稳定的供应商编码同步主数据；供应商账号绑定同一编码。 |
+| R11 调查与即时预判 | 供应商在均质库打开已保存的本厂材料草稿，在「材料符合性调查」勾选或清空 HF、REACH、POPs、PFAS 等调查项。提交审核后按修订只读，员工和供应商都能在均质库按当前修订的调查项筛选。填报 RoHS 数值时逐项显示已发布的麦米限值和超限提示。 | 先配置适用规则。调查属性仅记录供应商填报的范围，员工审核与正式判定单独办理。 |
+
+## 从 Git 仓库部署
+
+以下相对路径均以本 README 所在的应用目录为准。Python 服务入口为 `wsgi.py`，物料认证、供应商填报和审核流程由 Flask 应用提供。ERP 接入见 [ERP 接口联调说明](ERP接口联调说明.md)，员工的 DSH 工具通过该应用的 `/mcp` 提供。要重建网页，在 `frontend/` 执行 `npm ci` 和 `npm run build`，确认生成 `static/index.html` 后，按下文 Ubuntu 部署步骤安装。
+
+下列文件与数据通过公司内部渠道单独交付。克隆仓库后按表内路径配置或恢复。
+
+| 项目 | 配置位置和用途 |
+| --- | --- |
+| 公司 A17 正式 PDF 原件 | 放到 `references/standard-a17.pdf`，或通过 `ENV_A17_REFERENCE` 指向受控副本。新环境安装后执行 `sudo bash /opt/env-workbench/deploy/manage.sh publish-a17`，该命令会核对 SHA-256。缺少原件时，员工无法打开标准 PDF，新库也无法用该命令发布 A17。 |
+| 「老板」客户的 Word 空白声明模板 | 将客户批准的模板放到 `references/customer-boss-blank.docx`。缺少模板会影响该客户的 Word 声明试生成和包含声明的交付包。 |
+| 生产配置和 HTTPS 证书 | 使用服务器上的 `/etc/env-workbench.env` 配置环境，按其中的路径供应 IAM、ERP、模型和会话凭据。HTTPS 使用公司签发的证书链和配套私钥，按下文的 `deploy/enable-https.sh` 步骤配置。 |
+| 历史业务与上传原件 | 从同一批内部备份恢复 `ENV_DATABASE_URL` 对应的 PostgreSQL 库及 `ENV_ATTACHMENT_DIR` 对应的附件目录。默认附件目录为 `/data/env-workbench/attachments`（独立数据盘）或 `/var/lib/env-workbench/attachments`。恢复后抽查同一报告能否按历史版本下载并核对摘要。 |
+
+## Windows 本机试用
+
+在本 README 所在目录打开 PowerShell，使用已安装的 Python 3.11 或 3.12 执行以下命令。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py --local
+```
+
+程序在本机 8765 端口启动，并打开带一次性登录票据的页面。未带 `--seed` 时从空库开始，SQLite 数据与附件保存在项目的 `data` 目录。首次创建的“本机试用”账号具有内部审核权限。
+
+可另开终端创建供应商账号，再用浏览器无痕窗口访问 `http://127.0.0.1:8765/`。将示例编码 S001 换成实际试点供应商编码。
+
+```powershell
+.\.venv\Scripts\python.exe manage.py add-user supplier01 --role supplier --supplier S001
+```
+
+若需试读既有项目拆分，可在停服后用**独立试验库**运行以下命令。包中的 170 个料号和 905 行均质材料按草稿导入，原型限值和示例结论不会成为正式标准。
+
+```powershell
+.\.venv\Scripts\python.exe app.py --local --db data\prototype.sqlite --seed '..\EW环保接入_MCP验证_交付包_20261103.zip'
+```
+
+## Ubuntu 内网试点部署
+
+以下步骤针对专门分配给本项目的新 Ubuntu 主机。将本目录复制到该机，在含 `app.py` 的源码目录执行。安装脚本需要能访问 Ubuntu 软件仓库和所配置的 Python 包源。
+
+```bash
+sudo bash deploy/install.sh
+sudo systemctl status env-workbench.service --no-pager
+sudo bash /opt/env-workbench/deploy/manage.sh add-user env-reviewer --role reviewer
+sudo bash /opt/env-workbench/deploy/manage.sh add-user supplier01 --role supplier --supplier S001
+```
+
+脚本安装 PostgreSQL、Gunicorn、Nginx 和 systemd 服务。浏览器访问 `http://服务器地址:8080/`。上述账号名为示例，首次创建时在终端输入并确认至少 12 位的密码。另有 `reader` 只读账号及 `integration` 系统对接账号。正式开放访问前，配置公司内网 HTTPS 入口，启用 `ENV_HTTPS=1` 并重启工作台服务。
+
+数据库连接配置位于 `/etc/env-workbench.env`。安装时若检测到独立挂载的 `/data` 数据盘，报告原件保存在 `/data/env-workbench/attachments`，其余环境使用 `/var/lib/env-workbench/attachments`。备份 PostgreSQL、实际附件目录、部署配置及会话密钥，恢复演练应核对历史报告可下载、文件摘要一致，以及客户资料包可重新生成。
+
+员工审核员和只读员工可进入「监控日志」，按访问请求或业务操作、异常状态及关键词查询，并翻页查看时间、操作人、供应商、状态、耗时和问题编号。详情以可读字段展示脱敏后的业务内容，页面还显示近 24 小时请求与错误、原件数量、存储盘余量及最近备份状态；空间偏低或备份失败时显示相应提示。供应商和接口账号无此入口或读取权限。页面请求失败时显示的问题编号可用于定位对应日志。
+
+日常备份超过 36 小时没有成功记录时，监控显示备份逾期。备份恢复演练应使用隔离数据库和独立附件目录。
+
+供应商在同一材料表单上传测试报告与成分报告 / MSDS；各版原件作为长期档案保留，报告到期、材料修订及新版上传均不删除历史原件。材料档案提供历次报告下载与版本比较。永久保留仍需管理员持续维护存储空间、独立备份和恢复演练；客户交付 ZIP 是临时生成文件，不等同于报告原件档案。
+
+手工备份可运行 `sudo bash /opt/env-workbench/deploy/backup.sh`。备份包含数据库、报告原件、源代码、配置和会话密钥，并生成 SHA-256 校验清单，目录仅限服务器管理员访问。已配置的 IAM 密钥和本站 HTTPS 证书、私钥也会单独备份。恢复时按备份环境文件指定的路径还原这些文件及所属权限。客户 ZIP 导出在数据盘临时目录构建并随下载结束清理，避免整包占用应用内存。
+
+`env-workbench-backup.timer` 按北京时间每天 03:30 执行备份，附加不超过 5 分钟随机延迟。备份对照同一数据库快照检查所有报告引用，并验证原件内容与 SHA-256 摘要；缺失或损坏会标记失败。相邻快照复用未变化原件，保留旧快照，避免每天重复占用相同文件的空间。员工监控页只读取安全的备份状态，不提供密钥和备份目录下载。原件及其历史版本不设自动删除日期，空间不足需扩容；同机备份仍需由公司备份平台提供异机保护。
+
+由 62 本机提供 HTTPS 时，使用公司签发的完整证书链及配套 PEM 私钥执行 `sudo bash /opt/env-workbench/deploy/enable-https.sh /证书路径/fullchain.pem /私钥路径/private-key.pem`。脚本先验证域名、公有 CA 链、有效期和密钥匹配，再启用 443、HTTP 跳转和 Secure 会话 Cookie；配置或实际 TLS 健康检查失败会恢复之前的入口配置。私钥不写入源码目录。公司统一网关终结 HTTPS 时由网关配置证书，仍需启用应用的 `ENV_HTTPS=1`。
+
+2026-11-17 已在 62 启用 `https://gas.megmeet.com`，证书覆盖 `*.megmeet.com`，北京时间 2026-12-26 07:59:59 到期。公司 DNS `10.3.1.2` 的 A 记录已指向 62，其余 DNS 的同步需由内网管理员完成。应用能够生成公司 IAM 授权跳转，真实员工登录还需首次浏览器完整回调验收。
+
+默认 PostgreSQL 连接为 `postgresql:///envworkbench`。服务通过本机 Unix 套接字及 peer 认证，使用系统账号 `envworkbench` 访问同名数据库。维护时使用上面的 `sudo bash /opt/env-workbench/deploy/manage.sh ...`，脚本会切换到该系统账号，再创建工作台登录账号。
+
+### 到期提醒与邮件
+
+Ubuntu 安装脚本启用 `env-workbench-notifications.timer`，每 15 分钟检查一次。管理员在「系统设置」维护任务和报告各自的提前天数、重复间隔和启用状态。默认提前 15 天、每隔 1 天提醒一次。值班人员可在「待办任务」查看收件人、投递结果及失败重试。
+
+```bash
+systemctl list-timers env-workbench-notifications.timer --all
+sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
+```
+
+默认只生成提醒，邮件保留为待投递。需要实际发送时，由管理员在 `/etc/env-workbench.env` 配置公司批准的 `ENV_SMTP_HOST`、`ENV_SMTP_FROM`；默认 STARTTLS、587 端口。按邮件服务器要求设置 `ENV_SMTP_SECURITY` 和 `ENV_SMTP_PORT`；需要认证时同时设置 `ENV_SMTP_USER` 和 `ENV_SMTP_PASSWORD`。配置生效后，定时任务将处理队列中的有效收件人。先用指定测试收件地址验证邮件送达，再接入正式联系人。
+
+## 接口与首轮验收
+
+- 登录使用 `POST /api/login` 与会话 Cookie。业务 POST 使用 JSON，携带 `Content-Type: application/json` 和 `X-Workbench: 1`。
+- ERP/SCM 的采购下单和交期回复提交点分别调用 `/api/erp/v1/control/purchase` 与 `/api/erp/v1/control/promise`。已同步且符合条件的供应商返回 HTTP 200，业务阻断返回 HTTP 409，未同步返回 HTTP 404。超时处理由双方联调确认。
+- ERP 使用新的版本化 JSON 接口同步主数据、供货关系及订单，分别查询批次处理与认证状态。联调说明、合成样例及回执详见《ERP接口联调说明.md》。
+- 在服务器 `/etc/env-workbench.env` 中设置 `ENV_ERP_V1_AUTH=direct` 并重启工作台服务。开启后，能够访问 GAS 的服务端均可直接调用已发布的 ERP v1 业务接口。Nginx 将实际来源地址交给应用，用于记录调用日志。
+- 供应商确认收到需求后，可下载并填报。认证在补齐材料和使用重量后单独提交审核，调查由供应商回复后单独审核，调查逾期不参与采购冻结。
+- 均质库保留历版原件。RoHS 录入固定十项，允许 ND、NA 和数值，ND/NA 按适用规则留待确认。RoHS 和 MSDS 分别按生效日起最多一年和五年计算有效期。原件在工作台内按 PDF 文字层和表格读取，纯扫描件由经办人查看原件填写。审核依据以确认的样品、正式适用标准和发布版本为准。
+- 「麦米环保标准」提供 A17 原文和要点。员工在物料认证第一阶段按 A17 核对本轮关联材料的用途、报告和适用条款。均质材料入库审核检查材料资料、成分和报告，后续查询和交付引用有效的认证结果。CAS 字典可按 CAS 号和物质名称查询。公司员工通过 IAM 登录后可新增条目。系统检查 CAS 校验位和重复名称，保留来源和操作日志。审核员可导入小批量 CSV，必填 `cas,name`，可选 `source,source_ref`。公共名录可用 `import_cas_labels.py --missing-chinese-only` 预检中文名增量，通过后加 `--apply` 导入。
+- 批量 CAS 源为 [PubChem Compound Extras](https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/)。`prepare_cas_pubchem.py` 根据官方校验文件准备批量 CSV。`import_cas_pubchem.py` 通过 PostgreSQL COPY 载入包含来源的快照，保留已有条目。同一 CAS 对应多个 CID 时保留备选映射并提示核对。`deploy/cas-search-postgres.sql` 用于安装批量查询索引。可分别导入明确 CAS 标注和提交方同义词中校验通过的 CAS，快照编号应包括来源、日期和校验值。
+- CAS 字典显示全库总数并逐页读取。`prepare_cas_titles.py` 从通过官方 MD5 校验的 `CID-Title.gz` 取出字典对应的 CID 标题。`import_cas_names.py --origin titles` 按原 CAS 对应的 CID 回填名称并保存来源。跨快照的多 CID 记录保留待核对状态，已有人工名称及别名保留。若已导入提交方同义名称，官方标题会优先用于没有冲突的条目。
+- PLM/TC 或其他变更源向 `/api/action/change` 提交事件。EW/DSH 可通过 `mcp_adapter.py` 的四个只读工具查询料号、材料、CAS 影响范围和判定。部署时配置 `ENV_WORKBENCH_URL`、`ENV_WORKBENCH_USER`、`ENV_WORKBENCH_PASSWORD`；账号宜用 `reader`，远程地址使用 HTTPS。
+- 在本目录运行 `python -m unittest discover -s tests -p test_mcp.py -v` 可复验 MCP。默认使用独立临时 SQLite 库，在本机启动 HTTP 服务，通过 stdio 验证四项查询、调用失败及只读账号的写入权限。
+- 提供一张已签收订单、两份报告、一版签批规则和一个真实客户模板，从供应商填报一直走到资料包下载。随后修订报告，核查旧版本可追溯、原交付被阻断、关联料号重开任务。采购人员同时在 ERP/SCM 验证逾期供应商的下单和交期回复两个入口。

@@ -1,0 +1,354 @@
+from io import BytesIO
+import json
+import os
+import re
+import tempfile
+import unicodedata
+import zipfile
+from datetime import datetime, timezone
+from itertools import chain
+from pathlib import Path
+from openpyxl import Workbook
+from core import assess, audit, bom_sources, catalog_links, js, latest, one, require, rows
+from files import attachment_root, evidence_bytes, retention_metadata
+from reports import add_library_status
+from substances import readable_labels
+from material_policy import check_claims, exemption_register
+from customer_layouts import binding, boss_declaration, delivery_material, layout_workbook
+from supplemental_results import CATALOG, KEYS
+
+
+_XML_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def spreadsheet(headers, records):
+    w = Workbook()
+    sheet = w.active
+    sheet.title = "清单"
+    for row,values in enumerate(chain([headers],records),start=1):
+        for column,value in enumerate(values,start=1):
+            if isinstance(value,str):
+                cell = sheet.cell(row=row,column=column,value=_XML_CONTROL.sub("�",value))
+                cell.data_type = "s"
+            else:
+                sheet.cell(row=row,column=column,value=value)
+    sheet.freeze_panes="A2"
+    sheet.auto_filter.ref=sheet.dimensions
+    out=BytesIO()
+    w.save(out)
+    return out.getvalue()
+
+
+def supplemental_rows(assays, evidence):
+    for eid,assay in sorted(assays.items()):
+        source=evidence[eid]
+        for substance in CATALOG[assay["kind"]]:
+            value=assay["readings"].get(substance["key"])
+            if value is None or value=="":
+                continue
+            yield [", ".join(sorted(assay["items"])),source["material"],source["revision"],assay["kind"],
+                   substance["key"],substance["zh"],substance["en"],substance["cas"],value,"ppm",
+                   source["number"],source["filename"],source["path"],source["sha256"],assay["issued"],assay["expires"]]
+
+
+def impact(db, query):
+    require(isinstance(query, str) and len(query) <= 400, "请输入 1 至 200 字的物质名称、别名或 CAS 内容")
+    term = unicodedata.normalize("NFKC", query).casefold().strip()
+    require(0 < len(term) <= 200 and term.isprintable(), "请输入 1 至 200 字的物质名称、别名或 CAS 内容")
+    # Normalize in Python so SQLite and PostgreSQL agree on full-width text and Unicode casefold.
+    # Substring matching treats %, _ and backslash literally; user input never becomes SQL syntax.
+    matches = {}
+    # Reverse search covers business compositions, regardless of the dictionary's size.
+    candidates = db.execute("""select ch.cas,ch.name,a.term,l.name_zh,l.name_en from (select distinct cas from composition) used
+                              join chemical ch on ch.cas=used.cas left join alias a on a.cas=ch.cas
+                              left join chemical_labels l on l.cas=ch.cas""")
+    for chemical in candidates:
+        for field, value in (("cas", chemical["cas"]), ("name", chemical["name"]), ("alias", chemical["term"]),
+                             ("name", chemical["name_zh"]), ("name", chemical["name_en"])):
+            if value is not None and term in unicodedata.normalize("NFKC", value).casefold():
+                cas = chemical["cas"]
+                if cas not in matches:
+                    labels = readable_labels(dict(chemical))
+                    matches[cas] = {"by": set(), "terms": set(),
+                                    "substance": labels["name_zh"] or labels["name_en"] or labels["name"]}
+                match = matches[cas]
+                match["by"].add(field)
+                match["terms"].add(value)
+    found = []
+    chemical_ids = sorted(matches)
+    # Batch the joined lookup, rather than running one query per substance/material.
+    # Keep within the traditional SQLite parameter limit without a database-specific extension.
+    for start in range(0, len(chemical_ids), 500):
+        batch = chemical_ids[start:start + 500]
+        placeholders = ",".join("?" for _ in batch)
+        found.extend(rows(db,"""select distinct c.cas,m.id material,m.name,m.supplier,m.state,c.ppm,
+             c.revision,m.revision as current_revision,(c.revision<>m.revision) as history,
+             l.item,b.bom,b.project from composition c
+             join material m on m.id=c.material
+             left join link l on l.material=m.id left join bom b on b.item=l.item
+             where m.state<>'DELETED' and c.cas in (""" + placeholders + """) and (
+               c.revision=m.revision or (
+                 m.state<>'PUBLISHED' and c.revision=m.revision-1
+                 and not exists(select 1 from composition n where n.material=m.id
+                                  and n.revision=m.revision and n.cas=c.cas)
+               )
+             )""", *batch))
+    for record in found:
+        matched = matches[record["cas"]]
+        record["substance"] = matched["substance"]
+        record["matched_by"] = sorted(matched["by"])
+        record["matched_terms"] = sorted(matched["terms"])
+        record["composition_source"] = "previous_revision_fallback" if record["history"] else "current_revision"
+        record["history_note"] = "修订尚未发布，当前修订未填写此物质，展示上一修订成分供追溯；不代表当前已认证。" if record["history"] else None
+    return sorted(found, key=lambda record: tuple(str(record[field] or "") for field in
+                  ("material", "item", "project", "bom", "cas")))
+
+
+def item_export(db, item):
+    """Internal parts register with provenance and state for each material row."""
+    from portal import material_return_context
+
+    require(one(db,"select code from item where code=?",item),"料号不存在")
+    links = catalog_links(db,item)["links"]
+    materials = {}
+    for link in links:
+        materials.setdefault(link["material"],{
+            "id":link["material"],"revision":link["revision"],"state":link["state"],
+        })
+    add_library_status(db,list(materials.values()))
+    material_return_context(db, materials.values())
+    states = {"DRAFT":"草稿","REVIEW":"待审核","PUBLISHED":"通过"}
+    report_kinds = (("TEST","RoHS 测试报告","rohs_expiry_revision"),("MSDS","MSDS 文件","msds_expiry_revision"))
+    source_revisions = {(material["id"],revision) for material in materials.values()
+                        for revision in (material["revision"],material["rohs_expiry_revision"],material["msds_expiry_revision"])
+                        if revision is not None}
+    reports = {source: latest(db,*source) for source in source_revisions}
+
+    def report_refs(material, library=False):
+        refs = []
+        for kind, label, expiry_revision in report_kinds:
+            revision = material[expiry_revision] if library else material["revision"]
+            report = reports.get((material["id"],revision),{}).get(kind)
+            if report:
+                refs.append(f"{label} {report['number']}（第 {revision} 版，失效日期 {report['expires'] or '待核实'}）")
+        return "、".join(refs)
+
+    result = []
+    for link in links:
+        material = materials[link["material"]]
+        path = link["path"] and json.loads(link["path"])
+        if path is not None:
+            path = " / ".join(f"{step['name']} × {step.get('qty','待核实')}" for step in path) or "直接关联"
+        if link["state"]=="PUBLISHED" and link["valid_revision"]==0:
+            relation = "关联变更待复核"
+        elif link["valid_revision"]!=link["revision"]:
+            relation = "待重认证"
+        else:
+            relation = "已确认" if link["state"]=="PUBLISHED" else "随材料待审"
+        flow_state = "驳回" if material.get("returned") else states.get(material["state"],"待核实")
+        current_reports = report_refs(material)
+        status_reports = report_refs(material, library=True)
+        status_reference = "见当前版本报告" if status_reports and status_reports == current_reports else status_reports
+        result.append([item,link["material"],link["name"],link["supplier"],link["revision"],
+                       flow_state,material["report_status"],relation,path,link["quantity"],link["weight"],
+                       link["unit"],link["grams"],current_reports,status_reference])
+    return spreadsheet(["物料编码","均质材料编码","均质名称","填报供应商","版本","流程状态","报告状态","关联状态",
+                        "使用位置","材料数量","单个材料重量","重量单位","用量重量（g）","当前版本报告","报告状态依据"],result)
+
+
+def test_values_text(report):
+    try:
+        readings = json.loads((report or {}).get("values_json") or "{}")
+    except (ValueError,TypeError):
+        return ""
+    if not isinstance(readings,dict):
+        return ""
+    return "; ".join(f"{key} {value:g} ppm" if type(value) in (int,float) else f"{key} {value}"
+                     for key,value in sorted(readings.items()))
+
+
+DELIVERY_ACTIONS = {
+    "setup": ("环保负责人 · 模板与标准", "核实客户要求的模板和标准版本，在系统维护后重新预检。"),
+    "source": ("采购或物料负责人 · 供货来源", "核实项目使用的供应商、品牌和型号，以及对应的拆分和用量。"),
+    "materials": ("供应商与资料经办人 · 补充资料", "打开对应料号或材料档案，补齐缺少的资料，再提交审核。"),
+    "review": ("环保审核员 · 核对依据", "从预检明细打开判定依据，核对样品、报告版本和适用规则。"),
+}
+
+
+def delivery_actions(summary, guide=None):
+    by_category = {}
+    for gap in summary["gaps"]:
+        if gap["issue"] == "PENDING" and gap.get("detail", {}).get("gaps"):
+            continue
+        category = gap.get("category", "review")
+        facts = by_category.setdefault(category, {})
+        key = (gap["customer"], gap.get("item"), gap.get("material"), gap["issue"])
+        facts[key] = {field:gap[field] for field in ("customer","item","material","issue") if field in gap}
+    result=[]
+    for category,(owner,instruction) in DELIVERY_ACTIONS.items():
+        if category in by_category:
+            facts=by_category[category]
+            result.append(dict(owner=owner,action=guide["checks"][category] if guide else instruction,
+                               count=len(facts),examples=list(facts.values())[:5]))
+    return result
+
+
+def package(db, project, bom, customers, preview, actor, record_audit=True):
+    require(isinstance(customers,list) and customers and all(isinstance(customer,str) and customer.strip()
+            for customer in customers) and len(customers)==len(set(customers)),"请选择客户")
+    items=rows(db,"select i.* from item i join bom b on b.item=i.code where b.project=? and b.bom=? order by i.code",project,bom)
+    require(items,"项目或 BOM 无物料")
+    sources = {item["item"]:item for item in bom_sources(db,project,bom)["items"]}
+    plans=[]
+    gaps=[]
+    checked={}
+    for customer in customers:
+        tpl=one(db,"select * from template where customer=? and active=1",customer)
+        if not tpl:
+            gaps.append(dict(customer=customer,issue="缺客户模板",category="setup"))
+            continue
+        mapping=json.loads(tpl["mapping"])
+        layout=binding(db,customer,tpl["version"])
+        layout_materials=[]
+        output=[]
+        evidence={}
+        assays={}
+        declarations=[]
+        for i in items:
+            item=i["code"]
+            source = sources[item]
+            supplier = source["supplier"]
+            if not source["valid"]:
+                gaps.append(dict(customer=customer,item=item,issue="BOM 选定供应商已失效或交易关系已删除，请重新选源",category="source"))
+                continue
+            result=assess(db,item,customer,supplier=supplier,checked=checked)
+            if result["verdict"]!="PASS":
+                gaps.append(dict(customer=customer,item=item,issue=result["verdict"],detail=result,category="review"))
+                source_issues={option["source_issue"] for option in source["options"] if option.get("source_issue")}
+                for reason in result["gaps"]:
+                    category="source" if reason in source_issues else "setup" if reason.startswith("缺少已批准的标准版本") else "review"
+                    gaps.append(dict(customer=customer,item=item,issue=reason,category=category))
+            tree=catalog_links(db,item,supplier=supplier)
+            if tree["total_g"] is None:
+                gaps.append(dict(customer=customer,item=item,issue=tree["weight_gap"] or "缺少拆分或重量",
+                                 category="source" if tree["weight_gap"] else "materials"))
+            for l in tree["links"]:
+                mid,rev=l["material"],l["revision"]
+                surveys=[s["name"] for s in rows(db,"select name from survey where material=? and revision=?",mid,rev)]
+                missing=sorted(set(json.loads(tpl["surveys"]))-set(surveys))
+                if missing:
+                    gaps.append(dict(customer=customer,item=item,material=mid,issue="缺调查 "+", ".join(missing),category="materials"))
+                files=latest(db,mid,rev)
+                report=files.get("TEST")
+                claims=exemption_register(db,report["id"]) if report else []
+                if claims:
+                    try:
+                        check_claims(db,report["id"],l["class"],approve=True)
+                        require(all(claim["customer"]==customer for claim in claims),"豁免接受凭据与本次交付客户不一致")
+                    except ValueError as error:
+                        gaps.append(dict(customer=customer,item=item,material=mid,issue=str(error),category="review"))
+                        continue
+                included=["TEST","MSDS"]
+                for kind in ("HALOGEN","REACH"):
+                    ref=files.get(kind)
+                    if not ref:
+                        continue
+                    readings={k:v for k,v in json.loads(ref["values_json"] or "{}").items()
+                              if k in KEYS[kind] and v is not None and v!=""}
+                    if not layout and not readings:
+                        continue
+                    eid=ref["id"]
+                    included.append(kind)
+                    if eid not in assays:
+                        try:
+                            evidence_bytes(db,eid)
+                        except (ValueError,OSError):
+                            gaps.append(dict(customer=customer,item=item,material=mid,issue=kind+" 原件缺失或摘要不一致",category="materials"))
+                        assays[eid]=dict(items=set(),kind=kind,issued=ref["issued"],expires=ref["expires"],readings=readings)
+                    assays[eid]["items"].add(item)
+                if preview or result["verdict"]!="PASS" or tree["total_g"] is None or missing:
+                    continue
+                for claim in claims or [{}]:
+                    declarations.append([customer,project,bom,item,mid,rev,result["verdict"],js(result["versions"]),
+                        report["number"],claim.get("substance"),claim.get("code","无已选条款"),claim.get("description"),
+                        claim.get("rationale"),claim.get("expires"),claim.get("customer_acceptance"),
+                        claim.get("basis_filename"),claim.get("basis_sha"),claim.get("approved_by")])
+                for kind in included:
+                    report = files[kind]
+                    eid = report["id"]
+                    evidence[eid] = {
+                        "material": mid, "revision": rev, "number": report["number"],
+                        "filename": report["filename"], "sha256": report["sha"],
+                        "path": f"reports/{eid}-{report['kind']}.pdf", "retention": retention_metadata()
+                    }
+                values=dict(item=item,description=i["description"],project=project,bom=bom,customer=customer,
+                     version=tpl["version"],verdict=result["verdict"],material=mid,name=l["name"],supplier=l["supplier"],
+                     material_revision=rev,unit=l["unit"],weight=l["weight"],quantity=l["quantity"],
+                     model=l["model"],maker=l["maker"],
+                     grams=l["grams"],report=files.get("TEST",{}).get("number"),msds=files.get("MSDS",{}).get("number"),
+                     surveys=", ".join(surveys),pfas_survey="已登记 PFAS 调查" if "PFAS" in surveys else "尚未登记")
+                if any(field in ("cas","composition") for field in mapping.values()):
+                    parts=rows(db,"select cas,ppm from composition where material=? and revision=? order by cas",mid,rev)
+                    values["cas"]=", ".join(part["cas"] for part in parts if part["cas"]!="/")
+                    values["composition"]="; ".join(f"{'其它' if part['cas']=='/' else part['cas']} {part['ppm']:g} ppm"
+                                                    for part in parts)
+                if "test_values" in mapping.values():
+                    values["test_values"]=test_values_text(files.get("TEST"))
+                output.append([values[v] for v in mapping.values()])
+                if layout:
+                    layout_materials.append(delivery_material(db,values,l,files,claims))
+        plans.append((customer,tpl["version"],mapping,output,evidence,declarations,layout,layout_materials,assays))
+    summary=dict(project=project,bom=bom,customers=customers,item_count=len(items),ready=not gaps,gaps=gaps)
+    if preview or gaps:
+        return summary,None
+    export_dir = Path(os.environ.get("ENV_EXPORT_DIR", attachment_root(db).parent / "exports"))
+    export_dir.mkdir(mode=0o750, parents=True, exist_ok=True)
+    stream = tempfile.TemporaryFile(mode="w+b", dir=export_dir)
+    returning_stream = False
+    try:
+        with zipfile.ZipFile(stream,"w",zipfile.ZIP_DEFLATED,allowZip64=True) as z:
+            manifest=[]
+            for n,(customer,version,mapping,output,evidence,declarations,layout,layout_materials,assays) in enumerate(plans,1):
+                folder=f"customer-{n}/"
+                z.writestr(folder+"资料清单.xlsx",spreadsheet(list(mapping),output))
+                z.writestr(folder+"符合性声明（DoC）明细.xlsx",spreadsheet(
+                    ["客户","项目","BOM","料号","均质材料","修订","系统判定","判据版本","RoHS报告编号",
+                     "申报物质","豁免条款号","条款适用条件","适用性说明","有效期至","客户接受情况","依据文件","依据摘要 SHA-256","核定人"],
+                    declarations))
+                manifest.append(dict(customer=customer,version=version,folder=folder,
+                                     generated_at=datetime.now(timezone.utc).isoformat(),
+                                     reports=[evidence[eid] for eid in sorted(evidence)]))
+                if any(s["readings"] for s in assays.values()):
+                    filename="卤素及SVHC检测明细.xlsx"
+                    z.writestr(folder+filename,spreadsheet(
+                        ["适用物料编码","均质材料编码","材料修订","报告类型","项目编号","中文物质名称","英文物质名称",
+                         "CAS号","填报结果","填报单位","报告编号","原件文件名","包内原件路径","原件SHA-256","生效日期","失效日期"],
+                        supplemental_rows(assays,evidence)))
+                    manifest[-1]["supplemental_results"]=filename
+                if layout:
+                    filename=layout+"客户样表（交付核对底表）.xlsx"
+                    z.writestr(folder+filename,layout_workbook(layout,layout_materials))
+                    manifest[-1]["customer_workbook"]=filename
+                    if layout=="老板":
+                        declaration="有害物质声明（待复核签署）.docx"
+                        z.writestr(folder+declaration,boss_declaration(layout_materials))
+                        manifest[-1]["unsigned_declaration"]=declaration
+                for eid in sorted(evidence):
+                    try:
+                        original = evidence_bytes(db,eid)
+                    except (ValueError,OSError):
+                        ref = evidence[eid]
+                        gaps.append(dict(customer=customer,material=ref["material"],
+                                         report=ref["number"],issue="报告原件缺失、不可读或摘要不一致"))
+                        summary["ready"] = False
+                        return summary,None
+                    z.writestr(folder+evidence[eid]["path"],original)
+            z.writestr("交付索引.json",js(manifest))
+        if record_audit:
+            audit(db,actor,"客户资料交付",summary)
+        stream.seek(0)
+        returning_stream = True
+        return summary,stream
+    finally:
+        if not returning_stream:
+            stream.close()

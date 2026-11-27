@@ -1,0 +1,1368 @@
+import argparse
+import base64
+import getpass
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import sqlite3
+import tempfile
+import time
+import webbrowser
+import zipfile
+from contextlib import closing
+from datetime import date, timedelta
+from pathlib import Path
+from threading import Timer
+
+from flask import Flask, Response, g, jsonify, request, send_file, session
+from werkzeug.exceptions import HTTPException
+from auth_sessions import LIFETIME_SECONDS, new_session, revoke_session, session_is_active
+from core import (ROOT, COMPANY, Problem, assess, audit, bom_sources, catalog_links, connect, initialize, js, one, require, rows, string)
+from workflow import apply, get_material
+from delivery import impact, package, spreadsheet
+from database import postgres
+from erp_token import TOKEN_ACTOR, TOKEN_PATH, issue_response, load_config as load_erp_token_config, reject_authorization
+from files import evidence_bytes, retention_metadata
+from reports import PDFValidationUnavailable
+from history import material_history, recent_events
+from monitoring import finish_request, read_monitoring, request_id, start_request
+from mcp_access import iam_employee, log_tool_call, register_mcp
+import portal
+
+DEFAULT_DB = ROOT / "data" / "workbench.sqlite"
+ERP_ACTIONS = {"order", "change", "supplier_sync", "relation", "item", "bom"}
+READ_MACHINE_ROUTES = {"overview", "item_detail", "material_detail", "cas", "judge_preview", "read_bom_sources",
+                       "chemical_lookup", "logout"}
+ERP_V1_ROUTES = {"erp_batch", "erp_batch_result", "erp_certifications", "erp_control", "erp_reference"}
+ERP_MACHINE_ROUTES = ERP_V1_ROUTES | {"overview", "action", "logout"}
+
+
+def supplier_access(db, user, strict):
+    if user["role"] == "supplier_portal":
+        return False
+    if user["role"] != "supplier" or not strict:
+        return True
+    return user["name"] == user["supplier"] and bool(one(
+        db, "select code from supplier_master where code=? and active=1", user["supplier"]))
+
+
+def password_hash(password, minimum=12):
+    require(isinstance(password, str) and minimum <= len(password) <= 1024,
+            f"密码长度应为 {minimum} 至 1024 位")
+    salt=os.urandom(16)
+    digest=hashlib.pbkdf2_hmac("sha256",password.encode(),salt,310000)
+    return salt, digest
+
+
+def account(db, name, password, role, supplier=""):
+    require(isinstance(name,str) and 0 < len(name.strip()) <= 200 and name.strip() == name, "账号名称无效")
+    require(role in ("reviewer","supplier","integration","reader","supplier_portal")
+            and (role!="supplier" or supplier) and (role!="supplier_portal" or not supplier),
+            "账号角色或供应商无效")
+    salt,digest = password_hash(password, minimum=6 if role=="supplier_portal" else 12)
+    db.execute("insert into account(name,role,supplier,salt,digest) values(?,?,?,?,?)",(name,role,supplier,salt,digest))
+
+
+def seed(db, path):
+    # Original workbook import interchanged item_code and seq. Split rows carry the real item code.
+    with tempfile.TemporaryDirectory() as td:
+        with zipfile.ZipFile(path) as z:
+            matches=[n for n in z.namelist() if n.replace("\\", "/").rsplit("/", 1)[-1]=="envkb.sqlite"]
+            require(len(matches)==1,"原型包中数据库不唯一")
+            temp=Path(td)/"source.sqlite"
+            temp.write_bytes(z.read(matches[0]))
+        with closing(connect(temp)) as src:
+            for r in rows(src,"select * from item"):
+                code=str(r["seq"])
+                db.execute("insert into item values(?,?) on conflict(code) do nothing",(code,r["descr"] or ""))
+                if r["bom_level"]:
+                    db.execute("insert into bom values(?,?,?) on conflict(project,bom,item) do nothing",("原型拆分清单",r["bom_level"],code))
+            for r in rows(src,"select * from split"):
+                mid=f"SPLIT-{r['id']:04}"
+                db.execute("""insert into material(id,name,class,model,maker,supplier,state) values(?,?,?,'','',?,'DRAFT')
+                              on conflict(id) do nothing""",
+                           (mid,r["material_name"] or "",r["material_class"] or "",r["vendor"] or ""))
+                path=js([dict(name=r["sub_part"],qty=1.0)]) if r["sub_part"] else "[]"
+                db.execute("""insert into link(item,material,path,quantity,valid_revision) values(?,?,?,1,1)
+                              on conflict(item,material,path) do nothing""",(r["item_code"],mid,path))
+
+
+def app_for(path, ticket=None):
+    app=Flask(__name__, static_folder="static",static_url_path="/assets")
+    if os.environ.get("ENV_TRUST_PROXY") == "1":
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=0)
+    erp_auth = os.environ.get("ENV_ERP_V1_AUTH", "session")
+    if erp_auth not in ("session", "direct"):
+        raise RuntimeError("ENV_ERP_V1_AUTH 配置无效")
+    erp_token_file = os.environ.get("ENV_ERP_TOKEN_CONFIG_FILE", "")
+    erp_token_config = load_erp_token_config(erp_token_file)
+    if erp_token_file and erp_token_config is None:
+        app.logger.warning("ERP token configuration unavailable")
+    secret_path = Path(os.environ.get("ENV_SECRET_FILE", ROOT / "data" / "session.key")) if postgres(path) else Path(path).with_suffix(".session-key")
+    secret_path.parent.mkdir(parents=True, exist_ok=True)
+    if not secret_path.exists():
+        fd, staging = tempfile.mkstemp(dir=secret_path.parent, prefix=".session-")
+        try:
+            with os.fdopen(fd, "wb") as key_file:
+                key_file.write(secrets.token_bytes(32))
+                key_file.flush()
+                os.fsync(key_file.fileno())
+            try:
+                os.link(staging, secret_path)
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(staging)
+    app.secret_key = secret_path.read_bytes()
+    if len(app.secret_key) != 32:
+        raise RuntimeError("工作台会话密钥文件不完整，请从备份恢复或重新生成")
+    app.config.update(MAX_CONTENT_LENGTH=36*1024*1024,SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Lax",
+                      SESSION_COOKIE_SECURE=os.environ.get("ENV_HTTPS") == "1",
+                      AUTH_MODE=os.environ.get("ENV_AUTH_MODE", "local"),
+                      PERMANENT_SESSION_LIFETIME=timedelta(seconds=LIFETIME_SECONDS),
+                      SESSION_REFRESH_EACH_REQUEST=False)
+    if app.config["AUTH_MODE"] not in ("local","iam_supplier"):
+        raise RuntimeError("ENV_AUTH_MODE 配置无效")
+    initialize(path)
+    from iam_auth import register_iam
+    register_iam(app, path)
+    from communications import register_communications
+    register_communications(app)
+    from supplier_access import protect, register_supplier_access, record_device, verification_mail_configured
+    from supplier_learning import register_learning
+    register_supplier_access(app,password_hash,lambda:employee() and g.user["role"]=="reviewer")
+    register_learning(app,lambda: employee())
+    register_mcp(app,path)
+    from help_center import guide_role, register_help
+    register_help(app,path)
+    tickets={ticket:time.monotonic()+180} if ticket else {}
+
+    def authorize_direct_erp(*, legacy):
+        actor = "erp-legacy-direct" if legacy else "erp-direct"
+        authorization = request.headers.get("Authorization")
+        if erp_token_file and authorization is not None:
+            status = erp_token_config.authorization_status(authorization) if erp_token_config else "invalid"
+            if status != "accepted":
+                return reject_authorization(status, legacy=legacy)
+            actor = TOKEN_ACTOR["name"] if legacy else "erp-token"
+        g.user = {"name": actor, "role": "integration", "supplier": ""}
+
+    @app.before_request
+    def before():
+        start_request()
+        if request.endpoint in ("legacy_sync", "erp_get_token"):
+            if erp_auth != "direct":
+                return jsonify(error="旧 ERP 直连接入尚未启用"),404
+            if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
+                return jsonify(error="ERP 接口仅接受服务端调用", request_id=request_id()),403
+            if request.endpoint=="erp_get_token":
+                return
+            return authorize_direct_erp(legacy=True)
+        if not request.path.startswith("/api/"):
+            return
+        if request.path=="/api/auth/options" or request.path.startswith("/api/iam/"):
+            return
+        erp_direct = erp_auth == "direct" and request.path.startswith("/api/erp/v1/")
+        multipart_report=(request.mimetype=="multipart/form-data" and
+                          request.endpoint in ("stage_material_pdf","preview_supplier_report"))
+        if erp_direct:
+            if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
+                return jsonify(error="ERP 接口仅接受服务端调用", request_id=request_id()),403
+            if request.endpoint is None:
+                return  # Let Flask return the usual 404 or 405.
+            if request.endpoint not in ERP_V1_ROUTES:
+                return jsonify(error="此接口不在 ERP 直连授权范围", request_id=request_id()),403
+            rejection = authorize_direct_erp(legacy=False)
+            if rejection is not None:
+                return rejection
+            g.erp_scope = None
+            if request.method == "POST":
+                require(request.mimetype == "application/json", "POST 须使用 Content-Type: application/json")
+        elif request.method=="POST" and (not (request.is_json or multipart_report) or request.headers.get("X-Workbench")!="1"):
+            return jsonify(error="请求格式或来源无效"),403
+        if request.method == "POST" and not multipart_report:
+            require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
+        g.db=connect(path)
+        writable = (request.method=="POST" and request.endpoint not in ("deliver", "delivery_advice", "report_review", "report_review_ai", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "help_ask")
+                    or request.method=="GET" and request.path.startswith("/api/tasks/"))
+        g.db.execute("begin immediate" if writable else "begin")
+        if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
+            return
+        user=one(g.db,"""select name,role,supplier from account where name=? and enabled=1 and credential_version=?""",
+                 session.get("name"),session.get("credential_version",1))
+        if not user:
+            if session.get("name"):
+                session.clear()
+            return jsonify(error="请登录"),401
+        production = app.config["AUTH_MODE"] == "iam_supplier"
+        if (production or session.get("sid")) and not session_is_active(g.db,user["name"],session.get("sid")):
+            session.clear()
+            return jsonify(error="请登录"),401
+        if not supplier_access(g.db,user,app.config["AUTH_MODE"]=="iam_supplier"):
+            return jsonify(error="请使用有效的厂商代码账号重新登录"),401
+        iam_identity=user["name"].startswith("iam:") or user["role"]=="reviewer"
+        if app.config["AUTH_MODE"]=="iam_supplier" and iam_identity and session.get("auth_method")!="iam":
+            return jsonify(error="公司员工请通过 IAM 登录"),401
+        if user["role"]=="supplier" and app.config["AUTH_MODE"]=="iam_supplier":
+            user["require_rohs10"]=True
+            policy=one(g.db,"select changed_at,first_contacts from supplier_password_policy where name=?",user["name"])
+            if policy and request.endpoint!="logout":
+                if user["name"]!="QA-GPCM-SUPPLIER" and policy["changed_at"]+90*86400<=time.time():
+                    session.clear()
+                    return jsonify(error="请重新登录并更新已满 90 天的密码。"),401
+                if policy["first_contacts"] and request.method=="POST" and request.endpoint not in (
+                        "supplier_role_contact","supplier_contact_preference","confirm_contact","supplier_change_password",
+                        "supplier_login_devices","help_ask") and not (request.endpoint=="action" and
+                        request.view_args.get("action") in ("contact","remove_contact")):
+                    return jsonify(error="首次使用请先在账户信息保存并确认三组负责人资料。"),403
+        if user["role"]=="reviewer" and production:
+            user["require_review_token"]=True
+            user["require_task_submission"]=True
+        g.user=user
+        scope = one(g.db,"select prefix from erp_account_scope where name=?",user["name"]) if user["role"]=="integration" else None
+        g.erp_scope = scope["prefix"] if scope else None
+        if g.erp_scope and request.endpoint is not None:
+            if request.endpoint not in ERP_MACHINE_ROUTES or request.endpoint=="action" or (
+                    request.endpoint=="erp_control" and not request.path.startswith("/api/erp/v1/")):
+                return jsonify(error="此接口不在当前演示对接账号的授权范围"),403
+        if production and session.get("auth_method")=="service" and request.endpoint is not None:
+            read_access = request.endpoint in READ_MACHINE_ROUTES and request.args.get("export")!="1"
+            erp_access = request.endpoint in ERP_MACHINE_ROUTES
+            if request.endpoint=="erp_control":
+                erp_access=request.path.startswith("/api/erp/v1/")
+            elif request.endpoint=="action":
+                erp_access=request.view_args.get("action")=="change"
+            if not (user["role"]=="reader" and read_access or user["role"]=="integration" and erp_access):
+                return jsonify(error="此接口不在当前对接账号的授权范围"),403
+
+    @app.after_request
+    def finish(response):
+        if hasattr(g,"db"):
+            if response.status_code<400:
+                g.db.commit()
+            else:
+                # End rejected business transactions before the independent log write.
+                g.db.rollback()
+        if request.endpoint=="iam.callback" and response.status_code<400 and session.get("auth_method")=="iam":
+            # The IAM module has already verified the code and committed the account.
+            # Resolve only that signed-session identity, never callback parameters.
+            try:
+                with closing(connect(path,timeout=0.15)) as identity_db:
+                    g.monitor_user=one(identity_db,"""select name,role,supplier from account
+                                      where name=? and enabled=1 and credential_version=?""",
+                                       session.get("name"),session.get("credential_version"))
+            except Exception:
+                pass
+        log_tool_call(path,app.logger)
+        finish_request(path, response)
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["Referrer-Policy"]="no-referrer"
+        response.headers["Cache-Control"]="no-store"
+        response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+        return response
+
+    @app.teardown_request
+    def cleanup(error):
+        if hasattr(g,"db"):
+            g.db.close()
+
+    @app.errorhandler(PDFValidationUnavailable)
+    def pdf_validation_busy(exc):
+        return jsonify(error=str(exc)),503,{"Retry-After":"5"}
+
+    @app.errorhandler(Problem)
+    @app.errorhandler(ValueError)
+    @app.errorhandler(TypeError)
+    @app.errorhandler(KeyError)
+    @app.errorhandler(sqlite3.IntegrityError)
+    def invalid(exc):
+        msg=str(exc) if isinstance(exc,Problem) else "字段格式、主数据引用或唯一性校验失败"
+        if request.mimetype=="multipart/form-data" and request.endpoint in ("stage_material_pdf","preview_supplier_report"):
+            return jsonify(error=msg,request_id=request_id()),400
+        return jsonify(error=msg),400
+
+    @app.errorhandler(Exception)
+    def unexpected(exc):
+        if isinstance(exc, HTTPException):
+            if request.path.startswith("/api/"):
+                return jsonify(error="接口请求未能完成",request_id=request_id()),exc.code
+            return exc
+        # Exception messages can contain credentials or SQL parameters.
+        app.logger.error("Request failed (%s), request_id=%s",type(exc).__name__,request_id())
+        return jsonify(error="服务暂时无法处理请求，请联系管理员",request_id=request_id()),500
+
+    if postgres(path):
+        import psycopg
+        app.register_error_handler(psycopg.IntegrityError, invalid)
+
+    @app.get("/health")
+    def health():
+        with closing(connect(path)) as database:
+            database.execute("select 1")
+        return jsonify(status="ok")
+
+    @app.get("/")
+    def index():
+        return app.send_static_file("index.html")
+
+    @app.get("/api/auth/options")
+    def auth_options():
+        from iam_auth import get_iam_options
+        options=get_iam_options()
+        return jsonify(mode=app.config["AUTH_MODE"],iam_configured=bool(options.get("configured")),
+                       supplier_verification_mail_configured=verification_mail_configured(),
+                       iam_login_url="/api/iam/login",iam_message=options.get("message",""))
+
+    @app.get("/api/monitoring")
+    def monitoring_log():
+        if (g.user["role"] not in ("reviewer","reader") or
+                app.config["AUTH_MODE"]=="iam_supplier" and session.get("auth_method")!="iam"):
+            return jsonify(error="仅公司员工可以查看监控日志"),403
+        return jsonify(read_monitoring(g.db,request.args))
+
+    @app.get("/api/monitoring/ai-usage")
+    def model_usage():
+        if not employee():
+            return jsonify(error="仅公司员工可以查看模型用量"),403
+        from ai_usage import usage_dashboard
+        return jsonify(usage_dashboard(g.db,request.args.get("period","24h"),request.args.get("before")))
+
+    @app.post("/api/login")
+    def login():
+        d=request.get_json()
+        if "ticket" in d:
+            require(app.config["AUTH_MODE"]=="local","公司员工请通过 IAM 登录")
+            exp=tickets.pop(d["ticket"],0)
+            require(exp>time.monotonic() and request.remote_addr in ("127.0.0.1","::1"),"本机登录链接已失效")
+            name="本机试用"
+            row=one(g.db,"select credential_version from account where name=? and enabled=1",name)
+            require(row,"本机试用账号不可用")
+        else:
+            name, password = d.get("name",""), d.get("password","")
+            require(isinstance(name,str) and isinstance(password,str) and 0<len(name)<=200,
+                    "登录信息格式无效")
+            peer = request.remote_addr or "unknown"
+            now = int(time.time())
+            g.db.execute("delete from login_attempt where at_epoch<=?",(now-60,))
+            attempts = one(g.db,"select count(*) as n from login_attempt where peer=?",peer)["n"]
+            if attempts>=12:
+                return jsonify(error="当前网络一分钟内已尝试 12 次，请等待一分钟后再登录，或使用忘记密码。"),429
+            attempt=secrets.token_hex(16)
+            row=one(g.db,"select * from account where name=?",name)
+            failure_tip=f"账号或密码错误。当前网络一分钟内还可尝试 {max(0,11-attempts)} 次。"
+            if d.get("entry")=="supplier" or not row or row["role"]=="supplier":
+                owner=protect("account:"+name)
+                g.db.execute("delete from supplier_password_attempt where at_epoch<=?",(now-900,))
+                count=one(g.db,"select count(*) as n from supplier_password_attempt where owner=?",owner)["n"]
+                if count>=5:
+                    return jsonify(error="该厂商代码 15 分钟内已连续尝试 5 次。请稍后再登录，或使用忘记密码重置。"),429
+                g.db.execute("insert into supplier_password_attempt(token,owner,at_epoch) values(?,?,?)",(attempt,owner,now))
+                failure_tip=f"账号或密码错误。15 分钟内还可尝试 {4-count} 次，累计 5 次后暂时限制登录。"
+            g.db.execute("insert into login_attempt(token,peer,at_epoch) values(?,?,?)",(attempt,peer,now))
+            # Reserve the attempt across workers; release the writer lock while hashing.
+            g.db.commit()
+            if not 0<len(password)<=1024:
+                return jsonify(error=failure_tip),401
+            digest=hashlib.pbkdf2_hmac("sha256",password.encode(),bytes(row["salt"]) if row else bytes(16),310000)
+            if not row or not hmac.compare_digest(bytes(row["digest"]),digest) or not row["enabled"]:
+                return jsonify(error=failure_tip),401
+            if app.config["AUTH_MODE"]=="iam_supplier":
+                supplier_entry=row["role"]=="supplier" and row["name"]==row["supplier"]
+                service_entry=row["role"] in ("reader","integration") and d.get("entry")!="supplier"
+                if name.startswith("iam:") or not (supplier_entry or service_entry):
+                    return jsonify(error="供应商账号或密码错误，公司员工请通过 IAM 登录"),401
+            g.db.execute("begin immediate")
+            current=one(g.db,"select credential_version from account where name=? and enabled=1",name)
+            if not current or current["credential_version"]!=row["credential_version"]:
+                return jsonify(error="账号状态已更新，请重新登录"),401
+            if not supplier_access(g.db,row,app.config["AUTH_MODE"]=="iam_supplier"):
+                return jsonify(error="账号或密码错误"),401
+            if row["role"]=="supplier":
+                from supplier_access import updated_supplier_password
+                policy=one(g.db,"select changed_at from supplier_password_policy where name=?",name)
+                if not policy:
+                    updated_supplier_password(g.db,name)
+                elif name!="QA-GPCM-SUPPLIER" and policy["changed_at"]+90*86400<=now:
+                    # The current password was verified above. Clear this successful attempt even when prompting for rotation.
+                    g.db.execute("delete from login_attempt where token=?",(attempt,))
+                    g.db.execute("delete from supplier_password_attempt where owner=?",(protect("account:"+name),))
+                    if not d.get("new_password"):
+                        g.db.commit()
+                        return jsonify(error="密码已满 90 天，请设置新密码后继续。"),428
+                    require(d["new_password"]!=password,"新密码须与当前密码不同")
+                    salt,digest=password_hash(d["new_password"])
+                    g.db.execute("update account set salt=?,digest=?,credential_version=credential_version+1 where name=?",(salt,digest,name))
+                    updated_supplier_password(g.db,name)
+                    g.db.execute("delete from auth_session where name=?",(name,))
+                    row["credential_version"]+=1
+                    audit(g.db,name,"供应商到期修改密码",{"supplier":name})
+            g.db.execute("delete from login_attempt where token=?",(attempt,))
+            if row["role"]=="supplier":
+                g.db.execute("delete from supplier_password_attempt where owner=?",(protect("account:"+name),))
+        token = new_session(g.db, name, session.get("sid"))
+        session.clear()
+        session["name"]=name
+        session["credential_version"]=row["credential_version"]
+        session["sid"]=token
+        if row.get("role") in ("supplier","supplier_portal"):
+            session["auth_method"]="supplier"
+            record_device(g.db,name)
+        elif row.get("role") in ("reader","integration"):
+            session["auth_method"]="service"
+        else:
+            session["auth_method"]="local"
+        session.permanent=True
+        logged_in=one(g.db,"select name,role,supplier from account where name=?",name)
+        if logged_in:
+            g.monitor_user=logged_in
+        return jsonify(ok=True)
+
+    @app.post("/api/logout")
+    def logout():
+        revoke_session(g.db,session.get("sid"))
+        session.clear()
+        return jsonify(ok=True)
+
+    @app.post("/api/supplier/context")
+    def supplier_context():
+        return jsonify(error="厂商代码账号已绑定供应商"),403
+
+    @app.get("/api/overview")
+    def overview():
+        if g.erp_scope or app.config["AUTH_MODE"]=="iam_supplier" and session.get("auth_method")=="service":
+            return jsonify(user=g.user,today=date.today().isoformat())
+        db=g.db
+        scoped=g.user["role"]=="supplier"
+        suffix=" where supplier=?" if scoped else ""
+        args=[g.user["supplier"]] if scoped else []
+        tasks=portal.task_list(db,g.user["supplier"] if scoped else None)
+        if scoped:
+            material=rows(db,"""select m.*, (m.state='DRAFT' and m.revision=1
+                             and not exists(select 1 from link where material=m.id)
+                             and not exists(select 1 from link_history where material=m.id)) as can_delete
+                             from material m where m.state<>'DELETED' and m.supplier=? order by m.id""",*args)
+        else:
+            material=rows(db,"select * from material where state<>'DELETED' order by id")
+        from reports import add_library_status
+        add_library_status(db, material)
+        portal.material_flow_context(db,material,g.user["supplier"] if scoped else None)
+        surveys=rows(db,"""select s.material,s.name from survey s join material m on m.id=s.material and m.revision=s.revision"""+
+                        (" where m.supplier=?" if scoped else ""),*args)
+        flags={}
+        for r in surveys:
+            flags.setdefault(r["material"],[]).append(r["name"])
+        for r in material:
+            r["surveys"]=flags.get(r["id"],[])
+            if scoped:
+                r["can_delete"]=bool(r["can_delete"] and not r.get("returned"))
+        from substances import list_chemicals
+        chemicals=list_chemicals(db, "", limit=100)
+        help_enabled=guide_role(app,g.user) is not None
+        help_scope=None
+        if help_enabled and session.get("sid"):
+            message=js(["help-history-v1",g.user["name"],session["sid"]])
+            help_scope=hmac.new(app.secret_key,message.encode(),hashlib.sha256).hexdigest()
+        from communications import contacts_with_preferences
+        contact_scope=g.user["supplier"] if scoped else None
+        out=dict(user={**g.user,"mcp_platform":iam_employee(g.user),"help_enabled":help_enabled,
+                       "help_history_scope":help_scope},
+             tasks=tasks,materials=material,contacts=contacts_with_preferences(db,contact_scope),
+             surveys=[r["name"] for r in rows(db,"select name from survey_type order by name")],
+             suppliers=rows(db,"select * from supplier_master" + (" where code=?" if scoped else ""),*args),
+             chemicals=chemicals,can_add_chemical=employee(),today=date.today().isoformat(),
+             announcements=portal.active_announcements(db, supplier_account=g.user["name"] if scoped else None))
+        if scoped or employee():
+            directory=rows(db,"select id,name,email,phone from company_contact_directory order by id")
+            out["company_contacts"]=directory
+            out["company_contact"]={key:directory[0][key] for key in ("name","email","phone")} if directory else None
+            out["role_contacts"]=contacts_with_preferences(db,contact_scope,role_contacts=True)
+        if scoped:
+            out["contact_confirmation"]=portal.contact_confirmation(db,g.user["supplier"],account_name=g.user["name"])
+        if not scoped:
+            out.update(items=rows(db,"select * from item"),boms=rows(db,"select distinct project,bom from bom"),
+                relations=rows(db,"select * from relation"),events=recent_events(db),
+                order_events=recent_events(db,("order",)),change_events=recent_events(db,("change","revision")),
+                rules=rows(db,"select customer,version,anchor,active,rules from standard order by active desc,customer,version"),sla=rows(db,"select * from sla"),
+                templates=rows(db,"select * from template order by active desc,customer,version"),
+                notices=rows(db,"""select n.*,d.attempts,d.retry_at,d.sent_at,d.last_error from notice n
+                                   left join notice_delivery d on d.notice_id=n.id order by n.id desc limit 200"""),
+                audits=rows(db,"select id,created,actor,action from audit order by id desc limit 80"),
+                assessments=rows(db,"select id,item,customer,created,verdict from assessment order by id desc limit 200"))
+        if out.get("notices"):
+            from notification_worker import notice_owners
+            notice_owners(db,out["notices"])
+        return jsonify(out)
+
+    def report_sample_proof(source_sha, sample):
+        message=js(["report-sample-v1",g.user["name"],g.user["supplier"],source_sha,sample])
+        return hmac.new(app.secret_key,message.encode(),hashlib.sha256).hexdigest()
+
+    def verified_report_sample(source_sha, sample, proof):
+        return (isinstance(proof,str) and proof.isascii() and len(proof)==64 and
+                hmac.compare_digest(proof,report_sample_proof(source_sha,sample)))
+
+    @app.post("/api/action/<action>")
+    def action(action):
+        data=request.get_json()
+        if action=="template" and ("preset" in data or app.config["AUTH_MODE"]=="iam_supplier"):
+            if not employee() or g.user["role"]!="reviewer":
+                return jsonify(error="需要模板维护权限"),403
+            from customer_templates import check_trial
+            check_trial(g.db,g.user["name"],data)
+        if action=="chemical":
+            if not employee():
+                return jsonify(error="仅公司员工可以新增 CAS 条目"),403
+            from substances import add_chemical
+            result = add_chemical(g.db,data,g.user["name"])
+            return jsonify(result), 409 if "error" in result else 200
+        if app.config["AUTH_MODE"]=="iam_supplier":
+            if action in ERP_ACTIONS and g.user["role"]!="integration":
+                return jsonify(error="此业务由 ERP 接口推送，请使用对应的内部办理入口"),403
+            if action=="receive" and g.user["role"]!="supplier":
+                return jsonify(error="请由供应商确认收到需求"),403
+        if action=="survey_reply":
+            return jsonify(portal.reply(g.db,data,g.user))
+        if action=="task_submit":
+            return jsonify(portal.submit_certification(g.db,data,g.user))
+        if action=="task_edit":
+            return jsonify(portal.edit_certification(g.db,data,g.user))
+        if action=="task_material_detach":
+            return jsonify(portal.detach_task_material(g.db,data,g.user))
+        user={**g.user,"verify_report_sample":verified_report_sample} if action in ("material_packet","evidence") else g.user
+        if action == "material_packet":
+            from packet import save_packet
+            return jsonify(save_packet(g.db, data, user))
+        if action=="close":
+            task=one(g.db,"select kind,state from task where id=?",int(data["task"]))
+            require(not task or task["kind"]!="环保调查","请从环保调查审核入口办理")
+            if app.config["AUTH_MODE"]=="iam_supplier":
+                require(task and task["state"]=="REVIEW","请等待供应商提交认证审核")
+        result=apply(g.db,action,data,user)
+        if action=="receive":
+            portal.record_activity(g.db,result,"确认收到需求",g.user)
+        return jsonify(result)
+
+    def employee():
+        return (g.user["role"] in ("reader","reviewer") and
+                (app.config["AUTH_MODE"]=="local" or session.get("auth_method")=="iam"))
+
+    def role_admin():
+        return employee() and (g.user["role"]=="reviewer" if app.config["AUTH_MODE"]=="local"
+                               else g.user["name"] in portal.iam_admins())
+
+    from pcn import register_pcn
+    from customer_templates import register_templates
+    from audit_register import register_audits
+    register_pcn(app,employee)
+    register_templates(app,employee)
+    register_audits(app,employee)
+
+    def review_record(data):
+        if data.get("material"):
+            record=get_material(g.db,string(data,"material"),g.user)
+            require(type(data.get("revision")) is int and data["revision"]==record["revision"],
+                    "材料版本已经变化，请刷新")
+            return record
+        require(type(data.get("task_id")) is int and 0<data["task_id"]<2**63,"流程编号无效")
+        record=portal.task_for(g.db,data["task_id"],g.user)
+        require(record,"流程不存在或无权限")
+        return record
+
+    @app.post("/api/reviews/start")
+    def start_flow_review():
+        import flow_review
+        data=request.get_json()
+        return jsonify(flow_review.start_review(g.db,review_record(data),data,g.user))
+
+    @app.post("/api/reviews/withdraw")
+    def withdraw_flow():
+        import flow_review
+        data=request.get_json()
+        return jsonify(flow_review.withdraw(g.db,review_record(data),data,g.user))
+
+    @app.post("/api/reviews/correction-advice")
+    def correction_advice():
+        import flow_review
+        from ai_review import AIUnavailable, correction_advice as suggest
+        from monitoring import capture_ai_calls
+        require(employee() and g.user["role"]=="reviewer","仅员工审核员可复核整改")
+        case=flow_review.case_info(g.db,review_record(request.get_json()))
+        require(case and case["correction_note"],"尚无重提后的整改对照")
+        g.db.commit()
+        try:
+            with capture_ai_calls(path):
+                return jsonify(suggest(case))
+        except AIUnavailable as exc:
+            return jsonify(error=str(exc)+"，可继续逐项核对差异"),503
+
+    @app.post("/api/templates/preview-headers")
+    def preview_customer_headers():
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司模板维护人员可读取客户样表"),403
+        from template_preview import preview
+        g.db.commit()
+        return jsonify(preview(request.get_json()))
+
+    from material_policy import register_rohs
+    register_rohs(app,employee)
+    from material_intake import register_intake
+    register_intake(app,employee)
+
+    @app.post("/api/chemical-labels")
+    def update_chemical_labels():
+        if not employee():
+            return jsonify(error="仅公司员工可维护物质名称"),403
+        from substances import label_chemical
+        return jsonify(label_chemical(g.db,request.get_json(),g.user["name"]))
+
+    @app.get("/api/admin/workspace")
+    def read_admin():
+        if not employee():
+            return jsonify(error="仅公司员工可查看管理工作台"),403
+        return jsonify(portal.workspace(g.db,g.user["role"]=="reviewer",role_admin()))
+
+    @app.post("/api/admin/<operation>")
+    def update_admin(operation):
+        if operation=="user_display" and not role_admin():
+            return jsonify(error="需要员工权限管理员补录姓名"),403
+        if not employee() or g.user["role"]!="reviewer" and not (operation in ("user_role","user_display") and role_admin()):
+            return jsonify(error="需要内部审核权限"),403
+        data=request.get_json()
+        if operation=="mail-check":
+            from notification_worker import configured_sender
+            import smtplib
+            try:
+                sender=configured_sender(os.environ)
+                if sender is None:
+                    return jsonify(error="尚未配置邮件通道，请提供 SMTP 主机、端口、加密方式和发件账号。"),503
+                g.db.commit()
+                sender.check()
+            except (ValueError,OSError,smtplib.SMTPException) as exc:
+                return jsonify(error="邮件连接、加密或认证自检失败（"+type(exc).__name__+"）"),503
+            return jsonify(ok=True)
+        if operation=="chemical_import":
+            from substances import import_chemicals
+            return jsonify(import_chemicals(g.db,data,g.user["name"]))
+        if operation=="supplier_account" and app.config["AUTH_MODE"]=="iam_supplier":
+            require(not data.get("password"),"请发送密码设置链接，由供应商自行设置密码")
+        return jsonify(portal.admin_action(g.db,operation,data,g.user,password_hash,role_admin(),portal.iam_admins()))
+
+    @app.post("/api/supplier/contact-confirmation")
+    def confirm_contact():
+        return jsonify(portal.confirm_contact(g.db,g.user,request.remote_addr or ""))
+
+    @app.post("/api/supplier/role-contact")
+    def supplier_role_contact():
+        if g.user["role"]!="supplier":
+            return jsonify(error="仅供应商可维护本厂负责人"),403
+        from communications import save_supplier_contact
+        return jsonify(save_supplier_contact(g.db,request.get_json(),g.user))
+
+    @app.get("/api/tasks/<int:task_id>")
+    def view_task(task_id):
+        if g.user["role"]!="supplier" and not employee():
+            return jsonify(error="仅公司员工和任务所属供应商可查看需求"),403
+        task=portal.task_for(g.db,task_id,g.user)
+        if not task:
+            return jsonify(error="任务不存在"),404
+        return jsonify(portal.task_detail(g.db,task,g.user))
+
+    @app.route("/api/tasks/<int:task_id>/material-checks",methods=["GET","POST"])
+    def task_material_checks(task_id):
+        if not employee():
+            return jsonify(error="仅员工可核对认证判据"),403
+        task=portal.task_for(g.db,task_id,g.user)
+        if not task:
+            return jsonify(error="任务不存在"),404
+        customer=request.args.get("customer") or "公司"
+        if request.method=="POST":
+            if g.user["role"]!="reviewer":
+                return jsonify(error="仅审核员可登记材料结论"),403
+            return jsonify(portal.save_material_decision(g.db,task,customer,g.user,request.get_json()))
+        return jsonify(portal.task_material_checks(g.db,task,customer))
+
+    @app.get("/api/tasks/<int:task_id>/download")
+    def download_task(task_id):
+        if g.user["role"]!="supplier" and not employee():
+            return jsonify(error="仅公司员工和任务所属供应商可下载需求"),403
+        task=portal.task_for(g.db,task_id,g.user)
+        if not task:
+            return jsonify(error="任务不存在"),404
+        description=one(g.db,"select description from item where code=?",task["item"])
+        portal.record_activity(g.db,task,"下载需求",g.user)
+        fields=[("任务编号",task_id),("流程类型",task["kind"]),("厂商代码",task["supplier"]),("截止日期",task["due"])]
+        if task["kind"]=="环保调查":
+            fields.extend([("环保调查主题",task["survey_title"]),("调查要求",task["survey_prompt"])])
+        else:
+            fields.extend([("物料编号",task["item"]),("物料描述",description["description"] if description else ""),
+                           ("需求",task["reason"])])
+        data=spreadsheet(["字段","内容"],fields)
+        return send_file(io.BytesIO(data),as_attachment=True,download_name=f"task-{task_id}.xlsx")
+
+    @app.get("/api/tasks/<int:task_id>/files/<digest>")
+    @app.get("/api/tasks/<int:task_id>/replies/<int:round_number>/files/<digest>")
+    def download_survey_attachment(task_id, digest, round_number=None):
+        if g.user["role"]!="supplier" and not employee():
+            return jsonify(error="仅公司员工和任务所属供应商可下载调查附件"),403
+        filename=request.args.get("name","")
+        if not (0<task_id<2**63 and re.fullmatch(r"[a-f0-9]{64}",digest) and 0<len(filename)<=220):
+            return jsonify(error="调查附件不存在"),404
+        task=portal.task_for(g.db,task_id,g.user)
+        if not task or task["kind"]!="环保调查":
+            return jsonify(error="调查附件不存在"),404
+        if round_number is None:
+            record=one(g.db,"""select f.filename,f.content from survey_attachment f
+                          join survey_task s on s.batch_id=f.batch_id where s.task_id=? and f.sha=? and f.filename=?""",
+                       task_id,digest,filename)
+        elif 0<round_number<2**31:
+            record=one(g.db,"""select filename,content from survey_reply_attachment where task_id=?
+                              and round_number=? and sha=? and filename=?""",task_id,round_number,digest,filename)
+        else:
+            record=None
+        if not record:
+            return jsonify(error="调查附件不存在"),404
+        content=bytes(record["content"])
+        if hashlib.sha256(content).hexdigest()!=digest:
+            return jsonify(error="调查附件与存档摘要不一致，请联系管理员"),409
+        return send_file(io.BytesIO(content),mimetype="application/octet-stream",
+                         as_attachment=True,download_name=record["filename"])
+
+    @app.get("/api/chemicals")
+    def chemical_lookup():
+        from substances import browse_chemicals, list_chemicals
+        if request.args.get("browse")=="1":
+            if not employee():
+                return jsonify(error="仅公司员工可分页查看 CAS 字典"),403
+            limit=request.args.get("limit","100")
+            require(limit in {"10","20","50","100"},"字典每页可选 10、20、50 或 100 条")
+            return jsonify(browse_chemicals(g.db,request.args.get("after",""),int(limit)))
+        return jsonify(chemicals=list_chemicals(g.db,request.args.get("q","")))
+
+    @app.get("/api/standard-reference/a17")
+    def a17():
+        if not employee():
+            return jsonify(error="仅公司员工可查看标准原文"),403
+        source=Path(os.environ.get("ENV_A17_REFERENCE",str(ROOT/"references"/"standard-a17.pdf")))
+        if not source.is_file():
+            return jsonify(error="A17 原文尚未配置"),404
+        return send_file(source,mimetype="application/pdf",download_name="M-3-WI-QA-019_A17.pdf")
+
+    def recognition_owner():
+        if not (g.user["role"]=="reviewer" and employee() or g.user["role"]=="supplier" and g.user["supplier"]):
+            return None
+        identity=js(["rohs-full-v1",g.user["name"],g.user["role"],g.user["supplier"]])
+        return hmac.new(app.secret_key,identity.encode(),hashlib.sha256).hexdigest()
+
+    def sign_report_samples(draft):
+        samples={row["sample"] for row in draft["records"] if row.get("read_source")=="MODEL"
+                 and row.get("sample") and row.get("value") is not None and not row.get("issue")}
+        draft["sample_proofs"]={sample:report_sample_proof(draft["source_sha"],sample) for sample in sorted(samples)}
+
+    @app.get("/api/supplier/report-draft/jobs/<job_id>")
+    @app.post("/api/supplier/report-draft/jobs/<job_id>/retry")
+    def report_job(job_id):
+        import rohs_jobs
+        owner=recognition_owner()
+        if owner is None:
+            return jsonify(error="当前账号不可识别报告"),403
+        if not re.fullmatch(r"[a-f0-9]{64}",job_id):
+            return jsonify(error="识别任务不存在或已过期"),404
+        g.db.commit()
+        if request.method=="POST":
+            state=rohs_jobs.retry(path,owner,job_id,request_id())
+        else:
+            state=rohs_jobs.status(path,owner,job_id)
+        if state is None:
+            return jsonify(error="识别任务不存在或已过期，请重新打开报告"),404
+        if "result" in state:
+            sign_report_samples(state["result"])
+        return jsonify(state)
+
+    @app.post("/api/supplier/report-draft")
+    def preview_supplier_report():
+        import report_vision
+        from material_intake import read_multipart_report
+        from reports import REPORT_KINDS
+        from supplier_draft import decode_pdf, extract_draft
+        reviewer=g.user["role"]=="reviewer" and employee()
+        if not reviewer and (g.user["role"]!="supplier" or not g.user["supplier"]):
+            return jsonify(error="仅公司审核员或已绑定厂商的供应商可辅助填报"),403
+        multipart=request.mimetype=="multipart/form-data"
+        if multipart:
+            fields=request.form.getlist("metadata")
+            require(len(fields)==1 and len(fields[0])<=4096,"请提供报告识别参数")
+            try:
+                payload=json.loads(fields[0])
+            except (ValueError,RecursionError):
+                raise Problem("报告识别参数格式无效") from None
+            require(isinstance(payload,dict) and set(payload)<={"kind","mode","page","vision_token","confirmed"},
+                    "报告识别参数无效")
+        else:
+            payload=request.get_json()
+        kind=payload.get("kind")
+        require(kind in REPORT_KINDS,"报告类别无效")
+        mode=payload.get("mode","local")
+        require(mode in ("local","vision","vision_auto") or mode=="full" and kind=="TEST","报告读取方式无效")
+        enabled=kind in report_vision.KINDS and report_vision.configured()
+        if mode in ("vision","vision_auto"):
+            if not enabled:
+                return jsonify(error="报告模型补读尚未启用，可使用系统读取和手工填报"),403
+            page=payload.get("page")
+            provided_token=payload.get("vision_token")
+            require(payload.get("confirmed") is True, "请确认所选原件页用于模型补读")
+            require(mode=="vision_auto" or type(page) is int and page>=1 and
+                    (kind=="TEST" or page<=report_vision.MAX_PAGES),"报告补读页码无效")
+            require(isinstance(provided_token,str) and provided_token.isascii() and len(provided_token)==64,
+                    "请先读取当前原件再进行补读")
+        require(int(multipart)+sum(key in payload for key in ("evidence_id","data","draft_material"))==1,"请选择单份报告原件")
+        if multipart:
+            _,raw=read_multipart_report()
+        elif "evidence_id" in payload:
+            report_id=payload["evidence_id"]
+            require(type(report_id) is int and 0<report_id<2**63 and "data" not in payload,"原件编号无效")
+            owned=one(g.db,"""select e.id,s.sample from evidence e join material m on m.id=e.material
+                               left join evidence_sample s on s.evidence_id=e.id
+                               where e.id=? and e.kind=? and (?=1 or m.supplier=?) and m.state<>'DELETED'""",
+                      report_id,kind,int(reviewer),g.user["supplier"])
+            if not owned:
+                return jsonify(error="原件不可用"),404
+            try:
+                raw=evidence_bytes(g.db,report_id)
+            except ValueError as exc:
+                raise Problem(str(exc)) from None
+        elif "draft_material" in payload:
+            from files import stored_file_bytes
+            from packet import supplier_draft_attachment
+            require("data" not in payload,"请选择单份草稿附件")
+            file, fields=supplier_draft_attachment(g.db,string(payload,"draft_material"),kind,g.user)
+            require(file["sha"]==payload.get("draft_sha"),"草稿附件已变更，请重新打开档案核对")
+            try:
+                raw=stored_file_bytes(g.db,file["sha"])
+            except ValueError as exc:
+                raise Problem(str(exc)) from None
+        else:
+            try:
+                raw=decode_pdf(payload.get("data"))
+            except ValueError as exc:
+                raise Problem(str(exc)) from None
+        g.db.commit()
+        def consent_token(source_sha):
+            message=js(["report-vision-v1",g.user["name"],session.get("sid"),kind,source_sha])
+            return hmac.new(app.secret_key,message.encode(),hashlib.sha256).hexdigest()
+        if mode in ("vision","vision_auto"):
+            from ai_review import AIUnavailable
+            from monitoring import capture_ai_calls, record_local_ai
+            digest=hashlib.sha256(raw).hexdigest()
+            require(hmac.compare_digest(provided_token,consent_token(digest)),
+                    "原件已变更，请重新读取后确认补读")
+            with capture_ai_calls(path) as activity:
+                try:
+                    if mode=="vision_auto":
+                        local=extract_draft(raw,kind)
+                        require(local.get("vision_auto_allowed"), "该原件无法用于自动补读，请核对 PDF 权限或文件格式")
+                        draft=report_vision.extract_automatically(raw,kind,local,legacy=kind=="TEST")
+                    else:
+                        draft=report_vision.extract_vision(raw,kind,page)
+                except (AIUnavailable,ValueError) as exc:
+                    count=activity["calls"]
+                    if not count:
+                        record_local_ai(path,"report_vision","not_sent")
+                    response=jsonify(error=str(exc),model_call_count=count)
+                    return (response,503,{"Retry-After":"5"}) if isinstance(exc,AIUnavailable) else (response,400)
+                draft["model_call_count"]=activity["calls"]
+                if not activity["calls"] and draft.get("model_error"):
+                    record_local_ai(path,"report_vision","not_sent")
+        else:
+            from monitoring import record_local_ai
+            draft=extract_draft(raw,kind)
+            draft["read_source"]="local"
+            record_local_ai(path,"supplier_draft","local")
+            draft["vision"]={"available":False,"auto_available":False,"auto_approved":False}
+            if draft.get("vision_page_allowed") is False:
+                draft["vision"]["block_reason"]="page_permission"
+            elif not enabled and draft.get("page_count"):
+                draft["vision"]["block_reason"]="model_disabled"
+            elif enabled and draft.get("source_sha") and draft.get("page_count"):
+                pages=report_vision.recommended_pages(draft,kind,legacy=kind=="TEST" and mode=="local")
+                draft["vision"]={"available":True,"pages":list(range(1,draft["page_count"]+1)),
+                                 "auto_available":bool(pages),"auto_approved":bool(pages) and (kind=="TEST" or report_vision.auto_approved()),
+                                 "recommended_pages":pages,"token":consent_token(draft["source_sha"])}
+            if kind=="TEST" and draft.get("source_sha"):
+                import rohs_jobs
+                owner=recognition_owner()
+                if mode=="full" and enabled and draft.get("vision_auto_allowed") and draft.get("page_count"):
+                    preflight={key:value for key,value in draft.items() if key!="vision"}
+                    job=rohs_jobs.start(path,owner,raw,preflight,request_id())
+                elif "draft_material" in payload:
+                    job=rohs_jobs.status(path,owner,rohs_jobs.job_id(owner,draft["source_sha"]),include_result=False)
+                else:
+                    job=None
+                if job:
+                    draft["vision"]["job"]=job
+        draft.pop("vision_auto_allowed",None)
+        draft.pop("vision_page_allowed",None)
+        draft.pop("vision_candidates",None)
+        if "evidence_id" in payload:
+            draft["selected_sample"]=owned["sample"]
+        elif "draft_material" in payload:
+            draft["selected_sample"]=fields.get("sample")
+            draft["selected_sample_proof"]=fields.get("sample_proof")
+            draft["selected_part"]=fields.get("part")
+        if kind=="TEST" and mode in ("vision","vision_auto"):
+            sign_report_samples(draft)
+        if kind=="MSDS":
+            ids=sorted({r["cas"] for r in draft["records"] if r.get("cas")})
+            draft["chemicals"]=rows(g.db,"""select c.cas,c.name,l.name_zh,l.name_en from chemical c
+                left join chemical_labels l on l.cas=c.cas where c.cas in ("""+",".join("?" for _ in ids)+")",*ids) if ids else []
+        return jsonify(draft)
+
+    @app.post("/api/report-review/<int:report_id>")
+    def report_review(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅内部审核员可辅助核对报告"),403
+        from ai_review import return_message, review_configured
+        from reports import compare_report
+        result=compare_report(g.db,report_id)
+        g.db.commit()
+        g.db.execute("begin immediate")
+        audit(g.db,g.user["name"],"辅助核对报告",{"evidence_id":report_id})
+        return jsonify({**result, "ai_configured": review_configured(), "return_draft":return_message(result)})
+
+    @app.route("/api/evidence/<int:report_id>/authenticity",methods=["GET","POST"])
+    def report_authenticity(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司审核员可以查阅和登记机构核验"),403
+        from report_authenticity import record, report_state
+        if request.method=="POST":
+            result,status=record(g.db,report_id,request.get_json(),g.user["name"])
+            return jsonify(result),status
+        return jsonify(report_state(g.db,report_id))
+
+    @app.post("/api/evidence/<int:report_id>/authenticity/qr",defaults={"mode":"qr"})
+    @app.post("/api/evidence/<int:report_id>/authenticity/compare",defaults={"mode":"compare"})
+    def report_comparison(report_id,mode):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司审核员可以识别二维码或比对机构原件"),403
+        from report_authenticity import comparison_preflight, comparison_submission, rohs_report, save_comparison
+        from report_comparison import ComparisonUnavailable, compare_pdfs, find_qr
+        from monitoring import record_local_ai
+        data=request.get_json()
+        report=rohs_report(g.db,report_id)
+        sha=report["sha"]
+        if data.get("sha")!=sha:
+            return jsonify(error="原件已更新，请重新打开核验记录"),409
+        if mode=="compare":
+            version,official,reference,reason=comparison_submission(data)
+            official_sha=hashlib.sha256(official).hexdigest() if official else None
+            existing=comparison_preflight(g.db,report,version,official_sha,reference,reason,g.user["name"])
+            if existing is not None:
+                result,status=existing
+                return jsonify(result),status
+        submitted=None if mode=="compare" and reason else evidence_bytes(g.db,report_id)
+        g.db.commit()
+        try:
+            if mode=="qr":
+                codes=find_qr(submitted)
+                result={"codes":codes}
+                if not codes:
+                    result["warning"]="在已扫描页面中未读到网页二维码，可按报告上的说明向机构查询。"
+                record_local_ai(path,"report_qr","local")
+                return jsonify(result)
+            details=(dict(status="NOT_OBTAINED",summary=reason,differences=[]) if reason
+                     else compare_pdfs(submitted,official))
+        except ComparisonUnavailable as exc:
+            return jsonify(error=str(exc)),503,{"Retry-After":"5"}
+        except ValueError as exc:
+            raise Problem(str(exc)) from None
+        if official:
+            record_local_ai(path,"report_compare","local")
+        g.db.execute("begin immediate")
+        if not one(g.db,"select 1 from account where name=? and credential_version=? and enabled=1 and role='reviewer'",
+                   g.user["name"],session.get("credential_version",1)):
+            return jsonify(error="审核权限已变更，请重新登录"),403
+        result,status=save_comparison(g.db,report_id,sha,version,details,official_sha,reference,g.user["name"])
+        return jsonify(result),status
+
+    @app.post("/api/report-review/<int:report_id>/ai")
+    def report_review_ai(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅内部审核员可使用 AI 核对建议"),403
+        from ai_review import AIUnavailable, match_review, review_configured
+        from monitoring import capture_ai_calls, record_local_ai
+        from reports import compare_report
+        if not review_configured():
+            g.db.commit()
+            record_local_ai(path,"report","unavailable")
+            return jsonify(error="未配置 AI 核对建议，可以继续使用系统核对表"),503
+        comparison = compare_report(g.db, report_id)
+        g.db.commit()
+        try:
+            with capture_ai_calls(path) as call:
+                advice = match_review(comparison)
+            if advice["mode"]=="PREGENERATED" or not call["attempted"]:
+                record_local_ai(path,"report","saved" if advice["mode"]=="PREGENERATED" else "reuse")
+        except AIUnavailable as exc:
+            record_local_ai(path,"report","unavailable")
+            return jsonify(error=str(exc)),503
+        g.db.execute("begin immediate")
+        audit(g.db, g.user["name"], "AI 核对建议", {"evidence_id":report_id,"model":advice["model"],"mode":advice["mode"]})
+        return jsonify(advice)
+
+    def msds_token(report_id, source_sha):
+        message = js(["msds-review-v1", g.user["name"], session.get("sid"), report_id, source_sha])
+        return hmac.new(app.secret_key, message.encode(), hashlib.sha256).hexdigest()
+
+    @app.post("/api/msds-review/<int:report_id>")
+    def msds_review(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅内部审核员可以辅助识别 MSDS"),403
+        from msds_review import review_msds
+        result = review_msds(g.db, report_id)
+        source_sha = result["source_sha"]
+        result["acknowledged"] = bool(one(g.db, """select 1 from msds_review_ack
+            where evidence_id=? and source_sha=? and actor=?""", report_id, source_sha, g.user["name"]))
+        # Release the read transaction before creating the audit event.
+        g.db.commit()
+        g.db.execute("begin immediate")
+        audit(g.db, g.user["name"], "辅助识别 MSDS", {"id":report_id,"kind":"MSDS","count":len(result["records"])})
+        if result["records"]:
+            result["review_token"] = msds_token(report_id, source_sha)
+        return jsonify(result)
+
+    @app.post("/api/msds-review/<int:report_id>/acknowledge")
+    def msds_review_acknowledge(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅内部审核员可以确认 MSDS 核对"),403
+        report = one(g.db, "select sha from evidence where id=? and kind='MSDS'", report_id)
+        if not report:
+            return jsonify(error="MSDS 原件不存在"),404
+        token = request.get_json().get("review_token")
+        require(isinstance(token, str) and len(token)==64 and token.isascii() and
+                hmac.compare_digest(token, msds_token(report_id, report["sha"])), "请先查看当前原件的识别结果后再确认")
+        inserted = g.db.execute("""insert into msds_review_ack(evidence_id,source_sha,actor) values(?,?,?)
+            on conflict(evidence_id,source_sha,actor) do nothing""", (report_id,report["sha"],g.user["name"]))
+        if inserted.rowcount:
+            audit(g.db,g.user["name"],"已核对 MSDS 原件",{"id":report_id,"kind":"MSDS"})
+        return jsonify(acknowledged=True)
+
+    @app.get("/api/erp-console")
+    def erp_console():
+        if not employee():
+            return jsonify(error="仅公司员工可查看 ERP 接收回执"),403
+        from erp import receipt_console
+        result = receipt_console(g.db,request.args)
+        return jsonify(result) if result is not None else (jsonify(error="批次不存在"),404)
+
+    @app.post(TOKEN_PATH)
+    def erp_get_token():
+        return issue_response(path, erp_token_config, bool(erp_token_file))
+
+    @app.post("/SyncService/<verb>")
+    def legacy_sync(verb):
+        from erp_legacy import ACTIONS, MAX_REQUEST_BYTES, payload_from, receipt, receive, wrapper
+        kind=verb.lower()
+        if kind not in ACTIONS and kind!="getsyncresult":
+            return jsonify(wrapper(None,404,"未支持的旧接口")),404
+        try:
+            if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
+                return jsonify(wrapper(None,413,"报文超过服务上传大小")),413
+            raw=request.stream.read(MAX_REQUEST_BYTES+1)
+            if len(raw)>MAX_REQUEST_BYTES:
+                return jsonify(wrapper(None,413,"报文超过服务上传大小")),413
+            g.db=connect(path)
+            g.db.execute("begin" if kind=="getsyncresult" else "begin immediate")
+            if kind=="getsyncresult":
+                _, data, _ = payload_from(raw)
+                result=receipt(g.db,data)
+                return jsonify(result) if result is not None else (jsonify(wrapper(None,404,"未收到该消息")),404)
+            return jsonify(receive(g.db,kind,raw,request.headers.get("MESSAGE_HEADER"),g.user))
+        except Problem as exc:
+            return jsonify(wrapper(None,400,str(exc))),400
+
+    @app.get("/api/erp-console/legacy")
+    def erp_legacy_console():
+        if not employee():
+            return jsonify(error="仅公司员工可查看 ERP 旧接口收件箱"),403
+        from erp_legacy import console
+        result=console(g.db,request.args)
+        if result is None:
+            return jsonify(error="未收到该消息"),404
+        if isinstance(result,str):
+            return send_file(io.BytesIO(result.encode("utf-8")),mimetype="application/json",
+                             as_attachment=True,download_name="erp-original.json")
+        return jsonify(result)
+
+    @app.post("/api/erp/v1/batches/<kind>")
+    def erp_batch(kind):
+        if g.user["role"]!="integration":
+            return jsonify(error="仅 ERP 对接账号可推送数据"),403
+        from erp import SCOPE_ERROR, receive_batch, scoped_batch
+        data = request.get_json()
+        if (erp_auth=="direct" and kind=="suppliers" and "REQUESTS" in data
+                and "batch_id" not in data and "records" not in data):
+            from erp_legacy import receive, wrapper
+            try:
+                return jsonify(receive(g.db,"syncsupplier",request.get_data(),request.headers.get("MESSAGE_HEADER"),g.user))
+            except Problem as exc:
+                return jsonify(wrapper(None,400,str(exc))),400
+        if not scoped_batch(g.erp_scope,kind,data):
+            return jsonify(error=SCOPE_ERROR),403
+        return jsonify(receive_batch(g.db,kind,data,g.user))
+
+    @app.get("/api/erp/v1/batches/<kind>")
+    def erp_batch_result(kind):
+        if g.user["role"]!="integration":
+            return jsonify(error="仅 ERP 对接账号可查询批次结果"),403
+        from erp import SCOPE_ERROR, result_for, scoped_keys
+        if not scoped_keys(g.erp_scope,request.args.get("batch_id")):
+            return jsonify(error=SCOPE_ERROR),403
+        result=result_for(g.db,kind,string(request.args,"batch_id"))
+        return jsonify(result) if result is not None else (jsonify(error="批次不存在"),404)
+
+    @app.get("/api/erp-console/reference/<kind>")
+    @app.get("/api/erp/v1/reference/<kind>")
+    def erp_reference(kind):
+        from erp import SCOPE_ERROR, scoped_keys
+        from erp_reference import REFERENCE_SCOPE_FIELDS, reference_record
+        versioned = request.path.startswith("/api/erp/v1/")
+        if (versioned and g.user["role"]!="integration") or (not versioned and not employee()):
+            return jsonify(error="此账号无 ERP 资料查询权限"),403
+        if g.erp_scope and not scoped_keys(g.erp_scope,*(request.args.get(key) for key in REFERENCE_SCOPE_FIELDS.get(kind,()))):
+            return jsonify(error=SCOPE_ERROR),403
+        result = reference_record(g.db,kind,request.args)
+        return jsonify(result) if result is not None else (jsonify(error="未收到此 ERP 资料"),404)
+
+    @app.get("/api/erp/v1/certifications")
+    def erp_certifications():
+        if g.user["role"]!="integration":
+            return jsonify(error="仅 ERP 对接账号可查询认证状态"),403
+        from erp import SCOPE_ERROR, certification_status, scoped_keys
+        if not scoped_keys(g.erp_scope,request.args.get("item"),request.args.get("supplier")):
+            return jsonify(error=SCOPE_ERROR),403
+        return jsonify(certification_status(g.db,request.args))
+
+    def internal():
+        require(g.user["role"]!="supplier","需内部账号")
+
+    @app.get("/api/bom/sources")
+    def read_bom_sources():
+        internal()
+        result = bom_sources(g.db,string(request.args,"project"),string(request.args,"bom"))
+        if employee():
+            from erp_reference import reference_record
+            reference = reference_record(g.db,"bom",request.args)
+            if reference:
+                result["erp"] = reference["record"]
+        return jsonify(result)
+
+    @app.get("/api/item")
+    def item_detail():
+        internal()
+        item=string(request.args,"item")
+        if request.args.get("export")=="1":
+            from delivery import item_export
+            data=item_export(g.db,item)
+            return send_file(io.BytesIO(data),as_attachment=True,download_name="item-environmental-data.xlsx")
+        return jsonify(catalog_links(g.db,item))
+
+    @app.get("/api/judge")
+    def judge_preview():
+        internal()
+        return jsonify(assess(g.db,request.args["item"],request.args["customer"]))
+
+    @app.post("/api/control/<operation>")
+    @app.post("/api/erp/v1/control/<operation>")
+    def erp_control(operation):
+        from core import control, string
+        from erp import SCOPE_ERROR, scoped_keys
+        versioned = request.path.startswith("/api/erp/v1/")
+        if versioned and g.user["role"]!="integration":
+            return jsonify(error="仅 ERP 对接账号可执行采购门禁"),403
+        require(g.user["role"] in ("reviewer","integration"),"需内部或接口账号")
+        data=request.get_json()
+        if not scoped_keys(g.erp_scope,data.get("supplier")):
+            return jsonify(error=SCOPE_ERROR,allowed=False),403
+        supplier=string(data,"supplier")
+        require(operation in ("purchase","promise"),"未知采购动作")
+        master=one(g.db,"select active from supplier_master where code=?",supplier) if versioned else None
+        if versioned and master is None:
+            return jsonify(error="供应商尚未同步",allowed=False),404
+        result=control(g.db,supplier,operation)
+        if master and not master["active"]:
+            result.update(allowed=False,supplier_inactive=True)
+        audit(g.db,g.user["name"],"业务卡控",dict(supplier=supplier,operation=operation,allowed=result["allowed"]))
+        if not result["allowed"]:
+            # A denial is an auditable business result, even with HTTP 409.
+            g.db.commit()
+        return jsonify(result), 200 if result["allowed"] else 409
+
+    @app.get("/api/material")
+    def material_detail():
+        from packet import draft_token,load_draft_form
+        mid=request.args["material"]
+        m=get_material(g.db,mid,g.user)
+        items=rows(g.db,"select distinct item from link where material=?",mid)
+        files=rows(g.db,"""select e.id,e.revision,e.kind,e.number,e.issued,e.expires,e.filename,e.values_json,e.sha,
+                                 coalesce(i.issuer,'') as issuer,coalesce(i.conclusion,'') as conclusion
+                          from evidence e left join report_metadata i on i.evidence_id=e.id
+                          where e.material=? order by e.issued desc nulls last,e.id desc""",mid)
+        from reports import add_library_status, effective_expiry
+        from substances import material_components
+        from material_policy import attach_exemptions
+        review_evidence=None
+        if g.user["role"]=="reviewer" and m["state"]=="REVIEW":
+            review_evidence=next((r["id"] for r in files if r["revision"]==m["revision"] and r["kind"]=="TEST"),None)
+        attach_exemptions(g.db,files,internal=employee(),review_evidence=review_evidence,category=m["class"])
+        add_library_status(g.db,[m])
+        for report in files:
+            report["effective_expires"]=effective_expiry(report)
+        review_token=None
+        if g.user["role"]=="reviewer" and m["state"] in ("REVIEW","PUBLISHED"):
+            from workflow import material_review_token
+            review_token=material_review_token(g.db,m)
+        draft=load_draft_form(g.db,m) if m["state"]=="DRAFT" else None
+        draft_files=draft.pop("_files",{}) if draft is not None else {}
+        if draft is not None and not employee():
+            draft.pop("claim_details",None)
+        review_events=portal.material_review_events(g.db,mid)
+        m["returned"]=portal.material_returned(m,review_events)
+        from material_intake import file_history
+        from core import legacy_a17_reviews
+        import flow_review
+        return jsonify(material=m,items=items,reports=files,additional_files=file_history(g.db,mid),retention=retention_metadata(),
+                       review_token=review_token,review_stage=flow_review.stage(g.db,m),rectification=flow_review.case_info(g.db,m,internal=employee()),
+                       draft_fields=draft,draft_files=draft_files if g.user["role"]=="supplier" else {},
+                       draft_token=draft_token(g.db,m) if m["state"]=="DRAFT" and g.user["role"] in ("supplier","reviewer") else None,
+                       surveys=rows(g.db,"select revision,name from survey where material=? order by revision,name",mid),
+                       links=rows(g.db,"select * from link where material=? order by id",mid),
+                       composition=material_components(g.db,mid),review_events=review_events,
+                       **({"legacy_a17_reviews":legacy_a17_reviews(g.db,m)} if employee() else {}),
+                       **material_history(g.db,mid))
+
+    @app.get("/api/assessment/<int:id>")
+    def read_assessment(id):
+        internal()
+        r=one(g.db,"select detail from assessment where id=?",id)
+        require(r,"记录不存在")
+        return jsonify(json.loads(r["detail"]))
+
+    @app.get("/api/evidence/<int:id>")
+    def fetch_file(id):
+        r=one(g.db,"select material,filename from evidence where id=?",id)
+        require(r,"附件不存在")
+        get_material(g.db,r["material"],g.user)
+        filename=(r["filename"] or "").replace("\\","/").rsplit("/",1)[-1]
+        if not filename.isprintable() or not filename.lower().endswith(".pdf"):
+            filename=f"evidence-{id}.pdf"
+        try:
+            raw=evidence_bytes(g.db,id)
+        except ValueError as exc:
+            raise Problem(str(exc)) from None
+        return send_file(io.BytesIO(raw),mimetype="application/pdf",download_name=filename,
+                         as_attachment=request.args.get("inline")!="1",etag=False,max_age=0)
+
+    @app.get("/api/material-draft-file")
+    def fetch_material_draft_file():
+        from files import stored_file_bytes
+        from packet import supplier_draft_attachment
+        file,_=supplier_draft_attachment(g.db,request.args["material"],request.args["kind"],g.user)
+        require(file["sha"]==request.args.get("sha"),"草稿附件已变更，请重新打开档案核对")
+        try:
+            raw=stored_file_bytes(g.db,file["sha"])
+        except ValueError as exc:
+            raise Problem(str(exc)) from None
+        return send_file(io.BytesIO(raw),mimetype="application/pdf",
+                         download_name=file["filename"],etag=False,max_age=0)
+
+    @app.get("/api/cas")
+    def cas():
+        internal()
+        found=impact(g.db,request.args["q"])
+        if request.args.get("export")=="1":
+            headers=["cas","substance","material","name","supplier","revision","current_revision","history",
+                     "state","ppm","item","bom","project"]
+            data=spreadsheet(headers,[[r[h] for h in headers] for r in found])
+            return Response(data,mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",headers={"Content-Disposition":"attachment; filename=cas-impact.xlsx"})
+        return jsonify(found)
+
+    @app.post("/api/delivery")
+    def deliver():
+        internal()
+        require(g.user["role"]=="reviewer","需要内部审核权限")
+        d=request.get_json()
+        summary,data=package(g.db,d["project"],d["bom"],d["customers"],d.get("preview",True),g.user["name"],record_audit=False)
+        if data is None:
+            return jsonify(summary), 200 if d.get("preview",True) else 409
+        try:
+            g.db.commit()
+            g.db.execute("begin immediate")
+            audit(g.db,g.user["name"],"客户资料交付",summary)
+            response = send_file(data,mimetype="application/zip",download_name="delivery.zip",
+                                 as_attachment=True,etag=False,max_age=0)
+            response.call_on_close(data.close)
+            return response
+        except BaseException:
+            data.close()
+            raise
+
+    @app.post("/api/delivery/advice")
+    def delivery_advice():
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅内部审核员可整理交付补件清单"),403
+        from ai_review import AIUnavailable, delivery_guide
+        from delivery import delivery_actions
+        from monitoring import capture_ai_calls, record_local_ai
+        d=request.get_json()
+        summary,_=package(g.db,string(d,"project"),string(d,"bom"),d.get("customers"),True,g.user["name"],record_audit=False)
+        g.db.commit()
+        if summary["ready"]:
+            return jsonify(ready=True,groups=[],mode="local")
+        with capture_ai_calls(path) as call:
+            try:
+                guide=delivery_guide()
+            except AIUnavailable:
+                guide=None
+        if guide is None or not call["attempted"]:
+            record_local_ai(path,"delivery","reuse" if guide else "fallback")
+        groups=delivery_actions(summary,guide)
+        return jsonify(ready=False,groups=groups,mode="model" if guide else "local",
+                       model=guide["model"] if guide else None, generated_at=guide["generated_at"] if guide else None)
+
+    import rohs_jobs
+    rohs_jobs.wake(path)
+    return app
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--db",default=str(DEFAULT_DB))
+    parser.add_argument("--port",type=int,default=8765)
+    parser.add_argument("--local",action="store_true",help="本机一次性启动链接，仅回环访问")
+    parser.add_argument("--seed",type=Path)
+    parser.add_argument("--add-user")
+    parser.add_argument("--role",choices=["reviewer","supplier","integration","reader"],default="reviewer")
+    parser.add_argument("--supplier",default="")
+    args=parser.parse_args()
+    initialize(args.db)
+    ticket=secrets.token_urlsafe(32) if args.local else None
+    with closing(connect(args.db)) as db,db:
+        if args.add_user:
+            account(db,args.add_user,getpass.getpass("Password (12+ characters): "),args.role,args.supplier)
+            return
+        if args.seed:
+            seed(db,args.seed)
+        if ticket and not one(db,"select name from account where name='本机试用'"):
+            account(db,"本机试用",secrets.token_urlsafe(48),"reviewer")
+    app=app_for(args.db,ticket)
+    if ticket:
+        Timer(1.2,lambda:webbrowser.open(f"http://127.0.0.1:{args.port}/#ticket={ticket}")).start()
+    app.run(host="127.0.0.1",port=args.port,threaded=True,debug=False)
+
+
+if __name__=="__main__":
+    main()

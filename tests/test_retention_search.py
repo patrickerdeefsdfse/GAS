@@ -1,0 +1,240 @@
+"""Report lifetime and chemical reverse lookup, using synthetic originals and catalog data."""
+import hashlib
+import json
+import zipfile
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import call, patch
+
+from core import connect
+from delivery import impact
+from files import attachment_root, retention_metadata, store_file
+from substances import list_chemicals
+from test_workflows import BOM, CAS, ITEM, MATERIAL, WorkbenchCase, future_clock, pdf_fixture
+
+
+class ReportRetentionTest(WorkbenchCase):
+    def test_expired_and_superseded_reports_remain_downloadable_after_revision(self):
+        self.setup_material()
+        original_report = self.publish(life=1)
+        self.act("link", self.link(), "vendor")
+        self.standard()
+        with patch("core.date", future_clock(3)):
+            self.assertEqual(self.judge()["verdict"], "PENDING")
+            self.assertEqual(self.get(f"/api/evidence/{original_report}", user="vendor").data,
+                             pdf_fixture("TEST-1"))
+        self.act("revise", {"material": MATERIAL}, "vendor")
+        self.publish(rev=2, lead=200)
+        self.act("link", self.link(), "vendor")
+        archive = self.get("/api/material", {"material": MATERIAL}, "vendor").get_json()
+        self.assertEqual(len(archive["reports"]), 4)
+        self.assertEqual({report["revision"] for report in archive["reports"]}, {1, 2})
+        for report in archive["reports"]:
+            self.assertEqual(self.get(f"/api/evidence/{report['id']}", user="vendor").data,
+                             pdf_fixture(report["number"]))
+        self.assertEqual(retention_metadata(), {
+            "retention_policy": "permanent", "delete_after": None, "original_immutable": True,
+            "expiry_deletes_original": False, "history_retained": True,
+        })
+        self.template("RETENTION-CUSTOMER")
+        self.standard("RETENTION-CUSTOMER")
+        exported = self.post("/api/delivery", {**BOM, "customers": ["RETENTION-CUSTOMER"], "preview": False})
+        from io import BytesIO
+        with zipfile.ZipFile(BytesIO(exported.data)) as bundle:
+            manifest = json.loads(bundle.read("交付索引.json"))
+            self.assertTrue(manifest[0]["reports"])
+            for report in manifest[0]["reports"]:
+                self.assertEqual(report["retention"], retention_metadata())
+                self.assertEqual(report["revision"], 2)
+
+    def test_storage_never_replaces_an_existing_original_and_cleans_only_its_staging(self):
+        first = pdf_fixture("ORIGINAL-KEEP")
+        second = pdf_fixture("UPLOAD-FAILURE")
+        with closing(connect(self.database)) as db:
+            first_digest = store_file(db, first)
+            first_target = attachment_root(db) / first_digest[:2] / (first_digest + ".pdf")
+            second_digest = hashlib.sha256(second).hexdigest()
+            second_target = attachment_root(db) / second_digest[:2] / (second_digest + ".pdf")
+            with patch("files.os.link", side_effect=OSError("synthetic storage failure")):
+                with self.assertRaises(OSError):
+                    store_file(db, second)
+            self.assertEqual(first_target.read_bytes(), first)
+            self.assertFalse(second_target.exists())
+            self.assertFalse(list(attachment_root(db).rglob("*.pending")))
+
+            def competing_original(staging, target):
+                Path(target).write_bytes(b"SYNTHETIC CORRUPTION")
+                raise FileExistsError("synthetic concurrent publication")
+
+            with patch("files.os.link", side_effect=competing_original):
+                with self.assertRaisesRegex(ValueError, "摘要校验失败"):
+                    store_file(db, second)
+            self.assertEqual(second_target.read_bytes(), b"SYNTHETIC CORRUPTION")
+            self.assertEqual(first_target.read_bytes(), first)
+            self.assertFalse(list(attachment_root(db).rglob("*.pending")))
+
+    def test_valid_concurrent_publication_is_reused_without_replacement(self):
+        data = pdf_fixture("SAME-SYNTHETIC-CONTENT")
+        with closing(connect(self.database)) as db:
+            def competing_identical_original(staging, target):
+                Path(target).write_bytes(data)
+                raise FileExistsError("synthetic concurrent publication")
+
+            with patch("files.os.link", side_effect=competing_identical_original):
+                digest = store_file(db, data)
+            target = attachment_root(db) / digest[:2] / (digest + ".pdf")
+            self.assertEqual(target.read_bytes(), data)
+            with patch("files.os.link") as publisher:
+                self.assertEqual(store_file(db, data), digest)
+                publisher.assert_not_called()
+
+    def test_directory_sync_failure_refuses_success_without_deleting_original(self):
+        data = pdf_fixture("SYNTHETIC-DIRECTORY-SYNC")
+        digest = hashlib.sha256(data).hexdigest()
+        with closing(connect(self.database)) as db:
+            target = attachment_root(db) / digest[:2] / (digest + ".pdf")
+            with patch("files._sync_directory", side_effect=OSError("synthetic directory sync failure")):
+                with self.assertRaises(OSError):
+                    store_file(db, data)
+            self.assertEqual(target.read_bytes(), data)
+            self.assertFalse(list(attachment_root(db).rglob("*.pending")))
+            # Retrying an already published file must also persist the target and shard entries.
+            with patch("files._sync_directory") as sync:
+                self.assertEqual(store_file(db, data), digest)
+            self.assertEqual(sync.call_args_list, [call(target.parent), call(target.parent.parent)])
+
+
+class ChemicalContentSearchTest(WorkbenchCase):
+    def setUp(self):
+        super().setUp()
+        self.setup_material()
+        self.act("composition", {"material": MATERIAL, "cas": CAS, "ppm": 100}, "vendor")
+        self.act("link", self.link(), "vendor")
+
+    def test_name_alias_partial_cas_and_full_width_text_find_material_project(self):
+        for query in ("铅", "ＥＡＤ", "９２－１", "leAD"):
+            with self.subTest(query=query):
+                found = self.get("/api/cas", {"q": query}).get_json()
+                self.assertEqual(len(found), 1)
+                match = found[0]
+                self.assertEqual((match["cas"], match["material"], match["item"], match["project"]),
+                                 (CAS, MATERIAL, ITEM, BOM["project"]))
+                self.assertTrue(match["matched_by"])
+                self.assertEqual(match["composition_source"], "current_revision")
+                self.assertIsNone(match["history_note"])
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into chemical(cas,name) values(?,?)", ("7440-43-9", "Cadmium 物质内容说明"))
+            db.execute("insert into composition values(?,?,?,?)", (MATERIAL, 1, "7440-43-9", 5))
+        match = self.get("/api/cas", {"q": "内容说明"}).get_json()[0]
+        self.assertEqual(match["cas"], "7440-43-9")
+        self.assertEqual(match["matched_by"], ["name"])
+        with closing(connect(self.database)) as db, db:
+            db.execute("update chemical set name=? where cas=?", ("待核对 CAS "+CAS, CAS))
+        self.post("/api/chemical-labels", {"cas": CAS, "name_zh": "铅", "name_en": "Lead"})
+        for query in (CAS, "铅", "Lead"):
+            found = self.get("/api/cas", {"q": query}).get_json()[0]
+            self.assertEqual((found["cas"], found["substance"]), (CAS, "铅"))
+
+    def test_sql_wildcards_are_literal_and_queries_are_validated(self):
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into alias values(?,?)", (r"literal%_\marker", CAS))
+        for query in ("%", "_", "\\"):
+            with self.subTest(query=query):
+                matches = self.get("/api/cas", {"q": query}).get_json()
+                self.assertEqual([match["cas"] for match in matches], [CAS])
+                self.assertEqual(matches[0]["matched_by"], ["alias"])
+        self.assertEqual(self.get("/api/cas", {"q": "' OR 1=1 --"}).get_json(), [])
+        for query in ("", "　 ", "x" * 201, "x\x00y"):
+            with self.subTest(query=query):
+                self.get("/api/cas", {"q": query}, status=400)
+
+    def test_revision_fallback_is_explicit_and_current_content_wins(self):
+        self.publish()
+        self.act("revise", {"material": MATERIAL}, "vendor")
+        fallback = self.get("/api/cas", {"q": "铅"}).get_json()[0]
+        self.assertTrue(fallback["history"])
+        self.assertEqual(fallback["composition_source"], "previous_revision_fallback")
+        self.assertIn("不代表当前已认证", fallback["history_note"])
+        self.act("composition", {"material": MATERIAL, "cas": CAS, "ppm": 2}, "vendor")
+        current = self.get("/api/cas", {"q": "铅"}).get_json()
+        self.assertEqual(len(current), 1)
+        self.assertEqual((current[0]["revision"], current[0]["ppm"]), (2, 2))
+        self.assertFalse(current[0]["history"])
+
+    def test_dictionary_lookup_preserves_literal_partial_matches_and_exact_cas(self):
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into chemical(cas,name) values(?,?)", ("7440-43-9", "Cadmium 无机镉盐"))
+            db.executemany("insert into alias(term,cas) values(?,?)", [
+                ("alternate LEAD form", CAS), (r"specific%_\alias!", "7440-43-9"),
+            ])
+            cases = [("ＥＡＤ", CAS), ("铅", CAS), ("镉盐", "7440-43-9"),
+                     (r"%_\alias!", "7440-43-9"), ("７４４０－４３－９", "7440-43-9"),
+                     ("40-43", "7440-43-9")]
+            for term, cas in cases:
+                with self.subTest(term=term):
+                    self.assertEqual([entry["cas"] for entry in list_chemicals(db, term)], [cas])
+            self.assertEqual(list_chemicals(db, "%_nonexistent"), [])
+            self.assertEqual(list_chemicals(db, "lead\x00salt"), [])
+
+    def test_dictionary_preview_and_alias_results_are_bounded(self):
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into alias(term,cas) values(?,?)",
+                           [(f"unique LEAD test alias {index:02}", CAS) for index in range(40)])
+            result = list_chemicals(db, "lead", limit=1)
+            self.assertEqual(len(result), 1)
+            self.assertEqual(result[0]["cas"], CAS)
+            self.assertEqual(len(result[0]["aliases"]), 24)
+            self.assertEqual(list_chemicals(db, "test alias 39")[0]["aliases"][0], "unique LEAD test alias 39")
+            self.assertEqual(len(list_chemicals(db, "", limit=1)), 1)
+
+    def test_exact_dictionary_names_and_aliases_outrank_more_than_fifty_derivatives(self):
+        derivatives = [(f"9000{index:03}-00-0", f"aaa caffeine derivative {index:03}")
+                       for index in range(70)]
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into chemical values(?,?)", derivatives + [
+                ("58-08-2", "caffeine [CAS 58-08-2]"),
+                ("74-82-8", "zzz alias-only specimen"),
+                ("64-17-5", "aaa direct name specimen"),
+                ("50-00-0", "Caffeine [CAS 67-64-1]"),
+            ])
+            db.execute("insert into alias(term,cas) values(?,?)", ("Caffeine", "74-82-8"))
+            self.assertEqual([row["cas"] for row in list_chemicals(db, "CaFfEiNe", limit=1)], ["58-08-2"])
+            results = list_chemicals(db, "CaFfEiNe")
+            self.assertEqual(len(results), 50)
+            self.assertEqual([row["cas"] for row in results[:2]], ["58-08-2", "74-82-8"])
+            db.execute("update chemical set name=? where cas=?", ("CAFFEINE", "64-17-5"))
+            self.assertEqual([row["cas"] for row in list_chemicals(db, "caffeine")[:3]],
+                             ["64-17-5", "58-08-2", "74-82-8"])
+
+    def test_large_catalog_is_joined_in_batches_without_per_material_queries(self):
+        catalog = []
+        for index in range(501):
+            stem = str(10000 + index) + "00"
+            check = sum(i * int(digit) for i, digit in enumerate(reversed(stem), 1)) % 10
+            cas = stem[:-2] + "-00-" + str(check)
+            catalog.append((cas, "合成批量物质 " + str(index)))
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into chemical values(?,?)", catalog)
+            db.executemany("insert into composition values(?,?,?,?)",
+                           [(MATERIAL, 1, cas, 1) for cas, _ in catalog])
+            db.executemany("insert into chemical values(?,?)",
+                           [(f"9000{index:04}-00-0", f"未用于组成的批量物质 {index}") for index in range(1000)])
+
+            class CountingDB:
+                def __init__(self, source):
+                    self.source, self.queries = source, 0
+
+                def execute(self, sql, parameters=()):
+                    self.queries += 1
+                    result = self.source.execute(sql, parameters)
+                    if self.queries == 1:
+                        candidates = list(result)
+                        self.candidate_rows = len(candidates)
+                        return candidates
+                    return result
+
+            counted = CountingDB(db)
+            found = impact(counted, "批量物质")
+            self.assertEqual(len(found), 501)
+            self.assertLess(counted.candidate_rows, 510)
+            self.assertEqual(counted.queries, 3)

@@ -1,0 +1,193 @@
+.workbench-nav button.help-nav-link {
+  margin-top:5px;
+  border-top:1px solid var(--line);
+  border-radius:0 0 7px 7px;
+  font-weight:650;
+  min-height:var(--control-height);
+}
+.help-symbol::before {
+  inset:1px 0 3px;
+  border:1.5px solid currentColor;
+  border-radius:4px;
+}
+.help-symbol::after {
+  left:3px;
+  bottom:1px;
+  width:5px;
+  height:4px;
+  background:var(--rail);
+  border-left:1.5px solid currentColor;
+  border-bottom:1.5px solid currentColor;
+  transform:skewY(-30deg);
+}
+.dialog-head .dialog-head-actions {display:flex;align-items:center;gap:6px;flex-shrink:0;}
+.dialog-head h2 {min-width:0;overflow-wrap:anywhere;}
+.help-dialog {
+  margin-block:var(--dialog-inset) auto;
+  width:min(790px, calc(100% - 30px));
+  max-width:none;
+  height:min(730px, calc(100dvh - 2 * var(--dialog-inset)));
+  max-height:none;
+  padding:0;
+  overflow:hidden;
+  border:1px solid var(--line);
+  border-radius:15px;
+  background:var(--paper);
+  box-shadow:0 24px 80px #23342442;
+  color:var(--ink);
+}
+.help-dialog[open] {display:flex;flex-direction:column;}
+.help-dialog::backdrop {background:#192d2380;}
+.help-header {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  border-bottom:1px solid var(--line);
+  background:var(--wash);
+  padding:9px 18px;
+}
+.help-header h2 {margin:0;font-family:var(--heading-font);font-size:clamp(1.3125rem,3vw,1.75rem);}
+.help-header>div {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.help-header a {color:var(--primary);text-underline-offset:3px;font-size:var(--font-ui);}
+.help-header button {border:1px solid var(--line);background:var(--paper);}
+.help-transcript {
+  padding:12px 18px;
+  flex:1;
+  min-height:48px;
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+.help-intro {
+  max-width:580px;
+  margin:0 auto;
+  padding:12px 16px;
+  border-radius:12px;
+  border:1px solid var(--line);
+  background:var(--canvas);
+}
+.help-intro h3 {margin:0 0 6px;font-size:1.1875rem;color:var(--primary);}
+.help-intro p {margin:0;line-height:1.6;}
+.help-starters {
+  list-style:none;
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  padding:0;
+  margin:10px 0 0;
+}
+.help-starters button {
+  min-height:var(--control-height);
+  white-space:normal;
+  text-align:left;
+  border:1px solid var(--line);
+  font-weight:500;
+}
+.help-exchange {
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin-bottom:17px;
+}
+.help-question-card,.help-answer-card {
+  max-width:95%;
+  border:1px solid var(--line);
+  border-radius:11px;
+  padding:11px 14px;
+  overflow-wrap:anywhere;
+}
+.help-question-card {align-self:flex-end;background:var(--wash);}
+.help-answer-card {align-self:flex-start;background:var(--canvas);}
+.help-speaker {font-size:var(--font-ui);color:var(--primary);}
+.help-exchange p {margin:5px 0;white-space:pre-wrap;line-height:1.65;}
+.help-exchange .help-evidence,.help-exchange .help-loading,.help-question-card small {color:var(--muted);font-size:var(--font-meta);}
+.help-exchange .help-evidence {margin:7px 0 10px;}
+.help-references {padding-top:9px;margin-top:9px;border-top:1px solid var(--line);font-size:var(--font-meta);}
+.help-references ul {margin:5px 0 0;padding-left:20px;}
+.help-references li {margin:5px 0;}
+.help-references a {color:var(--primary);text-underline-offset:3px;}
+.help-composer {
+  z-index:1;
+  flex:none;
+  margin:0;
+  padding:12px 21px;
+  border-top:1px solid var(--line);
+  background:var(--paper);
+}
+.help-composer-with-image {
+  max-height:min(62%,450px);
+  overflow:auto;
+  overscroll-behavior:contain;
+}
+.help-composer>label {margin:0 0 4px;font-weight:650;color:var(--ink);}
+.help-composer textarea {
+  display:block;
+  min-height:44px;
+  max-height:125px;
+  width:100%;
+  resize:vertical;
+  font-size:1.0625rem;
+}
+.help-actions {display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin-top:8px;}
+.help-actions button[type=submit] {margin-left:auto;}
+.help-upload {
+  position:relative;
+  display:inline-flex;
+  align-items:center;
+  min-height:var(--control-height);
+  padding:5px 9px;
+  margin:0;
+  border:1px solid var(--line);
+  border-radius:7px;
+  background:var(--wash);
+  color:var(--primary);
+  font-weight:650;
+  cursor:pointer;
+}
+.help-upload:focus-within {outline:2px solid var(--primary);outline-offset:2px;}
+.help-upload-disabled {cursor:default;opacity:.65;}
+.help-upload input {
+  position:absolute;
+  inset:0;
+  width:100%;
+  opacity:0;
+  margin:0;
+  cursor:inherit;
+}
+.help-attachment {
+  min-width:0;
+  margin:7px 0 0;
+  border-radius:7px;
+  padding:5px 7px;
+  background:var(--wash);
+  font-size:var(--font-meta);
+}
+.help-attachment-header {display:flex;align-items:center;gap:8px;}
+.help-attachment-header span {flex:1;min-width:0;overflow-wrap:anywhere;}
+.help-attachment-header button {flex:none;}
+.help-attachment canvas {display:block;max-width:100%;height:auto;max-height:160px;object-fit:contain;border-radius:4px;margin:5px auto;}
+.help-attachment canvas[hidden] {display:none;}
+.help-crop {margin:6px 0;padding:5px 0;border-top:1px solid var(--line);}
+.help-crop summary {cursor:pointer;color:var(--primary);}
+.help-crop p {margin:4px 0;}
+.help-crop-controls {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 12px;}
+.help-crop-controls label {margin:0;min-width:0;}
+.help-crop-controls input {width:100%;}
+.help-image-review {display:flex;align-items:flex-start;gap:8px;margin:5px 0;line-height:1.5;color:var(--ink);}
+.help-image-review input {width:auto;min-height:0;flex:none;margin:3px 0 0;}
+.help-policy {color:var(--muted);margin:5px 0 0;font-size:var(--font-caption);line-height:1.45;}
+.help-composer .error {margin-block:5px;}
+@media(max-width:640px) {
+  .help-dialog {width:calc(100% - 16px);height:calc(100dvh - 2 * var(--dialog-inset));border-radius:11px;}
+  .help-header,.help-transcript,.help-composer {padding:8px 10px;}
+  .help-header {gap:7px;}
+  .help-intro {padding:11px;}
+  .help-question-card,.help-answer-card {max-width:100%;}
+  .help-attachment canvas {max-height:100px;}
+}
+@media(max-height:450px) {
+  .help-composer {padding-block:6px;}
+  .help-composer textarea {max-height:60px;}
+  .help-attachment canvas {max-height:80px;}
+}

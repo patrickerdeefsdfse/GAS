@@ -1,0 +1,24 @@
+[Unit]
+Description=Material environmental compliance workbench
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+User=envworkbench
+Group=envworkbench
+WorkingDirectory=/opt/env-workbench
+EnvironmentFile=/etc/env-workbench.env
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
+Environment=ENV_TRUST_PROXY=1
+ExecStart=/opt/env-workbench/.venv/bin/gunicorn --bind 127.0.0.1:8765 --workers 2 --threads 4 --timeout 120 wsgi:application
+Restart=on-failure
+RestartSec=5
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/env-workbench -/data/env-workbench
+
+[Install]
+WantedBy=multi-user.target

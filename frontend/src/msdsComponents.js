@@ -1,0 +1,57 @@
+export function exactPercent(content) {
+  const match=/^(\d+(?:\.\d+)?|\.\d+)\s*(?:%|wt\.?\s*%|%\s*\(?w\s*\/\s*w\)?)$/i.exec(String(content||'').normalize('NFKC').trim());
+  return match&&Number(match[1])<=100?match[1]:'';
+}
+
+function withoutOrigin(row) {
+  const {originalName,originalContent,originalSha,...manual}=row;
+  return manual;
+}
+
+export function restoreMsdsComponent(saved,sha,key) {
+  const {original_name,original_content,original_sha,from_draft,...row}=saved;
+  const component={...row,fromDraft:from_draft,_key:key};
+  // Older automatic rows were cleared on replacement. Older manually edited rows had no such guarantee.
+  if(!sha||!(original_sha===sha||!original_sha&&from_draft))return component;
+  return {...component,originalName:original_name||undefined,originalContent:original_content||undefined,originalSha:sha};
+}
+
+export function changeMsdsSource(previous,restored,resolve) {
+  const manual=previous.filter(row=>!row.fromDraft);
+  const casOf=row=>resolve(row.cas||'')||row.cas;
+  const originals=new Map(restored.filter(row=>row.originalSha).map(row=>[casOf(row),row]));
+  const retained=manual.map(row=>{
+    const stored=originals.get(casOf(row));
+    if(!stored)return withoutOrigin(row);
+    return {...row,originalName:stored.originalName,originalContent:stored.originalContent,originalSha:stored.originalSha};
+  });
+  const taken=new Set(manual.map(casOf));
+  const automatic=restored.filter(row=>row.fromDraft&&!taken.has(casOf(row)));
+  if(automatic.length)return [...retained.filter(row=>row.cas||String(row.percent??'')!==''||row.remark),...automatic];
+  return retained.length?retained:[{}];
+}
+
+export function mergeMsdsComponents(previous,result,part,resumed,resolve,newKey) {
+  const grouped=result.records.some(row=>row.component);
+  const matches=new Map();
+  for(const row of result.records) {
+    if(!row.cas||grouped&&(!part||row.component!==part))continue;
+    const content=(row.content||'').normalize('NFKC').replace(/\s+/g,'');
+    if(!matches.has(row.cas))matches.set(row.cas,{row,content});
+    else if(matches.get(row.cas)?.content!==content)matches.set(row.cas,null);
+  }
+  const origin=row=>({originalName:row.name||undefined,originalContent:row.content||'待核实',originalSha:result.source_sha});
+  const casOf=row=>resolve(row.cas||'')||row.cas;
+  const retained=previous.filter(row=>!row.fromDraft||resumed&&!matches.has(casOf(row))).map(row=>{
+    const cas=casOf(row),match=matches.get(cas);
+    if(match)return {...row,...origin(match.row)};
+    if(resumed&&!matches.has(cas)&&row.originalSha===result.source_sha)return row;
+    return withoutOrigin(row);
+  });
+  const seen=new Set(retained.map(casOf));
+  const added=[...matches.values()].filter(match=>match&&!seen.has(match.row.cas)).map(({row})=>({
+    cas:row.cas,percent:row.mass_basis===true?exactPercent(row.content):'',...origin(row),fromDraft:true,_key:newKey()
+  }));
+  if(added.length)return [...retained.filter(row=>row.cas||String(row.percent??'')!==''||row.remark),...added];
+  return retained.length?retained:[{}];
+}

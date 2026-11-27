@@ -1,0 +1,111 @@
+import base64
+from contextlib import closing
+from datetime import datetime, timezone
+
+from core import connect, notify
+from test_workflows import SUPPLIER, WorkbenchCase
+
+
+class CommunicationFeedbackTests(WorkbenchCase):
+    def test_directory_is_per_contact_preserves_legacy_primary_and_has_optional_phone(self):
+        primary={"name":"第一联系人","email":"first@example.test","phone":""}
+        second={"name":"第二联系人","email":"second@example.test","phone":""}
+        endpoint="/api/admin/company_contact"
+        first_id=self.post(endpoint, {k:v for k,v in primary.items() if k!="phone"}).json["id"]
+        second_id=self.post(endpoint, {**second,"operation":"add"}).json["id"]
+        self.post(endpoint, {**second,"operation":"add","email":"SECOND@example.test"},status=400)
+        self.post(endpoint, {**second,"operation":"update","id":second_id,"email":"invalid"},status=400)
+        self.post(endpoint, {"operation":"remove","id":second_id},user="vendor",status=403)
+        self.post(endpoint, {**primary,"phone":"010-00000001"})
+        self.post(endpoint, {**second,"operation":"update","id":second_id,"name":"已更新"})
+        overview=self.get("/api/overview",user="vendor").json
+        self.assertEqual(overview["company_contact"],{**primary,"phone":"010-00000001"})
+        self.assertEqual(overview["company_contacts"],[
+            {**primary,"phone":"010-00000001","id":first_id},{**second,"name":"已更新","id":second_id}])
+        self.post(endpoint,{"operation":"remove","id":first_id})
+        self.assertEqual(self.get("/api/overview",user="vendor").json["company_contact"]["name"],"已更新")
+        self.post("/api/supplier/role-contact",{**primary,"role":"环保负责人"},user="vendor",status=400)
+
+    def test_legacy_directory_migrates_once(self):
+        from database import initialize
+        with closing(connect(self.database)) as db, db:
+            db.execute("delete from workbench_migration where name='company_contact_directory_v1'")
+            db.execute("insert into company_environment_contact(id,name,email,phone) values(1,?,?,?)",
+                       ("原负责人","old@example.test","010-00000001"))
+        initialize(self.database)
+        public=self.get("/api/overview",user="vendor").json
+        self.assertEqual(public["company_contact"]["name"],"原负责人")
+        self.post("/api/admin/company_contact",{"operation":"remove","id":public["company_contacts"][0]["id"]})
+        initialize(self.database)
+        self.assertEqual(self.get("/api/overview",user="vendor").json["company_contacts"],[])
+
+    def test_announcement_visibility_atomic_upload_and_unpublish(self):
+        data = b"\x00mock archived drawing\xff"
+        attachment = {"filename":"操作指引.dwg", "data":base64.b64encode(data).decode()}
+        fields = {"title":"流程说明","content":"打开附件查看","published":False}
+        record = self.post("/api/admin/announcement", {**fields,"new_attachments":[attachment]}).json
+        draft = self.get("/api/admin/workspace").json["announcements"][0]
+        url = draft["attachments"][0]["url"]
+        self.assertEqual(self.get(url).data,data)
+        self.get(url,user="vendor",status=404)
+        self.get(url,user="erp",status=403)
+        self.assertFalse(self.get("/api/overview",user="vendor").json["announcements"])
+        self.post("/api/admin/announcement",{**fields,**record,"published":True,"new_attachments":[{**attachment,"data":"bad!"}]},status=400)
+        self.get(url,user="vendor",status=404)
+        self.post("/api/admin/announcement",{**fields,**record,"published":True})
+        public = self.get("/api/overview",user="vendor").json["announcements"][0]
+        self.assertEqual(public["attachments"],draft["attachments"])
+        download = self.get(url,user="vendor")
+        self.assertEqual(download.data,data)
+        self.assertEqual(download.mimetype,"application/octet-stream")
+        self.assertTrue(download.headers["Content-Disposition"].startswith("attachment;"))
+        self.post("/api/admin/announcement",{**fields,**record},user="vendor",status=403)
+        self.post("/api/admin/announcement",{**fields,**record})
+        self.get(url,user="vendor",status=404)
+
+    def test_contacts_visible_to_own_supplier_and_notifications_deduplicated(self):
+        person={"name":"QA负责人","email":"contact@example.test","phone":"010-12345678"}
+        self.post("/api/admin/company_contact",person,user="vendor",status=403)
+        self.post("/api/admin/company_contact",person)
+        self.assertEqual(self.get("/api/overview",user="vendor").json["company_contact"],person)
+        for index,role in enumerate(("环保负责人","业务负责人","公司负责人")):
+            self.post("/api/supplier/role-contact",{**person,"role":role,"email":f"person{index}@example.test"},user="vendor")
+        self.post("/api/supplier/role-contact",{**person,"role":"环保负责人","supplier":"other"},user="vendor",status=400)
+        self.assertFalse(self.get("/api/overview",user="other").json["role_contacts"])
+        self.assertEqual(len(self.get("/api/overview").json["role_contacts"]),3)
+        self.assertFalse(self.post("/api/supplier/contact-confirmation",{},user="vendor").json["due"])
+        with closing(connect(self.database)) as db, db:
+            notify(db,"任务下发",17,SUPPLIER)
+            self.assertEqual([r["recipient"] for r in db.execute("select recipient from notice")],["person0@example.test"])
+
+    def test_announcement_read_tracks_revision_and_account_and_expiry_removes_attachment(self):
+        from communications import announcement_deadline, expire_announcements
+
+        fields = {"title":"演练公告", "content":"第一版", "published":True}
+        record = self.post("/api/admin/announcement", {**fields, "new_attachments":[{
+            "filename":"survey.txt", "data":"VEVTVA=="}]}).json
+        current = self.get("/api/overview", user="vendor").json["announcements"][0]
+        receipt = {**record, "revision":current["updated_at"]}
+        self.assertTrue(current["unread"])
+        self.assertTrue(self.post("/api/announcements/read", receipt, "vendor").json["read"])
+        self.assertFalse(self.get("/api/overview", user="vendor").json["announcements"][0]["unread"])
+        self.assertTrue(self.get("/api/overview", user="other").json["announcements"][0]["unread"])
+        self.post("/api/admin/announcement", {**fields, **record, "content":"第二版"})
+        self.post("/api/announcements/read", receipt, "vendor", 409)
+        self.assertTrue(self.get("/api/overview", user="vendor").json["announcements"][0]["unread"])
+        endpoint = "/api/admin/announcement_retention"
+        self.assertEqual(self.get("/api/admin/workspace").json["announcement_retention_months"], 6)
+        self.post(endpoint, {"months":1}, "vendor", 403)
+        self.post(endpoint, {"months":0}, status=400)
+        self.post(endpoint, {"months":1})
+        self.assertEqual(self.get("/api/admin/workspace").json["announcement_retention_months"], 1)
+        published = "2024-01-31T08:00:00+00:00"
+        self.assertEqual(announcement_deadline(published, 1).isoformat(), "2024-02-29T16:00:00+08:00")
+        with closing(connect(self.database)) as db, db:
+            db.execute("update announcement set published_at=? where id=?", (published, record["id"]))
+        self.assertEqual(self.get("/api/overview", user="vendor").json["announcements"], [])
+        self.get(current["attachments"][0]["url"], user="vendor", status=404)
+        with closing(connect(self.database)) as db, db:
+            expire_announcements(db, datetime(2024, 2, 29, 8, tzinfo=timezone.utc))
+            for table in ("announcement", "announcement_attachment", "announcement_receipt"):
+                self.assertEqual(db.execute(f"select count(*) from {table}").fetchone()[0], 0)

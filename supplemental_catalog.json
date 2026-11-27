@@ -1,0 +1,1542 @@
+{
+ "HALOGEN": [
+  {
+   "key": "Cl",
+   "zh": "氯",
+   "en": "Chlorine",
+   "cas": "7782-50-5"
+  },
+  {
+   "key": "Br",
+   "zh": "溴",
+   "en": "Bromine",
+   "cas": "7726-95-6"
+  },
+  {
+   "key": "F",
+   "zh": "氟",
+   "en": "Fluorine",
+   "cas": "7782-41-4"
+  }
+ ],
+ "REACH": [
+  {
+   "key": "SVHC-001",
+   "zh": "4,4'-二氨基二苯甲烷(MDA)",
+   "en": "4,4'- Diaminodiphenylmethane (MDA)",
+   "cas": "101-77-9"
+  },
+  {
+   "key": "SVHC-002",
+   "zh": "二甲苯麝香(MX)",
+   "en": "5-tert-butyl-2,4,6-trinitro-m-xylene (Musk xylene)",
+   "cas": "81-15-2"
+  },
+  {
+   "key": "SVHC-003",
+   "zh": "短链氯化石蜡(C10-C13) (SCCP)",
+   "en": "Alkanes, C10-13, chloro (Short Chain Chlorinated Paraffins)",
+   "cas": "85535-84-8"
+  },
+  {
+   "key": "SVHC-004",
+   "zh": "蒽",
+   "en": "Anthracene",
+   "cas": "120-12-7"
+  },
+  {
+   "key": "SVHC-005",
+   "zh": "邻苯二甲酸苄基丁酯(BBP)",
+   "en": "Benzyl butyl phthalate (BBP)",
+   "cas": "85-68-7"
+  },
+  {
+   "key": "SVHC-006",
+   "zh": "邻苯二甲酸二(2-乙基己基)酯(DEHP)",
+   "en": "Bis (2-ethylhexyl)phthalate (DEHP)",
+   "cas": "117-81-7"
+  },
+  {
+   "key": "SVHC-007",
+   "zh": "氧化双三丁基锡(TBTO)",
+   "en": "Bis(tributyltin) oxide (TBTO)",
+   "cas": "56-35-9"
+  },
+  {
+   "key": "SVHC-008",
+   "zh": "二氯化钴",
+   "en": "Cobalt dichloride",
+   "cas": "7646-79-9"
+  },
+  {
+   "key": "SVHC-009",
+   "zh": "五氧化二砷",
+   "en": "Diarsenic pentaoxide",
+   "cas": "1303-28-2"
+  },
+  {
+   "key": "SVHC-010",
+   "zh": "三氧化二砷",
+   "en": "Diarsenic trioxide",
+   "cas": "1327-53-3"
+  },
+  {
+   "key": "SVHC-011",
+   "zh": "邻苯二甲酸二丁基酯(DBP)",
+   "en": "Dibutyl phthalate (DBP)",
+   "cas": "84-74-2"
+  },
+  {
+   "key": "SVHC-012",
+   "zh": "六溴环十二烷(HBCDD) 及所有主要的非对映异构体",
+   "en": "Hexabromocyclododecane (HBCDD) and all major diastereoisomers identified",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-013",
+   "zh": "砷酸氢铅",
+   "en": "Lead hydrogen arsenate",
+   "cas": "7784-40-9"
+  },
+  {
+   "key": "SVHC-014",
+   "zh": "重铬酸钠",
+   "en": "Sodium dichromate",
+   "cas": "7789-12-0; 10588-01-9"
+  },
+  {
+   "key": "SVHC-015",
+   "zh": "三乙基砷酸酯",
+   "en": "Triethyl arsenate",
+   "cas": "15606-95-8"
+  },
+  {
+   "key": "SVHC-016",
+   "zh": "2,4-二硝基甲苯",
+   "en": "2,4-dinitrotoluene",
+   "cas": "121-14-2"
+  },
+  {
+   "key": "SVHC-017",
+   "zh": "蒽油",
+   "en": "Anthracene oil",
+   "cas": "90640-80-5"
+  },
+  {
+   "key": "SVHC-018",
+   "zh": "蒽油，蒽糊",
+   "en": "Anthracene oil, anthracene paste",
+   "cas": "90640-81-6"
+  },
+  {
+   "key": "SVHC-019",
+   "zh": "蒽油，蒽糊，蒽馏分",
+   "en": "Anthracene oil, anthracene paste, anthracene fraction",
+   "cas": "91995-15-2"
+  },
+  {
+   "key": "SVHC-020",
+   "zh": "蒽油，蒽糊，轻油",
+   "en": "Anthracene oil, anthracene paste, distn. lights",
+   "cas": "91995-17-4"
+  },
+  {
+   "key": "SVHC-021",
+   "zh": "蒽油，含蒽量少",
+   "en": "Anthracene oil, anthracene-low",
+   "cas": "90640-82-7"
+  },
+  {
+   "key": "SVHC-022",
+   "zh": "邻苯二甲酸二异丁酯(DIBP)",
+   "en": "Diisobutyl phthalate (DIBP)",
+   "cas": "84-69-5"
+  },
+  {
+   "key": "SVHC-023",
+   "zh": "铬酸铅",
+   "en": "Lead chromate",
+   "cas": "7758-97-6"
+  },
+  {
+   "key": "SVHC-024",
+   "zh": "钼铬红(C.I.颜料红 104)",
+   "en": "Lead chromate molybdate sulphate red (C.I. Pigment Red 104)",
+   "cas": "12656-85-8"
+  },
+  {
+   "key": "SVHC-025",
+   "zh": "铅铬黄(C.I.颜料黄 34)",
+   "en": "Lead sulfochromate yellow (C.I. Pigment Yellow 34)",
+   "cas": "1344-37-2"
+  },
+  {
+   "key": "SVHC-026",
+   "zh": "高温煤焦油沥青",
+   "en": "Pitch, coal tar, high-temp.",
+   "cas": "65996-93-2"
+  },
+  {
+   "key": "SVHC-027",
+   "zh": "磷酸三(2-氯乙基酯)",
+   "en": "Tris(2-chloroethyl) phosphate",
+   "cas": "115-96-8"
+  },
+  {
+   "key": "SVHC-028",
+   "zh": "丙烯酰胺",
+   "en": "Acrylamide",
+   "cas": "79-06-1"
+  },
+  {
+   "key": "SVHC-029",
+   "zh": "重铬酸铵",
+   "en": "Ammonium dichromate",
+   "cas": "7789-09-5"
+  },
+  {
+   "key": "SVHC-030",
+   "zh": "硼酸",
+   "en": "Boric acid",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-031",
+   "zh": "无水四硼酸钠",
+   "en": "Disodium tetraborate, anhydrous",
+   "cas": "1303-96-4; 1330-43-4; 12179-04-3"
+  },
+  {
+   "key": "SVHC-032",
+   "zh": "铬酸钾",
+   "en": "Potassium chromate",
+   "cas": "7789-00-6"
+  },
+  {
+   "key": "SVHC-033",
+   "zh": "重铬酸钾",
+   "en": "Potassium dichromate",
+   "cas": "7778-50-9"
+  },
+  {
+   "key": "SVHC-034",
+   "zh": "铬酸钠",
+   "en": "Sodium chromate",
+   "cas": "7775-11-3"
+  },
+  {
+   "key": "SVHC-035",
+   "zh": "七水合四硼酸钠",
+   "en": "Tetraboron disodium heptaoxide, hydrate",
+   "cas": "12267-73-1"
+  },
+  {
+   "key": "SVHC-036",
+   "zh": "三氯乙烯",
+   "en": "Trichloroethylene",
+   "cas": "79-01-6"
+  },
+  {
+   "key": "SVHC-037",
+   "zh": "乙二醇单乙醚",
+   "en": "2-ethoxyethanol",
+   "cas": "110-80-5"
+  },
+  {
+   "key": "SVHC-038",
+   "zh": "乙二醇单甲醚",
+   "en": "2-methoxyethanol",
+   "cas": "109-86-4"
+  },
+  {
+   "key": "SVHC-039",
+   "zh": "由三氧化铬及其低聚物产生的酸",
+   "en": "Acids generated from chromium trioxide and their oligomers",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-040",
+   "zh": "三氧化铬",
+   "en": "Chromium trioxide",
+   "cas": "1333-82-0"
+  },
+  {
+   "key": "SVHC-041",
+   "zh": "碳酸钴(II)",
+   "en": "Cobalt(II) carbonate",
+   "cas": "513-79-1"
+  },
+  {
+   "key": "SVHC-042",
+   "zh": "乙酸钴",
+   "en": "Cobalt(II) diacetate",
+   "cas": "71-48-7"
+  },
+  {
+   "key": "SVHC-043",
+   "zh": "硝酸钴(II)",
+   "en": "Cobalt(II) dinitrate",
+   "cas": "10141-05-6"
+  },
+  {
+   "key": "SVHC-044",
+   "zh": "硫酸钴(II)",
+   "en": "Cobalt(II) sulphate",
+   "cas": "10124-43-3"
+  },
+  {
+   "key": "SVHC-045",
+   "zh": "1,2,3-三氯丙烷",
+   "en": "1,2,3-trichloropropane",
+   "cas": "96-18-4"
+  },
+  {
+   "key": "SVHC-046",
+   "zh": "邻苯二甲酸二(C6-8 支链与直链)烷基酯，富 C7 链(DIHP)",
+   "en": "1,2-Benzenedicarboxylic acid, di-C6-8-branched alkyl esters, C7-rich (DIHP)",
+   "cas": "71888-89-6"
+  },
+  {
+   "key": "SVHC-047",
+   "zh": "邻苯二甲酸二(C7-11 支链与直链)烷基酯(DHNUP)",
+   "en": "1,2-Benzenedicarboxylic acid, di-C7-11-branched and linear alkyl esters (DHNUP)",
+   "cas": "68515-42-4"
+  },
+  {
+   "key": "SVHC-048",
+   "zh": "1-甲基-2-吡咯烷酮(NMP）",
+   "en": "1-Methyl-2-pyrrolidone (NMP）",
+   "cas": "872-50-4"
+  },
+  {
+   "key": "SVHC-049",
+   "zh": "乙二醇乙醚醋酸酯",
+   "en": "2-ethoxyethyl acetate",
+   "cas": "111-15-9"
+  },
+  {
+   "key": "SVHC-050",
+   "zh": "肼",
+   "en": "Hydrazine",
+   "cas": "302-01-2; 7803-57-8"
+  },
+  {
+   "key": "SVHC-051",
+   "zh": "铬酸锶",
+   "en": "Strontium chromate",
+   "cas": "7789-06-2"
+  },
+  {
+   "key": "SVHC-052",
+   "zh": "1,2-二氯乙烷",
+   "en": "1,2-dichloroethane",
+   "cas": "107-06-2"
+  },
+  {
+   "key": "SVHC-053",
+   "zh": "4,4'-二氨基-3,3'-二氯二苯甲烷(MOCA)",
+   "en": "2,2'-dichloro-4,4'-methylenedianiline (MOCA)",
+   "cas": "101-14-4"
+  },
+  {
+   "key": "SVHC-054",
+   "zh": "邻甲氧基苯胺",
+   "en": "2-Methoxyaniline, o-Anisidine",
+   "cas": "90-04-0"
+  },
+  {
+   "key": "SVHC-055",
+   "zh": "对特辛基苯胺",
+   "en": "4-(1,1,3,3-tetramethylbutyl)phenol",
+   "cas": "140-66-9"
+  },
+  {
+   "key": "SVHC-056",
+   "zh": "硅酸铝耐火陶瓷纤维",
+   "en": "Aluminosilicate Refractory Ceramic Fibres",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-057",
+   "zh": "砷酸、原砷酸",
+   "en": "Arsenic acid",
+   "cas": "7778-39-4"
+  },
+  {
+   "key": "SVHC-058",
+   "zh": "双(2-甲氧基乙基)醚",
+   "en": "Bis(2-methoxyethyl) ether",
+   "cas": "111-96-6"
+  },
+  {
+   "key": "SVHC-059",
+   "zh": "邻苯二甲酸双(2-甲氧基乙基)酯",
+   "en": "Bis(2-methoxyethyl) phthalate",
+   "cas": "117-82-8"
+  },
+  {
+   "key": "SVHC-060",
+   "zh": "砷酸钙",
+   "en": "Calcium arsenate",
+   "cas": "7778-44-1"
+  },
+  {
+   "key": "SVHC-061",
+   "zh": "铬酸铬",
+   "en": "Dichromium tris(chromate)",
+   "cas": "24613-89-6"
+  },
+  {
+   "key": "SVHC-062",
+   "zh": "甲醛，与苯胺的聚合物",
+   "en": "Formaldehyde, oligomeric reaction products with aniline",
+   "cas": "25214-70-4"
+  },
+  {
+   "key": "SVHC-063",
+   "zh": "迭氮化铅",
+   "en": "Lead diazide, Lead azide",
+   "cas": "13424-46-9"
+  },
+  {
+   "key": "SVHC-064",
+   "zh": "苦味酸铅",
+   "en": "Lead dipicrate",
+   "cas": "6477-64-1"
+  },
+  {
+   "key": "SVHC-065",
+   "zh": "铅酸",
+   "en": "Lead styphnate",
+   "cas": "15245-44-0"
+  },
+  {
+   "key": "SVHC-066",
+   "zh": "N,N-二甲基乙酰胺",
+   "en": "N,N-dimethylacetamide",
+   "cas": "127-19-5"
+  },
+  {
+   "key": "SVHC-067",
+   "zh": "八氢氧化铬酸五锌",
+   "en": "Pentazinc chromate octahydroxide",
+   "cas": "49663-84-5"
+  },
+  {
+   "key": "SVHC-068",
+   "zh": "酚酞",
+   "en": "Phenolphthalein",
+   "cas": "77-09-8"
+  },
+  {
+   "key": "SVHC-069",
+   "zh": "羟基八氧化二重铬酸钾",
+   "en": "Potassium hydroxyoctaoxodizincatedichromate",
+   "cas": "11103-86-9"
+  },
+  {
+   "key": "SVHC-070",
+   "zh": "砷酸三铅",
+   "en": "Trilead diarsenate",
+   "cas": "3687-31-8"
+  },
+  {
+   "key": "SVHC-071",
+   "zh": "氧化锆硅酸铝耐火陶瓷纤维",
+   "en": "Zirconia Aluminosilicate Refractory Ceramic Fibres",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-072",
+   "zh": "1,2-二甲氧基乙烷；乙二醇二甲醚(EGDME)",
+   "en": "1,2-dimethoxyethane; ethylene glycol dimethyl ether (EGDME)",
+   "cas": "110-71-4"
+  },
+  {
+   "key": "SVHC-073",
+   "zh": "1,2-双(2-甲氧基乙氧基)乙烷(TEGDME；三甘醇二甲醚)",
+   "en": "1,2-bis(2-methoxyethoxy)ethane (TEGDME; triglyme)",
+   "cas": "112-49-2"
+  },
+  {
+   "key": "SVHC-074",
+   "zh": "异氰尿酸三缩水甘油酯(TGIC)",
+   "en": "1,3,5-Tris(oxiran-2-ylmethyl)-1,3,5-triazinane-2,4,6-trione (TGIC)",
+   "cas": "2451-62-9"
+  },
+  {
+   "key": "SVHC-075",
+   "zh": "替罗昔隆(β-TGIC)",
+   "en": "1,3,5-tris[(2S and 2R)-2,3-epoxypropyl]-1,3,5-triazine-2,4,6-(1H,3H,5H)-trione (β-TGIC)",
+   "cas": "59653-74-6"
+  },
+  {
+   "key": "SVHC-076",
+   "zh": "4,4'-双(二甲氨基)-4''-(甲氨基)三苯甲醇含≥0.1%的米氏酮(EC 号：202-027-5)或米氏碱(EC 号：202-959- 2)",
+   "en": "4,4'-bis(dimethylamino)-4''-(methylamino)trityl alcohol with ≥ 0.1% of Michler's ketone (EC No. 202-027-5) or Michler's base (EC No. 202-959-2)",
+   "cas": "561-41-1"
+  },
+  {
+   "key": "SVHC-077",
+   "zh": "4,4'-双(二甲氨基)二苯甲酮(米氏酮)",
+   "en": "4,4'-bis(dimethylamino)benzophenone (Michler's ketone)",
+   "cas": "90-94-8"
+  },
+  {
+   "key": "SVHC-078",
+   "zh": "[4-[4,4'-双(二甲氨基)二苯甲基]环六-2,5-二亚甲基]二甲基氯化铵(C.I.碱性紫 3) 含≥0.1%的米氏酮(EC 号：202-027-5)或米氏碱(EC 号：202-959- 2)",
+   "en": "[4-[4,4'-bis(dimethylamino) benzhydrylidene]cyclohexa-2,5-dien-1-ylidene]dimethylammonium chloride (C.I. Basic Violet 3) with ≥ 0.1% of Michler's ketone (EC No. 202-027-5) or Michler's base (EC No. 202-959-2)",
+   "cas": "548-62-9"
+  },
+  {
+   "key": "SVHC-079",
+   "zh": "[4-[[4-苯氨基-1-萘基][4-(二甲基氨基)苯基]亚甲基]环己基-2,5-二烯-1-亚甲基]二甲基氯化铵(C.I.碱性蓝 26) 含≥0.1%的米氏酮(EC 号：202-027-5)或米氏碱(EC 号：202-959- 2)",
+   "en": "[4-[[4-anilino-1-naphthyl][4-(dimethylamino)phenyl]methylene]cyclohexa-2,5-dien-1-ylidene] dimethylammonium chloride (C.I. Basic Blue 26) with ≥ 0.1% of Michler's ketone (EC No. 202-027-5) or Michler's base (EC No. 202-959-2)",
+   "cas": "2580-56-5"
+  },
+  {
+   "key": "SVHC-080",
+   "zh": "三氧化二硼",
+   "en": "Diboron trioxide",
+   "cas": "1303-86-2"
+  },
+  {
+   "key": "SVHC-081",
+   "zh": "甲酰胺",
+   "en": "Formamide",
+   "cas": "75-12-7"
+  },
+  {
+   "key": "SVHC-082",
+   "zh": "双(甲磺酸)铅(II)",
+   "en": "Lead(II) bis(methanesulfonate)",
+   "cas": "17570-76-2"
+  },
+  {
+   "key": "SVHC-083",
+   "zh": "N,N,N',N'-四甲基-4,4'-亚甲基二苯胺(米氏碱)",
+   "en": "N,N,N',N'-tetramethyl-4,4'-methylenedianiline (Michler’s base)",
+   "cas": "101-61-1"
+  },
+  {
+   "key": "SVHC-084",
+   "zh": "α,α-双[4-(二甲基氨基)苯基]-4(苯基氨基)萘-1-甲醇(C.I.溶剂蓝 4) 含≥0.1%的米氏酮(EC 号：202-027-5)或米氏碱(EC 号：202-959- 2)",
+   "en": "α,α-Bis[4-(dimethylamino)phenyl]-4 (phenylamino)naphthalene-1-methanol (C.I. Solvent Blue 4) with ≥ 0.1% of Michler's ketone (EC No. 202-027-5) or Michler's base (EC No. 202-959-2)",
+   "cas": "6786-83-0"
+  },
+  {
+   "key": "SVHC-085",
+   "zh": "支链和直链 1,2-苯二羧二戊酯",
+   "en": "1,2-Benzenedicarboxylic acid, dipentyl ester, branched and linear",
+   "cas": "84777-06-0"
+  },
+  {
+   "key": "SVHC-086",
+   "zh": "1,2-二乙氧基乙烷",
+   "en": "1,2-diethoxyethane",
+   "cas": "629-14-1"
+  },
+  {
+   "key": "SVHC-087",
+   "zh": "1-溴丙烷(溴代正丙烷)",
+   "en": "1-bromopropane (n-propyl bromide)",
+   "cas": "106-94-5"
+  },
+  {
+   "key": "SVHC-088",
+   "zh": "3-乙基-2-甲基-2-(3-甲基丁基)噁唑烷",
+   "en": "3-ethyl-2-methyl-2-(3-methylbutyl)-1,3-oxazolidine",
+   "cas": "143860-04-2"
+  },
+  {
+   "key": "SVHC-089",
+   "zh": "4,4'-亚甲基二邻甲苯胺",
+   "en": "4,4'-methylenedi-o-toluidine",
+   "cas": "838-88-0"
+  },
+  {
+   "key": "SVHC-090",
+   "zh": "4,4'-二氨基二苯醚及其盐类",
+   "en": "4,4'-oxydianiline and its salts",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-091",
+   "zh": "4-(1,1,3,3-四甲基丁基）苯酚，乙氧基化包括界定明确的物质以及 UVCB 物质、聚合物和同系物",
+   "en": "4-(1,1,3,3-tetramethylbutyl)phenol, ethoxylated covering well-defined substances and UVCB substances, polymers and homologues",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-092",
+   "zh": "对氨基偶氮苯",
+   "en": "4-aminoazobenzene",
+   "cas": "60-09-3"
+  },
+  {
+   "key": "SVHC-093",
+   "zh": "4-甲基-间苯二胺(2,4-二氨基甲苯)",
+   "en": "4-methyl-m-phenylenediamine (toluene-2,4-diamine)",
+   "cas": "95-80-7"
+  },
+  {
+   "key": "SVHC-094",
+   "zh": "4-壬基苯酚，支链与直链",
+   "en": "4-Nonylphenol, branched and linear",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-095",
+   "zh": "6-甲氧基间甲苯胺(对甲酚)",
+   "en": "6-methoxy-m-toluidine (p-cresidine)",
+   "cas": "120-71-8"
+  },
+  {
+   "key": "SVHC-096",
+   "zh": "[邻苯二甲酸(2-)]二氧三铅",
+   "en": "[Phthalato(2-)]dioxotrilead",
+   "cas": "69011-06-9"
+  },
+  {
+   "key": "SVHC-097",
+   "zh": "碱式乙酸铅",
+   "en": "Acetic acid, lead salt, basic",
+   "cas": "51404-69-4"
+  },
+  {
+   "key": "SVHC-098",
+   "zh": "4-氨基联苯",
+   "en": "Biphenyl-4-ylamine",
+   "cas": "92-67-1"
+  },
+  {
+   "key": "SVHC-099",
+   "zh": "十溴联苯醚(DecaBDE)",
+   "en": "Bis(pentabromophenyl) ether (decabromodiphenyl ether) (DecaBDE)",
+   "cas": "1163-19-5"
+  },
+  {
+   "key": "SVHC-100",
+   "zh": "环己烷-1,2-二羧酸酐",
+   "en": "Cyclohexane-1,2-dicarboxylic anhydride",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-101",
+   "zh": "二氮烯-1,2-二甲酰胺(C,C'-偶氮二(甲酰胺)） (ADCA)",
+   "en": "Diazene-1,2-dicarboxamide (C,C'-azodi(formamide)) (ADCA)",
+   "cas": "123-77-3"
+  },
+  {
+   "key": "SVHC-102",
+   "zh": "二丁基二氯化锡(DBTC)",
+   "en": "Dibutyltin dichloride (DBTC)",
+   "cas": "683-18-1"
+  },
+  {
+   "key": "SVHC-103",
+   "zh": "硫酸二乙酯",
+   "en": "Diethyl sulphate",
+   "cas": "64-67-5"
+  },
+  {
+   "key": "SVHC-104",
+   "zh": "邻苯二甲酸二异戊酯(DIPP)",
+   "en": "Diisopentyl phthalate (DIPP)",
+   "cas": "605-50-5"
+  },
+  {
+   "key": "SVHC-105",
+   "zh": "硫酸二甲酯",
+   "en": "Dimethyl sulphate",
+   "cas": "77-78-1"
+  },
+  {
+   "key": "SVHC-106",
+   "zh": "地乐酚(6-仲丁基-2,4-二硝基苯酚)",
+   "en": "Dinoseb (6-sec-butyl-2,4-dinitrophenol)",
+   "cas": "88-85-7"
+  },
+  {
+   "key": "SVHC-107",
+   "zh": "双(十八酸基)二氧代三铅",
+   "en": "Dioxobis(stearato)trilead",
+   "cas": "12578-12-0"
+  },
+  {
+   "key": "SVHC-108",
+   "zh": "C16-C18 脂肪酸铅盐",
+   "en": "Fatty acids, C16-18, lead salts",
+   "cas": "91031-62-8"
+  },
+  {
+   "key": "SVHC-109",
+   "zh": "呋喃",
+   "en": "Furan",
+   "cas": "110-00-9"
+  },
+  {
+   "key": "SVHC-110",
+   "zh": "全氟十一烷酸",
+   "en": "Henicosafluoroundecanoic acid",
+   "cas": "2058-94-8"
+  },
+  {
+   "key": "SVHC-111",
+   "zh": "全氟代十四酸",
+   "en": "Heptacosafluorotetradecanoic acid",
+   "cas": "376-06-7"
+  },
+  {
+   "key": "SVHC-112",
+   "zh": "甲基六氢邻苯二甲酸酐",
+   "en": "Hexahydromethylphthalic anhydride",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-113",
+   "zh": "双(四氟硼酸)铅",
+   "en": "Lead bis(tetrafluoroborate)",
+   "cas": "13814-96-5"
+  },
+  {
+   "key": "SVHC-114",
+   "zh": "氨基氰铅盐",
+   "en": "Lead cyanamidate",
+   "cas": "20837-86-9"
+  },
+  {
+   "key": "SVHC-115",
+   "zh": "硝酸铅",
+   "en": "Lead dinitrate",
+   "cas": "10099-74-8"
+  },
+  {
+   "key": "SVHC-116",
+   "zh": "一氧化铅(氧化铅)",
+   "en": "Lead monoxide (lead oxide)",
+   "cas": "1317-36-8"
+  },
+  {
+   "key": "SVHC-117",
+   "zh": "碱式硫酸铅",
+   "en": "Lead oxide sulfate",
+   "cas": "12036-76-9"
+  },
+  {
+   "key": "SVHC-118",
+   "zh": "钛酸铅",
+   "en": "Lead titanium trioxide",
+   "cas": "12060-00-3"
+  },
+  {
+   "key": "SVHC-119",
+   "zh": "钛酸铅锆",
+   "en": "Lead titanium zirconium oxide",
+   "cas": "12626-81-2"
+  },
+  {
+   "key": "SVHC-120",
+   "zh": "甲氧基乙酸",
+   "en": "Methoxyacetic acid",
+   "cas": "625-45-6"
+  },
+  {
+   "key": "SVHC-121",
+   "zh": "环氧丙烷",
+   "en": "Methyloxirane (Propylene oxide)",
+   "cas": "75-56-9"
+  },
+  {
+   "key": "SVHC-122",
+   "zh": "N,N-二甲基甲酰胺",
+   "en": "N,N-dimethylformamide",
+   "cas": "68-12-2"
+  },
+  {
+   "key": "SVHC-123",
+   "zh": "N-甲基乙酰胺",
+   "en": "N-methylacetamide",
+   "cas": "79-16-3"
+  },
+  {
+   "key": "SVHC-124",
+   "zh": "邻苯二甲酸正戊基异戊基酯",
+   "en": "n-pentyl-isopentylphthalate",
+   "cas": "776297-69-9"
+  },
+  {
+   "key": "SVHC-125",
+   "zh": "邻氨基偶氮甲苯",
+   "en": "o-aminoazotoluene",
+   "cas": "97-56-3"
+  },
+  {
+   "key": "SVHC-126",
+   "zh": "邻甲基苯胺",
+   "en": "o-toluidine",
+   "cas": "95-53-4"
+  },
+  {
+   "key": "SVHC-127",
+   "zh": "铅橙(四氧化铅)",
+   "en": "Orange lead (lead tetroxide)",
+   "cas": "1314-41-6"
+  },
+  {
+   "key": "SVHC-128",
+   "zh": "全氟十三酸",
+   "en": "Pentacosafluorotridecanoic acid",
+   "cas": "72629-94-8"
+  },
+  {
+   "key": "SVHC-129",
+   "zh": "五氧化二硫酸钠",
+   "en": "Pentalead tetraoxide sulphate",
+   "cas": "12065-90-6"
+  },
+  {
+   "key": "SVHC-130",
+   "zh": "烧绿石、锑铅黄",
+   "en": "Pyrochlore, antimony lead yellow",
+   "cas": "8012-00-8"
+  },
+  {
+   "key": "SVHC-131",
+   "zh": "掺杂铅的硅酸钡(铅含量超出 CLP 指令表述的生殖毒性(Article 57c)1A、DSD 指令生殖毒性(Article 57c)1 类的通用限制浓度限值：( (EC)No 1272/2008 下指引号为 082-001-00-6 的一组含铅化合物)",
+   "en": "Silicic acid (H2Si2O5), barium salt (1:1), lead-doped (with lead (Pb) content above the applicable generic concentration limit for ’toxicity for reproduction’ Repr. 1A (CLP) or category 1 (DSD),the substance is a member of the group entry of lead compounds, with index number 082-001-00-6 in Regulation (EC) No 1272/2008)",
+   "cas": "68784-75-8"
+  },
+  {
+   "key": "SVHC-132",
+   "zh": "硅酸铅",
+   "en": "Silicic acid, lead salt",
+   "cas": "11120-22-2"
+  },
+  {
+   "key": "SVHC-133",
+   "zh": "氧化铅与硫化铅的复合物",
+   "en": "Sulfurous acid, lead salt, dibasic",
+   "cas": "62229-08-7"
+  },
+  {
+   "key": "SVHC-134",
+   "zh": "四乙基铅",
+   "en": "Tetraethyllead",
+   "cas": "78-00-2"
+  },
+  {
+   "key": "SVHC-135",
+   "zh": "三碱式硫酸铅",
+   "en": "Tetralead trioxide sulphate",
+   "cas": "12202-17-4"
+  },
+  {
+   "key": "SVHC-136",
+   "zh": "全氟十二烷酸",
+   "en": "Tricosafluorododecanoic acid",
+   "cas": "307-55-1"
+  },
+  {
+   "key": "SVHC-137",
+   "zh": "碱式碳酸铅",
+   "en": "Trilead bis(carbonate) dihydroxide",
+   "cas": "1319-46-6"
+  },
+  {
+   "key": "SVHC-138",
+   "zh": "二盐式亚磷酸铅",
+   "en": "Trilead dioxide phosphonate",
+   "cas": "12141-20-7"
+  },
+  {
+   "key": "SVHC-139",
+   "zh": "壬基酚聚氧乙烯醚，支链与直链",
+   "en": "4-Nonylphenol, branched and linear, ethoxylated",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-140",
+   "zh": "全氟辛酸铵(APFO)",
+   "en": "Ammonium pentadecafluorooctanoate (APFO)",
+   "cas": "3825-26-1"
+  },
+  {
+   "key": "SVHC-141",
+   "zh": "镉",
+   "en": "Cadmium",
+   "cas": "7440-43-9"
+  },
+  {
+   "key": "SVHC-142",
+   "zh": "氧化镉",
+   "en": "Cadmium oxide",
+   "cas": "1306-19-0"
+  },
+  {
+   "key": "SVHC-143",
+   "zh": "邻苯二甲酸二戊酯(DPP)",
+   "en": "Dipentyl phthalate (DPP)",
+   "cas": "131-18-0"
+  },
+  {
+   "key": "SVHC-144",
+   "zh": "全氟辛酸(PFOA)",
+   "en": "Pentadecafluorooctanoic acid (PFOA)",
+   "cas": "335-67-1"
+  },
+  {
+   "key": "SVHC-145",
+   "zh": "硫化镉",
+   "en": "Cadmium sulphide",
+   "cas": "1306-23-6"
+  },
+  {
+   "key": "SVHC-146",
+   "zh": "邻苯二甲酸二己酯",
+   "en": "Dihexyl phthalate",
+   "cas": "84-75-3"
+  },
+  {
+   "key": "SVHC-147",
+   "zh": "3,3'-[[1,1'-联苯]-4,4'-二基双(偶氮)]双(4-氨基萘-1-磺酸)二钠(C.I. 直接红 28)",
+   "en": "Disodium 3,3' -[[1,1'-biphenyl]-4,4'-diylbis(azo)]bis(4-aminonaphthalene-1-sulphonate) (C.I. Direct Red 28)",
+   "cas": "573-58-0"
+  },
+  {
+   "key": "SVHC-148",
+   "zh": "4-氨基-3-[[4'-[(2,4-二氨基苯基)偶氮][1,1'-联苯]-4-基]偶氮]-5-羟基-6-(苯基偶氮)萘-2 二钠,7-二磺酸盐(C.I.直接黑 38)",
+   "en": "Disodium 4-amino-3-[[4'-[(2,4-diaminophenyl)azo][1,1'- biphenyl]-4-yl]azo]-5-hydroxy-6-(phenylazo)naphthalene-2,7-disulphonate (C.I. Direct Black 38)",
+   "cas": "1937-37-7"
+  },
+  {
+   "key": "SVHC-149",
+   "zh": "咪唑啉-2-硫酮",
+   "en": "Imidazolidine-2-thione (2-imidazoline-2-thiol)",
+   "cas": "96-45-7"
+  },
+  {
+   "key": "SVHC-150",
+   "zh": "醋酸铅",
+   "en": "Lead di(acetate)",
+   "cas": "301-04-2"
+  },
+  {
+   "key": "SVHC-151",
+   "zh": "磷酸三甲苯酯",
+   "en": "Trixylyl phosphate",
+   "cas": "25155-23-1"
+  },
+  {
+   "key": "SVHC-152",
+   "zh": "邻苯二甲酸二(支链与直链)己酯",
+   "en": "1,2-Benzenedicarboxylic acid, dihexyl ester, branched and linear",
+   "cas": "68515-50-4"
+  },
+  {
+   "key": "SVHC-153",
+   "zh": "氯化镉",
+   "en": "Cadmium chloride",
+   "cas": "10108-64-2"
+  },
+  {
+   "key": "SVHC-154",
+   "zh": "过硼酸钠，高硼酸钠",
+   "en": "Sodium perborate, perboric acid, sodium salt",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-155",
+   "zh": "过硼酸钠",
+   "en": "Sodium peroxometaborate",
+   "cas": "7632-04-4"
+  },
+  {
+   "key": "SVHC-156",
+   "zh": "2-(2H-苯并三唑-2-基)-4,6-二叔戊基苯酚(UV-328)",
+   "en": "2-(2H-benzotriazol-2-yl)-4,6-ditertpentylphenol (UV-328)",
+   "cas": "25973-55-1"
+  },
+  {
+   "key": "SVHC-157",
+   "zh": "2-苯并三唑-2-基-4,6-二叔丁基苯酚(UV-320)",
+   "en": "2-benzotriazol-2-yl-4,6-di-tert-butylphenol (UV-320)",
+   "cas": "3846-71-7"
+  },
+  {
+   "key": "SVHC-158",
+   "zh": "硫代甘醇酸异辛酯二正辛基锡(DOTE)",
+   "en": "2-ethylhexyl 10-ethyl-4,4-dioctyl-7-oxo-8-oxa-3,5-dithia-4-stannatetradecanoate (DOTE)",
+   "cas": "15571-58-1"
+  },
+  {
+   "key": "SVHC-159",
+   "zh": "氟化镉",
+   "en": "Cadmium fluoride",
+   "cas": "7790-79-6"
+  },
+  {
+   "key": "SVHC-160",
+   "zh": "硫酸镉",
+   "en": "Cadmium sulphate",
+   "cas": "10124-36-4; 31119-53-6"
+  },
+  {
+   "key": "SVHC-161",
+   "zh": "硫代甘醇酸异辛酯二正辛基锡(DOTE)和三(2-乙基乙基巯基乙酸)辛锡(MOTE)反应产物",
+   "en": "Reaction mass of 2-ethylhexyl 10-ethyl-4,4-dioctyl-7-oxo-8-oxa-3,5-dithia-4-stannatetradecanoate and 2-ethylhexyl 10-ethyl-4-[[2-[(2-ethylhexyl)oxy]-2-oxoethyl]thio]-4-octyl-7-oxo-8-oxa-3,5-dithia-4-stannatetradecanoate (reaction mass of DOTE and MOTE)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-162",
+   "zh": "邻苯二甲酸二(C6-C10)烷基酯或与(癸基,己基,辛基)酯的复合物含≥ 0.3%的邻苯二甲酸二己酯(EC 号 201-559-5)",
+   "en": "1,2-benzenedicarboxylic acid, di-C6-10-alkyl esters or mixed decyl and hexyl and octyl diesters with ≥ 0.3% of dihexyl phthalate (EC No. 201-559-5)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-163",
+   "zh": "5-仲丁基-2-(2,4-二甲基环己-3-烯-1-基)-5-甲基-1,3-二恶烷[1] 5-仲丁基-2-(4,6-二甲基环己-3-烯-1-基)-5-甲基-1,3-二恶烷[2] 包括这两个物质的同分异构体和任意组合",
+   "en": "5-sec-butyl-2-(2,4-dimethylcyclohex-3-en-1-yl)-5-methyl-1,3-dioxane [1], 5-sec-butyl-2-(4,6-dimethylcyclohex-3-en-1-yl)-5-methyl-1,3-dioxane [2] covering any of the individual stereoisomers of [1] and [2] or any combination thereof",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-164",
+   "zh": "1,3-丙烷磺内酯",
+   "en": "1,3-propanesultone",
+   "cas": "1120-71-4"
+  },
+  {
+   "key": "SVHC-165",
+   "zh": "2,4-二叔丁基-6-(5-氯苯并三唑-2-基)苯酚(UV-327)",
+   "en": "2,4-di-tert-butyl-6-(5-chlorobenzotriazol-2-yl)phenol (UV-327)",
+   "cas": "3864-99-1"
+  },
+  {
+   "key": "SVHC-166",
+   "zh": "2-(2H-苯并三唑-2-基)-4-(叔丁基)-6-(仲丁基)苯酚(UV-350)",
+   "en": "2-(2H-benzotriazol-2-yl)-4-(tert-butyl)-6-(sec-butyl)phenol (UV-350)",
+   "cas": "36437-37-3"
+  },
+  {
+   "key": "SVHC-167",
+   "zh": "硝基苯",
+   "en": "Nitrobenzene",
+   "cas": "98-95-3"
+  },
+  {
+   "key": "SVHC-168",
+   "zh": "全氟壬酸及其钠盐和铵盐",
+   "en": "Perfluorononan-1-oic-acid and its sodium and ammonium salts",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-169",
+   "zh": "苯并[a]芘",
+   "en": "Benzo[def]chrysene (Benzo[a]pyrene)",
+   "cas": "50-32-8"
+  },
+  {
+   "key": "SVHC-170",
+   "zh": "4,4'-异亚丙基二苯酚(双酚 A，BPA)",
+   "en": "4,4'-isopropylidenediphenol",
+   "cas": "80-05-7"
+  },
+  {
+   "key": "SVHC-171",
+   "zh": "4-庚基苯酚，支链和直链",
+   "en": "4-heptylphenol, branched and linear",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-172",
+   "zh": "全氟癸酸(PFDA) 及其钠盐和铵盐",
+   "en": "Nonadecafluorodecanoic acid (PFDA) and its sodium and ammonium salts",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-173",
+   "zh": "对-(1,1-二甲基丙基)苯酚",
+   "en": "p-(1,1-dimethylpropyl)phenol",
+   "cas": "80-46-6"
+  },
+  {
+   "key": "SVHC-174",
+   "zh": "全氟己基磺酸及其盐类(PFHxS)",
+   "en": "Perfluorohexane-1-sulphonic acid and its salts (PFHxS)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-175",
+   "zh": "1,6,7,8,9,14,15,16,17,17,18,18-十二氯五环[12.2.1.16,9.02,13.05,10]十八-7,15-二烯(德克隆) 包括所有反式和顺式异构体及其组合",
+   "en": "1,6,7,8,9,14,15,16,17,17,18,18-Dodecachloropentacyclo[12.2.1.16,9.02,13.05,10]octadeca-7,15-diene (“Dechlorane Plus”™) covering any of its individual anti-and syn-isomers or any combination thereof",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-176",
+   "zh": "苯并[a]蒽",
+   "en": "Benz[a]anthracene",
+   "cas": "56-55-3"
+  },
+  {
+   "key": "SVHC-177",
+   "zh": "碳酸镉",
+   "en": "Cadmium carbonate",
+   "cas": "513-78-0"
+  },
+  {
+   "key": "SVHC-178",
+   "zh": "氢氧化镉",
+   "en": "Cadmium hydroxide",
+   "cas": "21041-95-2"
+  },
+  {
+   "key": "SVHC-179",
+   "zh": "硝酸镉",
+   "en": "Cadmium nitrate",
+   "cas": "10325-94-7"
+  },
+  {
+   "key": "SVHC-180",
+   "zh": "屈",
+   "en": "Chrysene",
+   "cas": "218-01-9"
+  },
+  {
+   "key": "SVHC-181",
+   "zh": "1,3,4-噻二唑烷-2,5-二硫酮，甲醛和 4-庚基苯酚的支链和直链(RP- HP)的反应产物含≥0.1％的 4-庚基苯酚，支链和直链",
+   "en": "Reaction products of 1,3,4-thiadiazolidine-2,5-dithione, formaldehyde and 4-heptylphenol, branched and linear (RP-HP) with ≥0.1% w/w 4-heptylphenol, branched and linear (4-HPbl)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-182",
+   "zh": "苯-1,2,4-三羧酸 1,2 酸酐(偏苯三酸酐，TMA)",
+   "en": "Benzene-1,2,4-tricarboxylic acid 1,2 anhydride(TMA)",
+   "cas": "552-30-7"
+  },
+  {
+   "key": "SVHC-183",
+   "zh": "苯并(G,H,I)苝",
+   "en": "Benzo[ghi]perylene",
+   "cas": "191-24-2"
+  },
+  {
+   "key": "SVHC-184",
+   "zh": "十甲基环戊硅氧烷(D5)",
+   "en": "Decamethylcyclopentasiloxane (D5)",
+   "cas": "541-02-6"
+  },
+  {
+   "key": "SVHC-185",
+   "zh": "邻苯二甲酸二环己酯(DCHP)",
+   "en": "Dicyclohexyl phthalate(DCHP)",
+   "cas": "84-61-7"
+  },
+  {
+   "key": "SVHC-186",
+   "zh": "四水八硼酸二钠",
+   "en": "Disodium octaborate",
+   "cas": "12008-41-2"
+  },
+  {
+   "key": "SVHC-187",
+   "zh": "十二甲基环己硅氧烷(D6)",
+   "en": "Dodecamethylcyclohexasiloxane(D6)",
+   "cas": "540-97-6"
+  },
+  {
+   "key": "SVHC-188",
+   "zh": "乙(撑)二胺(EDA)",
+   "en": "Ethylenediamine (EDA)",
+   "cas": "107-15-3"
+  },
+  {
+   "key": "SVHC-189",
+   "zh": "铅",
+   "en": "Lead",
+   "cas": "7439-92-1"
+  },
+  {
+   "key": "SVHC-190",
+   "zh": "八甲基环四硅氧烷(D4)",
+   "en": "Octamethylcyclotetrasiloxane (D4)",
+   "cas": "556-67-2"
+  },
+  {
+   "key": "SVHC-191",
+   "zh": "氢化三联苯",
+   "en": "Terphenyl, hydrogenated",
+   "cas": "61788-32-7"
+  },
+  {
+   "key": "SVHC-192",
+   "zh": "1,7,7-三甲基-3-(苯基亚甲基)双环[2.2.1]庚烷-2-酮",
+   "en": "1,7,7-trimethyl-3-(phenylmethylene)bicyclo[2.2.1]heptan-2-one",
+   "cas": "15087-24-8"
+  },
+  {
+   "key": "SVHC-193",
+   "zh": "2,2-双(4-羟基苯基)-4-甲基戊烷",
+   "en": "2,2-bis(4'-hydroxyphenyl)-4-methylpentane",
+   "cas": "6807-17-6"
+  },
+  {
+   "key": "SVHC-194",
+   "zh": "苯并[k])荧蒽",
+   "en": "Benzo[k]fluoranthene",
+   "cas": "207-08-9"
+  },
+  {
+   "key": "SVHC-195",
+   "zh": "荧蒽",
+   "en": "Fluoranthene",
+   "cas": "206-44-0"
+  },
+  {
+   "key": "SVHC-196",
+   "zh": "菲",
+   "en": "Phenanthrene",
+   "cas": "85-01-8"
+  },
+  {
+   "key": "SVHC-197",
+   "zh": "芘",
+   "en": "Pyrene",
+   "cas": "129-00-0"
+  },
+  {
+   "key": "SVHC-198",
+   "zh": "2,3,3,3-四氟-2-(七氟丙氧基)丙酸，及其盐类和酰卤包括它们各自的同分异构体及其组合",
+   "en": "2,3,3,3-tetrafluoro-2-(heptafluoropropoxy)propionic acid, its salts and its acyl halides covering any of their individual isomers and combinations thereof",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-199",
+   "zh": "2-甲氧基乙酸乙酯",
+   "en": "2-methoxyethyl acetate",
+   "cas": "110-49-6"
+  },
+  {
+   "key": "SVHC-200",
+   "zh": "4-叔丁基苯酚",
+   "en": "4-tert-butylphenol",
+   "cas": "98-54-4"
+  },
+  {
+   "key": "SVHC-201",
+   "zh": "三(4-壬基酚，支链和直链)亚磷酸酯(TNPP)",
+   "en": "Tris(4-nonylphenyl, branched and linear) phosphite (TNPP)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-202",
+   "zh": "2-苄基-2-二甲基氨基-4'-吗啉基苯基丁酮",
+   "en": "2-benzyl-2-dimethylamino-4'-morpholinobutyrophenone",
+   "cas": "119313-12-1"
+  },
+  {
+   "key": "SVHC-203",
+   "zh": "2-甲基-1-(4-甲硫基苯基)-2-吗啉基丙基-1-酮",
+   "en": "2-methyl-1-(4-methylthiophenyl)-2-morpholinopropan-1-one",
+   "cas": "71868-10-5"
+  },
+  {
+   "key": "SVHC-204",
+   "zh": "邻苯二甲酸二异己酯",
+   "en": "Diisohexyl phthalate",
+   "cas": "71850-09-4"
+  },
+  {
+   "key": "SVHC-205",
+   "zh": "全氟丁烷磺酸(PFBS) 及其盐",
+   "en": "Perfluorobutane sulfonic acid (PFBS) and its salts",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-206",
+   "zh": "1-乙烯基咪唑",
+   "en": "1-vinylimidazole",
+   "cas": "1072-63-5"
+  },
+  {
+   "key": "SVHC-207",
+   "zh": "2-甲基咪唑",
+   "en": "2-methylimidazole",
+   "cas": "693-98-1"
+  },
+  {
+   "key": "SVHC-208",
+   "zh": "4-羟基苯甲酸丁酯",
+   "en": "Butyl 4-hydroxybenzoate",
+   "cas": "94-26-8"
+  },
+  {
+   "key": "SVHC-209",
+   "zh": "二丁基双(2,4-戊二酸根合-O,O’)锡",
+   "en": "Dibutylbis(pentane-2,4-dionato-O,O')tin",
+   "cas": "22673-19-4"
+  },
+  {
+   "key": "SVHC-210",
+   "zh": "双(2-(2-甲氧基乙氧基)乙基)醚",
+   "en": "Bis(2-(2-methoxyethoxy)ethyl)ether",
+   "cas": "143-24-8"
+  },
+  {
+   "key": "SVHC-211",
+   "zh": "二月桂酸二辛基锡；锡烷，二辛基-，双(椰油酰氧基)衍生物；以及任何其他锡烷，二辛基-，双(脂肪酰氧基)的衍生物，其中 C12 是脂肪酰氧基部分的主要碳原子数",
+   "en": "Dioctyltin dilaurate, stannane, dioctyl-, bis(coco acyloxy) derivs., and any other stannane, dioctyl-, bis(fatty acyloxy) derivs. wherein C12 is the predominant carbon number of the fatty acyloxy moiety",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-212",
+   "zh": "1,4-二恶烷",
+   "en": "1,4-dioxane",
+   "cas": "123-91-1"
+  },
+  {
+   "key": "SVHC-213",
+   "zh": "2,2-双(溴甲基)丙烷-1,3-二醇(BMP)；2,2-二甲基丙烷-1-醇，三溴衍生物/ 3-溴-2,2-双(溴甲基)-1-丙醇(TBNPA)；2,3-二溴-1-丙醇(2,3-DBPA)",
+   "en": "2,2-bis(bromomethyl)propane-1,3-diol (BMP); 2,2-dimethylpropan-1-ol, tribromo derivative/3-bromo-2,2-bis(bromomethyl)-1-propanol (TBNPA); 2,3-dibromo-1-propanol (2,3-DBPA)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-214",
+   "zh": "2-(4-叔丁基苄基)丙醛及其单独的立体异构体",
+   "en": "2-(4-tert-butylbenzyl)propionaldehyde and its individual stereoisomers",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-215",
+   "zh": "4,4'-(1-甲基亚丙基)双酚",
+   "en": "4,4'-(1-methylpropylidene)bisphenol",
+   "cas": "77-40-7"
+  },
+  {
+   "key": "SVHC-216",
+   "zh": "戊二醛",
+   "en": "Glutaral",
+   "cas": "111-30-8"
+  },
+  {
+   "key": "SVHC-217",
+   "zh": "中链氯化石蜡(MCCP) 由大于或等于 80％的碳链长度在 C14 至 C17 范围内的直链氯代烷烃组成的的 UVCB 物质",
+   "en": "Medium-chain chlorinated paraffins (MCCP) UVCB substances consisting of more than or equal to 80% linear chloroalkanes with carbon chain lengths within the range from C14 to C17",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-218",
+   "zh": "原硼酸，钠盐",
+   "en": "orthoboric acid, sodium salt",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-219",
+   "zh": "来自低聚反应的具有 C12 富集的支链或直链烷基链的苯酚烷基化产物(主要在对位)，涵盖任何单独的异构体和/或其组合(PDDP)",
+   "en": "Phenol, alkylation products (mainly in para position) with C12-rich branched alkyl chains from oligomerisation, covering any individual isomers and/ or combinations thereof (PDDP)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-220",
+   "zh": "(±)-1,7,7-三甲基-3-[(4-甲基苯基)亚甲基]双环[2.2.1]庚烷-2-酮， 包括各异构体和/或组合(4-MBC)",
+   "en": "(±)-1,7,7-trimethyl-3-[(4-methylphenyl)methylene]bicyclo[2.2.1]heptan-2-one covering any of the individual isomers and/or combinations thereof (4-MBC)",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-221",
+   "zh": "6,6'-二叔丁基-2,2'-亚甲基二-对甲酚",
+   "en": "6,6'-di-tert-butyl-2,2'-methylenedi-p-cresol",
+   "cas": "119-47-1"
+  },
+  {
+   "key": "SVHC-222",
+   "zh": "S-(三环[5.2.1.02,6]癸-3-烯-8(或 9)-基) O-(异丙基或异丁基或 2-乙基己基) O-(异丙基或异丁基或 2-乙基己基)二硫代磷酸酯",
+   "en": "S-(tricyclo(5.2.1.0'2,6)deca-3-en-8(or 9)-yl O-(isopropyl or isobutyl or 2-ethylhexyl) O-(isopropyl or isobutyl or 2-ethylhexyl) phosphorodithioate",
+   "cas": "255881-94-8"
+  },
+  {
+   "key": "SVHC-223",
+   "zh": "三(2-甲氧基乙氧基)乙烯基硅烷",
+   "en": "tris(2-methoxyethoxy)vinylsilane",
+   "cas": "1067-53-4"
+  },
+  {
+   "key": "SVHC-224",
+   "zh": "N-(羟甲基)丙烯酰胺",
+   "en": "N-(hydroxymethyl)acrylamide",
+   "cas": "924-42-5"
+  },
+  {
+   "key": "SVHC-225",
+   "zh": "1,2-双(2,4,6-三溴苯氧基)乙烷",
+   "en": "1,1'-[ethane-1,2-diylbisoxy]bis[2,4,6-tribromobenzene]",
+   "cas": "37853-59-1"
+  },
+  {
+   "key": "SVHC-226",
+   "zh": "四溴双酚 A",
+   "en": "2,2',6,6'-tetrabromo-4,4'-isopropylidenediphenol",
+   "cas": "79-94-7"
+  },
+  {
+   "key": "SVHC-227",
+   "zh": "双酚 S",
+   "en": "4,4'-sulphonyldiphenol",
+   "cas": "80-09-1"
+  },
+  {
+   "key": "SVHC-228",
+   "zh": "偏硼酸钡",
+   "en": "Barium diboron tetraoxide",
+   "cas": "13701-59-2"
+  },
+  {
+   "key": "SVHC-229",
+   "zh": "四溴邻苯二甲酸双(2-乙基己基)酯，涵盖任何单独的异构体和/或其组合",
+   "en": "Bis(2-ethylhexyl) tetrabromophthalate covering any of the individual isomers and/or combinations thereof",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-230",
+   "zh": "尼泊金异丁酯",
+   "en": "Isobutyl 4-hydroxybenzoate",
+   "cas": "4247-02-3"
+  },
+  {
+   "key": "SVHC-231",
+   "zh": "三聚氰胺",
+   "en": "Melamine",
+   "cas": "108-78-1"
+  },
+  {
+   "key": "SVHC-232",
+   "zh": "全氟庚酸及其盐类",
+   "en": "Perfluoroheptanoic acid and its salts",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-233",
+   "zh": "2,2,3,3,5,5,6,6-八氟-4-(1,1,1,2,3,3,3-七氟丙 2-基)吗啉和 2,2,3,3,5,5,6,6-八氟-4-(七氟丙基)吗啉的反应物料",
+   "en": "reaction mass of 2,2,3,3,5,5,6,6-octafluoro-4-(1,1,1,2,3,3,3-heptafluoropropan-2-yl)morpholine and 2,2,3,3,5,5,6,6-octafluoro-4-(heptafluoropropyl)morpholine",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-234",
+   "zh": "(2,4,6-三甲基苯甲酰基)二苯基氧化膦",
+   "en": "Diphenyl(2,4,6-trimethylbenzoyl)phosphine oxide",
+   "cas": "75980-60-8"
+  },
+  {
+   "key": "SVHC-235",
+   "zh": "4,4'-二氯二苯砜",
+   "en": "bis(4-chlorophenyl) sulphone",
+   "cas": "80-07-9"
+  },
+  {
+   "key": "SVHC-236",
+   "zh": "2,4,6-三叔丁基苯酚",
+   "en": "2,4,6-tri-tert-butylphenol",
+   "cas": "732-26-3"
+  },
+  {
+   "key": "SVHC-237",
+   "zh": "2-(2'-羟基-5'-特辛基苯基)苯并三唑（紫外线吸收剂 UV-329）",
+   "en": "2-(2H-benzotriazol-2-yl)-4-(1,1,3,3-tetramethylbutyl)phenol",
+   "cas": "3147-75-9"
+  },
+  {
+   "key": "SVHC-238",
+   "zh": "2-(二甲基氨基)-2-[(4-甲基苯基)甲基]-1-[4-(吗啉-4-基)苯基]丁- 1-酮（光引发剂 379）",
+   "en": "2-(dimethylamino)-2-[(4-methylphenyl)methyl]-1-[4-(morpholin-4-yl)phenyl]butan-1-one",
+   "cas": "119344-86-4"
+  },
+  {
+   "key": "SVHC-239",
+   "zh": "布美三唑（紫外线吸收剂 UV-326）",
+   "en": "Bumetrizole",
+   "cas": "3896-11-5"
+  },
+  {
+   "key": "SVHC-240",
+   "zh": "2-苯基丙烯与苯酚的低聚和烷基化反应产物",
+   "en": "Oligomerisation and alkylation reaction products of 2-phenylpropene and phenol",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-241",
+   "zh": "过氧化二异丙苯",
+   "en": "Bis(α,α-dimethylbenzyl) peroxide",
+   "cas": "80-43-3"
+  },
+  {
+   "key": "SVHC-242",
+   "zh": "磷酸三苯酯",
+   "en": "Triphenyl Phosphate",
+   "cas": "115-86-6"
+  },
+  {
+   "key": "SVHC-243",
+   "zh": "6-[(C10-C13 )-烷基-(支链，不饱和)2,5-二氧吡咯烷-1-基]己酸",
+   "en": "6-[(C10-C13)-alkyl-(branched, unsaturated)-2,5-dioxopyrrolidin-1-yl]hexanoic acid",
+   "cas": "2156592-54-8"
+  },
+  {
+   "key": "SVHC-244",
+   "zh": "硫代磷酸(O,O,O-三苯基)酯",
+   "en": "O,O,O-triphenyl phosphorothioate",
+   "cas": "597-82-0"
+  },
+  {
+   "key": "SVHC-245",
+   "zh": "八甲基三硅氧烷",
+   "en": "Octamethyltrisiloxane",
+   "cas": "107-51-7"
+  },
+  {
+   "key": "SVHC-246",
+   "zh": "全氟三丙胺",
+   "en": "Perfluamine",
+   "cas": "338-83-0"
+  },
+  {
+   "key": "SVHC-247",
+   "zh": "三苯基硫代磷酸与叔丁基苯行生物的反应产物",
+   "en": "Reaction mass of: triphenylthiophosphate and tertiary butylated phenyl derivatives",
+   "cas": "192268-65-8"
+  },
+  {
+   "key": "SVHC-248",
+   "zh": "甲基三（三甲基硅氧烷基）硅烷",
+   "en": "1,1,1,3,5,5,5-heptamethyl-3-[(trimethylsilyl)oxy]trisiloxane",
+   "cas": "17928-28-8"
+  },
+  {
+   "key": "SVHC-249",
+   "zh": "十甲基四硅氧烷",
+   "en": "Decamethyltetrasiloxane",
+   "cas": "141-62-8"
+  },
+  {
+   "key": "SVHC-250",
+   "zh": "四(钠/钾)7-[(E)-{2-乙酰胺基-4-[(E)-(4-{[4-氯-6-[(2-[(4-氟-6-[(4- (乙烯基磺酰基)苯基)氨基]-1,3,5-三嗪-2-基)氨基]丙基}氨基)- 1,3,5-三嗪-2-基]氨基}-5-磺基-1-萘基)偶氮]-5-甲氧基苯基}偶氮]- 1,3,6-萘三磺酸盐（活性棕 51）",
+   "en": "Tetra(sodium/potassium) 7-[(E)-{2-acetamido-4-[(E)-(4-{[4-chloro-6-({2-[(4-fluoro-6-{[4-(vinylsulfonyl)phenyl]amino}- 1,3,5-triazine-2-yl)amino]propyl}amino)-1,3,5-triazine-2-yl]amino}-5-sulfonato-1-naphthyl)diazenyl]-5-methoxyphenyl}diazenyl]-1,3,6-naphthalenetrisulfonate; Reactive Brown 51",
+   "cas": "—"
+  },
+  {
+   "key": "SVHC-251",
+   "zh": "十溴二苯乙烷",
+   "en": "1,1'-(ethane-1,2-diyl)bis[pentabromobenzene] (DBDPE)",
+   "cas": "84852-53-9"
+  },
+  {
+   "key": "SVHC-252",
+   "zh": "正己烷",
+   "en": "n-hexane",
+   "cas": "110-54-3"
+  },
+  {
+   "key": "SVHC-253",
+   "zh": "4,4’-[2,2,2-三氟-1-(三氟甲基)亚乙基]双酚（BPAF）及其盐",
+   "en": "4,4'-[2,2,2-trifluoro-1-(trifluoromethyl)ethylidene]diphenol and its salts",
+   "cas": "—"
+  }
+ ]
+}

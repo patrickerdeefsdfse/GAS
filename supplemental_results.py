@@ -1,0 +1,147 @@
+import json
+import re
+from collections import defaultdict
+from unicodedata import normalize
+from pathlib import Path
+from core import require
+
+CATALOG = json.loads(Path(__file__).with_name("supplemental_catalog.json").read_text(encoding="utf8"))
+KEYS = {kind: {r["key"] for r in rows} for kind,rows in CATALOG.items()}
+
+def values_for(kind, raw):
+    from workflow import readings
+    require(kind in KEYS and isinstance(raw, dict) and raw.keys()<=KEYS[kind], "请使用该报告清单中的检测项目")
+    return readings(raw, "test", allow_blank=True)
+
+
+_CAS = re.compile(r"(?<!\d)\d{2,7}-\d\d-\d(?!\d)")
+_PPM = re.compile(r"\b(?:mg\s*/\s*kg|ppm)\b", re.I)
+_MULTI = "报告含多个样品或样品归属不明确，请对照原件填写"
+_CONFLICT = "同一项目有不同读数或单位，请对照原件填写"
+
+
+def _name(text):
+    return re.sub(r"\s+", "", normalize("NFKC", text).strip().casefold())
+
+
+def _index(kind):
+    names, numbers = defaultdict(set), defaultdict(set)
+    for item in CATALOG[kind]:
+        for name in [item["zh"], item["en"]]:
+            if name:
+                names[_name(name)].add(item["key"])
+        for number in _CAS.findall(item["cas"]):
+            numbers[number].add(item["key"])
+        if kind == "HALOGEN":
+            for name in (item["key"], item["en"]+" ("+item["key"]+")", item["zh"]+"（"+item["key"]+"）"):
+                names[_name(name)].add(item["key"])
+    return names, numbers
+
+
+_INDEX = {kind:_index(kind) for kind in CATALOG}
+
+
+def assay_row(kind, name, cas, raw, unit, sample, page):
+    names, numbers = _INDEX[kind]
+    matched = []
+    if name and (keys := names.get(_name(name))):
+        matched.append(keys)
+    if cas and _CAS.search(cas):
+        matched.extend(numbers.get(number,set()) for number in _CAS.findall(cas))
+    # Every identified name/CAS must independently refer to the same catalogue item.
+    if not matched or any(len(keys)!=1 for keys in matched) or len(set.union(*matched))!=1:
+        return None
+    key=next(iter(matched[0]))
+    token=normalize("NFKC",raw).strip().upper()
+    unit=normalize("NFKC",unit).strip()
+    value=None
+    if _PPM.fullmatch(unit):
+        if token in ("ND","N.D.","N.D","NA","N/A"):
+            value="ND" if token.startswith(("ND","N.D")) else "NA"
+        elif re.fullmatch(r"(?:\d{1,7}(?:\.\d{1,12})?|\.\d{1,12})",token) and float(token)<=1_000_000:
+            value=float(token)
+    return dict(key=key,raw=raw,unit=unit,sample=sample,value=value,page=page,
+                issue="" if value is not None else "请核对单位、限定符或检测结果")
+
+
+def assess_rows(records, multiple=False):
+    copies=[]
+    unique=set()
+    for row in records:
+        marker=(row["key"],row["sample"],row["raw"],row["unit"],row["page"],row.get("issue"),row.get("value"))
+        if marker not in unique:
+            copies.append(row.copy())
+            unique.add(marker)
+    multiple=multiple or len({row["sample"] for row in copies})>1
+    by_key=defaultdict(set)
+    for row in copies:
+        by_key[row["key"]].add((row["value"],row["issue"],"" if row["value"] is not None else row["raw"]))
+    for row in copies:
+        if multiple or len(by_key[row["key"]])>1:
+            row.update(value=None,issue=_MULTI if multiple else _CONFLICT)
+    return copies
+
+
+_RESULT = re.compile(r"(?:(?:test(?:ing)?|measured)\s+)?results?|检测结果|實測結果|测试结果|实测值|结果",re.I)
+_ITEM = re.compile(r"(?:test\s*)?item(?:\(s\)|s)?|(?:substance|chemical)(?:\s*name)?|analyte|物质(?:名称)?|测试项目|检测项目|项目",re.I)
+_SAMPLE = re.compile(r"(?:sample|样品)(?:\s*(?:no\.?|id|编号))?(?:\s*[:：#]?\s*([a-z]*\d+[a-z]*|[a-z]))?",re.I)
+
+
+def assay_table(kind,pages):
+    records=[]; multiple=False; known_samples=set()
+    for page,_,layout in pages:
+        header=None
+        page_sample=""
+        for line in layout.splitlines():
+            cells=[cell.strip() for cell in re.split(r"\s*\|\s*|\t+| {2,}",line.strip())]
+            cells=[c for c in cells if c]
+            if len(cells)<2:
+                if re.search(r"^(?:regulatory (?:limits|requirements)|limits?|detection limits?|方法检出限|参考限值|限值|结论|conclusion)\s*[:：]?",line.strip(),re.I):
+                    header=None
+                if single:=re.fullmatch(r"(?:sample\s*(?:ID|No\.?)|样品编号)\s*[:：]\s*([A-Za-z\d_-]{1,32})",line.strip(),re.I):
+                    page_sample=single[1];known_samples.add(page_sample)
+                if re.search(r"(?:samples?|样品)(?:\s*(?:ids?|nos?\.?|编号))?\s*[:：]\s*[\w-]+\s*(?:,|、|/|&|\band\b)\s*[\w-]+",line,re.I):
+                    multiple=True
+                continue
+            labels=[re.sub(r"\s*[（(]\s*(?:ppm|mg\s*/\s*kg)\s*[）)]\s*$","",c,flags=re.I).strip() for c in cells]
+            ids=[i for i,c in enumerate(labels) if _ITEM.fullmatch(c)]
+            numbers=[i for i,c in enumerate(labels) if re.fullmatch(r"CAS(?:\s*(?:No\.?|number|RN|号))?",c,re.I)]
+            if ids or numbers:
+                sample_col=next((i for i,c in enumerate(labels) if re.fullmatch(r"sample\s*(?:no\.?|id)|样品(?:编号|号)",c,re.I)),None)
+                results=[i for i,c in enumerate(labels) if i!=sample_col and (_RESULT.fullmatch(c) or _SAMPLE.fullmatch(c) or re.fullmatch(r"[A-Z]\d{1,3}|\d{3}",c))]
+                if sample_col is None and len(results)==1:
+                    other=[c for i,c in enumerate(labels) if i not in (*ids,*numbers,*results)]
+                    if any(re.search(r"sample|样品",c,re.I) for c in other):
+                        multiple=True
+
+                header=None
+                if len(results)>1:
+                    multiple=True
+                if len(results)==1:
+                    column=results[0]
+                    sample=_SAMPLE.fullmatch(labels[column])
+                    sample=(sample[1] or "") if sample else labels[column] if not _RESULT.fullmatch(labels[column]) else ""
+                    if sample: known_samples.add(sample)
+                    header=(len(cells),ids,numbers,column,next((i for i,c in enumerate(labels) if re.fullmatch(r"unit(?:s|\(s\))?|单位",c,re.I)),None),
+                            (u[0] if (u:=_PPM.search(cells[column])) else ""),sample or page_sample,sample_col)
+                continue
+            if any(_RESULT.fullmatch(c) or re.fullmatch(r"(?:detection )?limit(?:s|\(s\))?|MDL|LOQ|参考限值|限值",c,re.I) for c in labels):
+                header=None
+            if not header:continue
+            size,ids,numbers,column,unit_col,default_unit,sample,sample_col=header
+            if len(cells)!=size:continue
+            if sample_col is not None:
+                sample=cells[sample_col]
+                known_samples.add(sample)
+            unit=cells[unit_col] if unit_col is not None else default_unit
+            raw=cells[column]
+            if inline:=re.fullmatch(r"(.*?)\s+(mg\s*/\s*kg|ppm)",raw,re.I):
+                raw=inline[1]
+                if not unit or _PPM.fullmatch(unit):unit=inline[2]
+            name=cells[ids[0]] if ids else ""
+            cas=cells[numbers[0]] if numbers else ""
+            if row:=assay_row(kind,name,cas,raw,unit,sample,page):
+                records.append(row)
+    multiple=multiple or len(known_samples)>1
+    return dict(records=assess_rows(records,multiple),samples=sorted(known_samples),supplemental_ambiguous=multiple,
+                warning=_MULTI if multiple else "" if records else "未找到可逐项核对的检测结果，请按原件填写。")

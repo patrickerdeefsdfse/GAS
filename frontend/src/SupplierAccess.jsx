@@ -1,0 +1,86 @@
+import React,{useEffect,useId,useState} from 'react';
+import {api,localMinute} from './domain';
+import {ErrorText,Panel,useApp} from './ui';
+import {useSupplierText} from './SupplierLanguage';
+
+export function PasswordInput({label,name,value,onChange,required=true,autoComplete='new-password',minimum,maxLength=1024}) {
+  const t=useSupplierText();
+  const [visible,setVisible]=useState(false);
+  const id=useId();
+  return <div className="password-control"><label htmlFor={id}>{t(label)}</label><div className="admin-inline-fields">
+    <input id={id} name={name} type={visible?'text':'password'} {...(value===undefined?{}:{value,onChange:e=>onChange(e.target.value)})}
+      required={required} minLength={minimum} maxLength={maxLength} autoComplete={autoComplete}/>
+    <button type="button" className="quiet" aria-controls={id} aria-label={t(visible?'隐藏密码':'显示密码')} aria-pressed={visible} onClick={()=>setVisible(!visible)}>
+      <svg aria-hidden="true" width="17" height="15" viewBox="0 0 24 20" fill="none" stroke="currentColor" strokeWidth="1.8">
+        <path d="M1 10s4-7 11-7 11 7 11 7-4 7-11 7S1 10 1 10Z"/><circle cx="12" cy="10" r="3"/>{visible&&<path d="M2 1l20 18"/>}
+      </svg></button>
+  </div></div>;
+}
+
+export function PasswordHelp({mailConfigured=true}) {
+  const t=useSupplierText();
+  const context=useApp();
+  const contacts=context?.data?.company_contacts||[];
+  return <details className="password-help"><summary>{t('密码错误或收不到验证码')}</summary>
+    <ol><li>{t('核对采购订单上的厂商代码和密码大小写；已达到次数上限时按登录提示等待。')}</li>
+      {mailConfigured&&<li>{t('首次使用选「首次激活」，忘记已有密码选「忘记密码」。查看登记邮箱及垃圾邮件，验证码十分钟内有效。')}</li>}
+      <li>{t('仍无法登录时，回复最近一封麦米采购订单或任务邀请邮件，请对接采购转环保专员核对登记邮箱。提供厂商代码和页面错误提示即可。')}</li></ol>
+    {contacts.length>0&&<ul aria-label={t('麦米环保联系人')}>{contacts.map(c=><li key={c.id??c.email}>
+      <a href={'mailto:'+c.email}>{c.name} · {c.email}</a></li>)}</ul>}
+  </details>;
+}
+
+export function RecoveryForm({mailConfigured=true}) {
+  const t=useSupplierText();
+  const [link]=useState(()=>new URLSearchParams(window.location.hash.slice(1)));
+  const valid=link.has('challenge')&&['activate','recover'].includes(link.get('purpose'))&&/^\d{6}$/.test(link.get('code')||'');
+  const [mode,setMode]=useState(valid?link.get('purpose'):''),[challenge,setChallenge]=useState(valid?link.get('challenge'):''),
+    [name,setName]=useState(valid?link.get('account'):'');
+  useEffect(()=>{if(valid)history.replaceState(history.state,'',location.pathname+location.search)},[valid]);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+  function select(next) {setMode(next);setChallenge('');setError('');setMessage('');}
+  async function submit(event) {
+    event.preventDefault();if(busy)return;
+    const fields=Object.fromEntries(new FormData(event.currentTarget));
+    setBusy(true);setError('');setMessage('');
+    try{
+      if(challenge) {
+        if(fields.password!==fields.confirmPassword)throw new Error('两次新密码不一致。');
+        await api('/api/supplier-access/verify',{name,challenge,code:fields.code,password:fields.password});
+        select('');setMessage('密码设置成功，请使用厂商代码和新密码登录。');
+      }else{
+        const result=await api('/api/supplier-access/request-code',{name,purpose:mode});
+        setChallenge(result.challenge);setMessage(result.message);
+      }
+    }catch(err){setError(err.message)}finally{setBusy(false)}
+  }
+  if(!mailConfigured&&!challenge) return <><p className="hint" role="status">{t('首次激活或找回密码请联系对接的麦米采购或环保专员，并提供厂商代码。邮箱验证码服务暂未开通。')}</p><PasswordHelp mailConfigured={false}/></>;
+  return <><div className="actions"><button className="link" type="button" disabled={busy} onClick={()=>select('recover')}>{t('忘记密码')}</button>
+    <button className="link" type="button" disabled={busy} onClick={()=>select('activate')}>{t('首次激活')}</button></div>
+    {mode&&<form onSubmit={submit} className="admin-form"><h3>{t(mode==='activate'?'首次激活':'找回密码')}</h3>
+      <label>{t('厂商代码')}<input required maxLength={200} value={name} readOnly={Boolean(challenge)} onChange={e=>setName(e.target.value)}/></label>
+      {challenge&&<><label>{t('邮箱验证码')}<input name="code" required pattern="[0-9]{6}" defaultValue={valid&&link.get('challenge')===challenge?link.get('code'):''} autoComplete="one-time-code" inputMode="numeric" maxLength={6}/></label>
+        <PasswordInput name="password" label="新密码（至少 12 位）" minimum={12}/><PasswordInput name="confirmPassword" label="确认新密码" minimum={12}/></>}
+      <div className="actions"><button disabled={busy}>{t(challenge?'确认设置密码':'发送邮箱验证码')}</button>
+      {challenge&&<button type="button" className="link" disabled={busy} onClick={()=>select(mode)}>{t('重新获取验证码')}</button>}
+      <button type="button" className="link" disabled={busy} onClick={()=>select('')}>{t('取消')}</button></div>
+    </form>}<ErrorText error={error}/>{message&&<p role="status">{t(message)}</p>}<PasswordHelp/></>;
+}
+
+export function AccountSecurity() {
+  const t=useSupplierText();
+  const {passwordChanged}=useApp();
+  const [devices,setDevices]=useState([]),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  useEffect(()=>{let active=true;api('/api/supplier/login-devices').then(r=>{if(active)setDevices(r.records)}).catch(err=>{if(active)setError(err.message)});return()=>{active=false}},[]);
+  return <Panel title="账号安全" collapsible><details><summary>{t('修改密码')}</summary><form className="admin-form" onSubmit={async e=>{
+    e.preventDefault();if(busy)return;const values=Object.fromEntries(new FormData(e.currentTarget));setError('');
+    if(values.password!==values.confirmPassword){setError('两次新密码不一致。');return}
+    setBusy(true);try{await api('/api/supplier/change-password',{current:values.current,password:values.password});passwordChanged()}
+    catch(err){setError(err.message)}finally{setBusy(false)}
+  }}><PasswordInput name="current" label="当前密码" autoComplete="current-password"/>
+      <PasswordInput name="password" label="新密码（至少 12 位）" minimum={12}/><PasswordInput name="confirmPassword" label="确认新密码" minimum={12}/>
+      <button disabled={busy}>{t('保存新密码并重新登录')}</button></form></details>
+    <details><summary>{t('最近登录设备（最多 30 次）')}</summary><ul>{devices.map((d,i)=><li key={i}>
+      <time>{localMinute(d.at_time)}</time> · {d.peer} · {d.device||t('未知设备')}
+    </li>)}</ul>{!devices.length&&<p>{t('暂无设备记录。')}</p>}</details><ErrorText error={error}/></Panel>;
+}

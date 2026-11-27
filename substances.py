@@ -1,0 +1,244 @@
+"""Local CAS dictionary lookup and reviewed, source-attributed CSV imports."""
+import csv
+import io
+import re
+import unicodedata
+
+from core import audit, one, require, rows
+from database import Postgres
+from workflow import cas_ok
+
+
+DICTIONARY_SELECT = """select c.cas,c.name,s.source,s.source_ref,n.source as name_source,
+    l.name_zh,l.name_en,l.source as label_source
+    from chemical c left join chemical_source s on s.cas=c.cas
+    left join chemical_name_source n on n.cas=c.cas left join chemical_labels l on l.cas=c.cas"""
+
+
+CATALOG_IDENTIFIER = re.compile(
+    r"(?:[\d-]+|(?:CID|CHEMBL|DTXSID|DTXCID|NSC|SCHEMBL|CHEBI|CHEMIDPLUS|UNII|EINECS|EC|MFCD|AKOS|ZINC|CHEMSPIDER|BRN)[\s:#_-]*[\d-]+"
+    r"|UNII-[A-Z0-9]{10}|[A-Z]{14}-[A-Z]{10}-[A-Z]|CAS\s*[\d-]+)", re.I)
+
+
+def readable_labels(record):
+    original = record.get("name") or ""
+    canonical = re.sub(r" \[CAS [\d-]+\]$", "", original)
+    missing = (not canonical or canonical == record["cas"] or
+               canonical.startswith(("待核对 CAS ", "PubChem CAS ")) or CATALOG_IDENTIFIER.fullmatch(canonical))
+    if not missing:
+        if re.search(r"[\u3400-\u9fff]", canonical):
+            record["name_zh"] = record.get("name_zh") or canonical
+        elif re.search(r"[A-Za-z]", canonical):
+            record["name_en"] = record.get("name_en") or canonical
+    if missing:
+        record["name"] = record.get("name_zh") or record.get("name_en") or original
+    return record
+
+
+def material_components(db, mid):
+    found = rows(db, """select p.material,p.revision,p.cas,p.ppm,c.name,l.name_zh,l.name_en,coalesce(d.remark,'') as remark
+        from composition p join chemical c on c.cas=p.cas left join chemical_labels l on l.cas=p.cas
+        left join draft_other_detail d on d.material=p.material and d.revision=p.revision and p.cas='/'
+        where p.material=? order by p.revision desc,p.cas""", mid)
+    return [readable_labels(r) for r in found]
+
+
+def list_chemicals(db, query, limit=50):
+    query = unicodedata.normalize("NFKC", query.strip())[:120]
+    if query and not query.isprintable():
+        return []
+    sql = DICTIONARY_SELECT
+    like = None
+    records = []
+    if query == "/" or cas_ok(query):
+        records = rows(db, sql + " where c.cas=?", query)
+        if records:
+            return with_aliases(db, records, "%" + query + "%")
+    if query and not records:
+        term = query.lower()
+        escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        like = "%" + escaped + "%"
+        records = exact_chemical_names(db, term, escaped, limit)
+        if len(records) < limit:
+            labeled = rows(db, DICTIONARY_SELECT + """ where c.cas in (select cas from chemical_labels
+                 where lower(name_zh) like ? escape '!' or lower(name_en) like ? escape '!')
+                 order by case when lower(l.name_zh)=? or lower(l.name_en)=? then 0 else 1 end,c.cas limit ?""",
+                 like, like, term, term, limit)
+            known = {r["cas"] for r in records}
+            records = (records + [r for r in labeled if r["cas"] not in known])[:limit]
+        if len(records) == limit:
+            return with_aliases(db, records, like)
+        unicode_slice = isinstance(db, Postgres) and any("\u3400" <= ch <= "\u9fff" for ch in query)
+        if len(query) < 3 and not unicode_slice:
+            # Use the name-ordered index to stop early on common short searches.
+            partial = rows(db, sql + """ where c.cas like ? escape '!' or lower(c.name) like ? escape '!'
+                  or exists(select 1 from alias a where a.cas=c.cas and lower(a.term) like ? escape '!')
+                  order by c.name,c.cas limit ?""", like, like, like, limit)
+        else:
+            # Keep the candidate branches independent so PostgreSQL can use each text index.
+            # A row outside the first N in any branch cannot be in the union's first N.
+            # One- and two-character Chinese substrings have no complete trigram.
+            name_slice = " and octet_length(name)>length(name)" if unicode_slice else ""
+            alias_slice = " and octet_length(a.term)>length(a.term)" if unicode_slice else ""
+            numeric_query = all(ch.isdecimal() or ch == "-" for ch in query)
+            partial = rows(db, f"""with numbered as (
+                  select cas from chemical where ? and cas like ? escape '!' order by name,cas limit ?
+                ), named as (
+                  select cas from chemical where lower(name) like ? escape '!'{name_slice} order by name,cas limit ?
+                ), aliased as (
+                  select distinct a.cas,c.name from alias a join chemical c on c.cas=a.cas
+                  where lower(a.term) like ? escape '!'{alias_slice} order by c.name,a.cas limit ?
+                ), matched as (
+                  select cas from numbered union select cas from named union select cas from aliased
+                ) """ + sql + """ join matched m on m.cas=c.cas order by c.name,c.cas limit ?""",
+                numeric_query, like, limit, like, limit, like, limit, limit)
+        exact_cas = {record["cas"] for record in records}
+        records = (records + [record for record in partial if record["cas"] not in exact_cas])[:limit]
+    elif not query:
+        records = rows(db, sql + " order by c.name,c.cas limit ?", limit)
+        if limit>1 and records and not any(r["cas"]=="/" for r in records):
+            other = one(db, sql + " where c.cas='/'")
+            if other:
+                records = [other, *records[:limit-1]]
+    return with_aliases(db,records,like)
+
+
+def exact_chemical_names(db, term, escaped, limit):
+    # The name and alias equality predicates use the lower-case B-tree indexes.
+    # Narrow disambiguated names by a literal prefix for the PostgreSQL text index.
+    return rows(db, """with exact as (
+            select cas,0 as priority from chemical where lower(name)=?
+            union all
+            select cas,1 from chemical where lower(name) like ? escape '!'
+                and lower(name)=? || ' [cas ' || cas || ']'
+            union all
+            select cas,2 from alias where lower(term)=?
+        ), ranked as (
+            select cas,min(priority) as priority from exact group by cas
+        ) """ + DICTIONARY_SELECT + """
+        join ranked r on r.cas=c.cas order by r.priority,c.name,c.cas limit ?""",
+        term, escaped + " [cas %]", term, term, limit)
+
+
+def browse_chemicals(db, after, limit=100):
+    require(not after or after=="/" or after.isascii() and cas_ok(after), "CAS 翻页位置无效")
+    records = rows(db, DICTIONARY_SELECT + " where c.cas>? and c.cas<>'/' order by c.cas limit ?", after, limit+1)
+    page = records[:limit]
+    result = {"chemicals":with_aliases(db,page), "next_cursor":page[-1]["cas"] if len(records)>limit else None}
+    if not after:
+        result["total"] = one(db,"select count(*) as n from chemical where cas<>'/'")["n"]
+    return result
+
+
+def with_aliases(db, records, like=None):
+    if records:
+        ids = [r["cas"] for r in records]
+        marks = ",".join("?" for _ in ids)
+        alias_order = "case when lower(term) like ? escape '!' then 0 else 1 end,term" if like else "term"
+        parameters = [like, *ids] if like else ids
+        aliases = {}
+        for alias in rows(db, f"""select cas,term from (
+                    select cas,term,row_number() over (partition by cas order by {alias_order}) as position
+                    from alias where cas in ({marks})
+                ) dictionary_alias where position<=24 order by cas,position""", *parameters):
+            aliases.setdefault(alias["cas"], []).append(alias["term"])
+        for record in records:
+            record["aliases"] = aliases.get(record["cas"], [])
+            readable_labels(record)
+    return records
+
+
+def label_chemical(db, data, actor):
+    cas = data.get("cas")
+    require(isinstance(cas,str) and cas_ok(cas) and one(db,"select 1 from chemical where cas=?",cas), "请选择已有 CAS 条目")
+    zh, en = data.get("name_zh",""), data.get("name_en","")
+    require(all(isinstance(s,str) and len(s)<=500 and (not s or s.isprintable()) for s in (zh,en)), "名称格式无效")
+    zh, en = zh.strip(), en.strip()
+    require(zh or en, "请至少填写一个名称")
+    require(not zh or re.search(r"[\u3400-\u9fff]",zh), "中文名需包含汉字")
+    require(not en or re.search(r"[A-Za-z]",en) and not re.search(r"[\u3400-\u9fff]",en), "请核对英文名称")
+    db.execute("""insert into chemical_labels(cas,name_zh,name_en,source) values(?,?,?,'员工核对')
+        on conflict(cas) do update set name_zh=coalesce(nullif(excluded.name_zh,''),chemical_labels.name_zh),
+        name_en=coalesce(nullif(excluded.name_en,''),chemical_labels.name_en),source='员工核对'""",(cas,zh,en))
+    audit(db,actor,"补录CAS中英文名称",{"cas":cas})
+    return {"saved":True}
+
+
+def import_chemicals(db, data, actor):
+    document = data.get("csv")
+    require(isinstance(document, str) and 0 < len(document) <= 2_000_000, "CAS 导入仅接受 2 MB 以内的 UTF-8 CSV")
+    source = io.StringIO(document.lstrip("\ufeff"), newline="")
+    reader = csv.DictReader(source, strict=True)
+    try:
+        require(reader.fieldnames and len(reader.fieldnames)==len(set(reader.fieldnames)) and
+                {"cas", "name"}.issubset(reader.fieldnames), "CSV 表头至少需包含 cas、name")
+        records = list(reader)
+    except csv.Error:
+        require(False, "CAS CSV 列格式无效")
+    require(0 < len(records) <= 5000, "每批请提供 1 至 5000 条 CAS")
+    inserted, existing, alias_conflicts = 0, 0, 0
+    for line, record in enumerate(records, 2):
+        require(None not in record and all(value is not None for value in record.values()), f"第 {line} 行列数无效")
+        cas, name = record["cas"].strip(), record["name"].strip()
+        require(cas_ok(cas) and 0 < len(name) <= 500, f"第 {line} 行 CAS 校验位或物质名称无效")
+        prior = one(db, "select name from chemical where cas=?", cas)
+        if prior:
+            existing += 1
+        else:
+            same = one(db, "select cas from chemical where lower(name)=?", name.lower())
+            require(not same, f"第 {line} 行名称已登记到其他 CAS，请核对名称")
+            db.execute("insert into chemical(cas,name) values(?,?)", (cas, name))
+            source_type = record.get("source", "").strip() or "内部导入"
+            reference = record.get("source_ref", "").strip()
+            require(len(source_type) <= 120 and len(reference) <= 500, f"第 {line} 行来源字段过长")
+            if source_type.casefold() == "pubchem":
+                require(reference.isascii() and reference.isdigit() and 0 < len(reference) <= 15,
+                        f"第 {line} 行 PubChem 来源须填写数字 CID")
+            db.execute("insert into chemical_source(cas,source,source_ref) values(?,?,?)", (cas, source_type, reference))
+            inserted += 1
+        for term in dict.fromkeys(term.strip() for term in (cas, name, *record.get("aliases", "").split("|"))):
+            if not term:
+                continue
+            require(len(term) <= 500, f"第 {line} 行别名过长")
+            match = one(db, "select cas from alias where lower(term)=?", term.lower())
+            if match:
+                alias_conflicts += int(match["cas"] != cas)
+                continue
+            db.execute("insert into alias(term,cas) values(?,?)", (term, cas))
+    result = {"inserted": inserted, "existing": existing, "alias_conflicts": alias_conflicts}
+    audit(db, actor, "导入CAS物质字典", result)
+    return result
+
+
+def add_chemical(db, data, actor):
+    """Add an employee-supplied dictionary entry without editing prior records."""
+    from core import string
+
+    cas, name = string(data,"cas"), string(data,"name")
+    require(cas.isascii() and cas_ok(cas), "CAS 号码或校验位无效")
+    aliases = data.get("aliases", [])
+    reference = data.get("source_ref", "")
+    require(isinstance(aliases,list) and len(aliases)<=20 and
+            all(isinstance(term,str) and 0<len(term.strip())<=500 and term.strip().isprintable() for term in aliases),
+            "别名最多 20 个，每个必须为 1 至 500 字")
+    require(len(name)<=500 and name.isprintable() and isinstance(reference,str) and
+            len(reference.strip())<=500 and (not reference.strip() or reference.strip().isprintable()),
+            "物质名称和来源备注均不得超过 500 字")
+    if one(db,"select cas from chemical where cas=?",cas):
+        return {"error":f"CAS {cas} 已存在，请先核对已有条目"}
+    if one(db,"select cas from chemical where lower(name)=?",name.lower()):
+        return {"error":"名称已登记到其他 CAS，请填写能区分物质的名称"}
+    terms = {}
+    for text in (cas,name,*aliases):
+        term = text.strip()
+        terms.setdefault(term.lower(),term)
+    for lower, term in terms.items():
+        if one(db,"select cas from alias where lower(term)=?",lower):
+            return {"error":f"名称或别名「{term}」已登记到其他 CAS"}
+    written = db.execute("insert into chemical(cas,name) values(?,?) on conflict do nothing",(cas,name))
+    if not written.rowcount:
+        return {"error":"CAS 或名称刚被登记，请刷新后核对已有条目"}
+    db.executemany("insert into alias(term,cas) values(?,?)",[(term,cas) for term in terms.values()])
+    db.execute("insert into chemical_source(cas,source,source_ref) values(?,?,?)",(cas,"员工新增",reference.strip()))
+    audit(db,actor,"新增CAS物质字典",{"cas":cas,"name":name,"aliases":list(terms.values())})
+    return {"saved":True,"cas":cas,"name":name}

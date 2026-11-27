@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Install a company-issued certificate and switch the existing site to HTTPS.
+set -euo pipefail
+umask 077
+test "$(id -u)" = 0 || { echo 'Run as root.'; exit 1; }
+test "$#" = 2 || { echo 'Usage: enable-https.sh fullchain.pem private-key.pem'; exit 1; }
+certificate=$(realpath -e -- "$1")
+private_key=$(realpath -e -- "$2")
+test -f "$certificate" && test -f "$private_key"
+openssl verify -purpose sslserver -verify_hostname gas.megmeet.com -untrusted "$certificate" "$certificate"
+openssl x509 -in "$certificate" -noout -checkend 86400
+test "$(openssl x509 -in "$certificate" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum)" = \
+     "$(openssl pkey -in "$private_key" -passin pass: -pubout -outform DER | sha256sum)" || {
+    echo 'Certificate and private key do not match.'; exit 1;
+}
+
+site=/etc/nginx/sites-available/env-workbench
+environment=/etc/env-workbench.env
+test -f "$site" && test -f "$environment"
+install -d -m 750 -o root -g envworkbench /etc/env-workbench
+staging=$(mktemp -d /etc/env-workbench/tls-XXXXXXXX)
+chmod 700 "$staging"
+install -m 644 "$certificate" "$staging/fullchain.pem"
+install -m 600 "$private_key" "$staging/private-key.pem"
+cp -p "$site" "$staging/previous-nginx.conf"
+cp -p "$environment" "$staging/previous-application.env"
+rollback() {
+    result=$?
+    if [ "$result" != 0 ]; then
+        set +e
+        cp -p "$staging/previous-nginx.conf" "$site"
+        cp -p "$staging/previous-application.env" "$environment"
+        nginx -t && systemctl reload nginx
+        systemctl restart env-workbench.service
+        printf 'HTTPS activation failed; previous configuration restored.\n' >&2
+    fi
+    exit "$result"
+}
+trap rollback EXIT
+cat > "$site" <<'NGINX'
+server {
+    listen 80;
+    listen 8080;
+    server_name gas.megmeet.com;
+    return 308 https://gas.megmeet.com$request_uri;
+}
+server {
+    listen 443 ssl;
+    server_name gas.megmeet.com;
+    ssl_certificate __TLS_DIRECTORY__/fullchain.pem;
+    ssl_certificate_key __TLS_DIRECTORY__/private-key.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 36m;
+    location = /api/iam/callback {
+        access_log off;
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
+}
+NGINX
+sed -i "s|__TLS_DIRECTORY__|$staging|g" "$site"
+chmod 644 "$site"
+nginx -t
+python3 - "$staging" <<'PY'
+import sys
+from pathlib import Path
+path = Path('/etc/env-workbench.env')
+lines = [line for line in path.read_text().splitlines() if line.split('=',1)[0] not in ('ENV_HTTPS','ENV_TLS_DIRECTORY')]
+path.write_text('\n'.join([*lines,'ENV_HTTPS=1','ENV_TLS_DIRECTORY='+sys.argv[1]])+'\n')
+path.chmod(0o600)
+PY
+systemctl restart env-workbench.service
+systemctl reload nginx
+for attempt in {1..20}; do
+    if curl --noproxy '*' --resolve gas.megmeet.com:443:127.0.0.1 --max-time 5 -fsS https://gas.megmeet.com/health 2>/dev/null |
+            python3 -c 'import json,sys
+try: healthy = json.load(sys.stdin).get("status") == "ok"
+except (ValueError, AttributeError): healthy = False
+sys.exit(0 if healthy else 1)'; then
+        printf '\nHTTPS_ENABLED=https://gas.megmeet.com\n'
+        exit 0
+    fi
+    sleep 1
+done
+exit 1

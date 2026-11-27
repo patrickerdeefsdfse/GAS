@@ -1,0 +1,116 @@
+"""Manual issuer verification tied to the exact submitted original, entirely inside GAS."""
+import json
+from datetime import datetime, timezone
+
+from core import audit, js, one, require, rows
+
+
+PORTALS = [
+    {"label":"SGS 环保测试报告查询","url":"https://eecloud.sgs.com/CheckReport.aspx?lan=zh-CN",
+     "hint":"适用范围以页面列出的报告编号前缀为准。按要求人工核对报告号、日期、样品及检查码。"},
+    {"label":"华测 MyCTI","url":"https://mycti.cti-cert.com/",
+     "hint":"华测出具的报告可按原件上的核验说明操作，部分报告需要首页验证码。"},
+]
+
+
+def report_state(db, report_id):
+    report=one(db,"""select e.id,e.number,e.kind,e.issued,e.sha,coalesce(i.issuer,'') as lab
+                     from evidence e left join report_metadata i on i.evidence_id=e.id where e.id=?""",report_id)
+    require(report and report["sha"],"原件不存在或尚无文件指纹")
+    history=rows(db,"""select version,status,source,reference,note,actor,created_at from evidence_verification
+                      where evidence_id=? and sha=? order by version desc""",report_id,report["sha"])
+    latest = latest_comparison(db, report)
+    previous = rows(db, """select version,status,reference,actor,created_at from evidence_pdf_comparison
+                           where evidence_id=? and sha=? order by version desc limit 12""",report_id,report["sha"])
+    return dict(report=report,portals=PORTALS,history=history,status=history[0]["status"] if history else "PENDING",
+                version=history[0]["version"] if history else 0,
+                comparison={**json.loads(latest["details"]), **{k:v for k,v in latest.items() if k!="details"}} if latest else None,
+                comparison_version=latest["version"] if latest else 0, comparison_history=previous)
+
+
+def rohs_report(db, report_id):
+    report=one(db,"select id,sha,kind from evidence where id=?",report_id)
+    require(report and report["sha"] and report["kind"] in ("TEST","ROHS"),"请选择有原件的 RoHS 报告")
+    return report
+
+
+def latest_comparison(db, report):
+    return one(db, """select version,status,official_sha,reference,details,actor,created_at from evidence_pdf_comparison
+                     where evidence_id=? and sha=? order by version desc limit 1""",report["id"],report["sha"])
+
+
+def field(data, key, maximum, label, *, multiline=False):
+    message=f"请填写{label}，限 {maximum} 字"
+    value=data.get(key)
+    require(isinstance(value,str),message)
+    if multiline:
+        value=value.replace("\r\n","\n").replace("\r","\n")
+    value=value.strip()
+    require(0<len(value)<=maximum and all(char.isprintable() or multiline and char=="\n" for char in value),message)
+    return value
+
+
+def comparison_submission(data):
+    version=data.get("version")
+    require(type(version) is int and version>=0,"请重新打开核验记录后再保存")
+    if "reason" in data:
+        require("official_pdf" not in data,"请在提交机构原件和登记未取得原因中选择一项")
+        reason=field(data,"reason",300,"未获取原因",multiline=True)
+        return version,None,"",reason
+    from supplier_draft import decode_pdf
+    reference=field(data,"reference",200,"机构来源或回执编号")
+    return version,decode_pdf(data.get("official_pdf")),reference,None
+
+
+def comparison_preflight(db, report, version, official_sha, reference, reason, actor):
+    """Resolve already saved submissions and stale versions before starting the worker."""
+    latest=latest_comparison(db,report)
+    if latest and (latest["official_sha"],latest["reference"],latest["actor"])==(official_sha,reference,actor):
+        if official_sha is not None or reason==json.loads(latest["details"])["summary"]:
+            return report_state(db,report["id"]),200
+    if version!=(latest["version"] if latest else 0):
+        return {"error":"该报告已有新的比对记录，请重新读取后操作"},409
+    return None
+
+
+def save_comparison(db, report_id, sha, version, details, official_sha, reference, actor):
+    report=rohs_report(db,report_id)
+    if report["sha"]!=sha:
+        return {"error":"原件已更新，请重新打开核验记录"},409
+    reason=details["summary"] if official_sha is None else None
+    existing=comparison_preflight(db,report,version,official_sha,reference,reason,actor)
+    if existing is not None:
+        return existing
+    result=details["status"]
+    db.execute("""insert into evidence_pdf_comparison(evidence_id,sha,version,status,official_sha,reference,details,actor,created_at)
+                  values(?,?,?,?,?,?,?,?,?)""",(report_id,sha,version+1,result,official_sha,reference,js(details),actor,
+                                               datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    audit(db,actor,"机构原件比对",{"evidence_id":report_id,"status":result,"version":version+1})
+    return report_state(db,report_id),200
+
+
+def record(db,report_id,data,actor):
+    result=report_state(db,report_id)
+    if data.get("sha")!=result["report"]["sha"]:
+        return {"error":"原件已更新，请重新打开核验记录"},409
+    source,status=data.get("source"),data.get("status")
+    require(source in ("agency_portal","issuer_reply") and status in ("MATCH","MISMATCH","UNCONFIRMED"),"请选择核验来源与结果")
+    reference,note=data.get("reference",""),data.get("note","")
+    require(isinstance(reference,str) and len(reference)<=200 and isinstance(note,str) and len(note)<=600,
+            "回执依据最多 200 字，说明最多 600 字")
+    reference,note=reference.strip(),note.strip()
+    require(status=="UNCONFIRMED" or reference,"请填写能复查的机构查询回执、工单号或正式回复依据")
+    require(status=="MATCH" or note,"请说明不一致之处或未能核实的原因")
+    version=data.get("version")
+    require(type(version) is int and version>=0,"请重新打开核验记录后再保存")
+    entry=dict(status=status,source=source,reference=reference,note=note,actor=actor)
+    latest=result["history"][0] if result["history"] else {}
+    if all(latest.get(k)==v for k,v in entry.items()):
+        return result,200
+    if result["version"]!=version:
+        return {"error":"另一位审核员已更新记录，请重新读取后核对"},409
+    db.execute("""insert into evidence_verification(evidence_id,sha,version,status,source,reference,note,actor,created_at)
+                  values(?,?,?,?,?,?,?,?,?)""",(report_id,result["report"]["sha"],version+1,status,source,reference,note,actor,
+                                               datetime.now(timezone.utc).isoformat(timespec="seconds")))
+    audit(db,actor,"登记报告机构核验",{"evidence_id":report_id,"version":version+1,"status":status,"source":source})
+    return report_state(db,report_id),200

@@ -1,0 +1,29 @@
+.mcp-setup {display:grid;grid-template-columns:minmax(230px,.8fr) minmax(0,1.35fr);gap:16px;align-items:start;}
+.mcp-platform .actions {margin:12px 0 0;}
+.mcp-platform code,.mcp-platform pre {font-family:ui-monospace,Consolas,monospace;font-size:.91em;}
+.mcp-platform code {overflow-wrap:anywhere;}
+.mcp-platform summary {cursor:pointer;padding:7px 0;color:var(--primary);}
+.mcp-account {display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
+.mcp-account strong {overflow-wrap:anywhere;}
+.mcp-state {padding:2px 9px;border:1px solid var(--line);border-radius:12px;color:var(--muted);font-size:var(--font-caption);}
+.mcp-state-active {background:#e7efdc;border-color:#cfddbf;color:#375534;}
+.mcp-secret,.mcp-confirm {background:var(--wash);border-radius:8px;padding:12px;margin:12px 0;}
+.mcp-secret p,.mcp-confirm p {margin:5px 0;}
+.mcp-secret input {width:100%;margin-top:4px;font-family:ui-monospace,Consolas,monospace;}
+.mcp-endpoint {margin:0 0 12px;display:flex;gap:5px 12px;flex-wrap:wrap;align-items:baseline;}
+.mcp-endpoint span,.mcp-description,.mcp-steps {color:var(--muted);}
+.mcp-endpoint code {color:var(--ink);}
+.mcp-steps {padding-left:1.45em;margin:0;line-height:1.65;}
+.mcp-steps li+li {margin-top:4px;}
+.mcp-template {margin-top:9px;}
+.mcp-template pre {overflow:auto;max-width:100%;line-height:1.55;background:var(--wash);border-radius:8px;padding:12px;margin:3px 0 0;}
+.mcp-feedback [role=status]:not(:empty) {display:block;color:#345a39;margin-top:10px;}
+.mcp-catalog details {padding:5px 0;border-top:1px solid var(--line);}
+.mcp-catalog summary {display:list-item;}
+.mcp-catalog summary>span {display:inline;}
+.mcp-description {display:block;margin:3px 0 0 1.1em;font-size:var(--font-ui);overflow-wrap:anywhere;}
+.mcp-tool-body {padding:0 0 4px 1.1em;}
+.mcp-tool-body p {margin:6px 0;}
+.mcp-parameters {display:grid;grid-template-columns:fit-content(35%) minmax(0,1fr);gap:4px 14px;margin:5px 0 10px;}
+.mcp-parameters dd {margin:0;color:var(--muted);overflow-wrap:anywhere;}
+@media(max-width:900px){.mcp-setup {grid-template-columns:minmax(0,1fr);gap:0;}}

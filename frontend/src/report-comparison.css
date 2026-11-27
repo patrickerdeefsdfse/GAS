@@ -1,0 +1,24 @@
+.pdf-comparison {
+  margin: 14px 0;
+  padding: 14px;
+  background: var(--surface,#fff);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pdf-comparison .pdf-comparison-result { margin: 8px 0; }
+.pdf-comparison .pdf-comparison-result strong { margin-inline-end: 6px; }
+.pdf-comparison-facts { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 5px 10px; }
+.pdf-comparison-facts dt { color: var(--muted); }
+.pdf-comparison-facts dd { margin: 0; }
+.pdf-comparison-differences .table-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pdf-comparison-qr { margin: 10px 0 16px; }
+.pdf-comparison label input[type=file] { max-width: 100%; }
+.pdf-comparison summary { color: var(--accent,#286541); cursor: pointer; }
+.pdf-comparison details form { margin-top: 10px; }
+@media (max-width: 640px) {
+  .pdf-comparison { padding: 10px; }
+  .pdf-comparison-facts { grid-template-columns: 1fr; }
+  .pdf-comparison-facts dd { margin-bottom: 4px; }
+}

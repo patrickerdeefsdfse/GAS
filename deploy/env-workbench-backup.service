@@ -1,0 +1,16 @@
+[Unit]
+Description=Back up environmental workbench database and permanent originals
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/bin/bash /opt/env-workbench/deploy/backup.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/env-workbench-monitoring /var/lib/env-workbench/backups -/data/env-workbench/backups

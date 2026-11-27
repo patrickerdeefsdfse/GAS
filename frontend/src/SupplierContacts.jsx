@@ -1,0 +1,92 @@
+import React,{useState} from 'react';
+import {api,EMPTY_DISPLAY,isBlankValue,localMinute} from './domain';
+import {AnnouncementDialog as ContactDialog,supplierContactRoles} from './Communications';
+import {Btn,ErrorText,Field,Panel,SearchTable,useApp} from './ui';
+import {useSupplierText} from './SupplierLanguage';
+
+const other='其他联系人';
+const roleTitle=role=>role==='公司负责人'?'环保部门负责人':role;
+const mailDefault=role=>!role||role===other||role==='环保负责人';
+const headings={seq:'序号',name:'姓名',gender:'性别',phone:'电话',email:'邮箱',job:'职务',
+  remark:'备注',responsible:'是否负责人',push:'邮件推送'};
+const listColumns=['seq','name','phone','email','job','remark'];
+const detailFields=Object.keys(headings).filter(key=>key!=='seq');
+
+export default function SupplierContacts({contacts,confirmation}){
+  const {data,refresh}=useApp(),t=useSupplierText(),supplier=data.user.supplier;
+  const [dialog,setDialog]=useState(null),[draft,setDraft]=useState(null),[busy,setBusy]=useState(false);
+  const [error,setError]=useState(''),[notice,setNotice]=useState('');
+  const roleRecords=(data.role_contacts||[]).filter(r=>r.supplier===supplier);
+  const ordered=supplierContactRoles.flatMap(role=>roleRecords.filter(r=>r.role===role));
+  const rows=[...ordered,...contacts].map((r,i)=>({...r,seq:i+1,job:r.role?t(roleTitle(r.role)):r.job,
+    responsible:r.role?'是':'否',push:(r.mail_enabled??mailDefault(r.role))?'已开启':'已关闭'}));
+  const missing=confirmation.missing_roles||[];
+  const vacant=supplierContactRoles.filter(role=>!roleRecords.some(r=>r.role===role));
+  function edit(row,role){
+    const type=row?.role||(row?other:role||vacant[0]||other);
+    setDraft({type,name:row?.name||'',email:row?.email||'',phone:row?.phone||'',job:row?.job||'',
+      gender:row?.gender||'',remark:row?.remark||'',mail_enabled:Boolean(row?.mail_enabled??mailDefault(type))});
+    setDialog({mode:row?'edit':'add',row});setError('');setNotice('');
+  }
+  function show(mode,row){setDialog({mode,row});setError('');setNotice('');}
+  function close(){if(!busy){setDialog(null);setError('');}}
+  function change(key,value){setDraft(prev=>({...prev,[key]:value}));}
+  async function update(path,payload,message){
+    if(busy)return;
+    setBusy(true);setError('');setNotice('');
+    try{
+      await api(path,payload);await refresh();setDialog(null);setDraft(null);setNotice(message);
+    }catch(e){setError(e.message);}finally{setBusy(false);}
+  }
+  function save(event){
+    event.preventDefault();
+    const {type,job,...person}=draft;
+    if(type===other)return update('/api/action/contact',{...person,supplier,job,id:dialog.row?.id},'联系人已保存。');
+    return update('/api/supplier/role-contact',{...person,role:type},'联系人已保存。');
+  }
+  const formOpen=dialog?.mode==='add'||dialog?.mode==='edit';
+  const title=dialog?.mode==='view'?'联系人详情':dialog?.mode==='delete'?'删除联系人':dialog?.mode==='edit'?'修改联系人':'新增联系人';
+  return <div id="supplier-role-contacts">
+    <Panel title="联系方式"><div className="supplier-contact-list">
+      {!dialog&&<><ErrorText error={error}/>{notice&&<p className="good" role="status">{t(notice)}</p>}</>}
+      <SearchTable rows={rows} cols={listColumns} columnLabels={headings} initialPageSize={10} mobileColumns={['name','job','phone','email']}
+        searchPlaceholder="搜索姓名、电话、邮箱或职务" searchColumns={['name','phone','email','job','remark']}
+        toolbarActions={()=><Btn disabled={busy} onClick={()=>edit(null)}>新增联系人</Btn>}
+        empty="尚未登记联系人。"
+        actions={row=><div className="contact-row-actions"><Btn link disabled={busy} onClick={()=>show('view',row)}>查看</Btn>
+          <Btn link disabled={busy} onClick={()=>edit(row)}>修改</Btn>
+          {!row.role&&<Btn link disabled={busy} onClick={()=>show('delete',row)}>删除</Btn>}</div>}/>
+    </div></Panel>
+    <Panel title="联系方式确认">
+      <dl className="supplier-facts">
+        <div><dt>{t('上次确认时间')}</dt><dd title={confirmation.last_confirmed_at?undefined:t('尚未确认')}>{localMinute(confirmation.last_confirmed_at)||EMPTY_DISPLAY}</dd></div>
+        <div><dt>{t(confirmation.last_confirmed_at?'下次确认日期':'首次确认日期')}</dt><dd title={confirmation.next_due_on?undefined:t('确认日期待核实')}>{confirmation.next_due_on||EMPTY_DISPLAY}</dd></div>
+      </dl>
+      {confirmation.actor&&<p>{t('确认人')} {confirmation.actor} · IP {isBlankValue(confirmation.peer)?EMPTY_DISPLAY:confirmation.peer}</p>}
+      {missing.length>0&&<div id="missing-role-contacts" className="actions">
+        {missing.map(role=><Btn quiet disabled={busy} key={role} onClick={()=>edit(rows.find(r=>r.role===role),role)}>{t('填写')+t(roleTitle(role))}</Btn>)}
+      </div>}
+      <Btn disabled={busy||!confirmation.missing_roles||missing.length>0} onClick={()=>update('/api/supplier/contact-confirmation',{},'已确认联系方式。')}>确认当前联系方式</Btn>
+    </Panel>
+    {dialog&&<ContactDialog title={t(title)} onClose={close}>
+      {formOpen&&<form className="contact-editor" onSubmit={save}><fieldset disabled={busy}><div className="grid">
+        <Field label="联系人类型" disabled={!!dialog.row} value={draft.type}
+          options={[...new Set([draft.type,...vacant,other])].map(role=>[role,roleTitle(role)])}
+          onChange={type=>setDraft(prev=>({...prev,type,mail_enabled:mailDefault(type)}))}/>
+        <Field label="姓名" required maxLength={120} value={draft.name} onChange={v=>change('name',v)}/>
+        <Field label="电话" required type="tel" maxLength={60} value={draft.phone} onChange={v=>change('phone',v)}/>
+        <Field label="邮箱" required type="email" maxLength={254} value={draft.email} onChange={v=>change('email',v)}/>
+        {draft.type===other&&<Field label="职务" required maxLength={120} value={draft.job} onChange={v=>change('job',v)}/>}
+        <Field label="性别" value={draft.gender} options={[[ '', '未填写'],'男','女']} onChange={v=>change('gender',v)}/>
+        <label className="wide">{t('备注')}<textarea rows={2} maxLength={500} value={draft.remark} onChange={e=>change('remark',e.target.value)}/></label>
+        <label className="contact-mail-check"><input type="checkbox" checked={draft.mail_enabled} onChange={e=>change('mail_enabled',e.target.checked)}/>{t('邮件推送')}</label>
+      </div><ErrorText error={error}/><div className="actions"><button disabled={busy}>{t(busy?'保存中…':'保存')}</button>
+        <Btn quiet disabled={busy} onClick={close}>取消</Btn></div></fieldset></form>}
+      {dialog.mode==='view'&&<dl className="contact-details">{detailFields.map(k=><div key={k}><dt>{t(headings[k])}</dt>
+        <dd>{isBlankValue(dialog.row[k])?EMPTY_DISPLAY:['gender','push','responsible'].includes(k)?t(dialog.row[k]):dialog.row[k]}</dd></div>)}</dl>}
+      {dialog.mode==='delete'&&<><p>{t('确认删除联系人')}「{dialog.row.name}」？</p>
+        <ErrorText error={error}/><div className="actions"><Btn disabled={busy} onClick={()=>update('/api/action/remove_contact',{supplier,id:dialog.row.id},'联系人已删除。')}>确认删除</Btn>
+          <Btn quiet disabled={busy} onClick={close}>取消</Btn></div></>}
+    </ContactDialog>}
+  </div>;
+}

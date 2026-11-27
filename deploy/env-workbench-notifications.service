@@ -1,0 +1,19 @@
+[Unit]
+Description=Generate environmental compliance reminders and deliver pending mail
+After=network-online.target postgresql.service env-workbench.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=envworkbench
+Group=envworkbench
+WorkingDirectory=/opt/env-workbench
+EnvironmentFile=/etc/env-workbench.env
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
+ExecStart=/opt/env-workbench/.venv/bin/python /opt/env-workbench/notification_worker.py
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/env-workbench

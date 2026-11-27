@@ -1,0 +1,292 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS account(name TEXT PRIMARY KEY, role TEXT NOT NULL, supplier TEXT NOT NULL, salt BLOB NOT NULL, digest BLOB NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, credential_version INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS login_attempt(token TEXT PRIMARY KEY,peer TEXT NOT NULL,at_epoch INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS auth_session(digest TEXT PRIMARY KEY,name TEXT NOT NULL REFERENCES account(name) ON DELETE CASCADE,
+    expires_at BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS auth_session_expiry ON auth_session(expires_at);
+CREATE INDEX IF NOT EXISTS login_by_peer ON login_attempt(peer,at_epoch);
+CREATE INDEX IF NOT EXISTS login_by_time ON login_attempt(at_epoch);
+CREATE TABLE IF NOT EXISTS iam_login_state(digest TEXT PRIMARY KEY,browser_digest TEXT NOT NULL,
+    created_epoch BIGINT NOT NULL,expires_epoch BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS iam_login_state_expiry ON iam_login_state(expires_epoch);
+CREATE TABLE IF NOT EXISTS workbench_migration(name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS product_change_notice(
+ id TEXT PRIMARY KEY, kind TEXT NOT NULL,item TEXT NOT NULL,material TEXT NOT NULL,supplier TEXT NOT NULL,
+ effective TEXT NOT NULL,reason TEXT NOT NULL,customer_plan TEXT NOT NULL,state TEXT NOT NULL,actor TEXT NOT NULL,
+ updated TEXT NOT NULL,assessment TEXT NOT NULL DEFAULT '{}',notifications TEXT NOT NULL DEFAULT '{}',tasks TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS pcn_supplier ON product_change_notice(supplier,updated);
+CREATE TABLE IF NOT EXISTS employee_display(account_name TEXT PRIMARY KEY REFERENCES account(name),display_name TEXT NOT NULL,
+    name_source TEXT NOT NULL DEFAULT 'iam');
+CREATE TABLE IF NOT EXISTS template_trial(actor TEXT NOT NULL,customer TEXT NOT NULL,version TEXT NOT NULL,preset TEXT NOT NULL,
+ mapping TEXT NOT NULL,surveys TEXT NOT NULL,PRIMARY KEY(actor,customer,version));
+CREATE TABLE IF NOT EXISTS session(token TEXT PRIMARY KEY, name TEXT REFERENCES account, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS item(code TEXT PRIMARY KEY, description TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bom(project TEXT NOT NULL,bom TEXT NOT NULL,item TEXT REFERENCES item, PRIMARY KEY(project,bom,item));
+CREATE INDEX IF NOT EXISTS bom_item ON bom(item);
+CREATE TABLE IF NOT EXISTS bom_source(
+    project TEXT NOT NULL,bom TEXT NOT NULL,item TEXT NOT NULL,supplier TEXT NOT NULL,
+    actor TEXT NOT NULL,selected_at TEXT NOT NULL,PRIMARY KEY(project,bom,item),
+    FOREIGN KEY(project,bom,item) REFERENCES bom(project,bom,item) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS relation(item TEXT REFERENCES item,supplier TEXT,mpn TEXT,brand TEXT,active INTEGER,exempt TEXT,PRIMARY KEY(item,supplier,mpn,brand));
+CREATE TABLE IF NOT EXISTS supplier_master(
+    code TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    source TEXT NOT NULL,
+    synced_at TEXT NOT NULL,
+    source_version INTEGER
+);
+CREATE TABLE IF NOT EXISTS contact(id INTEGER PRIMARY KEY,supplier TEXT,name TEXT,job TEXT,email TEXT,phone TEXT,UNIQUE(supplier,email));
+CREATE TABLE IF NOT EXISTS sla(kind TEXT PRIMARY KEY,days INTEGER NOT NULL);
+INSERT INTO sla VALUES('首次认证',15),('变更重认证',15) ON CONFLICT(kind) DO NOTHING;
+CREATE TABLE IF NOT EXISTS task(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,supplier TEXT,kind TEXT,mpn TEXT,brand TEXT,order_no TEXT,line TEXT,received TEXT,due TEXT,state TEXT NOT NULL DEFAULT 'OPEN',reason TEXT,
+    issued TEXT,issue_source TEXT NOT NULL DEFAULT 'recorded');
+CREATE INDEX IF NOT EXISTS task_scope ON task(supplier,state,due);
+CREATE INDEX IF NOT EXISTS task_source ON task(item,supplier,state,mpn,brand);
+CREATE TABLE IF NOT EXISTS event(id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT, payload TEXT);
+CREATE TABLE IF NOT EXISTS event_order(seq INTEGER PRIMARY KEY,event_id TEXT UNIQUE NOT NULL REFERENCES event(id),
+    kind TEXT NOT NULL,occurred_at TEXT,source TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS event_order_recent ON event_order(kind,occurred_at,seq);
+CREATE TABLE IF NOT EXISTS request_receipt(
+    actor TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY(actor,request_id)
+);
+CREATE TABLE IF NOT EXISTS order_line(order_no TEXT,line TEXT,payload TEXT,result TEXT,PRIMARY KEY(order_no,line));
+CREATE TABLE IF NOT EXISTS gate(supplier TEXT PRIMARY KEY,frozen INTEGER,reason TEXT,actor TEXT);
+CREATE TABLE IF NOT EXISTS exception_grant(id INTEGER PRIMARY KEY,supplier TEXT,action TEXT,until_day TEXT,reason TEXT,actor TEXT);
+CREATE TABLE IF NOT EXISTS material(id TEXT PRIMARY KEY, name TEXT, class TEXT, model TEXT, maker TEXT, supplier TEXT, state TEXT,revision INTEGER NOT NULL DEFAULT 1,color TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS a17_material_review(
+    material TEXT NOT NULL REFERENCES material(id), revision INTEGER NOT NULL, version TEXT NOT NULL,
+    reviewer TEXT NOT NULL, reviewed_at TEXT NOT NULL, note TEXT NOT NULL,
+    application TEXT NOT NULL CHECK(application IN ('普通','包装','电池')), report_sha TEXT NOT NULL, nd_bounds TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY(material,revision,version));
+CREATE TABLE IF NOT EXISTS chemical(cas TEXT PRIMARY KEY,name TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS alias(term TEXT COLLATE NOCASE PRIMARY KEY,cas TEXT REFERENCES chemical);
+CREATE INDEX IF NOT EXISTS chemical_name_casefold ON chemical(lower(name));
+CREATE INDEX IF NOT EXISTS alias_term_casefold ON alias(lower(term));
+CREATE TABLE IF NOT EXISTS chemical_name_source(cas TEXT PRIMARY KEY REFERENCES chemical(cas), source TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS chemical_labels(cas TEXT PRIMARY KEY REFERENCES chemical(cas),name_zh TEXT NOT NULL,name_en TEXT NOT NULL,source TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS chemical_labels_zh ON chemical_labels(lower(name_zh));
+CREATE INDEX IF NOT EXISTS chemical_labels_en ON chemical_labels(lower(name_en));
+INSERT INTO chemical(cas,name) VALUES('/','其它') ON CONFLICT DO NOTHING;
+INSERT INTO chemical_labels(cas,name_zh,name_en,source) SELECT cas,'其它','other','内部填报选项' FROM chemical WHERE cas='/' ON CONFLICT DO NOTHING;
+CREATE INDEX IF NOT EXISTS alias_by_cas ON alias(cas,term);
+CREATE TABLE IF NOT EXISTS composition(material TEXT REFERENCES material,revision INTEGER,cas TEXT REFERENCES chemical,ppm REAL,PRIMARY KEY(material,revision,cas));
+CREATE INDEX IF NOT EXISTS comp_cas ON composition(cas);
+CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY,material TEXT REFERENCES material,revision INTEGER,kind TEXT,number TEXT,issued TEXT,expires TEXT, filename TEXT,sha TEXT,data BLOB,values_json TEXT,UNIQUE(material,revision,kind,number));
+CREATE TABLE IF NOT EXISTS link(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,material TEXT REFERENCES material,path TEXT, quantity REAL,weight REAL,unit TEXT, valid_revision INTEGER NOT NULL,UNIQUE(item,material,path));
+CREATE INDEX IF NOT EXISTS link_material ON link(material);
+CREATE TABLE IF NOT EXISTS material_revision(material TEXT NOT NULL REFERENCES material(id),revision INTEGER NOT NULL,
+    snapshot TEXT NOT NULL,actor TEXT,action TEXT NOT NULL,captured_at TEXT,PRIMARY KEY(material,revision));
+CREATE TABLE IF NOT EXISTS link_history(id INTEGER PRIMARY KEY,link_id INTEGER NOT NULL,material TEXT NOT NULL REFERENCES material(id),
+    actor TEXT NOT NULL,action TEXT NOT NULL,occurred_at TEXT NOT NULL,before_json TEXT,after_json TEXT);
+CREATE INDEX IF NOT EXISTS link_history_material ON link_history(material,id);
+CREATE TABLE IF NOT EXISTS survey_type(name TEXT PRIMARY KEY);
+INSERT INTO survey_type VALUES('HF'),('REACH'),('POPs'),('PFAS') ON CONFLICT(name) DO NOTHING;
+CREATE TABLE IF NOT EXISTS survey(material TEXT REFERENCES material,revision INTEGER,name TEXT REFERENCES survey_type,PRIMARY KEY(material,revision,name));
+CREATE TABLE IF NOT EXISTS standard(customer TEXT,version TEXT,anchor TEXT,rules TEXT,actor TEXT,active INTEGER,PRIMARY KEY(customer,version));
+CREATE UNIQUE INDEX IF NOT EXISTS active_standard ON standard(customer) WHERE active=1;
+CREATE TABLE IF NOT EXISTS template(customer TEXT,version TEXT,mapping TEXT,surveys TEXT,active INTEGER,PRIMARY KEY(customer,version));
+CREATE UNIQUE INDEX IF NOT EXISTS active_template ON template(customer) WHERE active=1;
+CREATE TABLE IF NOT EXISTS customer_template_layout(customer TEXT NOT NULL,version TEXT NOT NULL,layout TEXT NOT NULL,
+    PRIMARY KEY(customer,version),FOREIGN KEY(customer,version) REFERENCES template(customer,version));
+CREATE TABLE IF NOT EXISTS assessment(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,customer TEXT,actor TEXT,created TEXT,verdict TEXT,detail TEXT);
+CREATE TABLE IF NOT EXISTS notice(id INTEGER PRIMARY KEY,kind TEXT,ref TEXT,recipient TEXT,status TEXT,UNIQUE(kind,ref,recipient));
+CREATE TABLE IF NOT EXISTS notice_delivery(notice_id INTEGER PRIMARY KEY REFERENCES notice(id),
+    attempts INTEGER NOT NULL DEFAULT 0, claimed_at TEXT, retry_at TEXT, sent_at TEXT, last_error TEXT);
+CREATE INDEX IF NOT EXISTS notice_status ON notice(status,id);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,created TEXT DEFAULT CURRENT_TIMESTAMP,actor TEXT,action TEXT,detail TEXT);
+CREATE TABLE IF NOT EXISTS request_log(id INTEGER PRIMARY KEY,occurred_at TEXT NOT NULL,occurred_epoch BIGINT NOT NULL,
+    actor TEXT NOT NULL,role TEXT NOT NULL,supplier TEXT NOT NULL,peer TEXT NOT NULL DEFAULT '',method TEXT NOT NULL,path TEXT NOT NULL,
+    status INTEGER NOT NULL,duration_ms REAL NOT NULL,request_id TEXT NOT NULL UNIQUE,outcome TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS request_log_time ON request_log(occurred_epoch,id);
+CREATE INDEX IF NOT EXISTS request_log_status ON request_log(status,id);
+CREATE TABLE IF NOT EXISTS ai_provider_call(
+    id INTEGER PRIMARY KEY,occurred_at TEXT NOT NULL,occurred_epoch BIGINT NOT NULL,
+    provider TEXT NOT NULL,model TEXT NOT NULL,
+    outcome TEXT NOT NULL CHECK(outcome IN ('SUCCESS','AUTH_ERROR','RATE_LIMITED','HTTP_ERROR','TIMEOUT','NETWORK_ERROR','INVALID_RESPONSE')),
+    http_status INTEGER,duration_ms REAL NOT NULL,request_id TEXT);
+CREATE INDEX IF NOT EXISTS ai_provider_call_recent ON ai_provider_call(provider,model,occurred_at,id);
+CREATE INDEX IF NOT EXISTS ai_provider_call_period ON ai_provider_call(provider,model,occurred_epoch);
+CREATE INDEX IF NOT EXISTS ai_provider_call_success ON ai_provider_call(provider,model,outcome,occurred_at,id);
+CREATE TABLE IF NOT EXISTS ai_call_usage(
+    call_id BIGINT PRIMARY KEY REFERENCES ai_provider_call(id) ON DELETE CASCADE,
+    feature TEXT NOT NULL,served_model TEXT,request_bytes BIGINT NOT NULL,response_bytes BIGINT,
+    input_tokens BIGINT,output_tokens BIGINT,total_tokens BIGINT,
+    cache_hit_tokens BIGINT,cache_miss_tokens BIGINT,reasoning_tokens BIGINT);
+CREATE INDEX IF NOT EXISTS ai_calls_by_time ON ai_provider_call(occurred_epoch,id);
+CREATE TABLE IF NOT EXISTS ai_local_use(occurred_epoch BIGINT NOT NULL,feature TEXT NOT NULL,mode TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ai_local_period ON ai_local_use(occurred_epoch,feature);
+
+CREATE TABLE IF NOT EXISTS mcp_employee_credential(
+    name TEXT PRIMARY KEY REFERENCES account(name) ON DELETE CASCADE,
+    digest TEXT UNIQUE NOT NULL, account_version INTEGER NOT NULL, issued_epoch BIGINT NOT NULL, expires_epoch BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence_verification(
+    evidence_id BIGINT NOT NULL REFERENCES evidence(id), sha TEXT NOT NULL, version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('MATCH','MISMATCH','UNCONFIRMED')), source TEXT NOT NULL,
+    reference TEXT NOT NULL, note TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(evidence_id,sha,version));
+
+CREATE TABLE IF NOT EXISTS evidence_pdf_comparison(
+    evidence_id BIGINT NOT NULL REFERENCES evidence(id), sha TEXT NOT NULL, version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('IDENTICAL','DIFFERENT','NOT_OBTAINED')),
+    official_sha TEXT, reference TEXT NOT NULL, details TEXT NOT NULL,
+    actor TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(evidence_id,sha,version));
+CREATE TABLE IF NOT EXISTS msds_review_ack(
+    evidence_id BIGINT NOT NULL REFERENCES evidence(id),source_sha TEXT NOT NULL,actor TEXT NOT NULL,
+    PRIMARY KEY(evidence_id,source_sha,actor));
+CREATE TABLE IF NOT EXISTS task_certification(task_id INTEGER PRIMARY KEY REFERENCES task(id),
+    item TEXT NOT NULL REFERENCES item(code),supplier TEXT NOT NULL,mpn TEXT NOT NULL,brand TEXT NOT NULL,
+    approved_at TEXT NOT NULL,fingerprint TEXT NOT NULL,snapshot TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS task_certification_source ON task_certification(item,supplier,mpn,brand,task_id);
+CREATE TABLE IF NOT EXISTS task_final_material_checks(task_id INTEGER PRIMARY KEY REFERENCES task(id),
+    result TEXT NOT NULL, structure TEXT NOT NULL, closed_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_a17_review(task_id INTEGER NOT NULL REFERENCES task(id), round_token TEXT NOT NULL,
+    customer TEXT NOT NULL, material TEXT NOT NULL, revision INTEGER NOT NULL, report_sha TEXT NOT NULL,
+    note TEXT NOT NULL, application TEXT NOT NULL, nd_bounds TEXT NOT NULL, reviewer TEXT NOT NULL, reviewed_at TEXT NOT NULL,
+    PRIMARY KEY(task_id,round_token,customer,material));
+CREATE TABLE IF NOT EXISTS task_first_stage_approval(task_id INTEGER NOT NULL REFERENCES task(id), round_token TEXT NOT NULL,
+    customer TEXT NOT NULL, fingerprint TEXT NOT NULL, assessment TEXT NOT NULL, checks TEXT NOT NULL,
+    PRIMARY KEY(task_id,round_token,customer));
+CREATE TABLE IF NOT EXISTS task_material_decision(task_id INTEGER NOT NULL REFERENCES task(id), round_token TEXT NOT NULL,
+    customer TEXT NOT NULL, material TEXT NOT NULL, basis TEXT NOT NULL, decision TEXT NOT NULL, note TEXT NOT NULL,
+    actor TEXT NOT NULL, decided_at TEXT NOT NULL, PRIMARY KEY(task_id,round_token,customer,material));
+
+CREATE TABLE IF NOT EXISTS announcement(id INTEGER PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL,
+    author TEXT NOT NULL, updated_at TEXT NOT NULL, published_at TEXT);
+CREATE TABLE IF NOT EXISTS supplier_contact_check(supplier TEXT PRIMARY KEY, confirmed_on TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS supplier_recovery_mailbox(supplier TEXT PRIMARY KEY,email TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS supplier_password_attempt(token TEXT PRIMARY KEY,owner TEXT NOT NULL,at_epoch BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS supplier_password_owner ON supplier_password_attempt(owner,at_epoch);
+CREATE TABLE IF NOT EXISTS supplier_access_challenge(id TEXT PRIMARY KEY,owner TEXT NOT NULL,purpose TEXT NOT NULL,
+ peer TEXT NOT NULL,created_at BIGINT NOT NULL,code_hash TEXT NOT NULL,recipient_hash TEXT NOT NULL,
+ version INTEGER NOT NULL,delivered INTEGER NOT NULL,attempts INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS supplier_access_peer ON supplier_access_challenge(peer,created_at);
+CREATE INDEX IF NOT EXISTS supplier_access_owner ON supplier_access_challenge(owner,created_at);
+CREATE TABLE IF NOT EXISTS supplier_login_device(id TEXT PRIMARY KEY,name TEXT NOT NULL,at_time TEXT NOT NULL,peer TEXT NOT NULL,device TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS supplier_login_device_name ON supplier_login_device(name,at_time);
+CREATE TABLE IF NOT EXISTS supplier_password_policy(name TEXT PRIMARY KEY REFERENCES account(name), changed_at BIGINT NOT NULL, first_contacts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS contact_confirmation_event(id TEXT PRIMARY KEY,supplier TEXT NOT NULL,actor TEXT NOT NULL,at_time TEXT NOT NULL,peer TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS contact_confirmation_supplier ON contact_confirmation_event(supplier,at_time);
+CREATE TABLE IF NOT EXISTS learning_attendance(name TEXT NOT NULL,course TEXT NOT NULL,supplier TEXT NOT NULL,
+ signed_at TEXT NOT NULL,passed_at TEXT,PRIMARY KEY(name,course));
+CREATE TABLE IF NOT EXISTS learning_attempt(id TEXT PRIMARY KEY,name TEXT NOT NULL,course TEXT NOT NULL,
+ at_time TEXT NOT NULL,score INTEGER NOT NULL,passed INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS learning_attempt_name ON learning_attempt(name,course,at_time);
+CREATE TABLE IF NOT EXISTS supplier_guide_seen(name TEXT PRIMARY KEY,seen_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_activity(task_id INTEGER NOT NULL REFERENCES task(id),
+    action TEXT NOT NULL, actor TEXT NOT NULL, occurred_at TEXT NOT NULL,
+    PRIMARY KEY(task_id,action));
+CREATE TABLE IF NOT EXISTS survey_batch(id INTEGER PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, due TEXT NOT NULL,
+    created_at TEXT NOT NULL, author TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS survey_task(task_id INTEGER PRIMARY KEY REFERENCES task(id),
+    batch_id INTEGER NOT NULL REFERENCES survey_batch(id), survey_response TEXT NOT NULL DEFAULT '',
+    review_note TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS survey_task_batch ON survey_task(batch_id);
+CREATE TABLE IF NOT EXISTS survey_attachment(
+    batch_id INTEGER NOT NULL REFERENCES survey_batch(id) ON DELETE CASCADE,
+    sha TEXT NOT NULL, filename TEXT NOT NULL, byte_size INTEGER NOT NULL, content BLOB NOT NULL,
+    PRIMARY KEY(batch_id,sha,filename));
+CREATE TABLE IF NOT EXISTS survey_reply_submission(task_id INTEGER NOT NULL REFERENCES task(id),
+    round_number INTEGER NOT NULL, response TEXT NOT NULL, correction_note TEXT NOT NULL,
+    actor TEXT NOT NULL, submitted_at TEXT NOT NULL, PRIMARY KEY(task_id,round_number));
+CREATE TABLE IF NOT EXISTS survey_reply_attachment(task_id INTEGER NOT NULL, round_number INTEGER NOT NULL,
+    sha TEXT NOT NULL, filename TEXT NOT NULL, byte_size INTEGER NOT NULL, content BLOB NOT NULL,
+    PRIMARY KEY(task_id,round_number,sha,filename),
+    FOREIGN KEY(task_id,round_number) REFERENCES survey_reply_submission(task_id,round_number));
+CREATE TABLE IF NOT EXISTS reminder_policy(kind TEXT PRIMARY KEY, lead_days INTEGER NOT NULL,
+    interval_days INTEGER NOT NULL, enabled INTEGER NOT NULL);
+INSERT INTO reminder_policy VALUES('task',15,1,1),('report',15,1,1) ON CONFLICT(kind) DO NOTHING;
+CREATE TABLE IF NOT EXISTS reminder_schedule(kind TEXT NOT NULL, ref TEXT NOT NULL,
+    created_on TEXT NOT NULL, PRIMARY KEY(kind,ref));
+CREATE TABLE IF NOT EXISTS chemical_source(cas TEXT PRIMARY KEY REFERENCES chemical(cas),
+    source TEXT NOT NULL, source_ref TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS erp_batch(kind TEXT NOT NULL,batch_id TEXT NOT NULL,payload_sha TEXT NOT NULL,
+    result TEXT NOT NULL,received_at TEXT NOT NULL,PRIMARY KEY(kind,batch_id));
+CREATE INDEX IF NOT EXISTS erp_batch_recent ON erp_batch(received_at DESC,kind,batch_id);
+CREATE TABLE IF NOT EXISTS erp_account_scope(name TEXT PRIMARY KEY REFERENCES account(name) ON DELETE CASCADE,
+    prefix TEXT NOT NULL CHECK (prefix='QA-'));
+CREATE TABLE IF NOT EXISTS rohs_exemption_clause(code TEXT NOT NULL,substance TEXT NOT NULL,description TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(code,substance));
+CREATE TABLE IF NOT EXISTS evidence_sample(evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id),sample TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence_exemption(evidence_id BIGINT NOT NULL REFERENCES evidence(id),substance TEXT NOT NULL,code TEXT NOT NULL,description TEXT NOT NULL,PRIMARY KEY(evidence_id,substance));
+CREATE TABLE IF NOT EXISTS draft_other_detail(
+    material TEXT NOT NULL REFERENCES material(id), revision INTEGER NOT NULL, remark TEXT NOT NULL,
+    PRIMARY KEY(material,revision));
+CREATE TABLE IF NOT EXISTS material_draft_form(
+    material TEXT NOT NULL REFERENCES material(id), revision INTEGER NOT NULL, fields TEXT NOT NULL,
+    PRIMARY KEY(material,revision));
+CREATE TABLE IF NOT EXISTS report_metadata(
+    evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), issuer TEXT NOT NULL, conclusion TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence_rohs_limits(evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), limits_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS erp_bom_snapshot(project TEXT NOT NULL,bom TEXT NOT NULL,version TEXT NOT NULL,
+    source_version BIGINT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(project,bom));
+CREATE TABLE IF NOT EXISTS erp_reference(kind TEXT NOT NULL,record_key TEXT NOT NULL,payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL,PRIMARY KEY(kind,record_key));
+CREATE TABLE IF NOT EXISTS erp_legacy_message(
+    id INTEGER PRIMARY KEY,kind TEXT NOT NULL,message_id TEXT NOT NULL,digest TEXT NOT NULL,
+    raw_payload TEXT NOT NULL,received_at TEXT NOT NULL,row_count INTEGER NOT NULL,
+    result TEXT NOT NULL,UNIQUE(kind,message_id,digest));
+CREATE INDEX IF NOT EXISTS erp_legacy_latest ON erp_legacy_message(kind,message_id,id DESC);
+CREATE TABLE IF NOT EXISTS task_submission(task_id INTEGER PRIMARY KEY REFERENCES task(id),
+    feedback TEXT NOT NULL DEFAULT '', review_note TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS material_supplier_id ON material(supplier,id);
+CREATE INDEX IF NOT EXISTS task_supplier_id ON task(supplier,id);
+CREATE INDEX IF NOT EXISTS evidence_latest_report ON evidence(material,revision,kind,issued DESC,id DESC);
+CREATE TABLE IF NOT EXISTS company_environment_contact(
+    id INTEGER PRIMARY KEY CHECK(id=1),name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS company_contact_directory(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '');
+CREATE UNIQUE INDEX IF NOT EXISTS company_contact_email ON company_contact_directory(lower(email));
+CREATE TABLE IF NOT EXISTS supplier_role_contact(
+    supplier TEXT NOT NULL,role TEXT NOT NULL,name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT NOT NULL,
+    PRIMARY KEY(supplier,role));
+CREATE TABLE IF NOT EXISTS supplier_role_contact_preference(
+    supplier TEXT NOT NULL,role TEXT NOT NULL,gender TEXT NOT NULL,remark TEXT NOT NULL,
+    mail_enabled INTEGER NOT NULL CHECK(mail_enabled IN (0,1)),PRIMARY KEY(supplier,role),
+    FOREIGN KEY(supplier,role) REFERENCES supplier_role_contact(supplier,role) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS contact_preference(
+    contact_id BIGINT PRIMARY KEY REFERENCES contact(id) ON DELETE CASCADE,gender TEXT NOT NULL,remark TEXT NOT NULL,
+    mail_enabled INTEGER NOT NULL CHECK(mail_enabled IN (0,1)));
+CREATE TABLE IF NOT EXISTS announcement_attachment(
+    announcement_id BIGINT NOT NULL REFERENCES announcement(id) ON DELETE CASCADE,sha TEXT NOT NULL,
+    filename TEXT NOT NULL,byte_size BIGINT NOT NULL,content BLOB NOT NULL,PRIMARY KEY(announcement_id,sha));
+CREATE TABLE IF NOT EXISTS announcement_retention(
+    id INTEGER PRIMARY KEY CHECK(id=1),months INTEGER NOT NULL CHECK(months BETWEEN 1 AND 36));
+CREATE TABLE IF NOT EXISTS announcement_receipt(
+    announcement_id BIGINT NOT NULL REFERENCES announcement(id) ON DELETE CASCADE,
+    account_name TEXT NOT NULL REFERENCES account(name) ON DELETE CASCADE,
+    revision TEXT NOT NULL,PRIMARY KEY(account_name,announcement_id));
+
+CREATE TABLE IF NOT EXISTS material_staged_pdf(
+    actor TEXT NOT NULL,sha TEXT NOT NULL,filename TEXT NOT NULL,PRIMARY KEY(actor,sha,filename));
+CREATE TABLE IF NOT EXISTS material_file_version(
+    material TEXT NOT NULL REFERENCES material(id),revision INTEGER NOT NULL,kind TEXT NOT NULL,
+    slot TEXT NOT NULL,version INTEGER NOT NULL,sha TEXT NOT NULL,filename TEXT NOT NULL,
+    actor TEXT NOT NULL,created TEXT NOT NULL,PRIMARY KEY(material,revision,kind,slot,version));
+CREATE TABLE IF NOT EXISTS rohs_claim_review(
+    evidence_id BIGINT NOT NULL REFERENCES evidence(id),substance TEXT NOT NULL,material_class TEXT NOT NULL,
+    basis_sha TEXT NOT NULL,basis_filename TEXT NOT NULL,rationale TEXT NOT NULL,expires TEXT NOT NULL,
+    customer TEXT NOT NULL,customer_acceptance TEXT NOT NULL,approved_by TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(evidence_id,substance));
+CREATE TABLE IF NOT EXISTS rohs_clause_scope(
+    substance TEXT NOT NULL,code TEXT NOT NULL,categories TEXT NOT NULL,expires TEXT NOT NULL,
+    PRIMARY KEY(substance,code));
+CREATE TABLE IF NOT EXISTS rohs_clause_review_config(
+    substance TEXT NOT NULL,code TEXT NOT NULL,rationale TEXT NOT NULL,expires TEXT NOT NULL,
+    customer TEXT NOT NULL,customer_acceptance TEXT NOT NULL,basis_sha TEXT NOT NULL,basis_filename TEXT NOT NULL,
+    PRIMARY KEY(substance,code),FOREIGN KEY(code,substance) REFERENCES rohs_exemption_clause(code,substance));
+
+CREATE TABLE IF NOT EXISTS flow_review_stage(
+  subject TEXT NOT NULL, ref TEXT NOT NULL, round_token TEXT NOT NULL,
+  reviewer TEXT, started_at TEXT, PRIMARY KEY(subject,ref));
+CREATE TABLE IF NOT EXISTS flow_rectification(
+  subject TEXT NOT NULL, ref TEXT NOT NULL, cycle INTEGER NOT NULL,
+  returned_at TEXT NOT NULL, actor TEXT NOT NULL, target TEXT NOT NULL, category TEXT NOT NULL,
+  checklist TEXT NOT NULL, baseline TEXT NOT NULL, correction_note TEXT, differences TEXT,
+  PRIMARY KEY(subject,ref,cycle));

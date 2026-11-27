@@ -1,0 +1,11 @@
+.a17-review { margin: .75rem 0; }
+.a17-review > summary { font-weight: 650; color: var(--primary); cursor: pointer; }
+.a17-review .admin-form { margin: .65rem 0 .25rem; gap: .7rem; }
+.a17-review .admin-form > button { justify-self: start; }
+.a17-review .a17-purpose, .a17-review .a17-bounds p { margin: 0; line-height: 1.5; }
+.a17-review .a17-bounds, .a17-review .a17-reference { border-top: 1px solid var(--line); padding: .5rem 0; }
+.a17-review .a17-bounds summary, .a17-review .a17-reference summary { cursor: pointer; line-height: 1.5; }
+.a17-review .a17-bounds p, .a17-review .a17-reference > a { display: block; margin-top: .6rem; }
+.a17-review .a17-bound { min-width: 0; margin: .6rem 0; padding: .55rem .75rem; }
+.a17-review .a17-bound-inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: .6rem; }
+.a17-review .a17-unit-note p { margin: 0; padding: .45rem .7rem; border-left: 3px solid var(--line); }
