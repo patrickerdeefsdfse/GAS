@@ -1,5 +1,5 @@
 import React,{createContext,useContext,useEffect,useId,useRef,useState} from 'react';
-import {can,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,localMinute,pathLabel} from './domain';
+import {can,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,pathLabel,tableDateValue} from './domain';
 import {SupplierLanguage,supplierText,useSupplierText} from './SupplierLanguage';
 export const Context=createContext(null);
 export const useApp=()=>useContext(Context);
@@ -42,8 +42,8 @@ export function Chip({value}) {
 }
 function cell(key,value,t) {
   if(isBlankValue(value))return EMPTY_DISPLAY;
-  if(typeof value==='string'&&/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d/.test(value)&&
-      /(?:time|_at|created|updated|occurred)/.test(key))return localMinute(value);
+  const displayed=tableDateValue(key,value);
+  if(displayed!==value)return displayed;
   if(['state','verdict','task_status','library_state','资料状态'].includes(key)) return <Chip value={value}/>;
   if(['kind','type','received_state','link_state','surveys','flow_type','status_name','flow_status','overdue','current_handler','report_status','report_due','到期提醒'].includes(key)){
     return Array.isArray(value)?fmt(value.map(t)):t(fmt(value));
@@ -147,7 +147,8 @@ export function SearchTable({rows=[],cols,actions,filters={},selectedFilters,onF
   const term=q.trim().toLowerCase();
   const result=rows.filter(r=>searchColumns.some(k=>{
     const value=fmt(r[k]);
-    return value.toLowerCase().includes(term)||(english&&t(value).toLowerCase().includes(term));
+    return value.toLowerCase().includes(term)||String(tableDateValue(k,value)).toLowerCase().includes(term)
+      ||(english&&t(value).toLowerCase().includes(term));
   })&&Object.entries(chosen).every(([k,v])=>!v||[].concat(r[k]||[]).includes(v)));
   const filtered=Boolean(term||Object.values(chosen).some(Boolean));
   const pages=paginate?Math.max(1,Math.ceil(result.length/pageSize)):1;
@@ -175,7 +176,7 @@ export function SearchTable({rows=[],cols,actions,filters={},selectedFilters,onF
     {Object.entries(filters).map(([k,options])=>{
       const field=columnLabels[k]||labels[k]||k;
       return <select key={k} aria-label={t(field)} value={chosen[k]||''} onChange={e=>changeFilter(k,e.target.value)}>
-        <option value="">{english?`All ${t(field)}`:`全部${field}`}</option>{choices(options).map(v=><option key={v} value={v}>{t(fmt(v))}</option>)}</select>;
+        <option value="">{english?`All ${t(field)}`:`全部${field}`}</option>{choices(options).map(v=><option key={v} value={v}>{t(fmt(tableDateValue(k,v)))}</option>)}</select>;
     })}
       {filtered&&<Btn quiet onClick={()=>{query('');filter({});setPage(0);}}>{t('清除筛选')}</Btn>}
       {toolbarActions?.(result)}

@@ -16,7 +16,6 @@ const columnLabels={batch_id:'批次编号',batch_kind:'数据类型',received_a
   available_suppliers:'可选供应商',manufacturer_code:'制造商编码',manufacturer_name:'制造商名称',model_code:'型号编码',
   model_name:'型号名称',organization:'组织',model_match:'型号匹配',line_id:'子件行号',quantity:'用量',unit:'单位',
   is_pro:'工艺标记',is_touch:'接触标记',replacement_list:'替代料号'};
-const dateTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'medium'});
 const legacyActions={syncsupplier:'供应商',syncpart:'物料',syncpartmpnrel:'制造商及型号',
   syncpartsupplierrel:'供货关系',syncbom:'BOM',syncflow:'旧认证流程',syncpartcategory:'物料分类',syncuser:'用户资料'};
 const legacyStatus={0:'已收件，待处理',1:'已处理',2:'含处理失败'};
@@ -33,12 +32,6 @@ const previewLabels={...legacyLabels,source_status:'ERP 原状态值',default_st
   duplicate_of:'与此原始行重复',child_count:'子件行数',item_id:'ERP 物料 ID',category_code:'ERP 分类编码',
   replacement_list:'ERP 原替代引用',replacement_matches:'报文内对应料号',replacement_unresolved:'待核对的替代引用'};
 const bomPreviewFields=['item','item_id','quantity','unit','is_pro','is_touch','replacement_list','replacement_matches','replacement_unresolved','references'];
-
-function timestamp(value) {
-  if(!value) return null;
-  const date=new Date(value);
-  return Number.isNaN(date.getTime())?value:dateTime.format(date);
-}
 
 function sampleKey(...values) {
   return values.some(value=>typeof value==='string'&&value.startsWith('QA-'));
@@ -65,7 +58,7 @@ function legacyUrl(selection) {
 }
 
 function legacyRow(row) {
-  return {...row,received_at:timestamp(row.received_at),
+  return {...row,
     legacy_kind:legacyActions[String(row.kind||row.api_name).toLowerCase()]||row.kind,
     outcome:legacyStatus[row.total_status]||statuses[row.total_status]||'待核对',
     result_counts:`已处理 ${row.applied??0} · 待处理 ${row.pending??0} · 失败 ${row.failed??0}`};
@@ -117,7 +110,7 @@ function withScope(row,demo) {
 
 function batchRow(batch) {
   const {counts={}}=batch;
-  return withScope({...batch,received_at:timestamp(batch.received_at),batch_kind:kinds[batch.kind]||batch.kind,
+  return withScope({...batch,batch_kind:kinds[batch.kind]||batch.kind,
     outcome:statuses[batch.status]||batch.status,
     result_counts:Object.entries(counts).filter(([,count])=>count>0).map(([status,count])=>`${statuses[status]||status} ${count}`).join(' · ')},
   Boolean(batch.demo));
@@ -125,14 +118,13 @@ function batchRow(batch) {
 
 function overviewRows(data,view) {
   switch(view) {
-    case 'suppliers':return (data.suppliers||[]).map(row=>withScope({...row,supplier_code:row.code,
-      synced_at:timestamp(row.synced_at)},sampleKey(row.code)));
+    case 'suppliers':return (data.suppliers||[]).map(row=>withScope({...row,supplier_code:row.code},sampleKey(row.code)));
     case 'items':return (data.items||[]).map(row=>withScope({...row,item:row.code},sampleKey(row.code)));
     case 'sources':return (data.relations||[]).map(row=>withScope(row,sampleKey(row.item,row.supplier)));
     case 'bom':return (data.boms||[]).map(row=>withScope(row,sampleKey(row.project,row.bom)));
     case 'orders':return (data.order_events||[]).map(event=>{
       const payload=decode(event.payload,{}),result=decode(event.result,{});
-      return withScope({...payload,event_id:event.id,occurred_at:timestamp(event.occurred_at),
+      return withScope({...payload,event_id:event.id,occurred_at:event.occurred_at,
         outcome:statuses[result.status]||result.status,reason:result.reason,task:result.task},
       sampleKey(event.id,payload.order_no,payload.item,payload.supplier));
     });
@@ -186,7 +178,7 @@ function CatalogRecord({loaded}) {
   const matchNames={MATCHED:'已匹配型号',NEEDS_MODEL:'待补厂家或型号',CATALOG_MISSING:'待同步型号',CATALOG_DISABLED:'型号已停用'};
   const columns=[...catalogKeys[kind],...(kind==='manufacturers'?['manufacturer_name','model_name','brand','organization']:['model_match']),
     'active','updated_at'];
-  const row={...record,model_match:matchNames[match?.state],updated_at:timestamp(record.updated_at)};
+  const row={...record,model_match:matchNames[match?.state]};
   return <SearchTable rows={[row]} cols={columns} mobileColumns={columns} columnLabels={columnLabels}/>;
 }
 

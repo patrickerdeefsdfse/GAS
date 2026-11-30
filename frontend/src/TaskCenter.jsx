@@ -35,8 +35,9 @@ export function expiryText(material, kind, t=value=>value) {
     if(revision!=null)return t('失效日期待核实');
     return t(kind+'_expiry_revision' in material?'暂无报告记录':'尚未上传或日期待核实');
   }
-  if(revision && Number(revision)!==Number(material.revision)) return expiry+t('（已发布第 {revision} 版）').replace('{revision}',revision);
-  return material.state==='PUBLISHED'?expiry:expiry+t('（未发布）');
+  const date=localMinute(expiry);
+  if(revision && Number(revision)!==Number(material.revision)) return date+t('（已发布第 {revision} 版）').replace('{revision}',revision);
+  return material.state==='PUBLISHED'?date:date+t('（未发布）');
 }
 
 const formatSubmission=localMinute;
@@ -75,8 +76,8 @@ function asTask(task,today,reportStates,t) {
     brand:task.kind==='环保调查'?'':task.brand,mpn:task.kind==='环保调查'?'':task.mpn,
     report_status:task.kind==='环保调查'?t('不适用'):task.state==='CLOSED'?t('见结案报告记录'):reportStates||t('未关联均质材料'),
     current_handler:currentHandler(task,t),
-    review_note:task.review_note||'',
-    flow_name:task.survey_title,status_name:status==='草稿'?'待提交':status,submitted_at:task.submitted_at_local||formatSubmission(task.submitted_at),
+    review_note:status==='驳回'?task.review_note||'':'',
+    flow_name:task.survey_title,status_name:status==='草稿'?'待提交':status,submitted_at:formatSubmission(task.submitted_at)||localMinute(task.submitted_at_local,{alreadyLocal:true}),
     overdue:active?(!task.due?'待核实':task.due<today?'已逾期':task.due===today?'今日到期':'期限内'):'已办结'};
 }
 
@@ -99,7 +100,8 @@ function exportFlows(rows,cols,labels,t) {
     const hideMaterialItem=key=>row.flow_type===material&&['item','item_name'].includes(key);
     const missing=cols.filter(key=>!hideMaterialItem(key)&&isBlankValue(row[key]));
     const values=cols.map(key=>hideMaterialItem(key)||isBlankValue(row[key])?EMPTY_DISPLAY:
-      ['status_name','flow_type','overdue'].includes(key)?t(row[key]??''):row[key]);
+      ['status_name','flow_type','overdue'].includes(key)?t(row[key]??''):
+      ['issued','due','received'].includes(key)?localMinute(row[key]):row[key]);
     return [...values,missing.map(key=>t(labels[key]||key)+' · '+t(emptyReason(row,key))).join(' / ')];
   })];
   const url=URL.createObjectURL(new Blob(['\uFEFF',lines.map(row=>row.map(escape).join(',')).join('\r\n')],
@@ -177,14 +179,16 @@ export default function TaskCenter({history=false, renderTask}) {
   }
   cols.push('supplier');
   cols.push('submitted_at','due','overdue');
-  if(!materialList)cols.push('review_note',...(!surveyList?['report_status']:[]),'current_handler');
+  const hasSupplierReturns=supplier&&shown.some(row=>row.status_name==='驳回'&&row.review_note);
+  if(!materialList||hasSupplierReturns)cols.push('review_note');
+  if(!materialList)cols.push(...(!surveyList?['report_status']:[]),'current_handler');
   const materialFlow=selectedType===material;
   const subjectColumns=mixedList?['survey_title','item']:surveyList?['survey_title']:
     materialFlow?[materialList?'material_model':'revision']:['item','item_name'];
   const mobileColumns=['flow_id','flow_type','status_name',...(mixedList?subjectColumns:subjectColumns.slice(0,1)),
-    staffReview||materialFlow?'submitted_at':'due'];
+    staffReview||materialFlow?'submitted_at':'due',...(hasSupplierReturns?['review_note']:[])];
   const compactColumns=['flow_id','status_name',...(mixedList?['flow_type']:[]),...subjectColumns,
-    ...(!supplier?['supplier']:[]),staffInbox||materialFlow?'submitted_at':'due'];
+    ...(!supplier?['supplier']:[]),staffInbox||materialFlow?'submitted_at':'due',...(hasSupplierReturns?['review_note']:[])];
   const searchLabel=surveyList?'按环保调查主题、流程编号或供应商搜索':mixedList?'按流程编号、物料、环保调查主题或供应商搜索':'按流程编号、物料编码、名称或供应商搜索';
   function view(row,readOnly=false) {
     setNotice('');setEditError('');
@@ -238,6 +242,8 @@ export default function TaskCenter({history=false, renderTask}) {
         selectedFilters={history?historyFilters:undefined} onFiltersChange={history?setHistoryFilters:undefined}
         filters={staffInbox?{}:history?{flow_type:types,status_name:historyStatuses}:{status_name:filterValues('status_name')}}
         renderCell={(column,row)=>{
+          if(supplier&&column==='review_note'&&row.status_name==='驳回'&&row.review_note)
+            return <span className="supplier-rejection-reason">{row.review_note}</span>;
           if(!supplier&&column==='status_name'){
             const {reason}=staffReviewAccess(row,data.user);
             if(reason)return <>{t(row.status_name)}<br/><small className="hint">{reason}</small></>;
@@ -262,16 +268,18 @@ export function TaskEvidence({detail, summary=false}) {
   const english=useContext(SupplierLanguage)==='en';
   const t=useSupplierText();
   const records=(detail.flow_records||[]).map(row=>({...row,basis:row.versions&&Object.entries(row.versions).map(([k,v])=>k+' '+v).join(' / '),when:row.occurred_at?
-    (row.occurred_at.length===10?row.occurred_at:formatSubmission(row.occurred_at)):'历史时间待核实'}));
+    formatSubmission(row.occurred_at):'历史时间待核实'}));
   const controls=Object.entries(summary?{}:detail.controls||{}).map(([action,c])=>({
     operation:action==='purchase'?'采购下单':'交期回复',result:c.allowed?'允许':'阻断',
     reason:[c.supplier_status?'供应商'+c.supplier_status:'',c.frozen?'供应商已冻结':'',c.overdue?`逾期 ${c.overdue} 项`:'',c.unknown_due?`截止日期待核实 ${c.unknown_due} 项`:'',
-      c.exception_until?`临时放行至 ${c.exception_until}`:''].filter(Boolean).join('，')||'无阻断事项'}));
+      c.exception_until?`临时放行至 ${localMinute(c.exception_until)}`:''].filter(Boolean).join('，')||'无阻断事项'}));
   return <>
     <Panel title={terms.flowHistory}><Table rows={records} cols={['when','node','result','note','actor',...(records.some(r=>r.basis)?['basis']:[])]}
       mobileColumns={['when','node','result','note','actor']}
       columnLabels={{when:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}
       renderCell={(column,row)=>{
+        if(data.user.role==='supplier'&&column==='note'&&row.result==='驳回'&&row.note)
+          return <span className="supplier-rejection-reason">{row.note}</span>;
         if(column==='result')return t(english&&row.result==='提交'?'已提交':row.result);
         if(column==='note'&&row.actor==='系统自动下发'&&row.note==='订单触发')return t(row.note);
         if(column==='when'||column==='node'||column==='actor'&&row.actor==='系统自动下发')return t(row[column]);

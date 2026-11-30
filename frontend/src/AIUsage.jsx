@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {api,EMPTY_DISPLAY,fmt,isBlankValue} from './domain';
+import {api,EMPTY_DISPLAY,fmt,isBlankValue,localMinute} from './domain';
 import {Btn,ErrorText,Field,Table} from './ui';
 
 const names={report:'报告复核',delivery:'交付补件',verification:'服务验证',legacy:'历史调用（未分场景）',
@@ -52,7 +52,8 @@ export default function AIUsage({time,bytes,outcomes}){
       ].map(([key,value])=><React.Fragment key={key}><dt>{key}</dt><dd>{value}</dd></React.Fragment>)}</dl>
       <details><summary>按环节、模型及日期查看</summary>
         <Table rows={data.features.map(readable)} cols={['feature','model','calls','total_tokens','request_bytes','response_bytes']} columnLabels={fields} label="各环节模型用量"/>
-        <Table rows={data.daily} cols={['day','calls','successes','input_tokens','output_tokens','total_tokens']} columnLabels={fields} label="按日模型用量"/>
+        <Table rows={data.daily} cols={['day','calls','successes','input_tokens','output_tokens','total_tokens']} columnLabels={fields} label="按日模型用量"
+          renderCell={(key,row)=>key==='day'?fmt(localMinute(row.day)):undefined}/>
         <h4>服务器处理与回退</h4><Table rows={data.local.map(readable)} cols={['feature','mode','uses']} columnLabels={fields} empty="此时段暂无服务器处理或回退记录。"/>
       </details>
       <h3>模型调用明细</h3>

@@ -7,6 +7,9 @@
 .material-table input,.material-table select{width:100%;min-width:7rem}
 .rohs-grid select{max-width:22rem}
 .rohs-grid option:disabled{color:GrayText}
+.rohs-grid select.rohs-claim-warning{border:2px solid #a53a32;background-color:#fff5f2}
+.rohs-grid .rohs-limit-warning{color:#8b2f28;font-weight:600}
+.rohs-grid .rohs-limit-warning,.rohs-grid [id*="-limit-"]{display:block;margin-top:.3rem;max-width:32ch}
 .exemption-conditions{max-width:22rem;margin-top:.35rem}
 .exemption-conditions summary{cursor:pointer;font-size:var(--font-meta)}
 .exemption-conditions p{white-space:pre-line;overflow-wrap:anywhere;font-size:var(--font-meta)}
@@ -23,6 +26,9 @@
 .material-report-tabs{display:flex;flex-wrap:wrap;gap:.35rem;margin-bottom:.65rem}
 .material-report-tabs [aria-pressed=true]{color:var(--primary);border-color:var(--primary);font-weight:650}
 .component-grid table{min-width:730px}
+.chemical-options{list-style:none;margin:.25rem 0 0;padding:0;max-height:13rem;overflow:auto;border:1px solid var(--line);border-radius:.35rem;background:white}
+.chemical-options li{padding:.4rem .5rem;cursor:pointer;overflow-wrap:anywhere}
+.chemical-options li:hover,.chemical-options li[aria-selected="true"]{background:#e6f2e8}
 .material-draft-checkbox{width:1.15rem;height:1.15rem;vertical-align:middle}
 .material-jumps{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:10px}
 .material-form>fieldset[id]{scroll-margin-top:12px}

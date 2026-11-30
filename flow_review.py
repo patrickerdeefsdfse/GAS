@@ -1,7 +1,7 @@
 """Review ownership, controlled decisions and comparable correction evidence."""
 import json
 
-from core import COMPANY, audit, js, latest, one, require, rows, standards_for
+from core import COMPANY, audit, js, latest, one, other_component_lines, require, rows, standards_for
 from history import utc_now
 
 
@@ -77,6 +77,11 @@ def material_fields(db, m):
     other = one(db,"select remark from draft_other_detail where material=? and revision=?",*mr)
     if other:
         fields["其他成分说明"] = other["remark"]
+    for line in other_component_lines(db,*mr):
+        prefix=f"无 CAS 成分 {line['line_no']} / "
+        fields[prefix+"名称"]=line["name"]
+        fields[prefix+"含量 (ppm)"]=line["ppm"]
+        fields[prefix+"备注"]=line["remark"]
     fields["符合性调查"] = "、".join(r["name"] for r in rows(db,
         "select name from survey where material=? and revision=? order by name",*mr))
     files=rows(db,"""select kind,slot,sha,filename from material_file_version f where material=? and revision=?
@@ -181,12 +186,17 @@ def resubmit(db, record, data, *, legacy_return=False):
 def withdraw(db, record, data, user):
     require(user["role"]=="supplier" and record["supplier"]==user["supplier"] and record["state"]=="REVIEW",
             "仅可撤回本厂待审核的送审记录")
-    require(not check_round(db,record,data).get("reviewer"), "审核员已开始办理，请联系审核员处理")
+    active = check_round(db,record,data)
     kind, _ = subject(record)
     if kind=="material":
+        # Older callers could withdraw only before an employee claimed the submission.
+        if active.get("reviewer"):
+            require("expected_round" in data, "请刷新后确认要撤回的送审批次")
         db.execute("update material set state='DRAFT' where id=?",(record["id"],))
-        audit(db,user["name"],"撤回材料审核",{"material":record["id"],"revision":record["revision"]})
+        audit(db,user["name"],"撤回材料审核",{"material":record["id"],"revision":record["revision"],
+             "round_token":active.get("round_token"),"reviewer":active.get("reviewer")})
     else:
+        require(not active.get("reviewer"), "审核员已开始办理，请联系审核员处理")
         db.execute("update task set state='OPEN' where id=?",(record["id"],))
         if record["kind"]!="环保调查":
             db.execute("update task_submission set submitted_at='',review_note='' where task_id=?",(record["id"],))

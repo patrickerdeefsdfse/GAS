@@ -9,8 +9,8 @@ from uuid import uuid4
 
 from core import audit, day, js, latest, number, one, require, rows, string
 from files import evidence_bytes, store_file, stored_file_bytes
-from reports import REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, max_expiry, validate_pdf
-from material_policy import required_results, save_exemptions, save_other_remark, selectable_clause
+from reports import LAB_REPORT_LABELS, REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, max_expiry, validate_pdf
+from material_policy import replace_other_components, required_results, save_exemptions, selectable_clause
 from workflow import apply, get_material, readings
 
 
@@ -23,7 +23,7 @@ def fixed_rohs(values, category="", *, all_ten=False):
 
 
 def draft_form(raw):
-    flags={"supplemental_values","supplemental_origins","cr6_unit","edited_tests","raw_material_change","claim_details","correction_note"}
+    flags={"supplemental_values","supplemental_origins","cr6_unit","edited_tests","bulk_nd","raw_material_change","claim_details","correction_note"}
     require(isinstance(raw,dict) and set(raw)<= {"tests","claims","reports","components"}|flags,"材料草稿格式无效")
     tests,claims,reports=(raw.get(key,{}) for key in ("tests","claims","reports"))
     require(isinstance(tests,dict) and set(tests).issubset(ROHS_KEYS),"材料草稿的测试项目无效")
@@ -83,12 +83,18 @@ def draft_form(raw):
         require(isinstance(edited,list) and len(edited)<=len(ROHS_KEYS)
                 and all(isinstance(key,str) and key in tests for key in edited), "材料草稿的检测项目无效")
         form["edited_tests"]=list(dict.fromkeys(edited))
+    if "bulk_nd" in raw:
+        marked=raw["bulk_nd"]
+        require(isinstance(marked,list) and len(marked)<=len(ROHS_KEYS)
+                and all(isinstance(key,str) and tests.get(key)=="ND" and key not in form.get("edited_tests",[]) for key in marked),
+                "批量填写 ND 的项目与草稿读数不一致")
+        form["bulk_nd"]=list(dict.fromkeys(marked))
     if "raw_material_change" in raw:
         require(type(raw["raw_material_change"]) is bool,"材料草稿的原材料变更标志无效")
         form["raw_material_change"]=raw["raw_material_change"]
     if "components" in raw:
         components=raw["components"]
-        fields={"cas":1000,"percent":100,"remark":500,"original_content":1000,"original_name":180,"original_sha":64}
+        fields={"cas":1000,"percent":100,"remark":500,"name":180,"original_content":1000,"original_name":180,"original_sha":64}
         require(isinstance(components,list) and len(components)<=2000,"材料草稿成分最多 2000 项")
         for row in components:
             require(isinstance(row,dict) and set(row)<=fields.keys()|{"from_draft"} and
@@ -202,8 +208,8 @@ def amend_draft_report(db, current, correction, actor):
         check_source_expiry({"issued":issued,"expires":expires},saved_reading)
     require(issued<=date.today().isoformat() and (expires is None or issued<=expires)
             and (not cap or expires<=cap),"请核对报告的生效日期和有效期")
-    if kind in ("TEST", "HALOGEN", "REACH"):
-        require(expires >= date.today().isoformat(), "报告已过期，请上传有效的报告原件")
+    if kind in LAB_REPORT_LABELS:
+        require(expires >= date.today().isoformat(), f"{LAB_REPORT_LABELS[kind]}已过期，请上传有效的报告原件")
     number_value = report["number"] if kind=="MSDS" else string(correction,"number")
     require(not one(db,"select id from evidence where material=? and revision=? and kind=? and number=? and id<>?",
                     material,revision,kind,number_value,report["id"]),"本版本已保存该报告编号")
@@ -289,11 +295,20 @@ def save_packet(db, payload, user):
         value=percent * 10000
         require(Decimal(str(float(value))) == value, "成分百分比精度超出可保存范围")
         return float(value)
-    other=next((c for c in components if c.get("cas")=="/"),None)
-    components = [(string(c,"cas"),component_amount(c)) for c in components]
-    ids = [cas for cas,_ in components]
+    ordinary=[]
+    other=[]
+    for entry in components:
+        cas=string(entry,"cas")
+        amount=component_amount(entry)
+        if cas=="/":
+            other.append({**entry,"ppm":amount})
+        else:
+            ordinary.append((cas,amount))
+    ids=[cas for cas,_ in ordinary]
     require(len(ids)==len(set(ids)), "成分 CAS 不可重复")
-    require(sum(Decimal(str(ppm)) for _,ppm in components)<=1_000_000,"成分总量超过 100%")
+    if other:
+        ids.append("/")
+    require(sum(Decimal(str(ppm)) for _,ppm in ordinary)+sum(Decimal(str(row["ppm"])) for row in other)<=1_000_000,"成分总量超过 100%")
     for start in range(0,len(ids),400):
         batch = ids[start:start+400]
         markers = ",".join("?" for _ in batch)
@@ -303,9 +318,8 @@ def save_packet(db, payload, user):
     # Split is complete and validated before replacing the current draft rows.
     db.execute("delete from composition where material=? and revision=?", (material, current["revision"]))
     db.executemany("insert into composition values(?,?,?,?)",
-                   [(material,current["revision"],cas,ppm) for cas,ppm in components])
-    save_other_remark(db,material,current["revision"],other.get("remark") if other else "",
-                      required=bool(other and (generated or user.get("require_rohs10") or "remark" in other)))
+                   [(material,current["revision"],cas,ppm) for cas,ppm in ordinary])
+    replace_other_components(db,material,current["revision"],other,generated or user.get("require_rohs10"))
     audit(db,user["name"],"composition",{"material":material,"revision":current["revision"],"count":len(components)})
     reports = payload.get("reports", [])
     require(isinstance(reports, list) and len(reports) <= len(REPORT_KINDS), "每种报告可提交一份")

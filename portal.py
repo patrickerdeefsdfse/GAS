@@ -15,15 +15,19 @@ import flow_review
 TASK_QUERY = """select t.*,i.description as item_name,
                        case when t.kind='环保调查' then coalesce(nullif(trim(b.title),''),nullif(trim(t.reason),'')) end as survey_title,
                        b.prompt as survey_prompt,
-                       case when t.kind='环保调查' then coalesce(s.survey_response,(select rs.response from survey_reply_submission rs
-                            where rs.task_id=t.id order by rs.round_number desc limit 1)) end as survey_response,
+                       case when t.kind='环保调查' then coalesce(s.survey_response,reply.response) end as survey_response,
                        coalesce(s.review_note,sub.review_note) as review_note,
-                       sub.feedback as supplier_feedback,nullif(sub.submitted_at,'') as submitted_at,
+                       sub.feedback as supplier_feedback,
+                       case when t.kind='环保调查' then
+                           case when t.state<>'OPEN' or nullif(s.review_note,'') is not null then reply.submitted_at end
+                           else nullif(sub.submitted_at,'') end as submitted_at,
                        st.reviewer as current_reviewer,person.display_name as reviewer_name,st.round_token,
                        (st.reviewer is not null and owner.name is null) as can_reassign,
                        coalesce(cert.approved_at,final.closed_at) as structure_approved_at
                 from task t left join item i on i.code=t.item left join survey_task s on s.task_id=t.id
                 left join survey_batch b on b.id=s.batch_id
+                left join survey_reply_submission reply on reply.task_id=s.task_id and reply.round_number=(
+                    select max(rs.round_number) from survey_reply_submission rs where rs.task_id=s.task_id)
                 left join task_submission sub on sub.task_id=t.id
                 left join task_certification cert on cert.task_id=t.id and t.state='CLOSED'
                 left join task_final_material_checks final on final.task_id=t.id and t.state='CLOSED'
@@ -148,13 +152,16 @@ def material_flow_context(db, materials, supplier=None):
     for start in range(0,len(references),400):
         group=references[start:start+400]
         placeholders=",".join("?" for _ in group)
-        for stage in rows(db,f"""select s.ref,s.reviewer,d.display_name,(a.name is null) as can_reassign
+        for stage in rows(db,f"""select s.ref,s.round_token,s.reviewer,d.display_name,(a.name is null) as can_reassign
                                   from flow_review_stage s
                                   left join account a on a.name=s.reviewer and a.enabled=1 and a.role='reviewer'
                                   left join employee_display d on d.account_name=s.reviewer
-                                  where s.subject='material' and s.reviewer is not null and s.ref in ({placeholders})""",*group):
-            waiting[stage["ref"]].update(current_reviewer=stage["reviewer"],reviewer_name=stage["display_name"],
-                                         can_reassign=bool(stage["can_reassign"]))
+                                  where s.subject='material' and s.ref in ({placeholders})""",*group):
+            entry=waiting[stage["ref"]]
+            entry["review_round"]=stage["round_token"]
+            if stage["reviewer"]:
+                entry.update(current_reviewer=stage["reviewer"],reviewer_name=stage["display_name"],
+                             can_reassign=bool(stage["can_reassign"]))
     key = _audit_field(db,"material")
     revision = _audit_field(db, "revision")
     for row in rows(db,f"""select m.id,a.created from audit a join (
@@ -199,15 +206,19 @@ def task_flow_events(db, task):
     last_submission = next((event for event in reversed(events)
                             if event["action"] in ("提交调查反馈", "提交认证审核")), None)
     latest_feedback = task.get("survey_response") if task["kind"] == "环保调查" else task.get("supplier_feedback")
+    survey_times={}
     if task["kind"] == "环保调查":
         batch = one(db, """select b.author,b.created_at from survey_task s join survey_batch b on b.id=s.batch_id
                            where s.task_id=?""",task["id"])
+        survey_times={row["round_number"]:row["submitted_at"] for row in rows(db,
+            "select round_number,submitted_at from survey_reply_submission where task_id=?",task["id"])}
         if batch:
             issued = audit_timestamp(batch["created_at"])
             timeline[0].update(actor=batch["author"],occurred_at=issued.isoformat() if issued else task["issued"])
     for event in events:
-        occurred = audit_timestamp(event["created"])
         data = read_object(event["detail"])
+        submitted=survey_times.get(data.get("round")) if event["action"]=="提交调查反馈" and type(data.get("round")) is int else None
+        occurred = audit_timestamp(submitted) or audit_timestamp(event["created"])
         if event["action"] == "手动补发认证":
             timeline[0].update(actor=event["actor"],occurred_at=occurred.isoformat() if occurred else task["issued"],
                                note=data.get("reason",task["reason"]))

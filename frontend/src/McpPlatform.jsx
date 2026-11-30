@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {api} from './domain';
+import {api,localMinute} from './domain';
 import {ErrorText,Panel,useApp} from './ui';
 import './mcp-platform.css';
 
@@ -8,9 +8,6 @@ const placeholder='YOUR_MCP_TOKEN';
 const types={string:'文本',integer:'整数',number:'数值',boolean:'布尔值',array:'列表',object:'对象'};
 const toolLabels={env_workflow_tasks:'按料号或订单查任务',env_task_status:'查询任务办理状态',
   env_certification_status:'查询认证结论',env_material_status:'查询均质材料状态'};
-const dateTime=value=>new Intl.DateTimeFormat('zh-CN',{
-  timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false
-}).format(new Date(value));
 
 function ToolCatalog({tools}) {
   return <Panel title={'可用流程工具（'+tools.length+'）'}>
@@ -101,7 +98,7 @@ export default function McpPlatform() {
         <div className="mcp-account"><strong>{data.user.name}</strong>
           <span className={'mcp-state'+(credential&&!expired?' mcp-state-active':'')}>{credential?(expired?'已过期':'已启用'):'未开通'}</span>
         </div>
-        {credential?<p className="hint">签发于 {dateTime(credential.issued_at)}，有效至 {dateTime(credential.expires_at)}（北京时间）。</p>:
+        {credential?<p className="hint">签发于 {localMinute(credential.issued_at)}，有效至 {localMinute(credential.expires_at)}（北京时间）。</p>:
           <p className="hint">生成一份有效期为 30 天的个人凭据，供公司 DSH 查询环保流程。</p>}
         {secret&&<div className="mcp-secret">
           <strong>本次生成的凭据</strong>

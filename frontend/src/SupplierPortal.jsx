@@ -166,9 +166,9 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         <div><dt>{t(terms.flowNumber)}</dt><dd>{id}</dd></div>
         <div><dt>{t(terms.flowType)}</dt><dd>{t(type)}</dd></div>
         <div><dt>{t(terms.flowStatus)}</dt><dd>{t(statusName(record))}</dd></div>
-        <div><dt>{t(terms.flowIssued)}</dt><dd>{fmt(record.issued)}</dd></div>
-        <div><dt>{t(terms.flowDue)}</dt><dd>{fmt(record.due)}</dd></div>
-        <div><dt>{t(terms.flowReceived)}</dt><dd>{fmt(record.received)}</dd></div>
+        <div><dt>{t(terms.flowIssued)}</dt><dd>{fmt(dateTime(record.issued))}</dd></div>
+        <div><dt>{t(terms.flowDue)}</dt><dd>{fmt(dateTime(record.due))}</dd></div>
+        <div><dt>{t(terms.flowReceived)}</dt><dd>{fmt(dateTime(record.received))}</dd></div>
         {!survey&&<div><dt>{t(terms.itemWeight)}</dt><dd>{weight}</dd></div>}
       </dl>
       {detail?.description && <p>{detail.description}</p>}
@@ -178,7 +178,9 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
       {survey&&!!detail?.survey_attachments?.length&&<div>
         <h3>{t('需求附件')}</h3><AttachmentLinks files={detail.survey_attachments} downloadButtons/>
       </div>}
-      {record.review_note && !history && <p className="gap-note supplier-note-text">{t(terms.flowNote)} {record.review_note}</p>}
+      {record.review_note && (statusName(record)==='驳回'
+        ?<p className="supplier-rejection-reason"><strong>{t('驳回原因')}</strong>　{record.review_note}</p>
+        :!history&&<p className="supplier-note-text">{t(terms.flowNote)}　{record.review_note}</p>)}
       <Rectification detail={detail?.rectification} record={{task_id:id}}/>
       {record.state==='REVIEW'&&detail&&(detail.review_stage?.reviewer
         ?<p className="hint">{t('审核员已开始办理，请联系审核员处理。')}</p>
@@ -262,19 +264,17 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
 function SupplierLibrary({materials}) {
   const {data,open,refresh}=useApp(),t=useSupplierText();
   const [selected,setSelected]=useState([]),[busy,setBusy]=useState(false);
-  const [error,setError]=useState(''),[removed,setRemoved]=useState(0);
+  const [error,setError]=useState(''),[notice,setNotice]=useState(null);
   const rows=materials.map(row=>{
     return {...row,flow_status:statusName(row),report_status:reportLibraryStatus(row,data.today),
-      draft_deletable:row.state==='DRAFT'&&!row.returned&&Number(row.revision)===1&&
-        !row.linked_items?.length&&!row.published_flows?.length&&row.can_delete!==false,
       'RoHS 失效日期':expiryText(row,'rohs',t),
       'MSDS 失效日期':expiryText(row,'msds',t),
       到期提醒:row.report_updates_due?.length?row.report_updates_due.join('、'):'暂无到期提醒'};
   });
-  const selectedRows=rows.filter(row=>row.draft_deletable&&selected.includes(row.id));
+  const selectedRows=rows.filter(row=>row.can_delete&&selected.includes(row.id));
   async function deleteDrafts(drafts) {
-    if(busy||!drafts.length||!window.confirm(t('确认删除所选草稿？已上传的原件仍会留档。')+'\n'+drafts.map(row=>row.id).join('、')))return;
-    setBusy(true);setError('');setRemoved(0);
+    if(busy||!drafts.length||!window.confirm(t('确认删除所选草稿？已发布版本和原件会保留。')+'\n'+drafts.map(row=>row.id+' · '+row.name).join('\n')))return;
+    setBusy(true);setError('');setNotice(null);
     const done=[],errors=[];
     try {
       for(const row of drafts){
@@ -284,14 +284,25 @@ function SupplierLibrary({materials}) {
         }catch(e){errors.push(row.id+' · '+e.message);}
       }
       setSelected(previous=>previous.filter(id=>!done.includes(id)));
-      setRemoved(done.length);
+      if(done.length)setNotice({label:'已删除草稿',value:done.length});
       await refresh();
     }catch(e){errors.push(e.message);}
     finally{setBusy(false);setError(errors.join('；'));}
   }
+  async function withdraw(row) {
+    if(busy||!window.confirm(t('撤回本次送审并回到可编辑状态？')+'\n'+row.id+' · '+row.name))return;
+    setBusy(true);setError('');setNotice(null);
+    const errors=[];
+    try{
+      await api('/api/reviews/withdraw',{material:row.id,revision:row.revision,expected_round:row.review_round??null});
+      setNotice({label:'已撤回，可编辑后重新送审',value:row.id});
+    }catch(e){errors.push(e.message);}
+    try{await refresh();}catch(e){errors.push(e.message);}
+    finally{setBusy(false);setError(errors.join('；'));}
+  }
   return <>
     <Panel title="均质材料与报告">
-      {removed>0&&<p className="good" role="status">{t('已删除草稿')} · {removed}</p>}
+      {notice&&<p className="good" role="status">{t(notice.label)} · {notice.value}</p>}
       <ErrorText error={error}/>
       <SearchTable rows={rows} cols={['select','id','name','report_status','flow_status','到期提醒','class','model','color','revision','RoHS 失效日期','MSDS 失效日期','surveys']}
         defaultColumns={['select','id','name','report_status','flow_status','到期提醒']}
@@ -301,22 +312,27 @@ function SupplierLibrary({materials}) {
         mobileColumns={['select','id','name','report_status','flow_status','到期提醒']}
         empty="尚未建档。请从材料填报进入创建均质材料。"
         filters={{report_status:reportLibraryStatuses,flow_status:['草稿','待审核','驳回','通过']}}
-        toolbarActions={()=>rows.some(row=>row.draft_deletable)&&<Btn quiet disabled={busy||!selectedRows.length}
+        toolbarActions={()=>rows.some(row=>row.can_delete)&&<Btn quiet disabled={busy||!selectedRows.length}
           onClick={()=>deleteDrafts(selectedRows)}>{t('删除所选草稿')}{selectedRows.length>0&&' ('+selectedRows.length+')'}</Btn>}
         renderCell={(column,row)=>{
-          if(column==='select')return row.draft_deletable?<input className="material-draft-checkbox" type="checkbox" disabled={busy}
+          if(column==='select')return row.can_delete?<input className="material-draft-checkbox" type="checkbox" disabled={busy}
             aria-label={t('选择草稿')+' '+row.id} checked={selected.includes(row.id)} onChange={e=>{
               const checked=e.target.checked;
               setSelected(previous=>checked?[...previous,row.id]:previous.filter(id=>id!==row.id));
             }}/>:null;
           if((column==='class'||column==='color')&&row[column])return t(row[column]);
+          if(column==='flow_status'&&row.returned&&row.review_note)return <><Chip value={row.flow_status}/>
+            <small className="supplier-rejection-reason library-return-note">{t('驳回原因')} · {row.review_note}</small></>;
           return ['report_status','flow_status'].includes(column)?<Chip value={row[column]}/>:undefined;
         }}
         actions={row=><>
           <Btn link onClick={()=>open('material',{material:row.id,readOnly:true})}>{t('查看')}</Btn>
           {row.state==='DRAFT'&&<Btn link onClick={()=>open('packet',{material:row.id})}>{t('编辑')}</Btn>}
           {row.state==='PUBLISHED'&&<Btn link onClick={()=>open('material',{material:row.id})}>{t('更新报告')}</Btn>}
-          {row.draft_deletable&&<Btn link disabled={busy} onClick={()=>deleteDrafts([row])}>{t('删除')}</Btn>}
+          {row.state==='REVIEW'&&<Btn quiet disabled={busy} onClick={()=>withdraw(row)}>{t('撤回送审')}</Btn>}
+          {row.state==='DRAFT'&&<button type="button" className="review-reject" disabled={busy||!row.can_delete}
+            onClick={()=>deleteDrafts([row])}>{t('删除草稿')}</button>}
+          {row.state==='DRAFT'&&row.delete_block_reason&&<small className="library-action-note">{t(row.delete_block_reason)}</small>}
         </>}/>
     </Panel>
   </>;

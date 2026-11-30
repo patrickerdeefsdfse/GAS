@@ -19,7 +19,7 @@ export function restoreMsdsComponent(saved,sha,key) {
 export function changeMsdsSource(previous,restored,resolve) {
   const manual=previous.filter(row=>!row.fromDraft);
   const casOf=row=>resolve(row.cas||'')||row.cas;
-  const originals=new Map(restored.filter(row=>row.originalSha).map(row=>[casOf(row),row]));
+  const originals=new Map(restored.filter(row=>row.originalSha&&casOf(row)&&casOf(row)!=='/').map(row=>[casOf(row),row]));
   const retained=manual.map(row=>{
     const stored=originals.get(casOf(row));
     if(!stored)return withoutOrigin(row);
@@ -35,7 +35,8 @@ export function mergeMsdsComponents(previous,result,part,resumed,resolve,newKey)
   const grouped=result.records.some(row=>row.component);
   const matches=new Map();
   for(const row of result.records) {
-    if(!row.cas||grouped&&(!part||row.component!==part))continue;
+    // A slash can stand for several distinct constituents; only an actual CAS identifies a row.
+    if(!row.cas||row.cas==='/'||grouped&&(!part||row.component!==part))continue;
     const content=(row.content||'').normalize('NFKC').replace(/\s+/g,'');
     if(!matches.has(row.cas))matches.set(row.cas,{row,content});
     else if(matches.get(row.cas)?.content!==content)matches.set(row.cas,null);

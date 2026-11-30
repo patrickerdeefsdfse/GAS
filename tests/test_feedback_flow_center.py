@@ -202,6 +202,46 @@ class FlowCenterTest(WorkbenchCase):
             ("发起", "合成反馈调查"), ("提交", ""), ("驳回", "请重填"), ("提交", "现在的反馈"), ("通过", "已确认"),
         ])
 
+    def test_survey_submission_time_follows_each_round_and_withdrawal(self):
+        self.act("supplier_sync", {"code":SUPPLIER,"name":"合成供方"}, "erp")
+        self.post("/api/admin/survey", {"title":"时间核对","prompt":"填写反馈","due":date.today().isoformat(),
+                                       "suppliers":[SUPPLIER]})
+        task=self.get("/api/overview",user="vendor").get_json()["tasks"][0]["id"]
+        self.act("receive", {"task":task}, "vendor")
+
+        def assert_current(state, current, history):
+            for who in ("vendor","review"):
+                listing=next(row for row in self.get("/api/overview",user=who).get_json()["tasks"] if row["id"]==task)
+                detail=self.get(f"/api/tasks/{task}",user=who).get_json()
+                for row in (listing,detail["task"]):
+                    self.assertEqual((row["state"],row["submitted_at"]),(state,current))
+                self.assertEqual([r["occurred_at"] for r in detail["flow_records"] if r["result"]=="提交"],history)
+            self.get(f"/api/tasks/{task}",user="other",status=404)
+
+        def submit(label, stamp):
+            saved=self.act("survey_reply",{"task_id":task,"response":label,"correction_note":label},"vendor")
+            with closing(connect(self.database)) as db,db:
+                db.execute("update survey_reply_submission set submitted_at=? where task_id=? and round_number=?",
+                           (stamp,task,saved["round"]))
+            return self.get(f"/api/tasks/{task}",user="vendor").get_json()["task"]["round_token"]
+
+        stamps=["2026-11-20T15:59:00+00:00","2026-11-20T16:01:00+00:00","2026-11-22T16:10:00+00:00"]
+        assert_current("OPEN",None,[])
+        first=submit("首次",stamps[0])
+        assert_current("REVIEW",stamps[0],stamps[:1])
+        self.post("/api/reviews/withdraw",{"task_id":task,"expected_round":first},"vendor")
+        assert_current("OPEN",None,stamps[:1])
+        second=submit("撤回后提交",stamps[1])
+        self.post("/api/reviews/withdraw",{"task_id":task,"expected_round":first},"vendor",400)
+        self.post("/api/admin/survey_review",{"task_id":task,"approve":False,"reason":"请补充","expected_round":second})
+        assert_current("OPEN",stamps[1],stamps[:2])
+        third=submit("驳回后重提",stamps[2])
+        self.post("/api/reviews/start",{"task_id":task,"expected_round":third})
+        self.post("/api/reviews/withdraw",{"task_id":task,"expected_round":third},"vendor",400)
+        assert_current("REVIEW",stamps[2],stamps)
+        self.post("/api/admin/survey_review",{"task_id":task,"approve":True,"expected_round":third})
+        assert_current("CLOSED",stamps[2],stamps)
+
     def test_undated_historical_attachment_does_not_replace_dated_report(self):
         self.setup_material()
         self.publish()

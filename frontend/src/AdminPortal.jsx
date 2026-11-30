@@ -379,7 +379,7 @@ export function SurveyReview({task,save,attachments,replyAttachments,rectificati
     {!files&&!fileError&&<p className="hint" role="status">正在读取调查附件…</p>}
     {!!files?.length&&<><h5>需求附件</h5><AttachmentLinks files={files} downloadButtons/></>}
     <dl><dt>{terms.flowNumber}</dt><dd>{task.id}</dd><dt>{terms.flowStatus}</dt><dd>{statusName(task)}</dd>
-      <dt>{terms.flowDue}</dt><dd>{fmt(task.due)}</dd>
+      <dt>{terms.flowDue}</dt><dd>{fmt(dayTime(task.due))}</dd>
       {response&&<><dt>供应商反馈</dt><dd>{response}</dd></>}
       {task.review_note&&<><dt>{terms.flowNote}</dt><dd>{task.review_note}</dd></>}</dl>
     {!!replies?.length&&<><h5>供应商回传文件</h5><AttachmentLinks files={replies} downloadButtons/></>}
@@ -593,7 +593,7 @@ function TaskMaterialChecks({task,result,customer,route,history,readOnly,reviewa
         <div className="cert-material-body">
           <div className="cert-report-line" data-review-part="report" tabIndex={-1}><span>{card.material} · 第 {card.revision} 版</span>
             <span>RoHS 报告 {card.evidence?<a href={'/api/evidence/'+card.evidence+'?inline=1'} target="_blank" rel="noreferrer">{card.number||'打开原件'}</a>:'未提交'}</span>
-            <span>{card.report_state}{card.expires?' · 有效至 '+card.expires:''}</span></div>
+            <span>{card.report_state}{card.expires?' · 有效至 '+dayTime(card.expires):''}</span></div>
           {!!card.engineer_reports?.length&&<div data-review-part="verification" tabIndex={-1}>
             <EngineerReportReview card={card} task={task.id} customer={customer} editable={editable} refresh={refreshChecks}/>
           </div>}
@@ -661,7 +661,7 @@ export function AdminTaskDetail({task,history=false,readOnly=false}) {
         {detail.description&&<p className="cert-item-name">{detail.description}</p>}
         <dl className="supplier-facts cert-task-facts">
           <div><dt>供应商</dt><dd>{fmt(record.supplier)}</dd></div>
-          <div><dt>{terms.flowDue}</dt><dd>{fmt(record.due)}</dd></div>
+          <div><dt>{terms.flowDue}</dt><dd>{fmt(dayTime(record.due))}</dd></div>
           <div><dt>办理状态</dt><dd>{statusName(record)}{readOnly||data.user.role==='reader'?' · 仅查看':''}</dd></div>
         </dl>
         <CertificationReview key={[task.id,record.state,detail.review_stage?.round_token,customer].join('|')} task={record} detail={detail}
@@ -671,8 +671,8 @@ export function AdminTaskDetail({task,history=false,readOnly=false}) {
           <div><dt>{terms.flowType}</dt><dd>{taskFlowType(record)}</dd></div>
           <div><dt>供应商送审时间</dt><dd>{fmt(dayTime(record.submitted_at))}</dd></div>
           <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{record.mpn||'待 ERP 回填'} / {record.brand||'待 ERP 回填'}</dd></div>
-          <div><dt>{terms.flowIssued}</dt><dd>{fmt(record.issued)}</dd></div>
-          <div><dt>{terms.flowReceived}</dt><dd>{fmt(record.received)}</dd></div>
+          <div><dt>{terms.flowIssued}</dt><dd>{fmt(dayTime(record.issued))}</dd></div>
+          <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>
           <div><dt>{terms.itemWeight}</dt><dd>{Number.isFinite(detail.item_weight_g)?fmt(detail.item_weight_g)+' g':linked.length?'待核实':'—'}</dd></div>
         </dl></details>
         <details className="review-linked-materials"><summary>{detail.links_caption||terms.linkSection}（{linked.length} 条）</summary>
@@ -855,7 +855,7 @@ export function StandardsPage() {
   return <div className="admin-workspace">
     <Panel title="麦米物料环保认证规范">
       {publishedCompany&&Object.hasOwn(originals,publishedCompany.version)?<>
-        <p>M-3-WI-QA-019 · {publishedCompany.version} · 发行日期 {originals[publishedCompany.version]}</p>
+        <p>M-3-WI-QA-019 · {publishedCompany.version} · 发行日期 {dayTime(originals[publishedCompany.version])}</p>
         <a href={'/api/standard-reference/'+publishedCompany.version.toLowerCase()} target="_blank" rel="noreferrer">打开认证规范原件</a>
       </>:<p>当前公司标准：{publishedCompany?.version||'尚未发布'}</p>}
       <p className="hint">在物料认证第一阶段，按第 4.1 节核对报告的检测值、单位和适用范围。同一物质有多个限值时，先按最严值筛查，再由审核员按实际用途确定适用条款。</p>

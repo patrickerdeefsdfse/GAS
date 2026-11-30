@@ -381,26 +381,29 @@ function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {setResult(null);setError(null)},[sourceVersion]);
   const available = data.templates.filter(t => t.active);
-  const blocked=busy?'正在核对资料…':disabled?'供货来源正在更新，请稍候。':!selected?'请先选择有供货来源的项目 / BOM。':
-    !available.length?'请先在客户模板库发布客户版本。':!customers.length?'请选择至少一个交付客户。':'';
+  const canExport=data.user.role==='reviewer';
+  const blocked=busy?'正在处理…':disabled?'供货来源正在更新，请稍候。':!selected?'要导出项目资料，请先选择项目 / BOM。':
+    !available.length?'请先在客户模板库发布模板。':!customers.length?'要导出项目资料，请勾选客户。':'';
   function choose(customer) {
     setCustomers(previous => previous.includes(customer) ? previous.filter(c => c !== customer) : [...previous,customer]);
     setResult(null); setError(null);
   }
-  async function run(preview) {
+  async function run(action) {
     if (!selected || !customers.length || busy || disabled) return;
     const controller = new AbortController();
     request.current = controller;
     setBusy(true); onBusy(true); setError(null); setResult(null);
     try {
-      const output = await api('/api/delivery',{project:selected.project,bom:selected.bom,customers,preview},controller.signal);
+      const working=action==='working';
+      const output = await api('/api/delivery',{project:selected.project,bom:selected.bom,customers,
+        preview:action==='preview',mode:working?'working':'formal'},controller.signal);
       if (controller.signal.aborted) return;
       if (output instanceof Blob) {
         const href = URL.createObjectURL(output);
         const link = document.createElement('a');
-        link.href=href; link.download='环保客户资料.zip'; link.click();
+        link.href=href; link.download=working?'环保客户资料工作稿.zip':'环保客户正式资料包.zip'; link.click();
         window.setTimeout(() => URL.revokeObjectURL(href), 3000);
-        setResult({download:true});
+        setResult({download:true,working});
       } else setResult(output);
     } catch (err) {
       if (!controller.signal.aborted) setError(err);
@@ -408,23 +411,33 @@ function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
       if (!controller.signal.aborted) {setBusy(false);onBusy(false)}
     }
   }
-  return <Panel title="按客户模板生成资料包">
+  return <Panel title="客户模板与资料导出">
     <Group title="客户及模板版本">
-      {available.map((t,index) => <label className="check" key={t.customer}><input id={index===0?'delivery-first-customer':undefined} type="checkbox" disabled={busy}
-        checked={customers.includes(t.customer)} onChange={() => choose(t.customer)}/>{t.customer} · {t.version}</label>)}
+      <div className="delivery-templates">{available.map((t,index) => {
+        const url='/api/templates/blank?'+new URLSearchParams({customer:t.customer,version:t.version});
+        return <div className="delivery-template" key={JSON.stringify([t.customer,t.version])}>
+          <label className="check">{canExport&&<input id={index===0?'delivery-first-customer':undefined} type="checkbox" disabled={busy}
+            checked={customers.includes(t.customer)} onChange={() => choose(t.customer)}/>}<strong>{t.customer}</strong></label>
+          <small>{t.version} · {({'uploaded-original':'已上传的空白原件','original-layout':'原版式空白表','reviewed-layout':'按表头重建','published-columns':'仅保存列名'})[t.blank_source]||'按表头生成'}</small>
+          <div><a href={url} download aria-label={t.customer+' 下载空白模板'}>下载空白模板</a>
+            {t.layout==='老板'&&<a href={url+'&format=docx'} download>下载空白声明</a>}</div>
+        </div>;
+      })}</div>
       {!available.length && <p className="hint">尚无已发布的客户版本。先在「客户模板库」选择基础模板，为交付客户试生成并发布。
         <a href="#customer-template-library">前往客户模板库</a></p>}
     </Group>
+    {canExport&&<><p className="hint">工作稿包含已有资料和待补清单。正式资料包需通过完整性检查。</p>
     {blocked&&<p className="hint" id="delivery-blocked" role="status">{busy||disabled?blocked:
       <a href={!selected?'#delivery-project':!available.length?'#customer-template-library':'#delivery-first-customer'}>{blocked}</a>}</p>}
     <div className="actions">
-      <Btn quiet disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run(true)}>检查完整性</Btn>
-      <Btn disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run(false)}>下载客户资料包</Btn>
-    </div>
+      <Btn disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('working')}>下载资料工作稿</Btn>
+      <Btn quiet disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('preview')}>检查完整性</Btn>
+      <Btn quiet disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('formal')}>下载正式资料包</Btn>
+    </div></>}
     <ErrorText error={error}/>
-    {result?.download && <p className="good" role="status">资料包已生成。</p>}
+    {result?.download && <p className="good" role="status">{result.working?'资料工作稿已生成，可在压缩包内查看待补清单。':'正式资料包已生成。'}</p>}
     {result && !result.download && <div aria-live="polite">
-      <h3>{result.ready ? '资料齐全，可以交付' : '交付已阻断'}</h3>
+      <h3>{result.ready ? '资料齐全，可以正式交付' : '正式资料待补齐，可先下载工作稿'}</h3>
       <p className="hint">本次核对 {result.item_count} 个料号。</p>
       {result.gaps?.length>0&&<DeliveryAdvice selected={selected} customers={customers}/>}
       {result.gaps?.length > 0 && <Table rows={result.gaps} cols={['customer','item','material','issue']}
@@ -455,7 +468,7 @@ function DeliveryPage() {
       {selected ? <BomSources key={selectionKey} selected={selected} disabled={busy} onBusy={setBusy}
         onChange={()=>setSourceVersion(version=>version+1)}/>:<p className="hint">请先接入项目 BOM，再选择供货来源与交付资料。</p>}
     </Panel></div>
-    {data.user.role === 'reviewer' && <DeliveryForm key={selectionKey}
+    {['reviewer','reader'].includes(data.user.role) && <DeliveryForm key={selectionKey}
       selected={selected} sourceVersion={sourceVersion} onBusy={setBusy} disabled={busy}/>}
     <div id="customer-template-library"><TemplateLibrary/></div>
     <Panel title="物料判定记录"><SearchTable rows={data.assessments} cols={['id','item','customer','created','verdict']}

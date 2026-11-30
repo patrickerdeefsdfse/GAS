@@ -55,11 +55,39 @@ export function reportLibraryStatus(row,today) {
   nextMonth.setUTCDate(Math.min(day,lastDay));
   return expiries.some(date=>date<=nextMonth.toISOString().slice(0,10))?'即将过期':'有效';
 }
-export function localMinute(value) {
-  if(!value || /^\d{4}-\d{2}-\d{2}$/.test(value))return value||'';
-  const iso=String(value).replace(' ','T').replace(/([+-]\d{2})$/, '$1:00');
-  const time=Date.parse(/[Zz]$|[+-]\d\d:?\d\d$/.test(iso)?iso:iso+'Z');
-  return Number.isFinite(time)?new Date(time+8*3600000).toISOString().slice(0,16).replace('T',' '):value;
+const shanghaiClock=new Intl.DateTimeFormat('en-GB',{
+  timeZone:'Asia/Shanghai',calendar:'gregory',numberingSystem:'latn',hourCycle:'h23',
+  year:'2-digit',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'
+});
+const isoDisplayValue=/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
+
+// Database timestamps without an offset are UTC. Legacy *_local properties already contain Beijing wall time.
+export function localMinute(value,{alreadyLocal=false}={}) {
+  if (isBlankValue(value)) return '';
+  let instant=value;
+  if (!(value instanceof Date)) {
+    if (typeof value!=='string') return value;
+    const match=isoDisplayValue.exec(value);
+    if (!match) return value;
+    const [,day,clock,offset]=match;
+    const midnight=new Date(day+'T00:00:00Z');
+    if (!Number.isFinite(midnight.getTime())||midnight.toISOString().slice(0,10)!==day) return value;
+    if (!clock) return day.slice(2);
+    const zone=offset?offset.replace(/^([+-]\d{2})$/, '$1:00'):(alreadyLocal?'+08:00':'Z');
+    instant=new Date(day+'T'+clock+zone);
+    if (!Number.isFinite(instant.getTime())) return value;
+  }
+  if (!Number.isFinite(instant.getTime())) return '';
+  const parts=Object.fromEntries(shanghaiClock.formatToParts(instant).map(part=>[part.type,part.value]));
+  return parts.year+'-'+parts.month+'-'+parts.day+' '+parts.hour+':'+parts.minute;
+}
+
+// Use field semantics so a date-like material code, reference number or version always remains verbatim.
+export function tableDateValue(key,value) {
+  if (typeof value!=='string') return value;
+  const isDate=/(?:^|_)(?:time|date|day|deadline|at|on|issued|due|received|created|expires|expiry|until|updated)(?:_local|_display)?$/.test(key)
+    || /(?:时间|日期|有效期至|下次重试)$/.test(key) || key==='contact_confirmed';
+  return isDate?localMinute(value,{alreadyLocal:key.endsWith('_local')}):value;
 }
 
 export const EMPTY_DISPLAY = '—';

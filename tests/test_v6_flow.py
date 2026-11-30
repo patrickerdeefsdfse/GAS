@@ -1,5 +1,7 @@
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from secrets import token_urlsafe
+from threading import Barrier
 from unittest.mock import patch
 
 from app import account
@@ -105,3 +107,58 @@ class ReviewControlsTest(WorkbenchCase):
         self.standard()
         self.act("approve",{**doc,"expected_versions":{"公司":"TEST1"}})
         self.assertEqual(archive()["review_events"][-1]["versions"],{"公司":"TEST1"})
+
+    def test_supplier_withdraws_claimed_material_and_stale_round_cannot_decide_or_withdraw(self):
+        self.setup_material()
+        self.act("composition",{"material":MATERIAL,"cas":CAS,"ppm":1000000},"vendor")
+        report=self.upload("TEST","R-1",{"Pb":1})
+        self.upload("MSDS","S-1")
+        doc={"material":MATERIAL,"revision":1}
+        archive=lambda:self.get("/api/material",{"material":MATERIAL}).json
+        self.act("submit",doc,"vendor")
+        claimed=self.post("/api/reviews/start",doc).json
+        first={**doc,"expected_round":claimed["round_token"]}
+        old_token=archive()["review_token"]
+        original=self.get(f"/api/evidence/{report}",user="vendor").data
+        for user,request in (("other",first),("review",first),("vendor",{**first,"revision":2}),
+                             ("vendor",{**first,"expected_round":None})):
+            self.post("/api/reviews/withdraw",request,user,400)
+        self.assertEqual(self.post("/api/reviews/withdraw",first,"vendor").json["state"],"DRAFT")
+        returned=archive()
+        self.assertIsNone(returned["review_stage"])
+        self.assertEqual(returned["material"]["state"],"DRAFT")
+        self.assertEqual(returned["review_events"][-1]["action"],"撤回材料审核")
+        self.assertEqual(self.get(f"/api/evidence/{report}",user="vendor").data,original)
+        self.assertEqual(sum(r["ppm"] for r in returned["composition"]),1000000)
+        self.act("reject",{**first,"review_token":old_token,"reason":"过期操作"},"review",400)
+        self.act("submit",doc,"vendor")
+        second=archive()
+        self.assertNotEqual(second["review_token"],old_token)
+        self.assertNotEqual(second["review_stage"]["round_token"],first["expected_round"])
+        self.assertIsNone(second["review_stage"]["reviewer"])
+        self.post("/api/reviews/withdraw",first,"vendor",400)
+        self.post("/api/reviews/start",first,status=400)
+        self.act("approve",{**first,"review_token":old_token},"review",400)
+        second_round={**doc,"expected_round":second["review_stage"]["round_token"]}
+        self.post("/api/reviews/start",second_round)
+        # A reviewer and supplier can both have the same round open. Only one may finish it.
+        barrier=Barrier(2)
+        def attempt(user,url,payload):
+            barrier.wait(timeout=10)
+            return self.clients[user].post(url,json=payload,headers={"X-Workbench":"1"}).status_code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            withdrawing=pool.submit(attempt,"vendor","/api/reviews/withdraw",second_round)
+            deciding=pool.submit(attempt,"review","/api/action/approve",{**second_round,"review_token":second["review_token"]})
+            statuses=(withdrawing.result(timeout=20),deciding.result(timeout=20))
+        self.assertCountEqual(statuses,[200,400])
+        done=archive()
+        self.assertEqual(done["material"]["state"],"DRAFT" if statuses[0]==200 else "PUBLISHED")
+        self.assertIsNone(done["review_stage"])
+
+    def test_supplier_withdraws_legacy_material_without_review_stage(self):
+        self.setup_material()
+        with closing(connect(self.database)) as db,db:
+            db.execute("update material set state='REVIEW' where id=?",(MATERIAL,))
+        doc={"material":MATERIAL,"revision":1,"expected_round":None}
+        self.assertIsNone(self.get("/api/material",{"material":MATERIAL},"vendor").json["review_stage"])
+        self.assertEqual(self.post("/api/reviews/withdraw",doc,"vendor").json["state"],"DRAFT")

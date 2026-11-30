@@ -1,7 +1,7 @@
-import React, {useContext,useId,useLayoutEffect,useRef,useState} from 'react';
-import {api} from './domain';
+import React, {useId,useLayoutEffect,useRef,useState} from 'react';
+import {api,localMinute} from './domain';
 import {ErrorText, Field, Panel, useApp} from './ui';
-import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
+import {useSupplierText} from './SupplierLanguage';
 import './contacts.css';
 
 export const supplierContactRoles = ['环保负责人','业务负责人','公司负责人'];
@@ -79,7 +79,7 @@ export function AttachmentLinks({files=[],downloadButtons=false}) {
   const t=useSupplierText();
   if(!files.length)return null;
   if(downloadButtons)return <ul className="survey-file-list">{files.map(file=><li key={[file.round,file.url].join('|')}>
-    <span>{file.filename}{file.round!=null&&<small>{t(file.current?'本次提交':'历史提交')} · {file.submitted_at_local||file.submitted_at}</small>}</span>
+    <span>{file.filename}{file.round!=null&&<small>{t(file.current?'本次提交':'历史提交')} · {file.submitted_at?localMinute(file.submitted_at):localMinute(file.submitted_at_local,{alreadyLocal:true})}</small>}</span>
     <a className="supplier-download" href={file.url} download={file.filename}
       aria-label={t('下载')+' '+file.filename}>{t('下载')}</a></li>)}</ul>;
   return <ul>{files.map(file=><li key={file.url}><a href={file.url} download={file.filename}>{file.filename}</a></li>)}</ul>;
@@ -112,11 +112,10 @@ export function AnnouncementDialog({title,onClose,children,footer}) {
 
 export function AnnouncementContent({note,children}) {
   const t=useSupplierText();
-  const language=useContext(SupplierLanguage);
   const date=note.published_at||note.updated_at||note.created_at;
   return <div className="announcement-content">
     {!note.published_at&&<span>{t('草稿更新时间')} · </span>}
-    {date&&<time dateTime={date}>{new Date(date).toLocaleDateString(language,{timeZone:'Asia/Shanghai'})}</time>}
+    {date&&<time dateTime={date}>{localMinute(date)}</time>}
     <p>{note.content}</p><AttachmentLinks files={note.attachments} downloadButtons/>
     {children}
   </div>;
@@ -124,7 +123,6 @@ export function AnnouncementContent({note,children}) {
 
 export function AnnouncementList({announcements=[],supplierReceipts=false}) {
   const pageSize=8;
-  const language=useContext(SupplierLanguage);
   const {refresh}=useApp(),t=useSupplierText();
   const [selectedId,select]=useState(null),[all,setAll]=useState(false),[page,setPage]=useState(1);
   const [read,setRead]=useState({}),[error,setError]=useState('');
@@ -148,7 +146,7 @@ export function AnnouncementList({announcements=[],supplierReceipts=false}) {
         <button type="button" className="announcement-row" aria-haspopup="dialog" onClick={()=>open(note)}>
           <span aria-hidden="true" className="announcement-number">{first+i+1}.</span>
           <span>{note.title}{supplierReceipts&&note.unread&&read[note.id]!==note.updated_at&&<small className="announcement-unread">{t('未读')}</small>}</span>
-          <time dateTime={note.published_at}>{new Date(note.published_at).toLocaleDateString(language,{timeZone:'Asia/Shanghai'})}</time>
+          <time dateTime={note.published_at}>{localMinute(note.published_at)}</time>
         </button>
       </li>)}
     </ol>;

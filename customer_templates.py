@@ -1,13 +1,16 @@
 """Reusable template designs, field-coverage checks and an explicit trial before publication."""
 import io
 import json
+import re
+from pathlib import Path
 
 from flask import g, jsonify, request, send_file
 
-from core import one, require, string
+from core import one, require, rows, string
 from delivery import spreadsheet
 from workflow import MAPPING
-from customer_layouts import boss_declaration, layout_presets, layout_workbook, trial_material
+from customer_layouts import VERSION, blank_layout_workbook, boss_declaration, layout_presets, layouts, layout_workbook, trial_material
+from template_original import HUAWEI_BLANK, WORKBOOK_MIME
 
 PRESETS = {
     "综合环保资料": {"title":"RoHS + REACH + 无卤", "surveys":["REACH","HF"],
@@ -50,12 +53,87 @@ def check_trial(db, actor, data):
     require(not one(db,"select 1 from template where customer=? and version=?",*values[:2]),"该客户的此版本已发布，请填写新版本")
 
 
+def blank_source(template):
+    if template["blank_filename"]:
+        return "uploaded-original"
+    if template["layout"]=="华为" and template["customer"]=="华为" and template["version"]==VERSION:
+        return "original-layout"
+    return "reviewed-layout" if template["layout"] else "published-columns"
+
+
+def published_templates(db):
+    items=rows(db,"""select t.*,l.layout,o.filename as blank_filename from template t
+        left join customer_template_layout l on l.customer=t.customer and l.version=t.version
+        left join customer_template_original o on o.customer=t.customer and o.version=t.version
+        order by t.active desc,t.customer,t.version""")
+    for item in items:
+        item["blank_source"]=blank_source(item)
+    return items
+
+
 def register_templates(app,employee):
     @app.get("/api/templates/presets")
     def template_presets():
         if not employee():
             return jsonify(error="需要员工身份"),403
         return jsonify(presets=PRESETS,layouts=layout_presets())
+
+    @app.get("/api/templates/blank")
+    def blank_customer_template():
+        if not employee():
+            return jsonify(error="仅员工可下载客户模板"),403
+        customer=string(request.args,"customer")
+        version=string(request.args,"version")
+        template=one(g.db,"""select t.customer,t.version,t.mapping,l.layout,o.filename as blank_filename
+            from template t left join customer_template_layout l on l.customer=t.customer and l.version=t.version
+            left join customer_template_original o on o.customer=t.customer and o.version=t.version
+            where t.customer=? and t.version=?""",customer,version)
+        if not template:
+            return jsonify(error="找不到此客户的模板版本"),404
+        source=blank_source(template)
+        layout=template["layout"]
+        ext=(Path(template["blank_filename"]).suffix.lower()[1:] if source=="uploaded-original"
+             else "xls" if source=="original-layout" else "xlsx")
+        format=request.args.get("format",ext)
+        if source!="uploaded-original" and layout and (layout!=customer or not layouts().get(layout)):
+            return jsonify(error="客户样表配置与此版本不一致，请联系模板维护人"),409
+        name=re.sub(r'[\x00-\x1f\x7f<>:"/\\|?*]',"_",f"{customer} {version}")[:100].strip(" .")
+        if format=="docx" and layout=="老板":
+            path=Path(__file__).parent/"references"/"customer-boss-blank.docx"
+            if not path.is_file():
+                return jsonify(error="本版本的空白声明文件尚未就绪"),404
+            result,source=path,"reviewed-form"
+            filename=f"{name} 空白声明（按客户格式重建）.docx"
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        elif format!=ext:
+            return jsonify(error=f"此版本提供 .{ext} 格式的空白模板。"),400
+        elif source=="uploaded-original":
+            record=one(g.db,"select content from customer_template_original where customer=? and version=?",customer,version)
+            result=io.BytesIO(bytes(record["content"]))
+            filename=template["blank_filename"]
+            mime=WORKBOOK_MIME[ext]
+        elif source=="original-layout":
+            if not HUAWEI_BLANK.is_file():
+                return jsonify(error="此版本的华为空白模板尚未就绪。"),404
+            result=HUAWEI_BLANK
+            filename="华为 MCD V3.9 空白模板.xls"
+            mime=WORKBOOK_MIME[ext]
+        else:
+            if layout:
+                result=io.BytesIO(blank_layout_workbook(layout))
+                kind="空白填报表（按客户表头重建）"
+            else:
+                mapping=json.loads(template["mapping"])
+                require(isinstance(mapping,dict) and mapping and all(isinstance(k,str) and k.strip() for k in mapping),
+                        "此版本没有可下载的模板列")
+                result=io.BytesIO(spreadsheet(list(mapping),[]))
+                kind="空白列头表"
+            filename=f"{name} {kind}.xlsx"
+            mime=WORKBOOK_MIME[ext]
+        response=send_file(result,mimetype=mime,as_attachment=True,download_name=filename)
+        response.headers["X-Template-Source"]=source
+        response.cache_control.no_store=True
+        return response
 
     @app.post("/api/templates/trial")
     def template_trial():

@@ -35,17 +35,28 @@ def readable_labels(record):
     return record
 
 
-def material_components(db, mid):
-    found = rows(db, """select p.material,p.revision,p.cas,p.ppm,c.name,l.name_zh,l.name_en,coalesce(d.remark,'') as remark
+def material_components(db, mid, revision=None):
+    query="""select p.material,p.revision,p.cas,coalesce(ol.ppm,p.ppm) as ppm,c.name,l.name_zh,l.name_en,
+        coalesce(ol.remark,d.remark,'') as remark,coalesce(ol.name,'') as other_name,
+        case when p.cas='/' then coalesce(ol.line_no,1) end as line_no
         from composition p join chemical c on c.cas=p.cas left join chemical_labels l on l.cas=p.cas
         left join draft_other_detail d on d.material=p.material and d.revision=p.revision and p.cas='/'
-        where p.material=? order by p.revision desc,p.cas""", mid)
+        left join composition_other_line ol on ol.material=p.material and ol.revision=p.revision and ol.cas=p.cas
+        where p.material=?"""
+    params=[mid]
+    if revision is not None:
+        query+=" and p.revision=?"
+        params.append(revision)
+    found=rows(db,query+" order by p.revision desc,p.cas,ol.line_no",*params)
+    for row in found:
+        if row["other_name"]:
+            row.update(name=row["other_name"],name_en=None,name_zh=None)
     return [readable_labels(r) for r in found]
 
 
-def list_chemicals(db, query, limit=50):
+def list_chemicals(db, query, limit=50, *, exact_only=False):
     query = unicodedata.normalize("NFKC", query.strip())[:120]
-    if query and not query.isprintable():
+    if (not query and exact_only) or (query and not query.isprintable()):
         return []
     sql = DICTIONARY_SELECT
     like = None
@@ -59,6 +70,8 @@ def list_chemicals(db, query, limit=50):
         escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         like = "%" + escaped + "%"
         records = exact_chemical_names(db, term, escaped, limit)
+        if exact_only:
+            return with_aliases(db, records, like)
         if len(records) < limit:
             labeled = rows(db, DICTIONARY_SELECT + """ where c.cas in (select cas from chemical_labels
                  where lower(name_zh) like ? escape '!' or lower(name_en) like ? escape '!')
@@ -113,11 +126,15 @@ def exact_chemical_names(db, term, escaped, limit):
                 and lower(name)=? || ' [cas ' || cas || ']'
             union all
             select cas,2 from alias where lower(term)=?
+            union all
+            select cas,0 from chemical_labels where lower(name_zh)=?
+            union all
+            select cas,0 from chemical_labels where lower(name_en)=?
         ), ranked as (
             select cas,min(priority) as priority from exact group by cas
         ) """ + DICTIONARY_SELECT + """
         join ranked r on r.cas=c.cas order by r.priority,c.name,c.cas limit ?""",
-        term, escaped + " [cas %]", term, term, limit)
+        term, escaped + " [cas %]", term, term, term, term, limit)
 
 
 def browse_chemicals(db, after, limit=100):

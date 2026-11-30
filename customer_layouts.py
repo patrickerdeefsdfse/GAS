@@ -13,6 +13,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 from core import one, rows
 from reports import ROHS_KEYS, effective_expiry, test_key
+from substances import material_components
 
 VERSION = "系统预置-20261125-v1"
 HALOGENS = ("Cl", "Br", "F", "I")
@@ -58,17 +59,15 @@ def report_columns(db, report):
 
 
 def delivery_material(db, values, link, files, claims):
-    report=files["TEST"]
-    source=report_columns(db, report)
-    parts=rows(db,"""select c.cas,c.ppm,l.name_en,l.name_zh,ch.name from composition c
-        left join chemical_labels l on l.cas=c.cas left join chemical ch on ch.cas=c.cas
-        where c.material=? and c.revision=? order by c.cas""",link["material"],link["revision"])
+    report=files.get("TEST")
+    source=report_columns(db, report) if report else {}
+    parts=material_components(db,link["material"],link["revision"])
     grams=link["grams"]
     usage=" / ".join(step["name"] for step in json.loads(link["path"] or "[]"))
     data={**values,**source,"class":link["class"],"position":usage or values["description"],
-          "grams":grams,"mg":grams*1000,"expires":effective_expiry(report),
+          "grams":grams,"mg":grams*1000 if grams is not None else None,"expires":effective_expiry(report) if report else None,
           "exemption":"、".join(dict.fromkeys(c["code"] for c in claims)), "parts":parts}
-    for key,val in json.loads(report["values_json"] or "{}").items():
+    for key,val in json.loads((report or {}).get("values_json") or "{}").items():
         canonical=test_key(key)
         if canonical=="Cr6+" and isinstance(val,str) and "cm" in val.lower():
             data["area_reading"]=val
@@ -82,7 +81,7 @@ def delivery_material(db, values, link, files, claims):
         data["halogen_source"]=other_source
         data["halogen_readings"]={k:measurement[k] for k in HALOGENS if measurement.get(k) not in (None,"")}
         # Separate registrations of a multipage PDF may concern different samples.
-        data["same_report"]=bool(report["sha"] and source["sample"]) and report["sha"]==halogen["sha"] and source==other_source
+        data["same_report"]=bool(report and report["sha"] and source["sample"]) and report["sha"]==halogen["sha"] and source==other_source
     return data
 
 
@@ -135,14 +134,14 @@ def material_rows(material, fields, seq):
             fraction=part["ppm"]/1000000
             record.update(substance=part.get("name_en") or part.get("name_zh") or part["name"],
                           substance_en=part.get("name_en"),cas=part["cas"] if part["cas"]!="/" else None,
-                          fraction=fraction,percent=fraction*100,substance_mg=material["mg"]*fraction,
+                          fraction=fraction,percent=fraction*100,substance_mg=material["mg"]*fraction if material.get("mg") is not None else None,
                           mass_unit="mg")
         yield record
     if separate:
         yield separate
 
 
-def layout_workbook(customer, materials, *, trial=False):
+def _layout_sheets(customer, materials):
     workbook=Workbook()
     workbook.remove(workbook.active)
     sections=layouts()[customer]
@@ -170,10 +169,24 @@ def layout_workbook(customer, materials, *, trial=False):
                     if field=="fraction":
                         sheet.cell(row,col).number_format="0.####%"
                 row+=1
+    return workbook
+
+
+def blank_layout_workbook(customer):
+    workbook=_layout_sheets(customer,())
+    target=io.BytesIO()
+    workbook.save(target)
+    return target.getvalue()
+
+
+def layout_workbook(customer, materials, *, trial=False, working=False):
+    workbook=_layout_sheets(customer,materials)
+    sections=layouts()[customer]
     notes=workbook.create_sheet("交付核对")
     notes.column_dimensions["A"].width=34
     notes.column_dimensions["B"].width=90
-    entries=[("交付客户",customer),("用途","试生成 · 全部为示例数据" if trial else "已审核数据工作底表，供经办人复核交付"),
+    purpose="内部工作稿，请按资料缺口清单补全并复核。" if working else "已审核数据工作底表，供经办人复核交付"
+    entries=[("交付客户",customer),("用途","试生成 · 全部为示例数据" if trial else purpose),
              ("未填写栏位","请按客户要求补齐或确认适用性，空白不代表零或未检出。"),
              ("重量","均质材料重量取该物料、供货来源和使用位置的实际用量，含历史数量与层级倍数；成分质量按该用量乘以质量分数。成品单重、子部件单重须另行核实。"),
              ("格式","按客户提供的表头填入系统可追溯字段。客户宏、签署、原版导入及附页由经办人核对。")]

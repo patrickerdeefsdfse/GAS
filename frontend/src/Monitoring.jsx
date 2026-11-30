@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {api,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,localMinute} from './domain';
+import {api,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,localMinute,tableDateValue} from './domain';
 import {Btn,ErrorText,Field,Panel,Table,useApp} from './ui';
 import AIUsage from './AIUsage';
 
@@ -38,7 +38,7 @@ function DetailValue({value,level=0}) {
     <DetailValue value={part} level={level+1}/></li>)}{value.length>100&&<li>仅显示前 100 项</li>}</ol>:<span>{EMPTY_DISPLAY}</span>;
   const fields=Object.entries(value);
   return fields.length?<dl className="monitor-fields">{fields.slice(0,100).map(([key,part])=><React.Fragment key={key}>
-    <dt>{detailLabels[key]||key}</dt><dd>{sensitiveKey(key)?'已隐藏':<DetailValue value={part} level={level+1}/>}</dd>
+    <dt>{detailLabels[key]||key}</dt><dd>{sensitiveKey(key)?'已隐藏':<DetailValue value={tableDateValue(key,part)} level={level+1}/>}</dd>
   </React.Fragment>)}{fields.length>100&&<><dt>其余字段</dt><dd>仅显示前 100 项</dd></>}</dl>:<span>{EMPTY_DISPLAY}</span>;
 }
 

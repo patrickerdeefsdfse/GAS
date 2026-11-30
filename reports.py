@@ -30,6 +30,7 @@ ROHS_ITEMS = (
 ROHS_KEYS = tuple(key for key, _, _ in ROHS_ITEMS)
 REPORT_YEARS = {"TEST": 1, "MSDS": 5, "HALOGEN": 1, "REACH": 1}
 REPORT_KINDS = tuple(REPORT_YEARS)
+LAB_REPORT_LABELS = {"TEST": "RoHS 测试报告", "HALOGEN": "卤素报告", "REACH": "REACH 报告"}
 
 
 def permits_report_page(kind, permissions):
@@ -101,9 +102,11 @@ def add_library_status(db, materials, today=None):
     for offset in range(0, len(materials), 400):
         ids = [material["id"] for material in materials[offset:offset + 400]]
         placeholders = ",".join("?" for _ in ids)
-        for row in db.execute(f"""select distinct material,number from evidence
-                               where material in ({placeholders}) and number is not null and number<>''
-                               order by material,number""",tuple(ids)):
+        for row in db.execute(f"""select distinct e.material,e.number from evidence e
+                               where e.material in ({placeholders}) and e.number is not null and e.number<>''
+                                 and not exists(select 1 from discarded_material_revision d
+                                                where d.material=e.material and d.revision=e.revision)
+                               order by e.material,e.number""",tuple(ids)):
             numbers.setdefault(row["material"],[]).append(row["number"])
         for report in db.execute(
             f"""with chosen as (

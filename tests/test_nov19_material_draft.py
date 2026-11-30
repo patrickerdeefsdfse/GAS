@@ -10,6 +10,15 @@ from test_workflows import WorkbenchCase, SUPPLIER, pdf_fixture
 
 
 class SupplierDraftFormTest(WorkbenchCase):
+    def test_bulk_nd_reopens_separately_from_manual_readings(self):
+        fields={"tests":{"Pb":0,"Cd":"NA","Hg":"ND"},"edited_tests":["Pb","Cd"],"bulk_nd":["Hg"]}
+        saved=self.act("material_packet",self.packet(draft_fields=fields),"vendor")
+        reopened=self.get("/api/material",{"material":saved["material"]},"vendor").json["draft_fields"]
+        for key in fields:
+            self.assertEqual(reopened[key],fields[key])
+        self.act("material_packet",self.packet(draft_fields={**fields,"bulk_nd":["Cd"]},
+                 request_id="invalid-nd-marker"),"vendor",status=400)
+
     def packet(self, **fields):
         return {"name":"演练均质","class":"金属","model":"SYN-M","maker":"演练生产商",
                 "supplier":SUPPLIER,"request_id":"nov19-form-1","material":"",

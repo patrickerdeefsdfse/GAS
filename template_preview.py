@@ -111,7 +111,7 @@ def parse_components(raw):
         if ws is None: raise ValueError("请使用可见的成分模板工作表")
         ws.reset_dimensions()
         records=[]
-        for index,row in enumerate(ws.iter_rows(max_col=3)):
+        for index,row in enumerate(ws.iter_rows(max_col=4)):
             if index==0:
                 if [str(c.value or "").strip() for c in row[:2]]!=["CAS No.","质量百分比（%）"]:
                     raise ValueError("请使用系统下载的成分模板，保留第一行表头")
@@ -119,11 +119,14 @@ def parse_components(raw):
             if not any(c.value is not None for c in row): continue
             if index>2000: raise ValueError("请一次导入不超过 2000 条成分")
             if any(c.data_type=="f" for c in row): raise ValueError("请粘贴为数值后导入，成分模板不接受公式")
-            cas,percent,remark=[c.value if c.value is not None else "" for c in row]
+            cas,percent,remark,name=[c.value if c.value is not None else "" for c in row]
             if isinstance(percent,(int,float)) and "%" in (getattr(row[1],"number_format","") or ""):
                 from decimal import Decimal
                 percent=Decimal(str(percent))*100
-            records.append(dict(cas=str(cas).strip(),percent=str(percent).strip().rstrip("%"),remark=str(remark).strip()))
+            record=dict(cas=str(cas).strip(),percent=str(percent).strip().rstrip("%"),remark=str(remark).strip())
+            if record["cas"]=="/" and str(name).strip():
+                record["name"]=str(name).strip()
+            records.append(record)
         return records
     finally: book.close()
 

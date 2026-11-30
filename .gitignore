@@ -34,6 +34,7 @@ __pycache__/
 /references/standard-a17.pdf
 /references/standard-a18.docx
 /references/customer-boss-blank.docx
+/references/customer-huawei-mcd-v3.9-blank.xls
 /tests/test_erp_report_roundtrip.py
 /tests/test_local_samples.py
 /tests/private_fixtures/

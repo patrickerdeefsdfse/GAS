@@ -72,6 +72,7 @@ export default function ActionForm({action,onSaved,...initial}) {
         else payload[key]=typeof value==='string'?value.trim():value;
       }
       if(['revise','approve','reject'].includes(action)) payload.revision=initial.revision;
+      if(action==='revise'&&initial.next_revision!=null)payload.next_revision=initial.next_revision;
       if(['approve','reject'].includes(action)&&initial.review_token) payload.review_token=initial.review_token;
       if(['approve','reject'].includes(action)&&initial.expected_round!==undefined)payload.expected_round=initial.expected_round;
       if(action==='reject')payload.material_return_note_only=true;

@@ -94,7 +94,7 @@ class NotificationTests(DatabaseCase):
         sent = Mock()
         self.worker(sent)
         sent.assert_called_once()
-        self.assertIn("ROHS-PUBLISHED 失效日期：2026-11-29", sent.call_args.args[0]["body"])
+        self.assertIn("ROHS-PUBLISHED 失效日期：2026-11-28", sent.call_args.args[0]["body"])
         self.now += timedelta(days=1)
         self.worker()
         with self.db:

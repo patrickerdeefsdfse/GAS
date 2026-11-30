@@ -116,7 +116,7 @@ def register_intake(app, employee):
     def component_template():
         from delivery import spreadsheet
         can_edit()
-        return send_file(io.BytesIO(spreadsheet(["CAS No.","质量百分比（%）","其他成分备注"],[])),
+        return send_file(io.BytesIO(spreadsheet(["CAS No.","质量百分比（%）","其他成分备注","其他成分名称（选填）"],[])),
                          download_name="均质材料成分导入模板.xlsx",as_attachment=True)
 
     @app.post("/api/material-intake/components")
@@ -128,7 +128,8 @@ def register_intake(app, employee):
         entered=component_rows(d) if "data" in d else d.get("rows")
         require(isinstance(entered,list) and 0<len(entered)<=2000,"请导入 1 至 2000 行成分")
         for row in entered:
-            require(isinstance(row,dict) and all(isinstance(row.get(k,""),str) and len(row.get(k,""))<=500 for k in ("cas","percent","remark")),
+            require(isinstance(row,dict) and all(isinstance(row.get(k,""),str) and len(row.get(k,""))<=500 for k in ("cas","percent","remark"))
+                    and isinstance(row.get("name",""),str) and len(row.get("name",""))<=200,
                     "成分格式无效")
         codes=sorted({r.get("cas","").strip() for r in entered})
         chemicals=[]

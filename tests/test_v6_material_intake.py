@@ -144,10 +144,12 @@ class MaterialIntakeTest(WorkbenchCase):
         template=self.get("/api/material-intake/component-template",user="vendor")
         book=load_workbook(BytesIO(template.data))
         book.active.append(["/ ",0.25,"合成测试"]);book.active['B2'].number_format="0%"
-        book.active.append(["unknown",75,""])
+        book.active.append(["/",5,"第二项备注","未编号物质"])
+        book.active.append(["unknown",70,""])
         out=BytesIO();book.save(out);book.close()
         result=self.post("/api/material-intake/components",{"data":base64.b64encode(out.getvalue()).decode()},"vendor").get_json()
-        self.assertEqual([(r["cas"],float(r["percent"])) for r in result["rows"]],[("/",25),("unknown",75)])
+        self.assertEqual([(r["cas"],float(r["percent"]),r["remark"],r.get("name")) for r in result["rows"]],
+                         [("/",25,"合成测试",None),("/",5,"第二项备注","未编号物质"),("unknown",70,"",None)])
         self.assertEqual([c["cas"] for c in result["chemicals"]],["/"])
 
     def test_optional_report_supplement_needs_valid_primary_on_submission(self):

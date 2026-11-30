@@ -68,3 +68,6 @@
   .supplier-metric { padding: 10px 8px; }
   .supplier-metric strong { font-size: 22px; }
 }
+.library-action-note {display:block;max-width:22em;white-space:normal;color:var(--muted);}
+.supplier-rejection-reason {color:#a12626;font-weight:600;white-space:pre-wrap;overflow-wrap:anywhere;}
+.library-return-note {display:block;margin-top:.25rem;}

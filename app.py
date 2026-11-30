@@ -442,10 +442,9 @@ def app_for(path, ticket=None):
         args=[g.user["supplier"]] if scoped else []
         tasks=portal.task_list(db,g.user["supplier"] if scoped else None)
         if scoped:
-            material=rows(db,"""select m.*, (m.state='DRAFT' and m.revision=1
-                             and not exists(select 1 from link where material=m.id)
-                             and not exists(select 1 from link_history where material=m.id)) as can_delete
-                             from material m where m.state<>'DELETED' and m.supplier=? order by m.id""",*args)
+            from history import draft_deletion_options
+            material=rows(db,"select * from material where state<>'DELETED' and supplier=? order by id",*args)
+            deletion=draft_deletion_options(db,material)
         else:
             material=rows(db,"select * from material where state<>'DELETED' order by id")
         from reports import add_library_status
@@ -459,7 +458,10 @@ def app_for(path, ticket=None):
         for r in material:
             r["surveys"]=flags.get(r["id"],[])
             if scoped:
-                r["can_delete"]=bool(r["can_delete"] and not r.get("returned"))
+                option=deletion.get(r["id"])
+                r["can_delete"]=bool(option and not option[0])
+                if option and option[0]:
+                    r["delete_block_reason"]=option[0]
         from substances import list_chemicals
         chemicals=list_chemicals(db, "", limit=100)
         help_enabled=guide_role(app,g.user) is not None
@@ -484,11 +486,12 @@ def app_for(path, ticket=None):
         if scoped:
             out["contact_confirmation"]=portal.contact_confirmation(db,g.user["supplier"],account_name=g.user["name"])
         if not scoped:
+            from customer_templates import published_templates
             out.update(items=rows(db,"select * from item"),boms=rows(db,"select distinct project,bom from bom"),
                 relations=rows(db,"select * from relation"),events=recent_events(db),
                 order_events=recent_events(db,("order",)),change_events=recent_events(db,("change","revision")),
                 rules=rows(db,"select customer,version,anchor,active,rules from standard order by active desc,customer,version"),sla=rows(db,"select * from sla"),
-                templates=rows(db,"select * from template order by active desc,customer,version"),
+                templates=published_templates(db),
                 notices=rows(db,"""select n.*,d.attempts,d.retry_at,d.sent_at,d.last_error from notice n
                                    left join notice_delivery d on d.notice_id=n.id order by n.id desc limit 200"""),
                 audits=rows(db,"select id,created,actor,action from audit order by id desc limit 80"),
@@ -509,10 +512,17 @@ def app_for(path, ticket=None):
     @app.post("/api/action/<action>")
     def action(action):
         data=request.get_json()
-        if action=="template" and ("preset" in data or app.config["AUTH_MODE"]=="iam_supplier"):
+        original=None
+        if action=="template" and ("preset" in data or "blank_original" in data or app.config["AUTH_MODE"]=="iam_supplier"):
             if not employee() or g.user["role"]!="reviewer":
                 return jsonify(error="需要模板维护权限"),403
             from customer_templates import check_trial
+            if "blank_original" in data:
+                from template_original import checked_original
+                g.db.commit()
+                original=checked_original(data.pop("blank_original"),string(data,"customer"))
+                g.db.execute("begin immediate")
+                data["blank_original_sha"]=original[1]
             check_trial(g.db,g.user["name"],data)
         if action=="chemical":
             if not employee():
@@ -546,6 +556,9 @@ def app_for(path, ticket=None):
             if app.config["AUTH_MODE"]=="iam_supplier":
                 require(task and task["state"]=="REVIEW","请等待供应商提交认证审核")
         result=apply(g.db,action,data,user)
+        if original is not None:
+            g.db.execute("""insert into customer_template_original(customer,version,filename,sha,content)
+                values(?,?,?,?,?)""",(string(data,"customer"),string(data,"version"),*original))
         if action=="receive":
             portal.record_activity(g.db,result,"确认收到需求",g.user)
         return jsonify(result)
@@ -766,7 +779,12 @@ def app_for(path, ticket=None):
             limit=request.args.get("limit","100")
             require(limit in {"10","20","50","100"},"字典每页可选 10、20、50 或 100 条")
             return jsonify(browse_chemicals(g.db,request.args.get("after",""),int(limit)))
-        return jsonify(chemicals=list_chemicals(g.db,request.args.get("q","")))
+        query=request.args.get("q","")
+        if request.args.get("resolve")=="1":
+            exact=list_chemicals(g.db,query,exact_only=True)
+            return jsonify(exact_cas=[r["cas"] for r in exact],
+                           chemicals=exact or (list_chemicals(g.db,query) if query.strip() else []))
+        return jsonify(chemicals=list_chemicals(g.db,query))
 
     @app.get("/api/standard-reference/a17")
     def a17():
@@ -1276,14 +1294,32 @@ def app_for(path, ticket=None):
     @app.get("/api/material")
     def material_detail():
         from packet import draft_token,load_draft_form
+        from material_intake import file_history
+        from workflow import next_material_revision
         mid=request.args["material"]
         m=get_material(g.db,mid,g.user)
+        if m["state"]=="PUBLISHED":
+            m["next_revision"]=next_material_revision(g.db,mid,m["revision"])
+        discarded={r["revision"] for r in rows(g.db,"select revision from discarded_material_revision where material=?",mid)}
+        def retained(records):
+            return [r for r in records if r["revision"] not in discarded]
         items=rows(g.db,"select distinct item from link where material=?",mid)
         files=rows(g.db,"""select e.id,e.revision,e.kind,e.number,e.issued,e.expires,e.filename,e.values_json,e.sha,
                                  coalesce(i.issuer,'') as issuer,coalesce(i.conclusion,'') as conclusion,r.summary_json,r.supplier_note
                           from evidence e left join report_metadata i on i.evidence_id=e.id
                           left join supplier_report_reading r on r.evidence_id=e.id
                           where e.material=? order by e.issued desc nulls last,e.id desc""",mid)
+        attachments=file_history(g.db,mid)
+        events=portal.material_review_events(g.db,mid)
+        archived={}
+        if discarded and employee():
+            archived["discarded_drafts"]=[
+                {"revision":rev,
+                 "reports":[{k:r[k] for k in ("id","filename","kind")} for r in files if r["revision"]==rev],
+                 "attachments":[r for r in attachments if r["revision"]==rev and r["slot"]!="primary" and r["sha"]],
+                 "events":[e for e in events if e["revision"]==rev]}
+                for rev in sorted(discarded,reverse=True)]
+        files=retained(files)
         from reports import add_library_status, effective_expiry
         from supplier_interpretation import saved_summary
         from substances import material_components
@@ -1304,20 +1340,19 @@ def app_for(path, ticket=None):
         draft_files=draft.pop("_files",{}) if draft is not None else {}
         if draft is not None and not employee():
             draft.pop("claim_details",None)
-        review_events=portal.material_review_events(g.db,mid)
+        review_events=retained(events)
         m["returned"]=portal.material_returned(m,review_events)
-        from material_intake import file_history
         from core import legacy_a17_reviews
         import flow_review
-        return jsonify(material=m,items=items,reports=files,additional_files=file_history(g.db,mid),retention=retention_metadata(),
+        return jsonify(material=m,items=items,reports=files,additional_files=retained(attachments),retention=retention_metadata(),
                        review_token=review_token,review_stage=flow_review.stage(g.db,m),rectification=flow_review.case_info(g.db,m,internal=employee()),
                        draft_fields=draft,draft_files=draft_files if g.user["role"]=="supplier" else {},
                        draft_token=draft_token(g.db,m) if m["state"]=="DRAFT" and g.user["role"] in ("supplier","reviewer") else None,
-                       surveys=rows(g.db,"select revision,name from survey where material=? order by revision,name",mid),
+                       surveys=retained(rows(g.db,"select revision,name from survey where material=? order by revision,name",mid)),
                        links=rows(g.db,"select * from link where material=? order by id",mid),
-                       composition=material_components(g.db,mid),review_events=review_events,
-                       **({"legacy_a17_reviews":legacy_a17_reviews(g.db,m)} if employee() else {}),
-                       **material_history(g.db,mid))
+                       composition=retained(material_components(g.db,mid)),review_events=review_events,
+                       **({"legacy_a17_reviews":retained(legacy_a17_reviews(g.db,m))} if employee() else {}),
+                       **archived,**material_history(g.db,mid))
 
     @app.get("/api/assessment/<int:id>")
     def read_assessment(id):
@@ -1370,14 +1405,16 @@ def app_for(path, ticket=None):
         internal()
         require(g.user["role"]=="reviewer","需要内部审核权限")
         d=request.get_json()
-        summary,data=package(g.db,d["project"],d["bom"],d["customers"],d.get("preview",True),g.user["name"],record_audit=False)
+        mode=d.get("mode","formal")
+        summary,data=package(g.db,string(d,"project"),string(d,"bom"),d.get("customers"),d.get("preview",True),
+                             g.user["name"],record_audit=False,mode=mode)
         if data is None:
             return jsonify(summary), 200 if d.get("preview",True) else 409
         try:
             g.db.commit()
             g.db.execute("begin immediate")
-            audit(g.db,g.user["name"],"客户资料交付",summary)
-            response = send_file(data,mimetype="application/zip",download_name="delivery.zip",
+            audit(g.db,g.user["name"],"下载客户资料工作稿" if mode=="working" else "客户资料交付",summary)
+            response = send_file(data,mimetype="application/zip",download_name="delivery-working.zip" if mode=="working" else "delivery.zip",
                                  as_attachment=True,etag=False,max_age=0)
             response.call_on_close(data.close)
             return response

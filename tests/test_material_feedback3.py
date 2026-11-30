@@ -5,7 +5,7 @@ from datetime import date
 
 from core import connect, one
 from files import evidence_bytes
-from reports import ROHS_KEYS
+from reports import ROHS_KEYS, max_expiry
 from supplier_draft import report_conclusion, report_fields
 from test_workflows import SUPPLIER, WorkbenchCase, pdf_fixture
 
@@ -35,7 +35,9 @@ class MaterialFeedbackTests(WorkbenchCase):
         details = self.get("/api/material", query, "vendor").get_json()
         self.assertEqual(details["composition"][0]["remark"], "演练其他成分")
         self.assertEqual({r["kind"] for r in details["reports"]}, {"REACH", "HALOGEN"})
-        self.assertTrue(all(r["issuer"] == "演练检测机构" and r["expires"] is None for r in details["reports"]))
+        for report in details["reports"]:
+            self.assertEqual(report["issuer"], "演练检测机构")
+            self.assertEqual(report["expires"], max_expiry(report["kind"], report["issued"]))
         self.assertEqual({r["kind"]: r["conclusion"] for r in details["reports"]},
                          {"HALOGEN": "See page 2", "REACH": ""})
         params = {**query, "revision": 1}
@@ -63,7 +65,7 @@ class MaterialFeedbackTests(WorkbenchCase):
                          {1: "演练其他成分", 2: "演练其他成分"})
         self.assertEqual({r["kind"]: r["issuer"] for r in archive["reports"] if r["revision"] == 2},
                          {"MSDS": "演练检测机构", "REACH": "演练检测机构"})
-        self.assertFalse(self.get("/api/overview", user="vendor").get_json()["materials"][0]["can_delete"])
+        self.assertTrue(self.get("/api/overview", user="vendor").get_json()["materials"][0]["can_delete"])
 
     def test_document_summary_prefills_unambiguous_labeled_values(self):
         fields = report_fields([(1, "", "Report No.: RPT-003\nDate: Oct 5, 2025\n"

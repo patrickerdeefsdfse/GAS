@@ -2,8 +2,7 @@ import {testItems,displayLimit,overLimit} from './RohsForm';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import SupplementalResults from './SupplementalResults';
 import React,{useEffect,useRef,useState} from 'react';
-import {api,can,decode,fmt,linkState,percentFromPpm,terms} from './domain';
-import {Checks} from './ActionForm';
+import {api,can,decode,fmt,linkState,localMinute,percentFromPpm,terms} from './domain';
 import {Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 import {EvidenceAuthenticity,useEvidenceCheck} from './EvidenceAuthenticity';
 import {compareMsdsContent} from './msdsConcentration';
@@ -24,19 +23,24 @@ const reportRow=report=>({...report,number:reportNumber(report),expires:report.e
 
 function CompositionDiff({rows,a,b}) {
   const t=useSupplierText();
-  const values=rev=>new Map(rows.filter(x=>x.revision===rev).map(x=>[x.cas,x.ppm]));
+  const values=rev=>new Map(rows.filter(x=>x.revision===rev&&x.cas!=='/').map(x=>[x.cas,x.ppm]));
+  const others=[a.revision,b.revision].flatMap(rev=>rows.filter(x=>x.revision===rev&&x.cas==='/')
+    .map(x=>({...x,name:x.other_name,percent:displayPercent(x.ppm)})));
   const older=values(a.revision),newer=values(b.revision);
   const compared=[...new Set([...older.keys(),...newer.keys()])].sort().map(cas=>({
     cas,old_ppm:older.get(cas),new_ppm:newer.get(cas),delta:!older.has(cas)?'新增':!newer.has(cas)?'移除':older.get(cas)!==newer.get(cas)?'含量变化':'相同'}));
   return <><h4>{t('均质材料成分对比 · 第')} {a.revision} {t('版 → 第')} {b.revision} {t('版')}</h4>{a.revision===b.revision?
     <p className="hint">{t('两份 MSDS 文件属于均质材料的同一版本，共用一份填报成分。可下载 PDF 核对各份原件。')}</p>:
-    <><p className="hint">{t('浓度取自各版本的 CAS 填报记录。报告原文可在上方下载。')}</p><Table rows={compared} cols={['cas','old_ppm','new_ppm','delta']} renderCell={(key,row)=>key==='delta'?t(row.delta):undefined}/></>}</>;
+    <><p className="hint">{t('浓度取自各版本的 CAS 填报记录。报告原文可在上方下载。')}</p>{compared.length>0&&
+      <Table rows={compared} cols={['cas','old_ppm','new_ppm','delta']} renderCell={(key,row)=>key==='delta'?t(row.delta):undefined}/>}
+      {others.length>0&&<><h5>{t('其他成分（CAS 为 /）')}</h5><Table rows={others} cols={['revision','name','percent','remark']}
+        columnLabels={{revision:'版本',name:'物质名称',percent:'成分百分比',remark:'备注'}}/></>}</>}</>;
 }
 function ComparePair({rows,composition}) {
   const t=useSupplierText();
   const [old,setOld]=useState(String(rows[1].id)),[current,setCurrent]=useState(String(rows[0].id)),[shown,show]=useState(false);
   const a=rows.find(r=>r.id===Number(old)),b=rows.find(r=>r.id===Number(current)), choices=rows.map(r=>[String(r.id),(reportNumber(r)||r.filename)+' · R'+r.revision]);
-  const values=r=>({报告编号:reportNumber(r),生效日期:r.issued,失效日期:r.effective_expires||r.expires,文件摘要:r.sha,...decode(r.values_json,{})});
+  const values=r=>({报告编号:reportNumber(r),生效日期:localMinute(r.issued),失效日期:localMinute(r.effective_expires||r.expires),文件摘要:r.sha,...decode(r.values_json,{})});
   const from=values(a),to=values(b);
   const changes=[...new Set([...Object.keys(from),...Object.keys(to)])].map(field=>({field,before:from[field],after:to[field],delta:from[field]===to[field]?'相同':'有变化'}));
   return <><div className="toolbar"><Field label="旧版" value={old} options={choices} onChange={v=>{setOld(v);show(false)}}/>
@@ -56,34 +60,9 @@ function MaterialBasics({material,compact=false}) {
   return <Panel title="均质材料基础信息" collapsible={compact}><Table rows={[material]} cols={['id','name','class','model','color','maker','supplier']} columnLabels={materialColumns}
     renderCell={(key,row)=>(key==='class'||key==='color')&&row[key]?t(row[key]):undefined}/></Panel>;
 }
-function MaterialSurveys({detail,revision,editable=false}) {
-  const t=useSupplierText();
-  const {data,refresh}=useApp();
-  const initial=(detail.surveys||[]).filter(row=>row.revision===revision).map(row=>row.name);
-  const [saved,setSaved]=useState(initial),[selected,setSelected]=useState(initial);
-  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
-  const dirty=selected.length!==saved.length||selected.some(name=>!saved.includes(name));
-  async function save() {
-    if(busy||!dirty) return;
-    setBusy(true);setError('');setMessage('');
-    try {
-      const result=await api('/api/action/surveys',{material:detail.material.id,revision,names:selected,previous_names:saved});
-      setSaved(result.names);setSelected(result.names);setMessage('本版本的调查项已保存。');
-      await refresh();
-    } catch(e) { setError(e.message); }
-    finally { setBusy(false); }
-  }
-  return <Panel title="材料符合性调查">
-    {editable?<><fieldset disabled={busy}><legend>{t('本版本已填报的调查项')}</legend>
-      <Checks options={data.surveys} values={selected} onChange={names=>{setSelected(names);setMessage('');setError('');}}/>
-    </fieldset><div className="actions"><Btn quiet disabled={busy||!dirty} onClick={save}>{busy?'正在保存…':'保存调查项'}</Btn></div>
-    <ErrorText error={error}/>{message&&<p className="good" role="status">{t(message)}</p>}</>:
-    <p>{saved.length?saved.map(t).join(t('、')):t('本版本暂无已填报的调查项。')}</p>}
-  </Panel>;
-}
 function MaterialComposition({components,collapsible=false}) {
   return <Panel title="均质材料成分" collapsible={collapsible}>
-    <Table rows={components.map((r,i)=>({...r,seq:i+1,percent:displayPercent(r.ppm)}))}
+    <Table rows={components.map((r,i)=>({...r,seq:i+1,name_zh:r.name_zh||(r.name_en?null:r.other_name),percent:displayPercent(r.ppm)}))}
       cols={['seq','cas','name_zh','name_en','percent','remark']} columnLabels={{seq:'序号',cas:'CAS No.',name_zh:'中文物质名称',name_en:'英文物质名称',percent:'成分百分比',remark:'备注'}}
       empty="没有保存这一版的材料成分。"/></Panel>;
 }
@@ -129,6 +108,7 @@ function RohsResults({report,compact=false,collapsible=false,comparison,reading,
 }
 function ReviewEvents({events,compact=false}) {
   const t=useSupplierText();
+  const supplier=useApp().data.user.role==='supplier';
   const transitions={'提交审核':['资料填报','提交'],'审核通过':['环保审核','通过'],'审核退回':['环保审核','驳回'],
     '发起更新':['材料更新','发起'],'发布存档':['历史存档','通过']};
   const records=events.map(event=>{
@@ -136,7 +116,9 @@ function ReviewEvents({events,compact=false}) {
     return {...event,node:t(node),result:t(result),note:event.action==='发布存档'?t(event.note):event.note,basis:event.versions&&Object.entries(event.versions).map(([k,v])=>k+' '+v).join(' / ')};
   });
   return records.length>0&&<Panel title="材料审核记录" collapsible={compact}><Table rows={records} cols={['occurred_at','node','result','note','actor',...(records.some(r=>r.basis)?['basis']:[])]}
-    columnLabels={{occurred_at:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}/></Panel>;
+    columnLabels={{occurred_at:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}
+    renderCell={(column,row)=>supplier&&column==='note'&&row.action==='审核退回'&&row.note
+      ?<span className="supplier-rejection-reason">{row.note}</span>:undefined}/></Panel>;
 }
 function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
   const {open,data}=useApp();
@@ -153,8 +135,7 @@ function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
     <p className="document-summary"><strong>{material.id}</strong>{t('第 '+revision+' 版')}<Chip value="通过"/></p>
     <p className="hint">{t('这里展示所选版本的发布资料和该版原件。')}</p>
     <MaterialBasics material={material}/>
-    {data.user.role==='supplier'&&<MaterialSurveys detail={detail} revision={revision}/>}
-    <Panel title="发布时关联物料与使用位置"><Table rows={snapshot.links||[]} cols={flowQuery?['item','path']:['id','item','path','weight','unit','quantity']} columnLabels={usageColumns}/></Panel>
+    {data.user.role!=='supplier'&&<Panel title="发布时关联物料与使用位置"><Table rows={snapshot.links||[]} cols={flowQuery?['item','path']:['id','item','path','weight','unit','quantity']} columnLabels={usageColumns}/></Panel>}
     <MaterialComposition components={detail.composition.filter(r=>r.revision===revision)}/>
     <RohsResults report={reports.find(r=>r.kind==='TEST')}/>
     {reports.filter(r=>['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})}/></Panel>)}
@@ -191,7 +172,7 @@ function History({detail}) {
       actions={r=><Btn link onClick={()=>pick({type:'link',data:r})}>查看变更</Btn>}/></Panel>}
     {record?.type==='revision'&&<Panel title={'第 '+record.data.revision+' 版发布快照'}><Table
       rows={[{...record.data.snapshot.material,flow_status:'通过'}]} cols={['name','model','color','maker','class','supplier','flow_status']} columnLabels={materialColumns}/>
-      <Table rows={record.data.snapshot.links} cols={['id','item','path','quantity','weight','unit']} columnLabels={usageColumns}/></Panel>}
+      {data.user.role!=='supplier'&&<Table rows={record.data.snapshot.links} cols={['id','item','path','quantity','weight','unit']} columnLabels={usageColumns}/>}</Panel>}
     {record?.type==='link'&&<Panel title={'使用位置 #'+record.data.link_id+' 变更明细'}>{[['变更前',record.data.before],['变更后',record.data.after]].map(([label,r])=>
       r&&<section key={label}><h4>{label}</h4><Table rows={[r]} cols={['item','path','quantity','weight','unit','valid_revision']} columnLabels={usageColumns}/></section>)}</Panel>}</>;
 }
@@ -221,7 +202,7 @@ function MSDSComparison({result,composition,startReturn}) {
   const [busy,setBusy]=useState(false),[recorded,setRecorded]=useState(Boolean(result.acknowledged)),[error,setError]=useState('');
   useEffect(()=>()=>request.current?.abort(),[]);
   const entries=Array.isArray(result.records)?result.records:[];
-  const entered=new Map(composition.map(row=>[row.cas,row]));
+  const entered=new Map(composition.filter(row=>row.cas&&row.cas!=='/').map(row=>[row.cas,row]));
   const columns=[...(entries.some(row=>row.component)?['component']:[]),'name','cas','declared','content','read_reference','confirmation'];
   const frequencies=new Map();
   for(const row of entries) frequencies.set(row.cas,(frequencies.get(row.cas)||0)+1);
@@ -230,13 +211,14 @@ function MSDSComparison({result,composition,startReturn}) {
     const compared=!declaration?null:frequencies.get(row.cas)>1?
       {manual:true,text:'原件有多行同一 CAS，请核对部件及适用行'}:compareMsdsContent(row,declaration.ppm);
     const issues=[...(row.issues||[])];
-    if(row.cas&&!declaration)issues.push('本版本申报未匹配到该 CAS');
+    if(row.cas==='/')issues.push('请按名称和备注逐项对照无 CAS 号的申报成分');
+    else if(row.cas&&!declaration)issues.push('本版本申报未匹配到该 CAS');
     if(compared)issues.push(compared.text);
     else if(declaration&&row.content)issues.push('请按原文核对含量写法');
     const delta=compared?.mismatch?'含量差异':compared?.manual||row.issues?.length||!declaration||!compared?'待核对':null;
     return {
       component:row.component,name:row.name??'未识别',cas:row.cas??'未识别',content:row.content??'未识别',page:row.page,
-      declared:declaration?displayPercent(declaration.ppm):row.cas?'申报中未匹配':'缺 CAS，待核对',
+      declared:declaration?displayPercent(declaration.ppm):!row.cas||row.cas==='/'?'缺 CAS，待核对':'申报中未匹配',
       read_reference:[row.page&&`第 ${row.page} 页`,readingSources[row.read_source]].filter(Boolean).join(' · '),
       confirmation:issues.length?issues.join(' · '):row.status,delta,
     };
@@ -341,7 +323,7 @@ function SummaryReport({report}) {
 function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
   const {data,open,refresh}=useApp(),m=detail.material,mid=m.id,role=data.user.role;
   const compact=m.state==='REVIEW'&&['reviewer','reader'].includes(role);
-  const gaps=gapsFor(detail,data.today,!compact);
+  const gaps=gapsFor(detail,data.today,role!=='supplier'&&!compact);
   const t=useSupplierText();
   const check=useEvidenceCheck();
   const archiveRequest=useRef(null),[actionBusy,setActionBusy]=useState(false),[actionError,setActionError]=useState('');
@@ -409,7 +391,7 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
     }
   }
   function renew(kind) {
-    return updateArchive('revise',{material:mid,revision:m.revision,report_kind:kind},
+    return updateArchive('revise',{material:mid,revision:m.revision,next_revision:m.next_revision,report_kind:kind},
       'packet',{material:mid,...(['HALOGEN','REACH'].includes(kind)?{initialReportKind:kind}:{})});
   }
   const mayRenew=!readOnly&&!flowQuery&&role==='supplier'&&m.state==='PUBLISHED'&&can(data,'revise');
@@ -435,18 +417,17 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
         <button type="button" className="review-reject" disabled={actionBusy} onClick={()=>beginDecision('reject')}>{t('驳回')}</button></>}
     </div>}
     <Rectification detail={detail.rectification} record={{material:mid,revision:m.revision}} employee={role==='reviewer'}/>
-    {m.state==='REVIEW'&&role==='supplier'&&!stage?.reviewer&&<Btn quiet disabled={actionBusy} onClick={async()=>{
+    {m.state==='REVIEW'&&role==='supplier'&&<Btn quiet disabled={actionBusy} onClick={async()=>{
       if(window.confirm(t('撤回本次送审并回到可编辑状态？')))await updateArchive('/api/reviews/withdraw',
         {material:mid,revision:m.revision,expected_round:stage?.round_token??null},'packet',{material:mid});
     }}>撤回送审</Btn>}
     {!compact&&!submitted&&gaps.length>0&&<p className="gap-note">{t('资料待补：')}{gaps.map(t).join(t('；'))}{t('。')}</p>}
     {!readOnly&&m.state==='DRAFT'&&can(data,'material')&&<Btn onClick={()=>open('packet',{detail})}>编辑</Btn>}
-    {!readOnly&&m.state==='PUBLISHED'&&!flowQuery&&<Actions names={['revise','link']} initial={{material:mid,revision:m.revision}}/>}
+    {!readOnly&&m.state==='PUBLISHED'&&!flowQuery&&<Actions names={role==='supplier'?['revise']:['revise','link']} initial={{material:mid,revision:m.revision,next_revision:m.next_revision}}/>}
     <MaterialBasics material={m} compact={compact}/>
-    {role==='supplier'&&!submitted&&<MaterialSurveys detail={detail} revision={m.revision} editable={!readOnly&&m.state==='DRAFT'&&role==='supplier'&&data.user.supplier===m.supplier}/>}
-    {!submitted&&<Panel title={terms.linkedItems} collapsible={compact}><Table rows={detail.links.map(l=>({...l,link_state:linkState(l,m)}))} cols={flowQuery?['item','path']:['id','item','path','weight','unit','quantity','link_state']} columnLabels={usageColumns} actions={flowQuery?undefined:r=>{
-      const edit=!readOnly&&(role==='reviewer'||role==='supplier'&&data.tasks.some(t=>t.item===r.item&&t.supplier===m.supplier&&t.state==='OPEN'&&t.received));
-      return <>{role!=='supplier'&&<Btn link onClick={()=>open('item',{item:r.item})}>查看物料拆分</Btn>}
+    {role!=='supplier'&&!submitted&&<Panel title={terms.linkedItems} collapsible={compact}><Table rows={detail.links.map(l=>({...l,link_state:linkState(l,m)}))} cols={flowQuery?['item','path']:['id','item','path','weight','unit','quantity','link_state']} columnLabels={usageColumns} actions={flowQuery?undefined:r=>{
+      const edit=!readOnly&&role==='reviewer';
+      return <><Btn link onClick={()=>open('item',{item:r.item})}>查看物料拆分</Btn>
         {can(data,'evaluate')&&<Btn link onClick={()=>open('action',{action:'evaluate',item:r.item})}>按客户标准判定</Btn>}
         {edit&&m.state!=='REVIEW'&&<Btn link onClick={()=>open('link',{material:mid,link_id:r.id})}>编辑使用位置</Btn>}
         {!readOnly&&role==='reviewer'&&m.state==='PUBLISHED'&&r.valid_revision===0&&<Btn link disabled={actionBusy} onClick={()=>confirm(r.id)}>确认关联变更</Btn>}</>;
@@ -464,7 +445,7 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
           '/api/material-attachment?'+new URLSearchParams({material:mid,sha:c.basis_sha||''});
         return <section key={key} className="material-claim">
         <strong>{key} · {c.code}</strong><p>{m.class} · {info.rationale||t('待配置适用性说明')}</p>
-        <p>{t('适用客户')} {info.customer||t('待补充')} {t('· 客户')}{info.customer_acceptance||t('待确认')} {t('· 依据有效期至')} {info.expires||t('待补充')} {t('· 审核人')} {c.approved_by||t('待审核')}</p>
+        <p>{t('适用客户')} {info.customer||t('待补充')} {t('· 客户')}{info.customer_acceptance||t('待确认')} {t('· 依据有效期至')} {localMinute(info.expires)||t('待补充')} {t('· 审核人')} {c.approved_by||t('待审核')}</p>
         {info.basis_sha?<a href={basisUrl}>{t('查看依据 ·')} {info.basis_filename}</a>:<p>{t('请在「麦米环保标准 → RoHS 豁免条款」补充此条款的审核依据。')}</p>}
         {!readOnly&&role==='reviewer'&&m.state==='REVIEW'&&available&&<div className="actions">
           {['接受','不接受'].map(v=><Btn key={v} quiet disabled={actionBusy} onClick={async()=>{
@@ -497,7 +478,13 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
         {comparison?.kind==='MSDS'&&<MSDSComparison key={comparison.id} result={comparison}
           composition={detail.composition.filter(row=>row.revision===compared?.revision)} startReturn={startReturn}/>}
       </section>}
-      <ReportComparison reports={detail.reports} composition={detail.composition}/></Panel>
+      <ReportComparison reports={detail.reports} composition={detail.composition}/>
+      {detail.discarded_drafts?.map(d=><details key={d.revision}>
+        <summary>第 {d.revision} 版 · 已删除草稿留存记录</summary>
+        <Table rows={[...d.reports,...d.attachments]} cols={['kind','filename']} columnLabels={reportColumns}
+          empty="该草稿没有留存的报告原件。"
+          actions={r=><a href={r.id?'/api/evidence/'+r.id:'/api/material-attachment?'+new URLSearchParams({material:mid,sha:r.sha})}>{t(terms.originalDownload)}</a>}/>
+        <ReviewEvents events={d.events}/></details>)}</Panel>
       {compact?(!!detail.revisions?.length||!!detail.link_history?.length)&&<details><summary>{t('查看历史版本和使用位置变更')}</summary><History detail={detail}/></details>:<History detail={detail}/>}</>;
 }
 export function ItemDetail({detail:r}) {

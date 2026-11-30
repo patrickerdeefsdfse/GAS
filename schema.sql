@@ -77,11 +77,18 @@ INSERT INTO chemical_labels(cas,name_zh,name_en,source) SELECT cas,'其它','oth
 CREATE INDEX IF NOT EXISTS alias_by_cas ON alias(cas,term);
 CREATE TABLE IF NOT EXISTS composition(material TEXT REFERENCES material,revision INTEGER,cas TEXT REFERENCES chemical,ppm REAL,PRIMARY KEY(material,revision,cas));
 CREATE INDEX IF NOT EXISTS comp_cas ON composition(cas);
+CREATE TABLE IF NOT EXISTS composition_other_line(
+ material TEXT NOT NULL, revision INTEGER NOT NULL, cas TEXT NOT NULL DEFAULT '/' CHECK(cas='/'),
+ line_no INTEGER NOT NULL CHECK(line_no>0), name TEXT NOT NULL, ppm REAL NOT NULL CHECK(ppm>=0 AND ppm<=1000000),
+ remark TEXT NOT NULL, PRIMARY KEY(material,revision,line_no),
+ FOREIGN KEY(material,revision,cas) REFERENCES composition(material,revision,cas) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY,material TEXT REFERENCES material,revision INTEGER,kind TEXT,number TEXT,issued TEXT,expires TEXT, filename TEXT,sha TEXT,data BLOB,values_json TEXT,UNIQUE(material,revision,kind,number));
 CREATE TABLE IF NOT EXISTS link(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,material TEXT REFERENCES material,path TEXT, quantity REAL,weight REAL,unit TEXT, valid_revision INTEGER NOT NULL,UNIQUE(item,material,path));
 CREATE INDEX IF NOT EXISTS link_material ON link(material);
 CREATE TABLE IF NOT EXISTS material_revision(material TEXT NOT NULL REFERENCES material(id),revision INTEGER NOT NULL,
     snapshot TEXT NOT NULL,actor TEXT,action TEXT NOT NULL,captured_at TEXT,PRIMARY KEY(material,revision));
+CREATE TABLE IF NOT EXISTS discarded_material_revision(material TEXT NOT NULL REFERENCES material(id),revision INTEGER NOT NULL,
+    published_revision INTEGER NOT NULL,PRIMARY KEY(material,revision),CHECK(revision>published_revision));
 CREATE TABLE IF NOT EXISTS link_history(id INTEGER PRIMARY KEY,link_id INTEGER NOT NULL,material TEXT NOT NULL REFERENCES material(id),
     actor TEXT NOT NULL,action TEXT NOT NULL,occurred_at TEXT NOT NULL,before_json TEXT,after_json TEXT);
 CREATE INDEX IF NOT EXISTS link_history_material ON link_history(material,id);
@@ -94,6 +101,9 @@ CREATE TABLE IF NOT EXISTS template(customer TEXT,version TEXT,mapping TEXT,surv
 CREATE UNIQUE INDEX IF NOT EXISTS active_template ON template(customer) WHERE active=1;
 CREATE TABLE IF NOT EXISTS customer_template_layout(customer TEXT NOT NULL,version TEXT NOT NULL,layout TEXT NOT NULL,
     PRIMARY KEY(customer,version),FOREIGN KEY(customer,version) REFERENCES template(customer,version));
+CREATE TABLE IF NOT EXISTS customer_template_original(customer TEXT NOT NULL,version TEXT NOT NULL,filename TEXT NOT NULL,
+    sha TEXT NOT NULL,content BLOB NOT NULL,PRIMARY KEY(customer,version),
+    FOREIGN KEY(customer,version) REFERENCES template(customer,version));
 CREATE TABLE IF NOT EXISTS assessment(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,customer TEXT,actor TEXT,created TEXT,verdict TEXT,detail TEXT);
 CREATE TABLE IF NOT EXISTS notice(id INTEGER PRIMARY KEY,kind TEXT,ref TEXT,recipient TEXT,status TEXT,UNIQUE(kind,ref,recipient));
 CREATE TABLE IF NOT EXISTS notice_delivery(notice_id INTEGER PRIMARY KEY REFERENCES notice(id),

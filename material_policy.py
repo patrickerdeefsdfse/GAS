@@ -36,9 +36,43 @@ def save_other_remark(db, material, revision, value, required=False):
         db.execute("delete from draft_other_detail where material=? and revision=?",(material,revision))
 
 
+def replace_other_components(db, material, revision, entries, require_notes):
+    """Maintain the slash CAS total for assessment and its independently declared lines for reporting."""
+    if not entries:
+        db.execute("delete from composition where material=? and revision=? and cas='/'",(material,revision))
+        save_other_remark(db,material,revision,"")
+        return
+    saved=[]
+    for index,entry in enumerate(entries,1):
+        name=entry.get("name","")
+        require(isinstance(name,str) and len(name)<=180 and (not name or name.isprintable()),"成分名称最多 180 字，请填写可见文字")
+        remark=entry.get("remark")
+        if remark is None:
+            prior=one(db,"select remark from draft_other_detail where material=? and revision=?",material,revision) if len(entries)==1 else None
+            remark=prior["remark"] if prior else ""
+        require(isinstance(remark,str) and len(remark)<=500 and (not remark or remark.isprintable()),
+                "成分备注最多 500 字，请填写可见文字")
+        require(not (require_notes or "remark" in entry) or remark.strip(),"选择其他（Other）时请填写成分备注")
+        saved.append((material,revision,index,name.strip(),entry["ppm"],remark.strip()))
+    total=sum(Decimal(str(line[4])) for line in saved)
+    require(total<=1_000_000,"成分总量超过 100%")
+    db.execute("""insert into composition(material,revision,cas,ppm) values(?,?,'/',?)
+                  on conflict(material,revision,cas) do update set ppm=excluded.ppm""",(material,revision,float(total)))
+    db.execute("delete from composition_other_line where material=? and revision=?",(material,revision))
+    if len(saved)>1 or saved[0][3]:
+        db.executemany("insert into composition_other_line(material,revision,line_no,name,ppm,remark) values(?,?,?,?,?,?)",saved)
+    save_other_remark(db,material,revision,saved[0][5])
+
+
+def composition_total(db, mid, revision):
+    parts = db.execute("""select coalesce(line.ppm,c.ppm) as ppm from composition c
+                          left join composition_other_line line on line.material=c.material and line.revision=c.revision and line.cas=c.cas
+                          where c.material=? and c.revision=?""",(mid,revision))
+    return sum((Decimal(str(row["ppm"])) for row in parts), Decimal(0))
+
+
 def check_composition_total(db, mid, revision):
-    parts = db.execute("select ppm from composition where material=? and revision=?", (mid, revision))
-    total = sum((Decimal(str(row["ppm"])) for row in parts), Decimal(0))
+    total = composition_total(db,mid,revision)
     require(total == 1_000_000, f"提交审核时材料成分必须合计 100%，当前为 {total / 10000:f}%")
 
 

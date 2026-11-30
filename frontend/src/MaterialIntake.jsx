@@ -110,14 +110,16 @@ export function IngredientImport({materials,supplier,remember,append}) {
     const detail=await api('/api/material?'+new URLSearchParams({material:source}));
     const formula=detail.composition.filter(c=>c.revision===detail.material.revision);
     if(!formula.length)throw Error('这份材料没有已保存的成分。');
-    remember(formula);append(formula.map(c=>({cas:c.cas,percent:String(percentFromPpm(c.ppm)),remark:c.remark||''})));
+    remember(formula);append(formula.map(c=>({cas:c.cas,percent:String(percentFromPpm(c.ppm)),remark:c.remark||'',
+      ...(c.cas==='/'&&c.other_name?{name:c.other_name}:{})})));
   }
   return <details className="material-bulk"><summary>{t('批量添加成分')}</summary>
-    <label>{t('粘贴 Excel 单元格（CAS 号、质量百分比、其他成分备注）')}<textarea rows={3} value={paste} onChange={e=>setPaste(e.target.value)}/></label>
+    <label>{t('按列粘贴：CAS 号、质量百分比、其他成分备注、其他成分名称（选填）')}<textarea rows={3} value={paste} onChange={e=>setPaste(e.target.value)}/></label>
     <div className="actions"><Btn quiet disabled={busy||!paste.trim()} onClick={()=>run(async()=>{
       const rows=paste.trim().split(/\r?\n/).filter(s=>s.trim()&&!/^CAS(?:\s+No\.|号)?\t/i.test(s)).map(line=>{
-        const cells=line.split('\t');if(cells.length<2||cells.length>3)throw Error('每行请粘贴两至三列，以 Tab 分隔。');
-        return {cas:cells[0].trim(),percent:cells[1].trim().replace(/[%％]$/,''),remark:(cells[2]||'').trim()};
+        const cells=line.split('\t');if(cells.length<2||cells.length>4)throw Error('每行请粘贴两至四列，以 Tab 分隔。');
+        return {cas:cells[0].trim(),percent:cells[1].trim().replace(/[%％]$/,''),remark:(cells[2]||'').trim(),
+          ...(cells[3]?.trim()?{name:cells[3].trim()}:{})};
       });await apply({rows});setPaste('');
     })}>添加粘贴的成分</Btn><a href="/api/material-intake/component-template">{t('下载 Excel 模板')}</a></div>
     <label>{t('导入填写好的模板')}<SupplierFilePicker disabled={busy} accept=".xlsx" onChange={e=>{const file=e.target.files[0];e.target.value='';if(file)run(()=>upload(file));}}/></label>

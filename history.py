@@ -49,6 +49,37 @@ def capture_link(db, link_id, before, actor, action):
                                               js(before) if before else None, js(after) if after else None))
 
 
+def draft_deletion_options(db, materials):
+    """Find blocking references and the published details to restore, for visible drafts only."""
+    ids = [m["id"] for m in materials if m["state"] == "DRAFT"]
+    options = {}
+    for offset in range(0,len(ids),400):
+        group=ids[offset:offset+400]
+        marks=",".join("?" for _ in group)
+        records=rows(db,f"""select m.id,m.supplier,m.revision,
+            exists(select 1 from link l where l.material=m.id and
+                   (m.revision=1 or l.valid_revision=m.revision)) as referenced,
+            exists(select 1 from material_revision h where h.material=m.id and h.revision=m.revision) as already_published,
+            r.revision as published_revision,r.snapshot
+            from material m left join material_revision r on r.material=m.id and r.revision=(
+                select max(h.revision) from material_revision h where h.material=m.id and h.revision<m.revision)
+            where m.state='DRAFT' and m.id in ({marks})""",*group)
+        for r in records:
+            published=read_object(r["snapshot"]).get("material") or {}
+            reason=""
+            if r["referenced"]:
+                reason="这份草稿仍关联物料，请先解除此版本的使用位置关联。"
+            elif r["already_published"]:
+                reason="该版本已有发布记录，请联系环保审核员核对。"
+            elif r["revision"]>1 and (not isinstance(published,dict) or published.get("id")!=r["id"]
+                    or published.get("supplier")!=r["supplier"] or published.get("state")!="PUBLISHED"
+                    or published.get("revision")!=r["published_revision"]
+                    or not all(key in published for key in ("name","class","model","maker"))):
+                reason="缺少可恢复的已发布版本，请联系环保审核员核对。"
+            options[r["id"]]=(reason,published)
+    return options
+
+
 def material_history(db, material_id):
     revisions = rows(db, """select revision,actor,action,captured_at,snapshot from material_revision
                          where material=? order by revision desc""", material_id)
@@ -99,7 +130,7 @@ def backfill_history(db):
                         order by id"""):
         detail = read_object(old["detail"])
         eid = detail.get("event_id")
-        if old["action"] == "revise" and isinstance(detail.get("revision"), int):
+        if not eid and old["action"] == "revise" and isinstance(detail.get("revision"), int):
             eid = "material-revision:" + js([detail.get("material"), detail["revision"]])
         if not isinstance(eid, str) or eid not in pending:
             continue

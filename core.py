@@ -185,6 +185,11 @@ def control(db, supplier, action, today=None):
                 unknown_due=unknown,freeze=frozen, exception=grant)
 
 
+def other_component_lines(db, material, revision):
+    return rows(db,"""select line_no,name,ppm,remark from composition_other_line
+                      where material=? and revision=? order by line_no""",material,revision)
+
+
 def certification_basis(db, source, customer):
     item, supplier, mpn, brand = source
     links = rows(db,"""select l.*,m.name,m.class,m.model,m.maker,m.supplier,m.state,m.revision
@@ -197,6 +202,9 @@ def certification_basis(db, source, customer):
         link["reports"] = latest(db,link["material"],link["revision"])
         link["composition"] = rows(db,"""select cas,ppm from composition where material=? and revision=?
                                           order by cas""",link["material"],link["revision"])
+        if any(part["cas"]=="/" for part in link["composition"]):
+            if other:=other_component_lines(db,link["material"],link["revision"]):
+                link["other_components"]=other
         link["surveys"] = rows(db,"select name from survey where material=? and revision=? order by name",
                                link["material"],link["revision"])
     customers = [COMPANY] if customer==COMPANY else [COMPANY,customer]

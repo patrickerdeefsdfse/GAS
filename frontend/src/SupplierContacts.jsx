@@ -60,7 +60,7 @@ export default function SupplierContacts({contacts,confirmation}){
     <Panel title="联系方式确认">
       <dl className="supplier-facts">
         <div><dt>{t('上次确认时间')}</dt><dd title={confirmation.last_confirmed_at?undefined:t('尚未确认')}>{localMinute(confirmation.last_confirmed_at)||EMPTY_DISPLAY}</dd></div>
-        <div><dt>{t(confirmation.last_confirmed_at?'下次确认日期':'首次确认日期')}</dt><dd title={confirmation.next_due_on?undefined:t('确认日期待核实')}>{confirmation.next_due_on||EMPTY_DISPLAY}</dd></div>
+        <div><dt>{t(confirmation.last_confirmed_at?'下次确认日期':'首次确认日期')}</dt><dd title={confirmation.next_due_on?undefined:t('确认日期待核实')}>{localMinute(confirmation.next_due_on)||EMPTY_DISPLAY}</dd></div>
       </dl>
       {confirmation.actor&&<p>{t('确认人')} {confirmation.actor} · IP {isBlankValue(confirmation.peer)?EMPTY_DISPLAY:confirmation.peer}</p>}
       {missing.length>0&&<div id="missing-role-contacts" className="actions">

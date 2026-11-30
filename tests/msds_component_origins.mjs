@@ -48,3 +48,14 @@ test('selecting another component of the same file cannot carry its predecessor�
   const [noScope]=read([next],shaA,rows);
   assert.equal(noScope.originalContent,undefined);
 });
+
+test('two manual constituents without a CAS keep separate names, notes and percentages on reread',()=>{
+  const manual=[
+    {cas:'/',name:'包覆物',percent:'15',remark:'自产配方',_key:1},
+    {cas:'/',name:'',percent:'25',remark:'未公开成分',_key:2}
+  ];
+  const unnumbered={...record('未识别 CAS','80%'),cas:'/'};
+  assert.deepEqual(read(manual,shaA,[unnumbered]),manual);
+  const source=manual.map(row=>({...row,originalName:'另一个未编号组分',originalContent:'40%',originalSha:shaA}));
+  assert.deepEqual(changeMsdsSource(manual,source,resolve),manual);
+});

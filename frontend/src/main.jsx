@@ -1,6 +1,6 @@
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {api,fmt,forms,navigationPages,pages,pageTitle,terms} from './domain';
+import {api,fmt,forms,localMinute,navigationPages,pages,pageTitle,terms} from './domain';
 import {Btn,Context,ErrorText,Field,Result,useApp} from './ui';
 import ActionForm,{TemplateDetail} from './ActionForm';
 import MaterialPacket from './MaterialPacket';
@@ -18,6 +18,26 @@ import './role-readability.css';
 import {PasswordInput,RecoveryForm} from './SupplierAccess';
 
 const endedSessionKey='gpcm-ended-session';
+function WorkspaceClock() {
+  const [now,setNow]=useState(()=>new Date());
+  useEffect(()=>{
+    let timer;
+    function sync(){
+      window.clearTimeout(timer);
+      const current=new Date();
+      setNow(current);
+      timer=window.setTimeout(sync,60000-current.getTime()%60000);
+    }
+    sync();
+    document.addEventListener('visibilitychange',sync);
+    return ()=>{
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange',sync);
+    };
+  },[]);
+  return <time dateTime={now.toISOString()}>{localMinute(now)}</time>;
+}
+
 const iamErrors={
   state_expired:'IAM 登录已过期，请重新发起登录。',
   state_invalid:'IAM 登录校验失败，请重新发起登录。',
@@ -144,7 +164,12 @@ function Dialog({view,openHelp}) {
       {props.material&&<Btn quiet onClick={()=>open('material',{material:props.material})}>返回均质材料档案</Btn>}
       <Btn quiet onClick={close}>完成</Btn></div></>;break;
   }
-  return <dialog id="modal" ref={dialog} data-workspace-view={kind} aria-labelledby="modalTitle" onCancel={e=>{e.preventDefault();close()}}>
+  return <dialog id="modal" ref={dialog} data-workspace-view={kind} aria-labelledby="modalTitle" onCancel={event=>{
+    // Dismissing a native file picker also sends a cancel event from its input.
+    if(event.target!==event.currentTarget)return;
+    event.preventDefault();
+    close();
+  }}>
     <div className="dialog-head"><h2 id="modalTitle">{titles[kind]}</h2>
       <div className="dialog-head-actions">
         {openHelp&&<button type="button" className="quiet" aria-haspopup="dialog" onClick={event=>openHelp(event.currentTarget)}>{t('AI 操作问答')}</button>}
@@ -292,7 +317,7 @@ function App() {
           <MobileMenu sections={sections} allowed={allowed} current={currentPage} navigate={navigate} identity={identity} openHelp={openHelp} supplier={supplier}/>
           <div className="workspace-trail"><span className="workspace-identity">{identity}</span>
             {section&&<><span className="trail-slash" aria-hidden="true">/</span><span>{t(section)}</span></>}</div>
-          <div className="workspace-session"><time dateTime={data.today}>{data.today}</time>
+          <div className="workspace-session"><WorkspaceClock/>
             {supplier&&<LanguageSwitch language={language} onToggle={changeLanguage}/>}
             <Btn quiet disabled={logoutPending} onClick={logout}>{logoutPending?'正在退出…':'退出登录'}</Btn></div>
         </div>

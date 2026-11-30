@@ -176,6 +176,24 @@ class ChemicalContentSearchTest(WorkbenchCase):
             self.assertEqual(list_chemicals(db, "%_nonexistent"), [])
             self.assertEqual(list_chemicals(db, "lead\x00salt"), [])
 
+    def test_supplier_resolves_names_from_display_labels_and_keeps_ambiguity(self):
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into chemical(cas,name) values(?,?)", [
+                ("7440-50-8","待核对 CAS 7440-50-8"),("1317-38-0","Synthetic blend")])
+            db.executemany("insert into chemical_labels(cas,name_zh,name_en,source) values(?,?,?,?)", [
+                ("7440-50-8","铜","copper","QA"),("1317-38-0","氧化铜","Copper oxide","QA")])
+            db.execute("insert into alias(term,cas) values(?,?)",("synthetic blend","7440-50-8"))
+        def lookup(q):
+            return self.get("/api/chemicals",{"q":q,"resolve":"1"},"vendor").get_json()
+        for name in ("铜"," ＣｏＰｐｅｒ ","7440-50-8"):
+            result=lookup(name)
+            self.assertEqual(result["exact_cas"],["7440-50-8"])
+            self.assertEqual(result["chemicals"][0]["name_zh"],"铜")
+        self.assertCountEqual(lookup("synthetic blend")["exact_cas"],["1317-38-0","7440-50-8"])
+        self.assertEqual(lookup("化铜")["exact_cas"],[])
+        self.assertEqual([c["cas"] for c in lookup("化铜")["chemicals"]],["1317-38-0"])
+        self.assertEqual(lookup("no such chemical"),{"exact_cas":[],"chemicals":[]})
+
     def test_dictionary_preview_and_alias_results_are_bounded(self):
         with closing(connect(self.database)) as db, db:
             db.executemany("insert into alias(term,cas) values(?,?)",

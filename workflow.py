@@ -6,11 +6,11 @@ import flow_review
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from core import (COMPANY, UNITS, assess, audit, checked_reports, control, coverage_gaps, day, event, generate_reminders, js, latest, material_rules,
-                  number, one, receive, record_certification, require, rows, save_assessment, standards_for, string, task_new, verdict_for)
+                  number, one, other_component_lines, receive, record_certification, require, rows, save_assessment, standards_for, string, task_new, verdict_for)
 from files import decode_report_pdf, evidence_bytes, retention_metadata, store_file
-from history import capture_link, capture_material, record_event
-from reports import REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, document_page_count, max_expiry, test_key, validate_pdf
-from material_policy import MATERIAL_CLASSES, check_composition_total, required_results, save_other_remark, save_policy
+from history import capture_link, capture_material, draft_deletion_options, record_event
+from reports import LAB_REPORT_LABELS, REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, document_page_count, max_expiry, test_key, validate_pdf
+from material_policy import MATERIAL_CLASSES, check_composition_total, composition_total, replace_other_components, required_results, save_other_remark, save_policy
 from a17_policy import VERSION as A17_VERSION, company_standard as a17_company_standard, is_metal_plating
 import a18_policy
 from a17_bounds import cr6_nd_unit, nd_applications, resolve_a17_nd, same_stored_bound, validate_nd_bounds
@@ -48,6 +48,9 @@ def material_review_token(db, material):
         "claim_reviews": rows(db,"""select c.* from rohs_claim_review c join evidence e on c.evidence_id=e.id
                 where e.material=? and e.revision=? order by c.evidence_id,c.substance""",mid,rev),
     }
+    if any(part["cas"]=="/" for part in contents["components"]):
+        if others:=other_component_lines(db,mid,rev):
+            contents["other_components"]=others
     return hashlib.sha256(js(contents).encode("utf-8")).hexdigest()
 
 
@@ -226,6 +229,33 @@ def record_a17_review(db, m, data, actor, reports, key):
     db.execute("delete from task_material_decision where task_id=? and round_token=? and customer=? and material=?",(*key,mid))
 
 
+def next_material_revision(db,material,published_revision):
+    abandoned=one(db,"""select max(revision) as revision from discarded_material_revision
+                        where material=? and published_revision=?""",material,published_revision)
+    return (abandoned["revision"] or published_revision)+1
+
+
+def restore_revision_links(db,material,discarded,published,actor):
+    event_id="material-revision:"+js([material,discarded-1])
+    record=one(db,"select payload from event where id=?",event_id)
+    event=json.loads(record["payload"]) if record else {}
+    if event.get("before",{}).get("revision")!=published or event.get("after",{}).get("revision")!=discarded:
+        return
+    # Older events have no lower bound. Their source revision could open only one update.
+    first=event.get("link_history_start",0)
+    for entry in rows(db,"""select h.link_id,h.before_json,h.after_json from link_history h
+              join link l on l.id=h.link_id and l.material=h.material
+              where h.material=? and h.id>? and h.action='材料修订待重认' and l.valid_revision=?
+              and not exists(select 1 from link_history n where n.material=h.material and n.link_id=h.link_id and n.id>h.id)""",
+              material,first,-published):
+        current=one(db,"select * from link where id=?",entry["link_id"])
+        before=json.loads(entry["before_json"])
+        if current!=json.loads(entry["after_json"]):
+            continue
+        db.execute("update link set valid_revision=? where id=?",(before["valid_revision"],entry["link_id"]))
+        capture_link(db,entry["link_id"],current,actor,"撤销草稿恢复原关联")
+
+
 def supplier_revision(db, m, d, actor):
     mid, old_rev = m["id"], m["revision"]
     report_kind = d.get("report_kind")
@@ -236,23 +266,36 @@ def supplier_revision(db, m, d, actor):
         require(isinstance(expected, int) and not isinstance(expected, bool) and expected > 0,
                 "需提供有效的原材料修订号")
     else:
-        expected = old_rev - 1 if m["state"] == "DRAFT" else old_rev
-    eid = "material-revision:" + js([mid, expected])
+        if m["state"] == "DRAFT" and old_rev>1:
+            source=one(db,"select max(revision) as revision from material_revision where material=? and revision<?",mid,old_rev)
+            expected=source["revision"] or old_rev-1
+        else:
+            expected=old_rev
+    # Keep abandoned revisions reserved: their evidence, review history and receipts remain immutable.
+    new_rev=next_material_revision(db,mid,expected)
+    if "next_revision" in d or new_rev!=expected+1:
+        require(type(d.get("next_revision")) is int and d["next_revision"]==new_rev,
+                "材料草稿已变化，请重新打开档案后发起更新")
+    eid = "material-revision:" + js([mid, new_rev-1])
     previous = one(db, "select result,payload from event where id=?", eid)
     if previous:
+        original=json.loads(previous["payload"])
+        require(original["before"]["revision"]==expected,"更新所依据的材料版本已变化，请重新打开档案")
         if report_kind is not None:
-            require(json.loads(previous["payload"]).get("report_kind")==report_kind,
+            require(original.get("report_kind")==report_kind,
                     "已发起另一种材料更新，请打开当前草稿核对")
         return json.loads(previous["result"])
     require(m["state"] == "PUBLISHED" and expected == old_rev, "只可从当前已发布修订重新发起认证")
     capture_material(db,mid,actor,"修订前存档")
-    new_rev = old_rev + 1
     updated = db.execute("""update material set state='DRAFT',revision=?
                             where id=? and state='PUBLISHED' and revision=?""", (new_rev, mid, old_rev))
     require(updated.rowcount == 1, "材料状态已变更，请刷新档案")
     if report_kind:
         db.execute("""insert into composition(material,revision,cas,ppm)
                       select material,?,cas,ppm from composition where material=? and revision=?""", (new_rev, mid, old_rev))
+        db.execute("""insert into composition_other_line(material,revision,line_no,name,ppm,remark)
+                      select material,?,line_no,name,ppm,remark from composition_other_line where material=? and revision=?""",
+                   (new_rev,mid,old_rev))
         db.execute("""insert into draft_other_detail(material,revision,remark)
                       select material,?,remark from draft_other_detail where material=? and revision=?""", (new_rev, mid, old_rev))
         db.execute("""insert into survey(material,revision,name)
@@ -301,6 +344,7 @@ def supplier_revision(db, m, d, actor):
                            (copied.lastrowid,report["id"]))
     items = [r["item"] for r in rows(db, "select distinct item from link where material=? order by item", mid)]
     before_links=rows(db,"select * from link where material=?",mid)
+    link_history_start=one(db,"select max(id) as id from link_history where material=?",mid)["id"] or 0
     db.execute("update link set valid_revision=? where material=?", (-old_rev, mid))
     for link in before_links:
         capture_link(db,link["id"],link,actor,"材料修订待重认")
@@ -322,7 +366,7 @@ def supplier_revision(db, m, d, actor):
         else:
             tasks.append(task_new(db, item, m["supplier"], "变更重认证", reason, {}))
     payload = dict(event_id=eid, type="material", material=mid, supplier=m["supplier"], actor=actor,
-                   items=items, reason=reason, report_kind=report_kind,
+                   items=items, reason=reason, report_kind=report_kind,link_history_start=link_history_start,
                    before={"revision":old_rev},after={"revision":new_rev})
     result = dict(material=mid, revision=new_rev, items=items, tasks=tasks,
                   diff=[dict(field="revision", before=old_rev, after=new_rev)])
@@ -651,18 +695,34 @@ def apply(db, action, d, user):
         if color is not None:
             db.execute("update material set color=? where id=?", (color.strip(),mid))
     elif action=="delete_material":
-        from portal import material_review_events
         require(role=="supplier","仅材料所属供应商可删除草稿")
         mid=string(d,"material")
         m=one(db,"select * from material where id=? and supplier=?",mid,user["supplier"])
-        require(m and m["revision"]==1 and type(d.get("revision")) is int and d["revision"]==1,
-                "材料不存在或版本已变化，请刷新档案")
-        if m["state"]!="DELETED":
-            linked=one(db,"select 1 from link where material=? union all select 1 from link_history where material=? limit 1",mid,mid)
-            require(m["state"]=="DRAFT" and not linked and not material_review_events(db,mid),
-                    "只可删除从未提交审核且从未被任务关联的初始草稿")
-            db.execute("update material set state='DELETED' where id=? and state='DRAFT'",(mid,))
+        rev=d.get("revision")
+        require(m and type(rev) is int and rev>0,"材料不存在或版本已变化，请刷新档案")
         result=dict(deleted=True,material=mid)
+        restored=one(db,"select published_revision from discarded_material_revision where material=? and revision=?",mid,rev)
+        if restored and m["state"]=="PUBLISHED" and m["revision"]==restored["published_revision"]:
+            return {**result,"published_revision":m["revision"]}
+        require(m["revision"]==rev,"材料版本已变化，请刷新档案")
+        if m["state"]=="DELETED" and rev==1:
+            return result
+        require(m["state"]=="DRAFT","仅可删除本厂的材料草稿，请刷新档案")
+        issue,published=draft_deletion_options(db,[m])[mid]
+        require(not issue,issue)
+        if rev==1:
+            changed=db.execute("update material set state='DELETED' where id=? and revision=? and state='DRAFT'",(mid,rev))
+        else:
+            result["published_revision"]=published["revision"]
+            db.execute("insert into discarded_material_revision(material,revision,published_revision) values(?,?,?)",
+                       (mid,rev,published["revision"]))
+            changed=db.execute("""update material set name=?,class=?,model=?,maker=?,color=?,revision=?,state='PUBLISHED'
+                               where id=? and revision=? and state='DRAFT'""",
+                               (published["name"],published["class"],published["model"],published["maker"],published.get("color") or "",
+                                published["revision"],mid,rev))
+            restore_revision_links(db,mid,rev,published["revision"],actor)
+        require(changed.rowcount==1,"材料状态已变化，请刷新档案")
+        flow_review.clear_stage(db,m)
     elif action=="a17_review":
         from portal import task_material_checks
         task=one(db,"select * from task where id=?",d.get("task")) if type(d.get("task")) is int else None
@@ -734,6 +794,8 @@ def apply(db, action, d, user):
                                                             material_returned(m,material_review_events(db,mid))))
                     if user.get("require_rohs10") and one(db,"select 1 from composition where material=? and revision=? and cas='/'",mid,rev):
                         save_other_remark(db,mid,rev,None,required=True)
+                        require(not one(db,"select 1 from composition_other_line where material=? and revision=? and trim(remark)=''",mid,rev),
+                                "选择其他（Other）时请填写每一行的成分备注")
                     db.execute("delete from material_draft_form where material=? and revision=?",(mid,rev))
                 db.execute("update material set state=? where id=?",("REVIEW" if action=="submit" else "PUBLISHED",mid))
                 if action=="approve":
@@ -750,11 +812,26 @@ def apply(db, action, d, user):
             cas = string(d,"cas")
             require(one(db,"select 1 from chemical where cas=?",cas),"请先维护 CAS 主数据")
             if cas=="/":
-                save_other_remark(db,*mr,d.get("remark"),required=bool(user.get("require_rohs10") or "remark" in d))
-            db.execute("""insert into composition values(?,?,?,?) on conflict(material,revision,cas)
-                          do update set ppm=excluded.ppm""", (*mr,cas,number(d["ppm"],ceiling=1e6)))
-            values=db.execute("select ppm from composition where material=? and revision=?",mr)
-            require(sum(Decimal(str(r["ppm"])) for r in values)<=1_000_000,"成分总量超过 100%")
+                entries=other_component_lines(db,*mr)
+                if not entries:
+                    legacy=one(db,"""select c.ppm,d.remark from composition c left join draft_other_detail d
+                                     on d.material=c.material and d.revision=c.revision
+                                     where c.material=? and c.revision=? and c.cas='/'""",*mr)
+                    if legacy:
+                        entries=[{"ppm":legacy["ppm"],**({"remark":legacy["remark"]} if legacy["remark"] else {})}]
+                index=d.get("line_no",1 if len(entries)<=1 else None)
+                require(type(index) is int and 1<=index<=min(len(entries)+1,2000),"请选定要更新的无 CAS 成分行")
+                entry={k:d[k] for k in ("name","remark") if k in d}
+                entry["ppm"]=number(d["ppm"],ceiling=1e6)
+                if index==len(entries)+1:
+                    entries.append(entry)
+                else:
+                    entries[index-1]={**entries[index-1],**entry}
+                replace_other_components(db,*mr,entries,user.get("require_rohs10"))
+            else:
+                db.execute("""insert into composition values(?,?,?,?) on conflict(material,revision,cas)
+                              do update set ppm=excluded.ppm""", (*mr,cas,number(d["ppm"],ceiling=1e6)))
+            require(composition_total(db,*mr)<=1_000_000,"成分总量超过 100%")
         elif action=="surveys":
             if "revision" in d:
                 require(type(d["revision"]) is int and d["revision"]==m["revision"],
@@ -799,8 +876,8 @@ def apply(db, action, d, user):
             expires = day(string(d, "expires")) if d.get("expires") else expiry_cap
             require(issued<=date.today().isoformat() and (expires is None or issued<=expires),"生效日期或失效日期有误")
             require(not expiry_cap or expires<=expiry_cap,"请核对有效期：RoHS、卤素和 REACH 报告从签发日起计一年，MSDS 最长五年")
-            if user["role"] == "supplier" and kind in ("TEST", "HALOGEN", "REACH"):
-                require(expires >= date.today().isoformat(), "报告已过期，请上传有效的报告原件")
+            if user["role"] == "supplier" and kind in LAB_REPORT_LABELS:
+                require(expires >= date.today().isoformat(), f"{LAB_REPORT_LABELS[kind]}已过期，请上传有效的报告原件")
             values_json = js(values)
             digest = hashlib.sha256(data).hexdigest()
             report_number = ("MSDS-"+digest[:24].upper()) if kind=="MSDS" and d.get("number") in (None,"") else string(d,"number")
@@ -929,6 +1006,7 @@ def apply(db, action, d, user):
         audit_fields["revision"] = rev
     if action == "revise":
         # When the same request is retried, retain the original source revision.
-        audit_fields["revision"] = result["revision"] - 1
+        audit_fields["revision"] = result["diff"][0]["before"]
+        audit_fields["event_id"]="material-revision:"+js([result["material"],result["revision"]-1])
     audit(db,actor,action,audit_fields)
     return result

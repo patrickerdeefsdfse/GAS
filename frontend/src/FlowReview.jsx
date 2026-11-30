@@ -64,6 +64,7 @@ export function ReviewOwner({stage}){
 
 export function Rectification({detail,record,employee=false}) {
   const t=useSupplierText();
+  const supplier=useApp().data.user.role==='supplier';
   const [advice,setAdvice]=useState(''),[busy,working]=useState(false),[error,setError]=useState('');
   if(!detail)return null;
   async function ask(){
@@ -72,8 +73,8 @@ export function Rectification({detail,record,employee=false}) {
     catch(err){setError(err.message);}finally{working(false);}
   }
   return <section className="admin-content-detail"><h4>{t('退回与整改')}</h4>
-    {(detail.target||detail.category)&&<p>{[detail.target,detail.category].filter(Boolean).map(t).join(' · ')}</p>}
-    <ul>{detail.checklist.map((x,i)=><li key={i}>{x}</li>)}</ul>
+    {(detail.target||detail.category)&&<p className={supplier?'supplier-rejection-reason':undefined}>{[detail.target,detail.category].filter(Boolean).map(t).join(' · ')}</p>}
+    <ul className={supplier?'supplier-rejection-reason':undefined}>{detail.checklist.map((x,i)=><li key={i}>{x}</li>)}</ul>
     {detail.correction_note&&<><p>{t('整改说明')}　{detail.correction_note}</p>
       <Table rows={detail.differences} cols={['field','before','after']} columnLabels={{field:'差异字段',before:'退回时',after:'重提后'}}
         renderCell={(column,row)=>column==='field'&&row.field
