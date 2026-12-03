@@ -12,7 +12,8 @@ from unicodedata import normalize
 
 from ai_review import AIInvalidResponse, AIUnavailable, KEY_FORMAT, _bounded_file, _paths, _request_json
 from files import MAX_REPORT_BYTES, report_pdf_signature
-from reports import ROHS_KEYS, permits_report_page, printed_group_key, table_reading_key, test_key
+from prompt_templates import supplier_report_guidance
+from reports import ROHS_KEYS, permits_report_page, printed_group_key, rohs_not_detected, table_reading_key, test_key
 from supplemental_results import KEYS as ASSAYS, assay_row, assess_rows
 from workflow import cas_ok
 
@@ -60,7 +61,7 @@ _PROMPTS = {
         "其他版式若无法逐格转写，仅在能看清同一行样品结果时写入 rows，用 item_label 逐字照抄该行项目名；"
         "明确的组别另填 group_label 和 group_result=true。"
         "样品编号照抄并保留前导零；无编号的单一结果列填空字符串，无法对应的多样品列不要输出。"
-        "raw 保留读数原文（如 N.D.、<0.1），unit 单独填原文单位。Cr6+ 面积单位照录。"
+        "raw 保留读数原文（如 N.D.、<0.1）。六价铬样品结果写 Negative 时原样填写。unit 单独填原文单位，面积单位照录。"
         "CTI 表常把 N.D. 的计量单位印在同一行的方法检出限 MDL 栏。"
         "当结果没有自带单位，请在 mdl 填该行 MDL 原文，如 2 mg/kg。不要填限值栏；MDL 数字不能作为结果。"
         + _FIELD_PROMPT + "检测机构照抄签发栏、签章或机构落款的法人全称，保留地区/分公司，原文英文即用英文。"
@@ -87,8 +88,11 @@ _PROMPTS.update({kind: _COMMON + _FIELD_PROMPT + '若明确标注结论，照录
                  '"rows":[{"name":"原文名","cas":"","sample":"","raw":"原始读数","unit":"原始单位"}]}。'
                  for kind in ("HALOGEN", "REACH")})
 
-_SUPPLIER_READING = (
-    "供应商原件识别 V1.4。fields.number 保留 R1/R1X1C 等后缀；原件明确注明该报告失效日期才填 fields.expires。"
+_SUPPLIER_PAGE_CONTRACT = (
+    "本调用只承担当前报告页的原文取证。模板中的整份结果、日期计算、单位换算、规范比对、提示分级及表单填充由系统在汇总后执行。"
+    "仅返回以下本页 JSON 结构，不能改用整份报告的 JSON。raw 和表格单元格逐字照抄 Negative、ND、<LOQ 等原文。"
+    "本系统将明写 ND、N.D.、未检出，以及六价铬的 Negative 或阴性作为未检出。明确的 <5 和 <LOQ 等带界限结果必须保留比较符，不能写成实测超限。"
+    "fields.number 保留 R1/R1X1C 等后缀；原件明确注明该报告失效日期才填 fields.expires。"
     "仅把原文直接标出的报告总体结论照抄到 fields.conclusion。没有结论或看不清均填 null。"
     "未测/不适用与未检出分别保留原文；缺页、列不清或未见项目不得推成 NA 或 ND。"
     "检测行的 mdl 与 limit 各自照录，不能将检出限当作样品读数。"
@@ -104,7 +108,8 @@ def configured():
 
 
 def auto_approved(kind=None):
-    return kind=="TEST" or os.environ.get("ENV_REPORT_VISION_AUTO_ENABLED", "0") == "1"
+    default="1" if kind in ("HALOGEN","REACH") else "0"
+    return kind=="TEST" or os.environ.get("ENV_REPORT_VISION_AUTO_ENABLED", default) == "1"
 
 
 def _credential():
@@ -155,15 +160,15 @@ def _rohs(row,page):
         if annotated:
             unit=annotated[1]
     from supplier_interpretation import non_detect_marker
-    markers={token:non_detect_marker(token)} if non_detect_marker(token) else {}
-    mdl=_MDL.fullmatch(normalize("NFKC",_constraint(row,"mdl"))) if token in markers else None
+    marker=non_detect_marker(token,key)
+    mdl=_MDL.fullmatch(normalize("NFKC",_constraint(row,"mdl"))) if marker else None
     if not unit and mdl:
         unit=mdl[1]
     unit_token=normalize("NFKC",unit).lower().replace(" ","").replace("μ","u")
-    value=None
+    value=marker if rohs_not_detected(key,raw) and unit_token in ("","-","—","/") else None
     if unit_token in ("mg/kg","ppm") or (key=="Cr6+" and unit_token in ("ug/cm2","ug/cm^2")):
-        if token in markers:
-            value=markers[token]
+        if marker:
+            value=marker
         elif re.fullmatch(r"(?:\d{1,7}(?:\.\d{1,12})?|\.\d{1,12})",token) and float(token)<=1_000_000:
             value=float(token)
     issue="" if value is not None else (_MISSING_ROHS_READING if not raw else "请核对原文限定符、单位或读数")
@@ -243,8 +248,9 @@ def _table_rows(tables,page,*,groups_only=False):
         mdl=[i for i,h in enumerate(labels) if h=="mdl"]
         resolved=dict(samples)
         identity_headers=[resolved.get(i) or h for i,h in enumerate(labels)]
-        if len(units)>1 or not samples or (not units and len(mdl)!=1 and not all(header_units[i] for i,_ in samples)) or len(set(identity_headers))!=len(identity_headers):
+        if len(units)>1 or not samples or len(set(identity_headers))!=len(identity_headers):
             continue
+        no_unit_column=not units and len(mdl)!=1 and not all(header_units[i] for i,_ in samples)
         for cells in body[:30]:
             if (not isinstance(cells,list) or len(cells)!=len(headers)
                     or not all(isinstance(cell,str) and len(cell)<=160 for cell in cells)):
@@ -256,6 +262,8 @@ def _table_rows(tables,page,*,groups_only=False):
             for index,sample in samples:
                 raw=cells[index].strip()
                 if raw in ("","-","–","—"):
+                    continue
+                if no_unit_column and not rohs_not_detected(key,raw):
                     continue
                 unit=cells[units[0]].strip() if units else header_units[index]
                 if units and header_units[index]:
@@ -285,7 +293,10 @@ def _reading_fact(row):
     if row["value"] is None or row["issue"]:
         return (None,row["raw"],row["unit"],row["issue"])
     unit=normalize("NFKC",row["unit"]).lower().replace(" ","")
-    return (row["value"],"mass" if unit in ("ppm","mg/kg") else "area")
+    value="ND" if row["key"]=="Cr6+" and row["value"]=="Negative" else row["value"]
+    if row["key"]=="Cr6+" and value=="ND" and unit in ("","-","—","/"):
+        return (value,"qualitative")
+    return (value,"mass" if unit in ("ppm","mg/kg") else "area")
 
 
 def _discard_empty_reading(options):
@@ -449,7 +460,7 @@ def extract_vision(original,kind,page, *, automatic=False, legacy=False):
         image=_render_image(original,page,kind=kind,timeout=4 if automatic and not queued_rohs else 12)
         prompt=_PROMPTS[kind]
         if kind!="MSDS":
-            prompt+=_SUPPLIER_READING
+            prompt=supplier_report_guidance(kind)+"\n\n"+_SUPPLIER_PAGE_CONTRACT+"\n"+prompt
         if kind=="TEST":
             prompt+=(" 若本页有明确的机构签发栏，在 fields.issuer_quote 逐字抄下完整签发标签和紧随其后的机构全名，"
                      "换行以空格连接。封面 Signed for and on behalf of 引出的机构是签发方；页脚集团声明、"

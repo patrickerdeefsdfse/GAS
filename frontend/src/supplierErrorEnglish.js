@@ -76,6 +76,7 @@ const messages = {
   '同编号报告的豁免条款不一致，请核对原记录':'The exemptions differ from the archived report with this number. Check the original record.',
   '本版本已保存该报告编号':'This report number is already saved in this revision.',
   '请核对报告的生效日期和有效期':'Check the report effective date and validity period.',
+  '这个生效日期会使另一份报告成为本版的送审原件。请核对两份报告的日期，确认本次要提交的原件':'This effective date would make a different report the source for this submission. Check both report dates and confirm which original to submit.',
   '生效日期或失效日期有误':'Check the effective date and expiry date.',
   '请核对有效期：RoHS、卤素和 REACH 报告从签发日起计一年，MSDS 最长五年':'Check the expiry date. RoHS, halogen and REACH reports are valid for one year from issue. An MSDS is valid for up to five years.',
   '报告已过期，请上传有效的报告原件':'This report has expired. Upload a current original report.',

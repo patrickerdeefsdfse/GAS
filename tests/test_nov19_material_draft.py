@@ -2,7 +2,7 @@
 import base64
 import hashlib
 import json
-from datetime import date
+from datetime import date, timedelta
 from werkzeug.http import parse_options_header
 
 from reports import ROHS_KEYS
@@ -184,6 +184,35 @@ class SupplierDraftFormTest(WorkbenchCase):
         self.act("reject",{**lookup,"reason":"合成审核"},"review")
         response=self.act("material_packet",{**packet,"request_id":"nov20-after-return"},"vendor",400)
         self.assertIn("已提交过审核",response["error"])
+
+    def test_correcting_draft_date_keeps_the_selected_report_current(self):
+        today=date.today()
+        earlier=(today-timedelta(days=5)).isoformat()
+        readings=dict.fromkeys(ROHS_KEYS,"ND")
+        first=self.document("TEST","REPORT-A",issued=earlier,values=readings)
+        second=self.document("TEST","REPORT-B",values=readings,
+                             data=base64.b64encode(pdf_fixture("REPORT-B")).decode())
+        saved=self.act("material_packet",self.packet(reports=[first,self.document("MSDS")],draft_fields={}),"vendor")
+        lookup={"material":saved["material"]}
+        self.act("material_packet",self.packet(**lookup,revision=1,request_id="replace",reports=[second],draft_fields={}),"vendor")
+
+        def current():
+            archive=self.get("/api/material",lookup,"vendor").get_json()
+            return next(report for report in archive["reports"] if report["kind"]=="TEST")
+
+        selected=current()
+        self.assertEqual(selected["number"],"REPORT-B")
+        correction={"kind":"TEST","evidence_id":selected["id"],"source_sha":selected["sha"],"number":"REPORT-B"}
+        packet=self.packet(**lookup,revision=1,request_id="correct-date",submit=True)
+        older=(today-timedelta(days=6)).isoformat()
+        rejected=self.act("material_packet",{**packet,"report_corrections":[{**correction,"issued":older}]},"vendor",400)
+        self.assertIn("另一份报告",rejected["error"])
+        self.assertEqual((current()["id"],current()["issued"]),(selected["id"],second["issued"]))
+        # A true correction to the same date as the previous original keeps the newer upload.
+        submitted=self.act("material_packet",{**packet,"report_corrections":[{**correction,"issued":earlier}]},"vendor")
+        self.assertEqual(submitted["state"],"REVIEW")
+        amended=current()
+        self.assertEqual((amended["id"],amended["sha"],amended["issued"]),(selected["id"],selected["sha"],earlier))
 
     def test_unfinished_pdf_draft_is_private_and_promotes_using_same_bytes(self):
         uploads=[{key:value for key,value in self.document(kind).items() if key in ("kind","filename","data")}

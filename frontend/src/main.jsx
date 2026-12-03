@@ -108,7 +108,7 @@ function Login({refresh,initialError,access,notice,language,onToggle}) {
 }
 const pageHelp={
   待办任务:['查看待审核的物料环保认证、均质材料认证和环保调查。',''],
-  均质库:['按供应商、资料状态和调查项查看均质材料。','查看本厂的材料与历史报告，办理到期更新。'],
+  均质库:['按报告状态和流程状态查看均质材料。','查看本厂的材料与历史报告，办理到期更新。'],
   创建均质:['','填写材料和成分，并上传对应的报告原件。'],
   产品管理:['查询物料或 BOM，核对供货来源后导出客户资料。'],
   物质库:['查找 CAS 资料，追溯物质涉及的均质、料号和供应商。'],
@@ -124,6 +124,10 @@ function pageFromUrl(){
 }
 function writePageUrl(name,replace=false,task=null) {
   const url=new URL(location.href);
+  if(name!=='麦米环保标准'&&url.searchParams.has('clause')){
+    url.searchParams.delete('clause');
+    url.searchParams.delete('substance');
+  }
   if(name===pages[0])url.searchParams.delete('page');else url.searchParams.set('page',name);
   if(url.hash==='#workspace-title')url.hash='';
   if(url.href!==location.href||(history.state?.task??null)!==task)history[replace?'replaceState':'pushState'](task==null?null:{task},'',url);

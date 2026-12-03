@@ -142,7 +142,41 @@ def template_token(config):
 
 def accepted_snapshot(claim,category):
     return bool(claim and claim.get("approved_by") and claim.get("customer_acceptance")=="接受"
-                and claim.get("material_class")==category and (claim.get("expires") or "")>=policy_today())
+                and claim.get("material_class")==category and claim.get("rationale")
+                and (not claim.get("expires") or claim["expires"]>=policy_today()))
+
+
+def describe_review_choice(db,eid,key,claim,category,*,recorded=False):
+    code=claim["code"]
+    frozen=accepted_snapshot(claim,category)
+    configured=one(db,"select * from rohs_clause_review_config where substance=? and code=?",key,code)
+    if recorded and configured and claim.get("customer") and configured["customer"] and configured["customer"]!=claim["customer"]:
+        # A later policy for another customer does not amend this customer's signed record.
+        configured=None
+    clause=one(db,"select * from rohs_exemption_clause where substance=? and code=?",key,code)
+    scope=one(db,"select * from rohs_clause_scope where substance=? and code=?",key,code)
+    status=clause_status(clause,category,scope) if clause else {"reason":"条款已移除","expires":""}
+    config=configured or (claim if frozen else {})
+    rationale=config.get("rationale") or (clause or claim)["description"]
+    fields=("basis_sha","basis_filename","rationale","customer","expires","customer_acceptance")
+    values={k:config.get(k) or "" for k in fields}
+    values["rationale"]=rationale
+    if configured and (not frozen or any(values[k]!=(claim.get(k) or "") for k in fields if k!="customer_acceptance")):
+        claim["review_config"]={**configured,"basis_token":template_token(configured)}
+    reason=status["reason"]
+    if not reason:
+        if values["expires"] and values["expires"]<policy_today():
+            reason="豁免依据已到期，请先更新员工配置"
+        elif values["customer_acceptance"]=="不接受":
+            reason="配置记录为客户不接受，无法确认接受"
+    decision=claim.get("customer_acceptance") if claim.get("approved_by") else None
+    token=hashlib.sha256(js([eid,key,code,category,clause and clause["description"],claim.get("approved_by"),[claim.get(k) for k in fields],
+                             [values[k] for k in fields],status["expires"],reason]).encode()).hexdigest()
+    claim["review_action"]=dict(decision=decision,customer=values["customer"],rationale=rationale,
+                                basis_expires=values["expires"],clause_expires=status["expires"],
+                                can_accept=not reason,accept_reason=f"{key} {code} {reason}" if reason else "",
+                                claim_token=token)
+    return values
 
 
 def attach_exemptions(db, reports, *, internal, review_evidence=None, category=None):
@@ -162,13 +196,8 @@ def attach_exemptions(db, reports, *, internal, review_evidence=None, category=N
                 if claim:
                     claim.update({key:value for key,value in row.items() if key not in ("evidence_id","substance")})
             if review_evidence in ids:
-                for row in rows(db,"""select e.evidence_id,c.* from evidence_exemption e
-                    join rohs_clause_review_config c on e.substance=c.substance and e.code=c.code
-                    where e.evidence_id=?""",review_evidence):
-                    ident=row.pop("evidence_id")
-                    claim=by_id[ident]["exemptions"][row["substance"]]
-                    if not accepted_snapshot(claim,category):
-                        claim["review_config"]={**row,"basis_token":template_token(row)}
+                for key,claim in by_id[review_evidence].get("exemptions",{}).items():
+                    describe_review_choice(db,review_evidence,key,claim,category)
         for row in rows(db,f"select * from evidence_rohs_limits where evidence_id in ({marks})",*ids):
             by_id[row["evidence_id"]]["rohs_policy"]=json.loads(row["limits_json"])
 
@@ -260,14 +289,23 @@ def update_claims(db,evidence_id,material,selected,details,actor):
             (evidence_id,substance,material["class"],basis["sha"],basis["filename"],rationale,expires,customer,acceptance))
 
 
-def check_claims(db,evidence_id,category,approve=False):
-    for claim in exemption_register(db,evidence_id):
+def check_claims(db,evidence_id,category,approve=False,*,delivery_customer=None):
+    claims=exemption_register(db,evidence_id)
+    for claim in claims:
         key,code=claim["substance"],claim["code"]
         selectable_clause(db,key,code,category)
         if approve:
-            require(claim["basis_sha"] and claim["material_class"]==category and claim["expires"]>=policy_today(),
-                    f"{key} {code} 请先由员工核对有效的豁免依据")
-            require(claim["approved_by"] and claim["customer_acceptance"]=="接受",f"{key} {code} 请先审核适用性并确认客户接受")
+            require(not (claim["approved_by"] and claim["customer_acceptance"]=="不接受"),
+                    f"{key} {code} 本次未采用此豁免，请核实申报或退回供应商补正")
+            require(accepted_snapshot(claim,category),f"{key} {code} 请先由员工核对有效的豁免依据并确认本次适用")
+            describe_review_choice(db,evidence_id,key,claim,category,recorded=True)
+            action=claim["review_action"]
+            require(action["can_accept"],action["accept_reason"])
+            if delivery_customer is not None:
+                require(claim["customer"] and claim["customer"]==delivery_customer,"豁免接受凭据与本次交付客户不一致")
+                require(claim["basis_sha"] and claim["basis_filename"],f"{key} {code} 缺少本次客户交付的豁免依据文件")
+                claim["expires"]=min(filter(None,(claim["expires"],action["basis_expires"],action["clause_expires"])),default="")
+    return claims
 
 
 def register_rohs(app, employee):
@@ -303,39 +341,49 @@ def register_rohs(app, employee):
         from core import latest
         require(m and latest(g.db,m["id"],m["revision"]).get("TEST",{}).get("id")==eid,"请重新打开待审材料")
         from flow_review import check_round
+        if g.user.get("require_review_token"):
+            require("expected_round" in d,"请刷新材料后确认当前送审批次")
         current=check_round(g.db,m,d,g.user["name"])
         require(current.get("reviewer")==g.user["name"],"请先开始审核此份材料")
-        registered=one(g.db,"select code from evidence_exemption where evidence_id=? and substance=?",eid,key)
+        registered=one(g.db,"select code,description from evidence_exemption where evidence_id=? and substance=?",eid,key)
         require(registered,"材料未选择此物质的豁免条款")
         code=registered["code"]
-        _,status=selectable_clause(g.db,key,code,m["class"])
         result=d.get("acceptance")
         require(result in ("接受","不接受"),"请核对客户接受情况")
-        snapshot=one(g.db,"select * from rohs_claim_review where evidence_id=? and substance=?",eid,key)
-        existing=accepted_snapshot(snapshot,m["class"])
-        config=snapshot if existing else one(g.db,"select * from rohs_clause_review_config where substance=? and code=?",key,code)
-        require(config and all(config[k] for k in ("rationale","customer","expires","basis_sha","basis_filename")),
-                f"{key} {code} 请先在 RoHS 豁免条款配置中补齐适用说明、客户、有效期和依据文件")
-        require(config["expires"]>=policy_today(),f"{key} {code} 豁免依据已到期，请先更新员工配置")
-        if not existing:
-            require(d.get("basis_token")==template_token(config),"豁免审核配置已更新，请刷新材料后核对当前依据")
+        snapshot=one(g.db,"select * from rohs_claim_review where evidence_id=? and substance=?",eid,key) or {}
+        def claim_details(record):
+            return {**registered,**{k:v for k,v in record.items() if k not in ("evidence_id","substance")}}
+        claim=claim_details(snapshot)
+        config=describe_review_choice(g.db,eid,key,claim,m["class"])
+        action=claim["review_action"]
+        if result=="接受":
+            require(action["can_accept"],action["accept_reason"])
+        values={k:config.get(k) or "" for k in ("basis_sha","basis_filename","rationale","expires","customer")}
+        values.update(material_class=m["class"],customer_acceptance=result,approved_by=g.user["name"])
+        from workflow import material_review_token
+        if result=="接受" and values["basis_sha"]:
+            from files import stored_file_bytes
+            stored_file_bytes(g.db,values["basis_sha"])
+        if all(snapshot.get(k)==v for k,v in values.items()):
+            return jsonify(saved=True,claim=claim,review_token=material_review_token(g.db,m))
+        if "claim_token" in d:
+            require(d["claim_token"]==action["claim_token"],"该条款或本项审核结果已更新，请刷新材料后核对")
+        elif claim.get("review_config"):
+            require(d.get("basis_token")==claim["review_config"]["basis_token"],"豁免审核配置已更新，请刷新材料后核对当前依据")
         else:
-            require(not d.get("basis_token"),"该豁免已完成核定，请刷新后查看已采用的依据")
-        if not existing and config["customer_acceptance"]=="不接受":
-            require(result=="不接受","配置记录为客户不接受，无法确认接受")
-        from files import stored_file_bytes
-        stored_file_bytes(g.db,config["basis_sha"])
-        expires=min(config["expires"],status["expires"]) if status["expires"] else config["expires"]
+            require(accepted_snapshot(snapshot,m["class"]) and not d.get("basis_token"),"请刷新材料后核对当前豁免依据")
         g.db.execute("""insert into rohs_claim_review(evidence_id,substance,material_class,basis_sha,basis_filename,
             rationale,expires,customer,customer_acceptance,approved_by) values(?,?,?,?,?,?,?,?,?,?)
             on conflict(evidence_id,substance) do update set material_class=excluded.material_class,
             basis_sha=excluded.basis_sha,basis_filename=excluded.basis_filename,rationale=excluded.rationale,
             expires=excluded.expires,customer=excluded.customer,customer_acceptance=excluded.customer_acceptance,
-            approved_by=excluded.approved_by""",(eid,key,m["class"],config["basis_sha"],config["basis_filename"],
-            config["rationale"],expires,config["customer"],result,g.user["name"]))
+            approved_by=excluded.approved_by""",(eid,key,m["class"],values["basis_sha"],values["basis_filename"],
+            values["rationale"],values["expires"],values["customer"],result,g.user["name"]))
         audit(g.db,g.user["name"],"审核豁免适用性",{"material":m["id"],"revision":m["revision"],"substance":key,
-             "code":code,"basis_sha":config["basis_sha"],"expires":expires,"acceptance":result})
-        return jsonify(saved=True)
+             "code":code,"basis_sha":values["basis_sha"],"expires":values["expires"],"customer":values["customer"],"acceptance":result})
+        updated=claim_details(values)
+        describe_review_choice(g.db,eid,key,updated,m["class"])
+        return jsonify(saved=True,claim=updated,review_token=material_review_token(g.db,m))
 
     @app.get("/api/material-policy/clause-config")
     def read_clause_config():

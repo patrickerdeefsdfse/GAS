@@ -20,6 +20,9 @@ function ReportReview({report,task,material,basis,customer,editable,refresh}){
     try{await refresh();}catch(e){setError(e.message);}
   }
   const verification=report.third_party;
+  const findings=report.differences||[];
+  const checked=findings.filter(row=>!row.unconfirmed);
+  const pending=findings.filter(row=>row.unconfirmed);
   return <section className="cert-disclosure" aria-label={kinds[report.kind]+' 报告解读'}>
     <h4>{kinds[report.kind]} 报告 · {report.number||'编号待核'}</h4>
     <dl>
@@ -35,9 +38,10 @@ function ReportReview({report,task,material,basis,customer,editable,refresh}){
       {report.has_reading&&report.preliminary?.status&&<p>上传时的初判　{initialStates[report.preliminary.status]||'待复核'}</p>}
       <p>已填 {report.coverage_total-report.missing_items.length} / {report.coverage_total} 个检测项目。</p>
       {report.missing_items.length>0&&<details><summary>查看未填项目</summary><p>{report.missing_items.join('、')}</p></details>}
-      {report.differences.length>0&&<><h5>原件与填报差异</h5><ul>{report.differences.map((row,i)=>
-        <li key={i}>{row.field}　原件 {row.reported}，填报 {row.entered}{row.page?' · 第 '+row.page+' 页':''}
-          {row.sample?' · 样品 '+row.sample:''}{row.reason?' · '+row.reason:''}</li>)}</ul></>}
+      {[[checked,'原件与填报差异'],[pending,'原件读数待核']].map(([rows,title])=>rows.length>0&&
+        <React.Fragment key={title}><h5>{title}</h5><ul>{rows.map((row,i)=>
+          <li key={i}>{row.field}　{row.unconfirmed?'填报 '+row.entered:'原件 '+row.reported+'，填报 '+row.entered}
+            {row.page?' · 第 '+row.page+' 页':''}{row.sample?' · 样品 '+row.sample:''}{row.reason?' · '+row.reason:''}</li>)}</ul></React.Fragment>)}
       {!!report.standard_alerts.length&&<p>有 {report.standard_alerts.length} 项规范提示。请结合材料实际用途与对应条款核查。</p>}
       {verification.reference&&<p>核验依据　{verification.reference}</p>}
       {editable&&<div className="actions"><button type="button" className="quiet" onClick={()=>setChecking(true)}>办理第三方验真</button>

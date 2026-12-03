@@ -2,7 +2,7 @@ import {testItems,displayLimit,overLimit} from './RohsForm';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import SupplementalResults from './SupplementalResults';
 import React,{useEffect,useRef,useState} from 'react';
-import {api,can,decode,fmt,linkState,localMinute,percentFromPpm,terms} from './domain';
+import {api,associationUsage,can,decode,fmt,linkState,localMinute,percentFromPpm,terms} from './domain';
 import {Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 import {EvidenceAuthenticity,useEvidenceCheck} from './EvidenceAuthenticity';
 import {compareMsdsContent} from './msdsConcentration';
@@ -14,6 +14,13 @@ const materialColumns={id:terms.materialCode,material:terms.materialCode,name:te
 const usageColumns={id:terms.usageId,link_id:terms.usageId,item:'物料编码',path:terms.subpart,
   weight:terms.unitWeight,unit:terms.weightUnit,quantity:terms.materialCount,valid_revision:'关联版本'};
 const reportColumns={revision:'版本',kind:'报告类型',issuer:'检测机构',issued:'生效日期',expires:'失效日期',conclusion:'报告结论（按原件）'};
+
+function LinkedItemTable({links,flowQuery=false,showStatus=false,actions}) {
+  const rows=(links||[]).map(link=>({...link,subpart:associationUsage(link).subpart}));
+  const cols=flowQuery?['item','subpart']:['item','subpart','weight','unit'];
+  if(showStatus&&!flowQuery)cols.push('link_state');
+  return <Table rows={rows} cols={cols} columnLabels={{...usageColumns,subpart:terms.subpart}} actions={actions}/>;
+}
 
 function reportNumber(report) {
   const sha=report.sha||report.source_sha;
@@ -70,26 +77,42 @@ function displayPercent(ppm) {
   const percent=percentFromPpm(ppm);
   return percent===''?null:percent+'%';
 }
-function RohsResults({report,compact=false,collapsible=false,comparison,reading,reportError,startReturn,comparisonRef}) {
+function recordedExemption(claim) {
+  if(!claim?.approved_by)return '';
+  if(claim.customer_acceptance==='接受')return claim.customer?'适用且客户接受':'本材料适用豁免';
+  if(claim.customer_acceptance==='不接受')return claim.customer?'客户不接受':'本次不采用豁免';
+  return '';
+}
+function RohsResults({report,compact=false,collapsible=false,historical=false,comparison,reading,reportError,startReturn,comparisonRef}) {
   const t=useSupplierText();
-  const supplierView=useApp().data.user.role==='supplier';
+  const {data}=useApp();
+  const supplierView=data.user.role==='supplier';
   const advice=useReviewAdvice(comparison?.id);
   if(!report) return null;
   const values=decode(report.values_json,{});
   const notes=new Map((comparison?.records||[]).map(row=>[row.key,row]));
+  const guidance=advice.result||comparison?.ai_advice;
   const policy=report.rohs_policy?.version&&!['A17','A18'].includes(report.rohs_policy.version)?report.rohs_policy:null;
   const findings=testItems.flatMap(([key,name],i)=>{
     const value=values[key],rule=policy?.limits?.[key],review=notes.get(key);
-    if(value===undefined&&!review)return [];
     const claim=report.exemptions?.[key];
+    const recorded=supplierView?'':recordedExemption(claim);
+    if(value===undefined&&!review&&!recorded)return [];
     const original=review?.raw_value??review?.report_value;
-    const ai=review&&advice.result?.checks.find(check=>check.item.split(' · ').slice(1).join(' · ').split('、').includes(review.substance));
-    const note=[overLimit(value,rule)&&t('超限，待核实豁免适用性'),t(review?.comparison),
+    const ai=review&&guidance?.checks.find(check=>check.item.split(' · ').slice(1).join(' · ').split('、').includes(review.substance));
+    const exceeds=overLimit(value,rule);
+    const limitNote=exceeds&&(recorded?'读数超出填报时限值':t('超限，待核实豁免适用性'));
+    const note=[limitNote,t(review?.comparison),
       original!=null&&t('原件读数')+' '+[original,review?.read_unit].filter(v=>v!=null&&v!=='').join(' '),
       review?.read_sample&&t('样品')+' '+review.read_sample,
       review?.read_note!==comparison?.read_warning&&t(review?.read_note),ai?.focus].filter(Boolean).join(' · ');
     const limit=t(displayLimit(rule));
-    return [{seq:i+1,key,name:t(name),value,limit,clause:claim?(compact||supplierView||!claim.description?claim.code:claim.code+' · '+claim.description):'—',
+    const clause=claim?(compact||supplierView||!claim.description?claim.code:claim.code+' · '+claim.description):'—';
+    const recordedLabel=recorded?(historical?'该版核定':'已记录核定')+' · '+recorded+' · 审核人 '+claim.approved_by:'';
+    const validity=recorded&&claim.customer_acceptance==='接受'&&(
+      !historical&&claim.review_action?.can_accept===false?claim.review_action.accept_reason:
+      claim.expires&&claim.expires<data.today?'核定依据已到期':'');
+    return [{seq:i+1,key,name:t(name),value,limit,clause:[clause,recordedLabel,validity].filter(Boolean).join('；'),
       note:note||'—',page:review?.read_page}];
   });
   return <Panel title="RoHS 测试结果" collapsible={collapsible}><div ref={comparisonRef} tabIndex={comparisonRef?-1:undefined}>
@@ -100,10 +123,10 @@ function RohsResults({report,compact=false,collapsible=false,comparison,reading,
     <Table rows={findings} cols={compact?['seq','key','name','value','clause']:['seq','key','name','value',...(policy?['limit']:[]),'clause','note']}
       columnLabels={{seq:'序号',key:'物质缩写',name:'中文物质名称',value:'测试结果（未标单位为 ppm）',limit:'麦米限定标准',clause:'豁免条款',note:'核对提示'}}
       renderCell={(col,row)=>col==='note'&&row.page?<>{row.note} · <PdfPage id={report.id} page={row.page}/></>:undefined}/>
-    {comparison?.ai_configured&&<Btn quiet disabled={advice.busy} onClick={advice.generate}>{advice.busy?'正在生成…':'生成 AI 核对提示'}</Btn>}
-    <ErrorText error={advice.error}/>
+    {comparison?.ai_configured&&!guidance&&<Btn quiet disabled={advice.busy} onClick={advice.generate}>{advice.busy?'正在生成…':'生成 AI 核对提示'}</Btn>}
+    {!guidance&&<ErrorText error={advice.error||comparison?.ai_error}/>}
     {startReturn&&comparison&&<details className="admin-content-detail"><summary>{t('拟写驳回意见')}</summary>
-      <ReturnDraft key={report.id} initial={comparison.return_draft} suggestion={advice.result?.returnDraft} startReturn={startReturn}/></details>}
+      <ReturnDraft key={report.id} initial={comparison.return_draft} suggestion={guidance?.return_draft} startReturn={startReturn}/></details>}
   </div></Panel>;
 }
 function ReviewEvents({events,compact=false}) {
@@ -135,9 +158,9 @@ function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
     <p className="document-summary"><strong>{material.id}</strong>{t('第 '+revision+' 版')}<Chip value="通过"/></p>
     <p className="hint">{t('这里展示所选版本的发布资料和该版原件。')}</p>
     <MaterialBasics material={material}/>
-    {data.user.role!=='supplier'&&<Panel title="发布时关联物料与使用位置"><Table rows={snapshot.links||[]} cols={flowQuery?['item','path']:['id','item','path','weight','unit','quantity']} columnLabels={usageColumns}/></Panel>}
+    {data.user.role!=='supplier'&&<Panel title="发布时关联物料与使用位置"><LinkedItemTable links={snapshot.links} flowQuery={flowQuery}/></Panel>}
     <MaterialComposition components={detail.composition.filter(r=>r.revision===revision)}/>
-    <RohsResults report={reports.find(r=>r.kind==='TEST')}/>
+    <RohsResults report={reports.find(r=>r.kind==='TEST')} historical/>
     {reports.filter(r=>['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})}/></Panel>)}
     <ReviewEvents events={events}/>
     <Panel title="本版报告原件"><Table rows={reports.map(reportRow)}
@@ -163,16 +186,16 @@ function gapsFor(detail,today,includeUsage=true) {
   if(!links.length) gaps.push('建立物料使用位置');
   return gaps;
 }
-function History({detail}) {
+function History({detail,showLinkHistory=true}) {
   const {data}=useApp();
   const [record,pick]=useState(null);
   return <>{detail.revisions?.length>0&&<Panel title="已发布版本快照">
     <Table rows={detail.revisions} cols={['revision','actor','action','captured_at']} columnLabels={{revision:'版本'}} actions={r=><Btn link onClick={()=>pick({type:'revision',data:r})}>查看发布时资料</Btn>}/></Panel>}
-    {data.user.role!=='supplier'&&detail.link_history?.length>0&&<Panel title="使用位置变更记录"><Table rows={detail.link_history} cols={['link_id','occurred_at','actor','action']} columnLabels={usageColumns}
+    {showLinkHistory&&data.user.role!=='supplier'&&detail.link_history?.length>0&&<Panel title="使用位置变更记录"><Table rows={detail.link_history} cols={['link_id','occurred_at','actor','action']} columnLabels={usageColumns}
       actions={r=><Btn link onClick={()=>pick({type:'link',data:r})}>查看变更</Btn>}/></Panel>}
     {record?.type==='revision'&&<Panel title={'第 '+record.data.revision+' 版发布快照'}><Table
       rows={[{...record.data.snapshot.material,flow_status:'通过'}]} cols={['name','model','color','maker','class','supplier','flow_status']} columnLabels={materialColumns}/>
-      {data.user.role!=='supplier'&&<Table rows={record.data.snapshot.links} cols={['id','item','path','quantity','weight','unit']} columnLabels={usageColumns}/>}</Panel>}
+      {data.user.role!=='supplier'&&<LinkedItemTable links={record.data.snapshot.links}/>}</Panel>}
     {record?.type==='link'&&<Panel title={'使用位置 #'+record.data.link_id+' 变更明细'}>{[['变更前',record.data.before],['变更后',record.data.after]].map(([label,r])=>
       r&&<section key={label}><h4>{label}</h4><Table rows={[r]} cols={['item','path','quantity','weight','unit','valid_revision']} columnLabels={usageColumns}/></section>)}</Panel>}</>;
 }
@@ -284,7 +307,7 @@ function useReviewAdvice(reportId) {
         throw Error('AI 建议暂时无法读取，请稍后重试。');
       }
       const checks=result.checks.filter(check=>typeof check?.item==='string'&&typeof check?.focus==='string');
-      setAdvice({checks,returnDraft:result.return_draft});
+      setAdvice({checks,return_draft:result.return_draft});
     } catch(e) {
       if(!controller.signal.aborted)setError(e.message);
     } finally {
@@ -320,13 +343,16 @@ function SummaryReport({report}) {
     cols={report&&report.kind!=='MSDS'?['number','filename','issued','expires']:['filename','issued','expires']} columnLabels={reportColumns}
     empty="本版本暂无报告原件。" actions={row=><a href={'/api/evidence/'+row.id} download>{t(terms.originalDownload)}</a>}/>;
 }
-function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
+function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQuery=false,showLinkHistory=true}) {
+  const [updatedDetail,setUpdatedDetail]=useState(null);
+  const detail=updatedDetail||original;
   const {data,open,refresh}=useApp(),m=detail.material,mid=m.id,role=data.user.role;
   const compact=m.state==='REVIEW'&&['reviewer','reader'].includes(role);
   const gaps=gapsFor(detail,data.today,role!=='supplier'&&!compact);
   const t=useSupplierText();
   const check=useEvidenceCheck();
   const archiveRequest=useRef(null),[actionBusy,setActionBusy]=useState(false),[actionError,setActionError]=useState('');
+  const [exemptionFeedback,setExemptionFeedback]=useState(null);
   const [reading,setReading]=useState(null),[comparison,setComparison]=useState(null),[reportError,setReportError]=useState(null);
   const rohsResult=useRef(null),msdsResult=useRef(null),reviewRequest=useRef(null),focusReview=useRef(false);
   const currentTest=detail.reports.find(r=>r.kind==='TEST'&&r.revision===m.revision);
@@ -373,7 +399,41 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
   }
   function confirm(id) {
     return updateArchive('confirm_link',{link_id:id,review_token:detail.review_token??undefined},
-      'material',{material:mid,notice:'关联变更已确认。'});
+      'material',{material:mid,showLinkHistory,notice:'关联变更已确认。'});
+  }
+  async function reviewExemption(key,acceptance) {
+    if(archiveRequest.current)return;
+    const request=new AbortController();
+    archiveRequest.current=request;
+    setActionBusy(true);
+    setExemptionFeedback({key,message:acceptance?'正在保存核定结果…':'正在读取最新依据…'});
+    try {
+      if(acceptance){
+        const claim=currentTest.exemptions[key];
+        const claimed=await ensureReview();
+        if(request.signal.aborted)return;
+        const saved=await api('/api/material-policy/confirm',{
+          evidence_id:currentTest.id,substance:key,acceptance,
+          basis_token:claim.review_config?.basis_token,claim_token:claim.review_action.claim_token,
+          expected_round:claimed.round_token
+        },request.signal);
+        if(request.signal.aborted)return;
+        setUpdatedDetail({...detail,review_token:saved.review_token,reports:detail.reports.map(r=>r.id===currentTest.id
+          ?{...r,exemptions:{...r.exemptions,[key]:saved.claim}}:r)});
+        setExemptionFeedback({key,message:'本项核定结果已保存。'});
+      }else{
+        const latest=await api('/api/material?material='+encodeURIComponent(mid),undefined,request.signal);
+        if(request.signal.aborted)return;
+        if(latest.material.revision!==m.revision)throw Error('材料已更新到新版本，请返回待办任务，打开最新版本。');
+        setUpdatedDetail(latest);
+        setExemptionFeedback({key,message:'已读取本项的最新依据和核定结果。'});
+      }
+    }catch(error){
+      if(!request.signal.aborted)setExemptionFeedback({key,error:error.message});
+    }finally{
+      if(archiveRequest.current===request)archiveRequest.current=null;
+      if(!request.signal.aborted)setActionBusy(false);
+    }
   }
   async function compare({id,kind},moveFocus=true) {
     if(reviewRequest.current) return;
@@ -381,7 +441,9 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
     reviewRequest.current=controller;focusReview.current=moveFocus;
     setReading({id,kind});setReportError(null);setComparison(null);
     try {
-      const result=await api((kind==='MSDS'?'/api/msds-review/':'/api/report-review/')+id,{},controller.signal);
+      const withGuidance=!moveFocus&&!readOnly&&available&&autoReport===id&&kind==='TEST';
+      const result=await api((kind==='MSDS'?'/api/msds-review/':'/api/report-review/')+id,
+        withGuidance?{include_advice:true}:{},controller.signal);
       if(!controller.signal.aborted) setComparison({...result,kind});
     }
     catch(e) { if(!controller.signal.aborted) setReportError({kind,message:e.message}); }
@@ -397,7 +459,8 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
   const mayRenew=!readOnly&&!flowQuery&&role==='supplier'&&m.state==='PUBLISHED'&&can(data,'revise');
   const submitted=notice==='已提交审核'||role==='supplier'&&m.state==='REVIEW'&&!flowQuery;
   const status=statusName(m);
-  return <>{notice&&<p className="good">{t(notice)}</p>}<p className="document-summary"><strong>{mid}</strong>{t('第 '+m.revision+' 版')}<Chip value={status}/></p>
+  const hasLinkHistory=showLinkHistory&&role!=='supplier'&&Boolean(detail.link_history?.length);
+  return <>{notice&&<p className="good" role="status">{t(notice)}</p>}<p className="document-summary"><strong>{mid}</strong>{t('第 '+m.revision+' 版')}<Chip value={status}/></p>
     <ErrorText error={actionError}/>
     {compact&&<section className="review-brief" aria-label={t('本次均质材料审核')}>
       <h3>{m.name||mid} {t('· 均质材料审核')}</h3>
@@ -421,11 +484,16 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
       if(window.confirm(t('撤回本次送审并回到可编辑状态？')))await updateArchive('/api/reviews/withdraw',
         {material:mid,revision:m.revision,expected_round:stage?.round_token??null},'packet',{material:mid});
     }}>撤回送审</Btn>}
-    {!compact&&!submitted&&gaps.length>0&&<p className="gap-note">{t('资料待补：')}{gaps.map(t).join(t('；'))}{t('。')}</p>}
+    {draftIssues?.length>0&&m.state==='DRAFT'?<div className="gap-note">
+      <strong>{t('提交前请补充或更正以下内容')}</strong>
+      <ul>{draftIssues.slice(0,2).map((text,index)=><li key={index}>{t(text)}</li>)}</ul>
+      {draftIssues.length>2&&<details><summary>{t('查看其余待补项')}（{draftIssues.length-2}）</summary>
+        <ul>{draftIssues.slice(2).map((text,index)=><li key={index}>{t(text)}</li>)}</ul></details>}
+    </div>:!compact&&!submitted&&gaps.length>0&&<p className="gap-note">{t('资料待补：')}{gaps.map(t).join(t('；'))}{t('。')}</p>}
     {!readOnly&&m.state==='DRAFT'&&can(data,'material')&&<Btn onClick={()=>open('packet',{detail})}>编辑</Btn>}
     {!readOnly&&m.state==='PUBLISHED'&&!flowQuery&&<Actions names={role==='supplier'?['revise']:['revise','link']} initial={{material:mid,revision:m.revision,next_revision:m.next_revision}}/>}
     <MaterialBasics material={m} compact={compact}/>
-    {role!=='supplier'&&!submitted&&<Panel title={terms.linkedItems} collapsible={compact}><Table rows={detail.links.map(l=>({...l,link_state:linkState(l,m)}))} cols={flowQuery?['item','path']:['id','item','path','weight','unit','quantity','link_state']} columnLabels={usageColumns} actions={flowQuery?undefined:r=>{
+    {role!=='supplier'&&!submitted&&<Panel title={terms.linkedItems} collapsible={compact}><LinkedItemTable links={detail.links.map(l=>({...l,link_state:linkState(l,m)}))} flowQuery={flowQuery} showStatus actions={flowQuery?undefined:r=>{
       const edit=!readOnly&&role==='reviewer';
       return <><Btn link onClick={()=>open('item',{item:r.item})}>查看物料拆分</Btn>
         {can(data,'evaluate')&&<Btn link onClick={()=>open('action',{action:'evaluate',item:r.item})}>按客户标准判定</Btn>}
@@ -441,19 +509,32 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
     {role!=='supplier'&&Object.keys(currentTest?.exemptions||{}).length>0&&<Panel title="RoHS 豁免适用性审核">
       {Object.entries(currentTest.exemptions).map(([key,c])=>{
         const info=c.review_config||c;
+        const action=c.review_action;
+        const decisionLabel=recordedExemption(c);
+        const customer=action?action.customer:info.customer;
+        const condition=action?.rationale||info.rationale||c.description||'';
+        const [summary,...more]=condition.split('\n').filter(Boolean);
+        const validUntil=[action?action.basis_expires:info.expires,action?.clause_expires].filter(Boolean).sort()[0];
+        const configUrl='/?'+new URLSearchParams({page:'麦米环保标准',substance:key,clause:c.code});
+        const feedback=exemptionFeedback?.key===key?exemptionFeedback:null;
         const basisUrl=c.review_config?'/api/material-policy/clause-basis?'+new URLSearchParams({substance:key,code:c.code}):
           '/api/material-attachment?'+new URLSearchParams({material:mid,sha:c.basis_sha||''});
         return <section key={key} className="material-claim">
-        <strong>{key} · {c.code}</strong><p>{m.class} · {info.rationale||t('待配置适用性说明')}</p>
-        <p>{t('适用客户')} {info.customer||t('待补充')} {t('· 客户')}{info.customer_acceptance||t('待确认')} {t('· 依据有效期至')} {localMinute(info.expires)||t('待补充')} {t('· 审核人')} {c.approved_by||t('待审核')}</p>
-        {info.basis_sha?<a href={basisUrl}>{t('查看依据 ·')} {info.basis_filename}</a>:<p>{t('请在「麦米环保标准 → RoHS 豁免条款」补充此条款的审核依据。')}</p>}
-        {!readOnly&&role==='reviewer'&&m.state==='REVIEW'&&available&&<div className="actions">
-          {['接受','不接受'].map(v=><Btn key={v} quiet disabled={actionBusy} onClick={async()=>{
-            const claimed=await ensureReview();
-            await updateArchive('/api/material-policy/confirm',{evidence_id:currentTest.id,substance:key,acceptance:v,
-              basis_token:c.review_config?.basis_token,expected_round:claimed.round_token},
-              'material',{material:mid,notice:'已记录豁免核对结果。'});
-          }}>{v==='接受'?'确认适用且客户接受':'标记客户不接受'}</Btn>)}</div>}
+        <strong>{key} · {c.code}</strong>
+        {summary&&<p>{summary}</p>}
+        {!!more.length&&<details><summary>查看完整条款条件</summary><p style={{whiteSpace:'pre-line'}}>{more.join('\n')}</p></details>}
+        <p>{customer?'适用客户 · '+customer:'适用范围 · 本次材料'}　{validUntil?'有效至 '+localMinute(validUntil):'内部配置长期沿用'}</p>
+        {info.basis_sha&&<a href={basisUrl}>{t('查看依据 ·')} {info.basis_filename}</a>}
+        <p><strong>本次核定结果 · {decisionLabel||'待核定'}</strong>{decisionLabel&&<> · 审核人 {c.approved_by}</>}</p>
+        {!readOnly&&role==='reviewer'&&m.state==='REVIEW'&&available&&action&&<>
+          {!action.can_accept&&<p className="gap-note">{action.accept_reason} <a href={configUrl} target="_blank" rel="noreferrer">查看此条款配置</a></p>}
+          <div className="actions">
+            <Btn disabled={actionBusy||!action.can_accept} onClick={()=>reviewExemption(key,'接受')}>{customer?'确认适用且客户接受':'确认本次适用'}</Btn>
+            <Btn quiet disabled={actionBusy} onClick={()=>reviewExemption(key,'不接受')}>{action.customer?'标记客户不接受':'本次不采用豁免'}</Btn>
+            <Btn link disabled={actionBusy} onClick={()=>reviewExemption(key,null)}>刷新本项依据</Btn>
+          </div>
+        </>}
+        {feedback&&(feedback.error?<p role="alert" className="gap-note">{feedback.error}</p>:<p role="status">{feedback.message}</p>)}
       </section>;})}</Panel>}
     <Panel title={terms.reportArchive} collapsible={compact}><p className="hint">{t('原件长期保留，报告有效期只影响判定。历史版本及已到期报告仍可在此下载，新版上传不会覆盖旧版原件。')}</p>
       {mayRenew&&<div className="actions"><Btn quiet disabled={actionBusy} onClick={()=>renew('TEST')}>更新 RoHS 测试报告</Btn>
@@ -485,10 +566,11 @@ function CurrentArchive({detail,notice,readOnly=false,flowQuery=false}) {
           empty="该草稿没有留存的报告原件。"
           actions={r=><a href={r.id?'/api/evidence/'+r.id:'/api/material-attachment?'+new URLSearchParams({material:mid,sha:r.sha})}>{t(terms.originalDownload)}</a>}/>
         <ReviewEvents events={d.events}/></details>)}</Panel>
-      {compact?(!!detail.revisions?.length||!!detail.link_history?.length)&&<details><summary>{t('查看历史版本和使用位置变更')}</summary><History detail={detail}/></details>:<History detail={detail}/>}</>;
+      {compact?(!!detail.revisions?.length||hasLinkHistory)&&<details><summary>{t(hasLinkHistory?'查看历史版本和使用位置变更':'查看历史版本')}</summary><History detail={detail} showLinkHistory={showLinkHistory}/></details>:<History detail={detail} showLinkHistory={showLinkHistory}/>}</>;
 }
 export function ItemDetail({detail:r}) {
   const {data,open}=useApp(),gaps=[];
+  const t=useSupplierText();
   const materials=new Map(data.materials.map(row=>[row.id,row]));
   const linked=r.links.map(row=>({...row,flow_status:statusName(materials.get(row.material)||row)}));
   if(!r.links.length) gaps.push('先建立材料使用位置');

@@ -2,7 +2,9 @@ from contextlib import closing
 import json
 from datetime import date,timedelta
 
+import a18_policy
 from core import connect
+from reports import ROHS_KEYS
 from test_workflows import WorkbenchCase, CAS, ITEM, MATERIAL, ORDER, RELATION, SUPPLIER, sign_in_fixture, HEADERS
 
 
@@ -123,7 +125,12 @@ class FlowCenterTest(WorkbenchCase):
 
     def test_iam_close_requires_task_submission_even_when_all_materials_already_pass(self):
         task = self.setup_material()
-        self.publish()
+        self.act('chemical',{'cas':'7732-18-5','name':'合成测试用水'})
+        self.act('composition',{'material':MATERIAL,'cas':'7732-18-5','ppm':1_000_000},'vendor')
+        self.upload('MSDS','SUBMISSION-MSDS')
+        self.upload('TEST','SUBMISSION-ROHS',dict.fromkeys(ROHS_KEYS,1))
+        self.act('submit',{'material':MATERIAL},'vendor')
+        self.act('approve',{'material':MATERIAL})
         self.act('link',self.link(),'vendor')
         self.standard()
         self.assertEqual(self.judge()['verdict'],'PASS')
@@ -144,8 +151,19 @@ class FlowCenterTest(WorkbenchCase):
         self.act('task_submit',{'task_id':task,'response':'已补充'},'vendor')
         self.app.config['AUTH_MODE']='iam_supplier'
         self.clients['iam_reviewer']=reviewer
-        self.confirm_task_materials(task,reviewer='iam_reviewer')
-        self.assertTrue(close(200)['reusable'])
+        self.assertIn('A18',close(400)['error'])
+        path=f'/api/tasks/{task}/certification-review'
+        without_standard=self.get(path,user='iam_reviewer').json
+        self.assertTrue(without_standard['can_approve'])
+        self.assertTrue(any('A18' in reason for reason in without_standard['blocking_reasons']))
+        self.app.config['AUTH_MODE']='local'
+        self.act('standard',a18_policy.company_standard())
+        self.app.config['AUTH_MODE']='iam_supplier'
+        review=self.get(path,user='iam_reviewer').json
+        self.assertTrue(review['can_approve'],review)
+        approved=self.act('certification_decision',{'task':task,'decision':'approve',
+            'expected_round':review['round_token'],'basis':review['decision_token']},'iam_reviewer')
+        self.assertEqual((approved['state'],approved['versions'],approved['reusable']),('CLOSED',{'公司':'A18'},True))
 
     def test_certification_flow_keeps_original_feedback_on_each_submission(self):
         task = self.setup_material()

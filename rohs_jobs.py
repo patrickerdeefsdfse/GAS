@@ -12,6 +12,7 @@ import time
 
 from database import postgres
 from monitoring import capture_ai_calls, record_local_ai
+from prompt_templates import SUPPLIER_VERSION
 import report_vision
 from ai_review import AIUnavailable
 
@@ -57,9 +58,8 @@ def _create(store):
 
 
 def job_id(owner, digest):
-    # A new upload must not reuse a result produced before printed group rows
-    # were distinguished from individual congeners on continuation pages.
-    return sha256(("rohs-group-rows-v2:" + owner + ":" + digest).encode("ascii")).hexdigest()
+    # An upload after a change of recognition policy needs a fresh result.
+    return sha256(f"rohs-supplier-{SUPPLIER_VERSION}:{owner}:{digest}".encode("ascii")).hexdigest()
 
 
 def start(database, owner, raw, local, request_id):

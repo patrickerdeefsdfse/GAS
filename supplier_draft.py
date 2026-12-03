@@ -51,9 +51,9 @@ _CHINESE_COLUMNS={"测试项目":"item","检测项目":"item","测定项目":"it
                   "方法检出限":"mdl","检出限":"mdl","测试结果":"result","检测结果":"result","结果":"result"}
 
 
-def _reading(raw):
+def _reading(raw,key):
     from supplier_interpretation import non_detect_marker
-    if marker:=non_detect_marker(raw):
+    if marker:=non_detect_marker(raw,key):
         return marker
     marker=raw.upper().replace(".","")
     if marker in ("ND","NA"):
@@ -75,7 +75,7 @@ def _table_rows(layout,page):
     """Map explicit result columns, including geometrically located SGS blanks."""
     from report_cti import _mass_result, _SYMBOL_BYTES
     from report_sgs import _LIMIT
-    from reports import table_reading_key
+    from reports import rohs_not_detected, table_reading_key
 
     def centers(line):
         return [(match.start()+match.end())/2 for match in re.finditer(r"\S+(?:\s\S+)*",line)]
@@ -162,10 +162,12 @@ def _table_rows(layout,page):
                     continue
                 value=None
                 if re.fullmatch(r"mg\s*/\s*kg|ppm",unit,re.I):
-                    value=_reading(raw)
+                    value=_reading(raw,key)
                 elif key=="Cr6+" and re.fullmatch(_AREA_UNIT,unit,re.I):
                     unit="µg/cm²"
-                    value=_reading(raw)
+                    value=_reading(raw,key)
+                elif rohs_not_detected(key,raw) and unit in ("-","—","/"):
+                    value=_reading(raw,key)
                 rows.append(dict(_row(key,raw,unit,value,sample,page,label=cells[0]),mdl_raw=mdl,limit_raw=limit))
         elif kind=="CTI":
             issue=_cti_issue(key,cells)
@@ -179,13 +181,17 @@ def _table_rows(layout,page):
                     value=_mass_result(raw,mdl,limit)
                     actual_unit=re.sub(r"^[\d.]+\s*","",raw) if re.match(r"^\d",raw) else unit
                     if key=="Cr6+" and re.fullmatch(r"\d+(?:\.\d+)?\s*"+_AREA_UNIT+r"(?:\s*\(LOQ\))?",mdl,re.I):
-                        marked=_reading(raw) if not re.match(r"\d",raw) else None
+                        marked=_reading(raw,key) if not re.match(r"\d",raw) else None
                         area=re.fullmatch(r"(\d+(?:\.\d+)?)\s*"+_AREA_UNIT,raw,re.I)
-                        value=marked if not area else _reading(area[1])
+                        value=marked if not area else _reading(area[1],key)
                         if value is not None:
                             actual_unit="µg/cm²"
-                    if value is None and (_reading(raw) in ("ND","NA")) and re.fullmatch(r"mg\s*/\s*kg|ppm",actual_unit,re.I):
-                        value=_reading(raw)
+                    if value is None:
+                        marker=_reading(raw,key)
+                        if marker in ("ND","NA","Negative") and re.fullmatch(r"mg\s*/\s*kg|ppm",actual_unit,re.I):
+                            value=marker
+                        elif rohs_not_detected(key,raw) and actual_unit in ("","-","—","/"):
+                            value=marker
                     rows.append(dict(_row(key,raw,actual_unit,value,sample,page,issue if value is None else None,label=cells[0]),mdl_raw=mdl,limit_raw=limit))
             elif issue:
                 # A group label or split area unit explains a missing field,
@@ -226,7 +232,8 @@ def rohs_draft(pages):
     grouped=defaultdict(set)
     for row in records:
         dimension="area" if re.fullmatch(_AREA_UNIT,row["unit"] or "",re.I) else "mass"
-        grouped[(row["sample"],row["key"])].add((row["value"],dimension))
+        value="ND" if row["key"]=="Cr6+" and row["value"]=="Negative" else row["value"]
+        grouped[(row["sample"],row["key"])].add((value,dimension))
     for row in records:
         if len(grouped[(row["sample"],row["key"])])>1:
             row.update(value=None,issue="同一样品同一项目有不同读数，请核对原页")

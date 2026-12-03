@@ -98,8 +98,9 @@ class RohsJobs(WorkbenchCase):
             outcome=self.get(self.endpoint+"/jobs/"+key,user="vendor").json
         self.assertEqual((outcome["state"],outcome["failed_pages"],outcome["result"]["model_call_count"]),("done",[],4))
         with closing(connect(self.database)) as db:
-            counts=db.execute("SELECT count(*),count(distinct request_id),count(request_id) FROM ai_provider_call").fetchone()
-            self.assertEqual(tuple(counts),(4,1,4))
+            counts=db.execute("""SELECT count(*) AS calls, count(distinct request_id) AS requests,
+                                 count(request_id) AS linked_calls FROM ai_provider_call""").fetchone()
+            self.assertEqual((counts["calls"],counts["requests"],counts["linked_calls"]),(4,1,4))
 
     def test_disabled_model_does_not_enqueue(self):
         with patch("report_vision.configured",return_value=False):

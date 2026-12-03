@@ -13,7 +13,7 @@ from core import assess, audit, bom_sources, catalog_links, js, latest, one, req
 from files import attachment_root, evidence_bytes, retention_metadata
 from reports import add_library_status
 from substances import material_components, readable_labels
-from material_policy import check_claims, exemption_register
+from material_policy import check_claims
 from customer_layouts import binding, boss_declaration, delivery_material, layout_workbook
 from supplemental_results import CATALOG, KEYS
 
@@ -297,11 +297,10 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                             gaps.append(dict(customer=customer,item=item,material=mid,
                                 issue="缺少 "+("RoHS" if kind=="TEST" else kind)+" 报告",category="materials"))
                 report=files.get("TEST")
-                claims=exemption_register(db,report["id"]) if report else []
-                if claims:
+                claims=[]
+                if report:
                     try:
-                        check_claims(db,report["id"],l["class"],approve=True)
-                        require(all(claim["customer"]==customer for claim in claims),"豁免接受凭据与本次交付客户不一致")
+                        claims=check_claims(db,report["id"],l["class"],approve=True,delivery_customer=customer)
                     except ValueError as error:
                         gaps.append(dict(customer=customer,item=item,material=mid,issue=str(error),category="review"))
                         if not working:

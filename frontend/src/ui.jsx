@@ -72,9 +72,14 @@ export function Table({rows=[],cols,actions,columnLabels={},mobileColumns,compac
   let stored=changed[pref];
   if(!stored){try{
     let saved=localStorage.getItem(pref);
-    if(!saved&&title==='均质材料与报告'){
-      const oldKey='gas.columns.v1.'+JSON.stringify([account,supplierText('en',title),label,cols,narrow]);
-      saved=localStorage.getItem(oldKey);
+    if(!saved&&(title==='均质材料与报告'||title==='均质材料清单')){
+      const previousColumns=[...cols,'surveys'];
+      const titles=title==='均质材料与报告'?[title,supplierText('en',title)]:[title];
+      for(const previousTitle of titles){
+        const key=keys=>'gas.columns.v1.'+JSON.stringify([account,previousTitle,label,keys,narrow]);
+        saved=localStorage.getItem(key(cols))||localStorage.getItem(key(previousColumns));
+        if(saved)break;
+      }
     }
     stored=JSON.parse(saved);
   }catch{/* browser storage is optional */}}
@@ -128,7 +133,7 @@ export function Table({rows=[],cols,actions,columnLabels={},mobileColumns,compac
     </div>
   </>;
 }
-export function SearchTable({rows=[],cols,actions,filters={},selectedFilters,onFiltersChange,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty,searchLabel,searchPlaceholder='搜索编码、名称或状态',searchColumns=cols,paginate=true,pageSizes=[10,20,40],initialPageSize,toolbarActions,renderCell}) {
+export function SearchTable({rows=[],cols,actions,filters={},selectedFilters,onFiltersChange,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty,searchLabel,searchPlaceholder='搜索编码、名称或状态',searchColumns=cols,paginate=true,pageSizes=[10,20,40],initialPageSize,toolbarActions,renderCell,resultTable:ResultTable=Table}) {
   const panel=useContext(PanelContext);
   const english=useContext(SupplierLanguage)==='en';
   const t=useSupplierText();
@@ -186,7 +191,7 @@ export function SearchTable({rows=[],cols,actions,filters={},selectedFilters,onF
         {pageSizes.map(n=><option key={n} value={n}>{english?n:`${n} 条`}</option>)}</select></label>
       {pages>1&&controls()}
     </div>}
-    <Table key={shownPage} rows={paginate?result.slice(start,start+pageSize):result} cols={cols} actions={actions} columnLabels={columnLabels}
+    <ResultTable key={shownPage} rows={paginate?result.slice(start,start+pageSize):result} cols={cols} actions={actions} columnLabels={columnLabels}
       mobileColumns={mobileColumns} compactColumns={compactColumns} defaultColumns={defaultColumns} empty={filtered?'没有符合搜索条件的记录。':empty} renderCell={renderCell} />
     {pages>1&&mobileColumns&&<div className="mobile-table-paging">{controls(true)}</div>}</>;
 }

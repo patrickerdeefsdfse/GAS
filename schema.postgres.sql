@@ -303,6 +303,9 @@ CREATE TABLE IF NOT EXISTS rohs_clause_review_config(
 CREATE TABLE IF NOT EXISTS flow_review_stage(
   subject TEXT NOT NULL, ref TEXT NOT NULL, round_token TEXT NOT NULL,
   reviewer TEXT, started_at TEXT, PRIMARY KEY(subject,ref));
+CREATE TABLE IF NOT EXISTS certification_ai_brief(
+  task_id BIGINT PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE,
+  basis TEXT NOT NULL, state TEXT NOT NULL, text TEXT NOT NULL, lease TEXT NOT NULL, retry_at BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS flow_rectification(
   subject TEXT NOT NULL, ref TEXT NOT NULL, cycle INTEGER NOT NULL,
   returned_at TEXT NOT NULL, actor TEXT NOT NULL, target TEXT NOT NULL, category TEXT NOT NULL,

@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import connect, generate_reminders, initialize, one, rows, task_new
-from notification_worker import SendFailure, configured_sender, run_once, stamp
+from notification_worker import SendFailure, configured_sender, demo_contact_pairs, run_once, stamp
 from portal import admin_action
 from test_workflows import DatabaseCase
 
@@ -111,6 +111,7 @@ class NotificationTests(DatabaseCase):
         self.contact()
         sender = self.sender()
         with patch("notification_worker.smtplib.SMTP") as factory:
+            factory.return_value.__enter__.return_value.noop.return_value=(250,b"OK")
             self.assertEqual(self.worker(sender)["sent"], 1)
             self.assertEqual(self.worker(sender)["sent"], 0)
             relay = factory.return_value
@@ -133,6 +134,7 @@ class NotificationTests(DatabaseCase):
         self.task()
         sender = self.sender()
         with patch("notification_worker.smtplib.SMTP") as factory:
+            factory.return_value.__enter__.return_value.noop.return_value=(250,b"OK")
             relay = factory.return_value
             relay.send_message.side_effect = [
                 smtplib.SMTPDataError(451, b"mailbox busy"),
@@ -244,12 +246,63 @@ class NotificationTests(DatabaseCase):
         self.task()
         sender = self.sender()
         with patch("notification_worker.smtplib.SMTP") as factory:
+            factory.return_value.__enter__.return_value.noop.return_value=(250,b"OK")
             relay = factory.return_value
             relay.close.side_effect = OSError("already closed")
             self.assertEqual(self.worker(sender)["sent"], 1)
             self.assertEqual(self.worker(sender)["sent"], 0)
             relay.send_message.assert_called_once()
         self.assertEqual(self.notices()[0]["status"], "已投递")
+
+    def test_preflight_leaves_notices_queued_and_generates_due_reminders(self):
+        self.contact()
+        self.task("2026-11-18")
+        sender=self.sender()
+        with patch.object(sender,"check",side_effect=[TimeoutError(),smtplib.SMTPAuthenticationError(535,b"denied")]) as check:
+            with patch("notification_worker.smtplib.SMTP") as transport:
+                for _ in range(2):
+                    self.assertTrue(self.worker(sender)["channel_unavailable"])
+                transport.assert_not_called()
+            self.assertEqual(check.call_count,2)
+        actionable=[n for n in self.notices() if n["status"]=="待投递"]
+        self.assertEqual([(n["kind"],n["attempts"]) for n in actionable],[("认证催办",None)])
+
+    def test_connection_lost_after_preflight_restores_fresh_and_retry_claim(self):
+        self.contact()
+        self.task()
+        sender=self.sender()
+        with patch.object(sender,"check"), patch("notification_worker.smtplib.SMTP",side_effect=TimeoutError()):
+            self.assertTrue(self.worker(sender)["channel_unavailable"])
+        self.assertEqual(self.notices()[0]["status"],"待投递")
+        self.assertIsNone(self.notices()[0]["attempts"])
+        self.worker(Mock(side_effect=SendFailure("暂时拒收")))
+        before=self.notices()[0]
+        self.now+=timedelta(minutes=16)
+        with patch.object(sender,"check"), patch("notification_worker.smtplib.SMTP",side_effect=TimeoutError()):
+            self.assertTrue(self.worker(sender)["channel_unavailable"])
+        self.assertEqual(self.notices()[0],before)
+        self.assertEqual(self.worker(Mock())["sent"],1)
+
+    def test_exact_demo_pair_keeps_only_placeholder_local(self):
+        placeholder="demo@example.invalid"
+        pairs=demo_contact_pairs(" S1|DEMO@example.invalid ")
+        self.contact(placeholder)
+        self.task()
+        sender=self.sender()
+        with patch.object(sender,"check") as check:
+            self.assertEqual(run_once(self.db,sender,self.clock,demo_contacts=pairs)["sent"],0)
+            check.assert_not_called()
+        self.assertEqual(self.notices()[0]["status"],"仅站内演练")
+        self.contact("operator@example.invalid")
+        self.task()
+        with self.db:
+            self.db.execute("insert into contact(supplier,email) values('S2',?)",(placeholder,))
+            tid=task_new(self.db,"P1","S2","首次认证","",{})
+            self.db.execute("update task set due='2027-01-01' where id=?",(tid,))
+        sent=[]
+        run_once(self.db,sent.append,self.clock,demo_contacts=pairs)
+        self.assertCountEqual([n["recipient"] for n in sent],["operator@example.invalid",placeholder])
+        self.assertTrue(all(n["recipient"]!=placeholder or n["ref"]==str(tid) for n in sent))
 
     def test_no_same_day_reminder_and_unsigned_task_is_reminded_from_tomorrow(self):
         self.contact()

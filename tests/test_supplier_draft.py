@@ -41,6 +41,21 @@ MSDS=["3. Composition / information on ingredients","Chemical name      CAS numb
 class DraftTests(WorkbenchCase):
     endpoint='/api/supplier/report-draft'
 
+    def test_chromium_negative_retains_sample_and_original_in_text_and_vision(self):
+        from report_vision import validate_rows
+        inline=rohs_draft([(1,"Cr6+: Negative\nPb: Negative","")])
+        self.assertEqual([(r["key"],r["value"]) for r in inline["records"]],[("Cr6+","Negative")])
+        layout="\n".join([HEAD,"Hexavalent Chromium (Cr(VI))   -   ug/cm2   -   Negative   0.1",
+                          "Lead (Pb)   -   ppm   2   ND   Negative"])
+        rows=rohs_draft([(2,layout,layout)])["records"]
+        self.assertEqual([(r["key"],r["sample"],r["value"]) for r in rows],
+                         [("Cr6+","A1","Negative"),("Cr6+","A2",0.1),("Pb","A1","ND"),("Pb","A2",None)])
+        self.assertEqual((rows[0]["raw"],rows[0]["unit"],rows[0]["page"]),("Negative","µg/cm²",2))
+        table={"headers":["Test Item(s)","Result"],"rows":[["Chromium(VI)","Negative"],["Lead (Pb)","Negative"],
+                                                           ["Lead (Pb)","52"],["Chromium(III)","Negative"]]}
+        row,=validate_rows({"test_tables":[table]},"TEST",3,whole_report=True)
+        self.assertEqual((row["key"],row["value"],row["unit"],row["raw"],row["page"]),("Cr6+","Negative","","Negative",3))
+
     def test_empty_text_and_pdf_permission_are_distinguished(self):
         for protected in (False,True):
             pdf=PdfWriter()

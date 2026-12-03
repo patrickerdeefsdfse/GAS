@@ -16,6 +16,7 @@ from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from prompt_templates import ENGINEER_VERSION, engineer_report_guidance
 
 
 MODEL = "deepseek-v4.1-flash"
@@ -25,7 +26,8 @@ GUIDE_PATH = Path("/etc/env-workbench-secrets/company-gateway-guide.json")
 TOPICS = ("scope", "difference", "missing", "manual")
 KEY_FORMAT = re.compile(r"tk-[A-Za-z0-9._~-]{12,240}")
 GUIDE_TTL = timedelta(days=1)
-PROMPT = """生成一套简洁的中文 RoHS 报告人工复核通用提示。仅描述审核员应如何核对。
+PROMPT = """本次生成一套简洁的中文 RoHS 报告人工复核通用提示。仅有通用指引，没有具体报告或供应商资料。
+仅描述审核员应如何核对。系统仅在发现对应类别的差异、缺项或疑点时匹配提示。明示的 ND 不单列为疑点。
 scope：先核对材料对应的样品、结果列、报告范围，以及签发日和适用标准。
 difference：遇到报告与申报值不同，核对样品、原结果列和单位，不自行改填。
 missing：有项目缺少填报时，应查原件或要求补充，不能把空值当成 ND。
@@ -140,8 +142,10 @@ def generate_guide(secret, *, style="report"):
     """Send a fixed request. This function never accepts report data."""
     if style not in ("report", "delivery"):
         raise ValueError("unknown guidance style")
-    prompt, topics = (PROMPT, TOPICS) if style=="report" else (DELIVERY_PROMPT, DELIVERY_TOPICS)
+    prompt, topics = (engineer_report_guidance("TEST")+"\n\n"+PROMPT, TOPICS) if style=="report" else (DELIVERY_PROMPT, DELIVERY_TOPICS)
     guide = _request_json(secret, prompt, style, lambda data: _validate_guide(data, topics))
+    if style=="report":
+        guide={**guide,"template_version":ENGINEER_VERSION}
     return {**guide, "model": MODEL, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
@@ -149,6 +153,12 @@ def request_manual_answer(prompt, validate):
     """Answer with the current role's guide and sanitized conversational context."""
     key_path, _ = _paths()
     return _request_json(_bounded_file(key_path, 256), prompt, "help", validate, max_tokens=900, timeout=12)
+
+
+def request_certification_brief(prompt, validate):
+    key_path, _ = _paths()
+    return _request_json(_bounded_file(key_path, 256), prompt, "certification_brief", validate,
+                         max_tokens=220, timeout=14)
 
 
 def correction_advice(case):
@@ -302,7 +312,7 @@ def delivery_guide():
 def _snapshot(path):
     try:
         data = json.loads(_bounded_file(path, 8192))
-        if not isinstance(data, dict) or data.get("model") != MODEL:
+        if not isinstance(data, dict) or data.get("model") != MODEL or data.get("template_version")!=ENGINEER_VERSION:
             return None
         timestamp = datetime.fromisoformat(data["generated_at"])
         if timestamp.tzinfo is None or timestamp > datetime.now(timezone.utc) + timedelta(minutes=5):

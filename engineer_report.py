@@ -7,7 +7,8 @@ from decimal import Decimal, InvalidOperation
 
 from core import js, one
 from report_authenticity import verification_result
-from reports import ROHS_KEYS, test_key
+from reports import ROHS_KEYS, rohs_not_detected, test_key
+from supplier_interpretation import report_conclusion_status
 
 
 TITLES = {"TEST":"RoHS", "HALOGEN":"卤素", "REACH":"REACH"}
@@ -33,16 +34,32 @@ def _display(value):
     return str(value)
 
 
+def _saved_reading(kind,key,row):
+    value,issue=row.get("value"),row.get("issue") or ""
+    raw=row.get("raw")
+    if (value is None and kind=="TEST" and rohs_not_detected(key,raw)
+            and issue in ("请核对原文限定符、单位或读数","原件单位或结果形式无法直接填入 ppm 栏")
+            and _unit(row.get("unit")) in ("","-","—","/","ppm","ug/cm2","ug/cm^2")):
+        # Older readings retained the printed qualifier before the parser supported it.
+        return raw,""
+    return value,issue
+
+
 def _discrepancies(report, metadata, selected, reading, values):
     """Only compare readings within the same sample. Preserve qualifiers and original units."""
     findings=[]
     for field,label in FIELDS.items():
+        if field=="conclusion" and report.get("kind")=="TEST":
+            # RoHS is declared item by item. There is no supplier input for an overall result.
+            continue
         origin=reading.get("fields",{}).get(field) or {}
         value=origin.get("value")
         entered={**report,**metadata}.get(field)
         if value in (None,""):
             continue
         differs=str(value).strip()!=str(entered).strip() if field=="number" else _value(value)!=_value(entered)
+        if field=="conclusion" and (status := report_conclusion_status(value)):
+            differs=status!=report_conclusion_status(entered)
         if differs:
             findings.append(dict(field=label,reported=str(value),entered=_display(entered),page=origin.get("page")))
     sample=reading.get("sample") or ""
@@ -53,9 +70,9 @@ def _discrepancies(report, metadata, selected, reading, values):
         key=test_key(row.get("key") or "")
         if not key or (row.get("sample") and (selected or sample) and row["sample"]!=(selected or sample)):
             continue
-        value=row.get("value")
+        value,issue=_saved_reading(report.get("kind"),key,row)
         raw=row.get("raw") or value
-        if value is None and not row.get("issue"):
+        if value is None and not issue:
             continue
         entered=values.get(key)
         form_value,form_unit=entered,"ppm"
@@ -64,12 +81,26 @@ def _discrepancies(report, metadata, selected, reading, values):
             if parts:
                 form_value,form_unit=parts.groups()
         unit=row.get("unit") or ""
-        unit_diff=bool(unit and _unit(unit)!=_unit(form_unit))
-        if row.get("issue") or _value(value)!=_value(form_value) or unit_diff:
-            findings.append(dict(field=key,reported=f"{_display(raw)} {row.get('source_unit') or unit}".strip(),
-                                 entered=f"{entered} {form_unit}" if entered is not None and form_value==entered else _display(entered),
-                                 page=row.get("page"),sample=row.get("sample") or sample,reason=row.get("issue") or ""))
+        both_nd=(report.get("kind")=="TEST" and rohs_not_detected(key,value) and rohs_not_detected(key,form_value))
+        unit_diff=bool(unit and _unit(unit)!=_unit(form_unit) and (not both_nd or entered!=form_value))
+        if issue or (not both_nd and _value(value)!=_value(form_value)) or unit_diff:
+            finding=dict(field=key,reported=f"{_display(raw)} {row.get('source_unit') or unit}".strip(),
+                         entered=f"{entered} {form_unit}" if entered is not None and form_value==entered else _display(entered),
+                         page=row.get("page"),sample=row.get("sample") or sample,reason=issue)
+            if value is None and issue:
+                finding["unconfirmed"]=True
+            findings.append(finding)
     return findings
+
+
+def declared_readings(report):
+    try:
+        values=json.loads(report.get("values_json") or "{}")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(values,dict):
+        return None
+    return {test_key(key):value for key,value in values.items()}
 
 
 def review_report(db,report,today):
@@ -79,12 +110,12 @@ def review_report(db,report,today):
     metadata=one(db,"select issuer,conclusion from report_metadata where evidence_id=?",report["id"]) or {}
     selected=one(db,"select sample from evidence_sample where evidence_id=?",report["id"]) or {}
     reading=read_saved(db,report["id"]) or {}
-    values={test_key(k):v for k,v in json.loads(report.get("values_json") or "{}").items()}
+    values=declared_readings(report)
     required=ROHS_KEYS if kind=="TEST" else [row["key"] for row in CATALOG[kind]]
-    missing=[key for key in required if values.get(key) in (None,"")]
-    findings=_discrepancies(report,metadata,selected.get("sample"),reading,values)
+    missing=[key for key in required if (values or {}).get(key) in (None,"")]
+    findings=_discrepancies(report,metadata,selected.get("sample"),reading,values or {})
     verified=verification_result(db,report)
-    blockers=[]
+    blockers=["已保存的报告读数无法读取，请核对后重新提交"] if values is None else []
     if verified["blocking"]:
         blockers.append(verified["label"])
     if not report.get("issued") or not report.get("expires"):
@@ -92,15 +123,35 @@ def review_report(db,report,today):
     elif report["issued"]>today or report["expires"]<today:
         blockers.append("尚未生效" if report["issued"]>today else "报告已过期")
     spec=reading.get("spec_check") or {}
+    source_conclusion=reading.get("fields",{}).get("conclusion") or {}
+    negative=None
+    if report_conclusion_status(source_conclusion.get("value"))=="fail":
+        negative=dict(source="原件",page=source_conclusion.get("page"))
+    elif report_conclusion_status(metadata.get("conclusion"))=="fail":
+        negative=dict(source="供应商登记的报告",page=None)
     reasons=list(dict.fromkeys(filter(None,[reading.get("remark_text"),reading.get("supplier_note")])))
     has_reading=bool(reading.get("version"))
-    actionable=bool(findings or spec.get("hits") or has_reading and (missing or
-                    (reading.get("preliminary") or {}).get("status") in ("pending","conditional","fail")))
+    preliminary=reading.get("preliminary") or {}
+    prelim_reasons=preliminary.get("reasons") or []
+    confirmed_nd=set()
+    if kind=="TEST" and prelim_reasons:
+        for item in reading.get("readings",[]):
+            key=test_key(item.get("key") or "")
+            read,issue=_saved_reading(kind,key,item)
+            if not issue and rohs_not_detected(key,read) and rohs_not_detected(key,(values or {}).get(key)):
+                confirmed_nd.add(key)
+    nd_only=bool(prelim_reasons) and all(
+        reason.get("reason") in ("detection_limit","no_report_limit","unresolved") and reason.get("key") in confirmed_nd
+        or reason.get("reason")=="incomplete_panel" and reason.get("keys") and set(reason["keys"])<=confirmed_nd
+        for reason in prelim_reasons)
+    check_initial=(preliminary.get("status") in ("conditional","fail") or preliminary.get("status")=="pending" and not nd_only)
+    actionable=bool(negative or findings or spec.get("hits") or has_reading and (missing or check_initial))
     return dict(id=report["id"],kind=kind,number=report.get("number"),sample=selected.get("sample") or reading.get("sample"),
                 conclusion=metadata.get("conclusion"),interpretation_note=reading.get("remark_text") or "",
                 supplier_note=reading.get("supplier_note") or "",remarks=reasons,third_party=verified,differences=findings,
                 missing_items=missing,coverage_total=len(required),preliminary=reading.get("preliminary"),
                 standard_alerts=spec.get("hits") or [],has_reading=has_reading,blockers=blockers,needs_note=actionable,
+                **({"negative_conclusion":negative} if negative else {}),
                 suggestion="补交有效报告" if blockers and verified["status"]!="AWAITING_COMPARISON" else
                            "完成机构原件比对" if blockers else "人工核对" if actionable or missing or not has_reading else "核对后可接收")
 
@@ -120,14 +171,19 @@ def verify_fingerprint(db,links):
 def model_review_guide(report):
     """The model can sequence follow-up checks, but cannot change evidence or approve a report."""
     from ai_review import _bounded_file, _paths, _request_json
+    from prompt_templates import engineer_report_guidance
     options={
         "sample":"核对报告样品编号与本次物料及所选结果列。",
         "signatures":"对照原件核对机构全称、签署、印章、页数以及补充件版本。",
     }
     if report["blockers"]:
         options["blocker"]="先处理暂不能接受的依据："+"；".join(report["blockers"])+"。"
-    if report["differences"]:
-        options["difference"]="对照原件页码核实填报差异："+"、".join(x["field"] for x in report["differences"][:10])+"。"
+    differences=[row for row in report["differences"] if not row.get("unconfirmed")]
+    unconfirmed=[row for row in report["differences"] if row.get("unconfirmed")]
+    if differences:
+        options["difference"]="对照原件页码核实填报差异："+"、".join(x["field"] for x in differences[:10])+"。"
+    if unconfirmed:
+        options["reading"]="对照原件确认尚未读清的项目："+"、".join(x["field"] for x in unconfirmed[:10])+"。"
     if report["missing_items"]:
         options["coverage"]="逐项检查未填项目的检测覆盖和适用性；请向供应商索取尚缺的依据。"
     if report["standard_alerts"]:
@@ -135,12 +191,12 @@ def model_review_guide(report):
     if report["third_party"]["status"]=="NOT_CHECKED":
         options["issuer"]="可按报告核验入口向出具机构核查。未能取得机构件时，登记原因后继续其他核对。"
     facts={"报告类型":TITLES[report["kind"]],"核验状态":report["third_party"]["status"],
-           "申报差异数":len(report["differences"]),"未填项目数":len(report["missing_items"]),
+           "申报差异数":len(differences),"未读清项目数":len(unconfirmed),"未填项目数":len(report["missing_items"]),
            "规范提示数":len(report["standard_alerts"]),"可选操作":list(options)}
-    prompt=("你协助麦格米特环保工程师复核供应商报告。依据审核模板 V1.3，按有效性、覆盖、数据、"
-            "规范4.1、填报一致性、官方验真六关确定下面此报告的优先核查顺序。"
+    prompt=(engineer_report_guidance(report["kind"])+"\n\n"
+            "本次仅为员工排列已核实事实对应的跟进动作。可选操作由系统生成，仅使用本次提供的事实。"
             "已证实差异优先处理；未取得机构件不构成退回理由。模型不批准、不退回、不解释为造假。"
-            "只能从可选操作中按重要程度选 1 到 4 个不同的键，返回 JSON 对象 {\"checks\":[\"键\"]}。\n"
+            "本次接口只返回 JSON 对象 {\"checks\":[\"键\"]}，从可选操作中按重要程度选 1 到 4 个不同的键。\n"
             +js(facts))
     def validated(data):
         chosen=data["checks"]

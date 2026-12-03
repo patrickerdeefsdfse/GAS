@@ -7,6 +7,7 @@ from decimal import Decimal
 from functools import lru_cache
 
 from core import COMPANY, one, require
+from prompt_templates import SUPPLIER_VERSION
 from reports import ROHS_KEYS
 
 
@@ -18,8 +19,19 @@ _EXEMPTION = re.compile(r"(?<![\w.])\d{1,2}\s*(?:\(\s*[a-z0-9iv]+\s*\)|-[a-z])(?
 _UNCLAIMED = re.compile(r"\bno exemptions?\b|\bnot exempt|\bnot (?:applicable|applied|claimed)\b|exemptions?\s*[:：]\s*(?:none|n/a)|无豁免|不适用豁免|未(?:引用|申请|使用)豁免",re.I)
 
 
-def non_detect_marker(raw):
+def report_conclusion_status(text):
+    literal=str(text or "").strip().casefold()
+    if literal in ("fail","failed","not compliant","non-compliant","不符合","不合格"):
+        return "fail"
+    if literal in ("pass","passed","compliant","符合","合格"):
+        return "pass"
+    return None
+
+
+def non_detect_marker(raw, key=None):
     token = str(raw or "").strip().upper().replace(" ", "")
+    if key=="Cr6+" and token in {"NEGATIVE","阴性","陰性"}:
+        return "Negative"
     if token in {"ND","N.D.","N.D","NOTDETECTED","未检出","未檢出","<MDL","<LOQ","<LOD"}:
         return "ND"
     if token in {"NA","N.A.","N/A","NOTTESTED","NOTAPPLICABLE","未测","未检测","不适用","未檢測"}:
@@ -100,14 +112,23 @@ def _preliminary(kind, readings, fields, incomplete, exemptions, extras=()):
             known_failure=True
             reasons.append({"reason":"svhc_above_threshold","key":key,"value":value,"limit":"1000","page":row.get("page")})
         limit = _amount(row.get("limit_raw"),unit,row.get("source_unit"))
+        if value=="ND" or (kind=="TEST" and key=="Cr6+" and value=="Negative"):
+            marker=str(row.get("raw") or "").upper().replace(" ","")
+            if marker in {"<LOQ","<MDL","<LOD"}:
+                detection_limit=re.sub(r"\s*\((?:MDL|LOD|LOQ)\)\s*$","",str(row.get("mdl_raw") or ""),flags=re.I)
+                mdl = _amount(detection_limit,unit,row.get("source_unit"))
+                if limit is None or mdl is None:
+                    reasons.append({"reason":"unverified_bound","key":key,"page":row.get("page")})
+                elif mdl>=limit:
+                    reasons.append({"reason":"loq_above_limit" if marker=="<LOQ" and mdl>limit else "detection_limit",
+                                    "key":key,"page":row.get("page")})
+            if kind=="HALOGEN" and limit is None:
+                reasons.append({"reason":"no_report_limit","key":key,"page":row.get("page")})
+            continue
         if limit is None:
             reasons.append({"reason":"no_report_limit","key":key,"page":row.get("page")})
             continue
-        if value=="ND":
-            mdl = _amount(row.get("mdl_raw"),unit,row.get("source_unit"))
-            if mdl is None or mdl>=limit:
-                reasons.append({"reason":"detection_limit","key":key,"page":row.get("page")})
-        elif isinstance(value,(float,int)) and (Decimal(str(value))>=limit if kind=="TEST" else Decimal(str(value))>limit):
+        if isinstance(value,(float,int)) and (Decimal(str(value))>=limit if kind=="TEST" else Decimal(str(value))>limit):
             linked_claim=any(a.get("key")==key for a in exemptions)
             conditional = conditional or linked_claim
             known_failure = known_failure or not linked_claim
@@ -129,9 +150,9 @@ def _preliminary(kind, readings, fields, incomplete, exemptions, extras=()):
         missing=[r["key"] for r in CATALOG[kind] if r["key"] not in observed]
         if missing:
             reasons.append({"reason":"partial_assays","keys":missing})
-    literal=fields.get("conclusion",{}).get("value","").strip().casefold()
-    negative=literal in ("fail","failed","not compliant","non-compliant","不符合","不合格")
-    positive=literal in ("pass","passed","compliant","符合","合格")
+    conclusion=report_conclusion_status(fields.get("conclusion",{}).get("value"))
+    negative=conclusion=="fail"
+    positive=conclusion=="pass"
     if (negative and status in ("pass","conditional")) or (positive and status=="fail"):
         reasons.append(dict(reason="conclusion_conflict",page=fields["conclusion"].get("page")))
         if negative:
@@ -231,7 +252,7 @@ def _summary(draft,kind,sample,version):
             if k in ("number","issued","expires","issuer","conclusion") and isinstance(v,dict)}
     incomplete=bool(draft.get("model_failed_pages") or draft.get("supplemental_ambiguous"))
     spec=_spec(records,extras,claims,version)
-    return dict(version="1.4",source_sha=draft["source_sha"],kind=kind,sample=sample,available_samples=draft.get("samples",[]),fields=fields,
+    return dict(version=SUPPLIER_VERSION.removeprefix("V"),source_sha=draft["source_sha"],kind=kind,sample=sample,available_samples=draft.get("samples",[]),fields=fields,
                 unread_pages=draft.get("model_failed_pages") or [],
                 readings=records,additional_readings=extras,conclusion_raw=fields.get("conclusion",{}).get("value"),
                 preliminary=_preliminary(kind,records,fields,incomplete,applicable_claims,extras),spec_check=spec,
@@ -248,6 +269,14 @@ def attach(draft,kind,secret,*,db=None):
     draft["interpretations"]={}
     for sample in choices:
         result=_summary(draft,kind,sample,version)
+        limited={r["key"] for r in result["preliminary"]["reasons"]
+                 if r["reason"] in ("unverified_bound","detection_limit","loq_above_limit")}
+        for reading in draft.get("records",[]):
+            if (reading.get("sample") or "")==sample:
+                if reading.get("key") in limited:
+                    reading["qualified_for_review"]=True
+                else:
+                    reading.pop("qualified_for_review",None)
         if unresolved_group:
             # These assays have no sample selector in the submission. Keep each column separately
             # for review and never save a synthetic mixture of readings as the chosen sample.

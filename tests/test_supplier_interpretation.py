@@ -129,7 +129,7 @@ class SupplierReadingTests(WorkbenchCase):
 
 
 class SupplierVerdictTests(TestCase):
-    def test_report_limit_and_company_scope_are_independent_and_nd_needs_detection_limit(self):
+    def test_plain_nd_and_qualified_results_are_distinct_from_company_scope_checks(self):
         def limits(key,cas):
             return [{"number":4,"scope":"电池","ppm":40,"limit_text":"40 ppm","kind":"numeric","reference":"4.1"},
                     {"number":4,"scope":"普通","ppm":500,"limit_text":"500 ppm","kind":"numeric","reference":"4.1"}] if key=="Pb" else []
@@ -140,6 +140,13 @@ class SupplierVerdictTests(TestCase):
             source=json.loads(result["interpretations"][""]["data"])
             self.assertEqual(source["preliminary"]["status"],"pass")
             self.assertEqual([h["type"] for h in source["spec_check"]["hits"]],["pending_scope"])
-            result["records"][1]["mdl_raw"]="1000"
-            attach(result,"TEST",b"key")
-            self.assertEqual(json.loads(result["interpretations"][""]["data"])["preliminary"]["status"],"pending")
+            for raw,bound,expected in [("N.D.","1000","pass"),("N.D.","","pass"),("<LOQ","1100","pending"),
+                                       ("<MDL","1000","pending"),("<LOQ","5","pass"),("<LOQ","","pending")]:
+                with self.subTest(raw=raw, bound=bound):
+                    result["records"][1].update(raw=raw,mdl_raw=bound)
+                    attach(result,"TEST",b"key")
+                    reading=json.loads(result["interpretations"][""]["data"])
+                    self.assertEqual(reading["preliminary"]["status"],expected)
+                    self.assertEqual(reading["readings"][1]["raw"],raw)
+                    self.assertEqual(bool(result["records"][1].get("qualified_for_review")),expected=="pending")
+                    self.assertEqual(reading["version"],"1.5")

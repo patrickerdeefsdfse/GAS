@@ -12,18 +12,26 @@ export default function ExemptionAdmin() {
   const [form,setForm]=useState(emptyForm),[editing,setEditing]=useState(null),[expanded,setExpanded]=useState(null);
   const [busy,setBusy]=useState(false),[ready,setReady]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const editor=useRef(null),fileInput=useRef(null);
-  async function read(){
+  async function read(openLinked=false){
     const [catalog,detail]=await Promise.all([api('/api/material-policy?scope=exemptions&category='),api('/api/material-policy/clause-config')]);
     setClauses(catalog.clauses);setConfigs(detail.configs);setReady(true);
+    if(openLinked){
+      const params=new URLSearchParams(window.location.search);
+      if(params.has('substance')&&params.has('clause')){
+        const selected=catalog.clauses.find(c=>c.substance===params.get('substance')&&c.code===params.get('clause'));
+        if(selected)edit(selected,detail.configs);
+        else setError('该条款已移除，请返回材料审核核对当前条款。');
+      }
+    }
   }
-  useEffect(()=>{read().catch(e=>setError(e.message));},[]);
+  useEffect(()=>{read(true).catch(e=>setError(e.message));},[]);
   const field=(key,value)=>setForm(prev=>({...prev,[key]:value}));
   function reset(){
     setEditing(null);setForm(emptyForm());
     if(fileInput.current)fileInput.current.value='';
   }
-  function edit(row){
-    const c=configs.find(item=>item.substance===row.substance&&item.code===row.code)||{};
+  function edit(row,availableConfigs=configs){
+    const c=availableConfigs.find(item=>item.substance===row.substance&&item.code===row.code)||{};
     setEditing(row);setNotice('');setError('');
     if(fileInput.current)fileInput.current.value='';
     setForm({...emptyForm(),substance:row.substance,code:row.code,description:row.description,
@@ -77,9 +85,10 @@ export default function ExemptionAdmin() {
         </div>
         {editing&&<p>清单期限 · {editing.source_expiry_text||'未列明'}{editing.source_dates?.length>1&&'。涉及多种设备类别，填报时采用较早截止日。'}</p>}
       </fieldset>
-      <fieldset disabled={busy||!ready}><legend>内部审核依据</legend>
-        <div className="grid"><label className="wide">适用性说明<textarea maxLength={800} rows={2} value={form.rationale} onChange={e=>field('rationale',e.target.value)}/></label>
-          <Field label="依据有效期至" type="date" value={form.basisExpiry} onChange={v=>field('basisExpiry',v)}/>
+      <fieldset disabled={busy||!ready}><legend>内部审核依据（选填）</legend>
+        <p className="hint">默认沿用上方条款条件。客户有额外要求或依据有单独期限时，在这里设置一次，后续材料会自动带出。</p>
+        <div className="grid"><label className="wide">补充适用说明<textarea placeholder="留空沿用条款条件" maxLength={800} rows={2} value={form.rationale} onChange={e=>field('rationale',e.target.value)}/></label>
+          <Field label="依据截止日期（留空长期沿用）" type="date" value={form.basisExpiry} onChange={v=>field('basisExpiry',v)}/>
           <Field label="适用客户" maxLength={200} value={form.customer} onChange={v=>field('customer',v)}/>
           <Field label="客户接受情况" options={['待确认','接受','不接受']} value={form.customer_acceptance} onChange={v=>field('customer_acceptance',v)}/>
           <label>豁免依据 PDF（每件不超过 20 MB）<input ref={fileInput} type="file" accept="application/pdf,.pdf"

@@ -150,7 +150,7 @@ export function associationUsage(row,directLabel='直接关联') {
   const totalWeight=isBlankValue(row.grams)||!gramsPerUnit?null:Number((row.grams/gramsPerUnit).toPrecision(15));
   return {totalWeight,subpart:decode(row.path,[]).map(step=>step.name).join(' / ')||directLabel};
 }
-export async function api(url,body,signal) {
+export async function api(url,body,signal,{downloadInfo=false}={}) {
   const options={signal};
   if(body!==undefined){
     options.method='POST';
@@ -168,7 +168,10 @@ export async function api(url,body,signal) {
     throw Error('连接未完成，请检查网络后重试。');
   }
   const mime=response.headers.get('Content-Type')||'';
-  if(response.ok && mime.includes('application/zip')) return response.blob();
+  if(response.ok && mime.includes('application/zip')) {
+    const blob=await response.blob();
+    return downloadInfo?{blob,warnings:Number(response.headers.get('X-Item-Export-Warnings'))||0}:blob;
+  }
   function failure(message,requestId) {
     const reference=String(requestId||response.headers.get('X-Request-ID')||'');
     const safeId=/^[A-Za-z0-9_-]{8,80}$/.test(reference)?reference:'';
@@ -185,6 +188,7 @@ export async function api(url,body,signal) {
     if(response.status===401) window.dispatchEvent(new Event('workbench-unauthorized'));
     const error=failure(result.error || '请求失败（'+response.status+'）',result.request_id);
     if(Number.isInteger(result.model_call_count))error.modelCallCount=result.model_call_count;
+    if(downloadInfo&&response.status===409&&Array.isArray(result.suppliers))error.suppliers=result.suppliers;
     throw error;
   }
   return result;

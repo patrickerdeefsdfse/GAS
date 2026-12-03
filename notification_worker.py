@@ -19,10 +19,11 @@ SHANGHAI = timezone(timedelta(hours=8))
 
 
 class SendFailure(Exception):
-    def __init__(self, message, *, permanent=False, uncertain=False):
+    def __init__(self, message, *, permanent=False, uncertain=False, transport=False):
         super().__init__(message)
         self.permanent = permanent
         self.uncertain = uncertain
+        self.transport = transport
 
 
 def mailbox(address):
@@ -83,9 +84,9 @@ class SmtpSender:
         except smtplib.SMTPResponseException as e:
             # A negative SMTP response has a known outcome; auth/relay settings can be fixed.
             raise SendFailure(f"SMTP {type(e).__name__} {e.smtp_code}",
-                              permanent=sending and e.smtp_code >= 500) from e
+                              permanent=sending and e.smtp_code >= 500, transport=not sending) from e
         except (OSError, smtplib.SMTPException) as e:
-            raise SendFailure(f"SMTP {type(e).__name__}", uncertain=sending) from e
+            raise SendFailure(f"SMTP {type(e).__name__}", uncertain=sending, transport=not sending) from e
         finally:
             if client is not None:
                 with suppress(OSError, smtplib.SMTPException):
@@ -172,7 +173,17 @@ def source(db, notice, today):
     return None
 
 
-def prepare(db, notice, today):
+def demo_contact_pairs(value):
+    contacts = set()
+    for pair in value.split(",") if value.strip() else ():
+        supplier, separator, recipient = pair.strip().partition("|")
+        if not separator or not supplier.strip():
+            raise ValueError("ENV_MAIL_DEMO_CONTACTS 需填写厂商代码和邮箱，用 | 连接")
+        contacts.add((supplier.strip(), mailbox(recipient.strip()).casefold()))
+    return contacts
+
+
+def prepare(db, notice, today, demo_contacts=()):
     current = source(db, notice, today)
     if not current:
         status = "已失效"
@@ -180,9 +191,12 @@ def prepare(db, notice, today):
         supplier, body = current
         contacts=business_mail_contacts(db,supplier)
         notify(db, notice["kind"], notice["ref"], supplier,contacts=contacts)
-        if any(c["enabled"] and c["email"].lower()==notice["recipient"].lower() for c in contacts):
+        recipient = (notice["recipient"] or "").strip().casefold()
+        if (supplier, recipient) in demo_contacts:
+            status = "仅站内演练"
+        elif any(c["enabled"] and c["email"].casefold()==recipient for c in contacts):
             return {**notice, "body": body}
-        if notice["recipient"]:
+        elif notice["recipient"]:
             status = "联系人已变更"
         elif any(c["enabled"] for c in contacts):
             status = "已补联系人"
@@ -196,7 +210,7 @@ def stamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
-def run_once(db, sender=None, clock=None, batch=100):
+def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
     from communications import expire_announcements
     clock = clock or (lambda: datetime.now(timezone.utc))
     now = clock()
@@ -214,20 +228,32 @@ def run_once(db, sender=None, clock=None, batch=100):
                    (today.isoformat(),))
         for missing in rows(db, "select * from notice where status in ('缺联系人','已关闭邮件推送') and recipient=''"):
             prepare(db, missing, today)
-        candidates = rows(db, """select n.id from notice n left join notice_delivery d on n.id=d.notice_id
+        candidates = rows(db, """select n.* from notice n left join notice_delivery d on n.id=d.notice_id
                               where n.status='待投递' or (n.status='待重试' and d.retry_at<=?)
-                              order by n.id limit ?""", stamp(now), batch) if sender else []
+                              order by n.id limit ?""", stamp(now), batch) if sender or demo_contacts else []
+        if isinstance(sender,SmtpSender) or demo_contacts:
+            # Screen out expired tasks and in-site demo notices before checking the relay.
+            candidates = [n for n in candidates if prepare(db,n,today,demo_contacts)]
     totals = {"sent": 0, "failed": 0}
+    if not sender or not candidates:
+        return totals
+    if isinstance(sender,SmtpSender):
+        try:
+            sender.check()
+        except (OSError,smtplib.SMTPException,ValueError) as exc:
+            LOG.warning("邮件通道自检失败 %s，队列将在下轮继续",type(exc).__name__)
+            return {**totals,"channel_unavailable":True}
     for candidate in candidates:
         notice_id = candidate["id"]
         with db:
             db.execute("begin immediate")
-            notice = one(db, """select n.*,d.attempts from notice n left join notice_delivery d on n.id=d.notice_id
+            notice = one(db, """select n.*,d.attempts,d.claimed_at,d.retry_at,d.last_error from notice n
+                             left join notice_delivery d on n.id=d.notice_id
                              where n.id=? and (n.status='待投递' or (n.status='待重试' and d.retry_at<=?))""",
                          notice_id, stamp(clock()))
             if not notice:
                 continue
-            message = prepare(db, notice, today)
+            message = prepare(db, notice, today, demo_contacts)
             if not message:
                 continue
             attempts = (notice["attempts"] or 0) + 1
@@ -239,6 +265,21 @@ def run_once(db, sender=None, clock=None, batch=100):
         try:
             sender(message)
         except SendFailure as e:
+            if e.transport:
+                # The relay disconnected before the message was submitted. Restore
+                # the claim and keep the original recipient attempt budget and schedule.
+                with db:
+                    db.execute("begin immediate")
+                    restored = db.execute("update notice set status=? where id=? and status='投递中'",
+                                          (notice["status"],notice_id)).rowcount
+                    if restored and notice["attempts"] is None:
+                        db.execute("delete from notice_delivery where notice_id=?",(notice_id,))
+                    elif restored:
+                        db.execute("""update notice_delivery set attempts=?,claimed_at=?,retry_at=?,last_error=?
+                                     where notice_id=?""",(notice["attempts"],notice["claimed_at"],notice["retry_at"],
+                                                         notice["last_error"],notice_id))
+                LOG.warning("邮件通道中断 %s，队列将在下轮继续",e)
+                return {**totals,"channel_unavailable":True}
             if e.uncertain:
                 status = "待核实"
             elif e.permanent or attempts >= 8:
@@ -274,18 +315,20 @@ def configured_sender(env):
 def main():
     logging.basicConfig(level=logging.INFO)
     config_error = False
+    demo_contacts = set()
     try:
+        demo_contacts = demo_contact_pairs(os.environ.get("ENV_MAIL_DEMO_CONTACTS",""))
         sender = configured_sender(os.environ)
     except ValueError as e:
         LOG.error("邮件配置无效 %s", e)
         sender, config_error = None, True
     with closing(connect(os.environ["ENV_DATABASE_URL"])) as db:
-        counts = run_once(db, sender)
+        counts = run_once(db, sender, demo_contacts=demo_contacts)
     if not sender:
         LOG.info("提醒已生成，待投递通知保留在工作台内")
     else:
         LOG.info("本轮邮件成功 %s，异常 %s", counts["sent"], counts["failed"])
-    return int(config_error or bool(counts["failed"]))
+    return int(config_error or bool(counts["failed"]) or bool(counts.get("channel_unavailable")))
 
 
 if __name__ == "__main__":

@@ -91,6 +91,21 @@
 .cert-material-decision small {flex-basis:100%;color:var(--muted);}
 .cert-saved {margin:.45rem 0;overflow-wrap:anywhere;}
 .cert-review :focus-visible {outline:2px solid var(--primary);outline-offset:3px;}
+.cert-analysis,.cert-list-actions {display:flex;flex-direction:column;align-items:flex-start;gap:.22rem;white-space:normal;overflow-wrap:anywhere;}
+.workbench-table .cert-analysis {min-width:16rem;max-width:38rem;line-height:1.55;}
+.cert-analysis strong,.cert-analysis small,.cert-list-actions small {color:var(--muted);}
+.cert-analysis strong {font-weight:600;font-size:.88em;}
+.cert-analysis .cert-blocker {color:#893a2d;}
+.cert-decisions {display:inline-flex;align-items:center;gap:.45rem;flex-wrap:wrap;}
+.cert-decisions .error-msg {flex-basis:100%;white-space:normal;}
+.cert-decisions button {min-height:40px;padding:.4rem .8rem;}
+.cert-next .cert-decisions {margin-top:.7rem;}
+.cert-list-actions {gap:.4rem;}
+.cert-analysis-materials {margin-top:1rem;}
+.cert-analysis-material {padding:.75rem 0;border-bottom:1px solid var(--line);}
+.cert-analysis-material h4,.cert-analysis-material p {margin:.3rem 0;}
+.cert-analysis-material .cert-disclosure {border:0;}
+@media(max-width:768px){.workbench-table .cert-analysis {min-width:0;max-width:none;}}
 @media(max-width:620px) {
   .cert-next {padding:.65rem .75rem;}
   .cert-disclosure dl {grid-template-columns:minmax(0,1fr);}

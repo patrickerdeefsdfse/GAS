@@ -37,17 +37,20 @@ class A18RulesTest(unittest.TestCase):
         self.assertEqual(rule_detail(plating,{"Cr6+":"0.05 µg/cm²"},{})["verdict"],"FAIL")
         self.assertEqual(rule_detail(plating,{"Cr6+":"ND µg/cm²"},{})["verdict"],"PASS")
 
-    def test_nd_detection_limit_must_be_below_a18_limit(self):
+    def test_individual_nd_acceptance_preserves_measurement_and_legacy_bounds(self):
         from a17_bounds import resolve_a17_nd
         cadmium=self.rules("塑胶","普通")[("Cd",)]
         self.assertEqual(rule_detail(cadmium,{"Cd":5},{})["verdict"],"PASS")
-        for mdl,version,expected in ((4.99,"A18","PASS"),(5,"A18","PENDING"),(5.01,"A18","PENDING"),
-                                     (5,"A17","PASS")):
+        for mdl,version in ((4.99,"A18"),(5,"A18"),(5.01,"A18"),(5,"A17")):
             with self.subTest(mdl=mdl,version=version):
-                row=dict(rule_detail(cadmium,{"Cd":"ND"},{}),source="公司",version=version)
+                row=dict(rule_detail(cadmium,{"Cd":"ND"},{},accept_rohs_nd=version=="A18"),source="公司",version=version)
                 resolve_a17_nd([row],{"Cd":"ND"},{"Cd":{"ppm":mdl,"page":1}})
-                self.assertEqual(row["verdict"],expected)
-                self.assertEqual(row["upper_bound_ppm"],mdl)
+                self.assertEqual(row["verdict"],"PASS")
+                self.assertIsNone(row["measured"])
+                if version=="A17":
+                    self.assertEqual(row["upper_bound_ppm"],mdl)
+                else:
+                    self.assertEqual(row["reported_readings"],{"Cd":"ND"})
 
     @unittest.skipUnless(policy.reference_path().is_file(),"需要内部发行的受控 Word 原件")
     def test_decimal_packaging_declaration_at_the_boundary(self):

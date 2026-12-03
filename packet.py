@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import re
+from collections import Counter
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
@@ -111,6 +112,27 @@ def load_draft_form(db, material):
     return json.loads(record["fields"]) if record else None
 
 
+def check_draft_components(db,material,draft_rows):
+    """Direct submission must account for raw rows that did not become declared components."""
+    from workflow import cas_ok
+    amounts=Counter()
+    for index,row in enumerate(draft_rows,1):
+        prefix=f"均质材料成分第 {index} 行："
+        cas=row.get("cas","").strip()
+        require(cas=="/" or cas_ok(cas),prefix+"请选择有效的 CAS 号")
+        require(cas=="/" or cas not in amounts,prefix+"CAS 号 "+cas+" 重复，请合并或更正")
+        require(cas!="/" or row.get("remark","").strip(),prefix+"请填写其他成分备注")
+        try:
+            percent=Decimal(row.get("percent",""))
+        except InvalidOperation:
+            raise ValueError(prefix+"请填写成分百分比") from None
+        require(percent.is_finite() and 0<=percent<=100,prefix+"成分百分比须为 0 至 100")
+        amounts[cas]+=percent*10000
+    declared={r["cas"]:Decimal(str(r["ppm"])) for r in rows(db,
+              "select cas,ppm from composition where material=? and revision=?",material["id"],material["revision"])}
+    require(dict(amounts)==declared,"草稿成分与申报明细不一致，请打开草稿核对各行后提交")
+
+
 def draft_token(db,material):
     from material_intake import file_history
     from workflow import material_review_token
@@ -210,6 +232,11 @@ def amend_draft_report(db, current, correction, actor):
             and (not cap or expires<=cap),"请核对报告的生效日期和有效期")
     if kind in LAB_REPORT_LABELS:
         require(expires >= date.today().isoformat(), f"{LAB_REPORT_LABELS[kind]}已过期，请上传有效的报告原件")
+    # Keep the selected original current under latest()'s ordering by date and id.
+    superseding = one(db,"""select id from evidence where material=? and revision=? and kind=? and id<>?
+                            and (issued>? or (issued=? and id>?)) limit 1""",
+                      material,revision,kind,report["id"],issued,issued,report["id"])
+    require(not superseding,"这个生效日期会使另一份报告成为本版的送审原件。请核对两份报告的日期，确认本次要提交的原件。")
     number_value = report["number"] if kind=="MSDS" else string(correction,"number")
     require(not one(db,"select id from evidence where material=? and revision=? and kind=? and number=? and id<>?",
                     material,revision,kind,number_value,report["id"]),"本版本已保存该报告编号")
@@ -245,7 +272,9 @@ def save_packet(db, payload, user):
         require("claim_update" not in payload and not (isinstance(payload.get("draft_fields"),dict)
                 and "claim_details" in payload["draft_fields"]), "供应商只需选择物质的豁免条款，审核依据由员工维护")
     form = draft_form(payload["draft_fields"]) if "draft_fields" in payload else None
-    basics = {key: payload.get(key) for key in ("material", "name", "class", "model", "maker", "supplier")}
+    basics = {key:payload[key] for key in ("name","class","model","maker","supplier") if key in payload}
+    if user["role"]=="supplier":
+        basics.setdefault("supplier",user["supplier"])
     if "color" in payload:
         basics["color"]=payload["color"]
     basics["material"]=material
@@ -254,13 +283,13 @@ def save_packet(db, payload, user):
         task_id = payload["task"]
         require(type(task_id) is int and task_id>0, "任务编号无效")
         task = one(db,"select item,supplier,state,received,kind from task where id=?",task_id)
-        require(task and task["supplier"]==basics["supplier"] and task["item"]==payload.get("item")
+        require(task and task["supplier"]==basics.get("supplier") and task["item"]==payload.get("item")
                 and task["state"]=="OPEN" and task["received"] and task["kind"]!="环保调查",
                 "资料须对应已签收的同一供应商物料认证任务")
     if "draft_token" in payload:
         require(not generated and draft_token(db,get_material(db,material,user,draft=True))==payload["draft_token"],
                 "材料草稿已由其他窗口更新，请重新打开档案核对")
-    apply(db, "material", basics, user)
+    apply(db, "material", basics, user, partial_material=user["role"]=="supplier" and not submit)
     current = get_material(db, material, user, draft=True)
     if "revision" in payload:
         require(type(payload["revision"]) is int and payload["revision"] == current["revision"],
@@ -281,34 +310,44 @@ def save_packet(db, payload, user):
     components = payload.get("components")
     require(isinstance(components, list) and len(components)<=2000, "请填写成分列表，每份档案最多 2000 项")
     require(all(isinstance(c, dict) for c in components), "成分格式错误")
-    def component_amount(c):
+    def component_amount(c,prefix):
         if "percent" not in c:
             return number(c.get("ppm"),ceiling=1e6)
         raw = c["percent"]
         require(not isinstance(raw,bool) and isinstance(raw,(str,int,float)) and len(str(raw))<=100,
-                "成分百分比须为 0 至 100 的数值")
+                prefix+"成分百分比须为 0 至 100 的数值")
         try:
             percent = Decimal(str(raw))
         except InvalidOperation:
-            raise ValueError("成分百分比须为有效数字") from None
-        require(percent.is_finite() and 0 <= percent <= 100, "成分百分比须在 0 至 100 之间")
+            raise ValueError(prefix+"成分百分比须为有效数字") from None
+        require(percent.is_finite() and 0 <= percent <= 100, prefix+"成分百分比须在 0 至 100 之间")
         value=percent * 10000
-        require(Decimal(str(float(value))) == value, "成分百分比精度超出可保存范围")
+        require(Decimal(str(float(value))) == value, prefix+"成分百分比精度超出可保存范围")
         return float(value)
     ordinary=[]
     other=[]
-    for entry in components:
-        cas=string(entry,"cas")
-        amount=component_amount(entry)
+    for index,entry in enumerate(components,1):
+        prefix=f"均质材料成分第 {index} 行："
+        cas=entry.get("cas","")
+        require(isinstance(cas,str) and 0<len(cas.strip())<=1000,prefix+"请选择成分的 CAS 号")
+        cas=cas.strip()
+        amount=component_amount(entry,prefix)
         if cas=="/":
             other.append({**entry,"ppm":amount})
         else:
             ordinary.append((cas,amount))
     ids=[cas for cas,_ in ordinary]
-    require(len(ids)==len(set(ids)), "成分 CAS 不可重复")
+    draft_rows=form.get("components") if form is not None and not submit and user["role"]=="supplier" else None
+    duplicates=[cas for cas,count in Counter(ids).items() if count>1]
+    total=sum(Decimal(str(ppm)) for _,ppm in ordinary)+sum(Decimal(str(row["ppm"])) for row in other)
+    if draft_rows and (duplicates or total>1_000_000):
+        # Keep every editable row in draft_fields. A conflicting declaration cannot be assessed.
+        ordinary,other,ids=[],[],[]
+    else:
+        require(not duplicates,"均质材料成分的 CAS 号重复："+"、".join(duplicates)+"，请合并或更正对应行")
+        require(total<=1_000_000,"成分总量超过 100%")
     if other:
         ids.append("/")
-    require(sum(Decimal(str(ppm)) for _,ppm in ordinary)+sum(Decimal(str(row["ppm"])) for row in other)<=1_000_000,"成分总量超过 100%")
     for start in range(0,len(ids),400):
         batch = ids[start:start+400]
         markers = ",".join("?" for _ in batch)
@@ -320,6 +359,8 @@ def save_packet(db, payload, user):
     db.executemany("insert into composition values(?,?,?,?)",
                    [(material,current["revision"],cas,ppm) for cas,ppm in ordinary])
     replace_other_components(db,material,current["revision"],other,generated or user.get("require_rohs10"))
+    if submit and form is not None and "components" in form:
+        check_draft_components(db,current,form["components"])
     audit(db,user["name"],"composition",{"material":material,"revision":current["revision"],"count":len(components)})
     reports = payload.get("reports", [])
     require(isinstance(reports, list) and len(reports) <= len(REPORT_KINDS), "每种报告可提交一份")
@@ -434,6 +475,8 @@ def save_packet(db, payload, user):
         fixed_rohs(json.loads(report["values_json"] or "{}"),current["class"])
         if previous_form:
             previous_form.pop("_files",None)
+            # The submitted packet has just replaced and validated the editable composition.
+            previous_form.pop("components",None)
             if "rohs_correction" in payload or any(r["kind"]=="TEST" and "exemptions" in r for r in reports):
                 previous_form.pop("claims",None)
             db.execute("update material_draft_form set fields=? where material=? and revision=?",

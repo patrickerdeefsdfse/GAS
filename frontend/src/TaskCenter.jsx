@@ -2,6 +2,7 @@ import React, {useContext,useEffect,useState} from 'react';
 import {api,EMPTY_DISPLAY,isBlankValue,localMinute,reportLibraryStatus,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, Table, useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
+import {CertificationTable,DecisionButtons} from './CertificationReview';
 
 const {itemCertification:certification,materialCertification:material,survey}=terms;
 const types=[certification,material,survey];
@@ -166,7 +167,8 @@ export default function TaskCenter({history=false, renderTask}) {
   const materialList=!history&&group===material;
   const staffInbox=!supplier&&!history;
   const staffReview=staffInbox&&group!==survey;
-  const labels={...columnLabels,material_model:terms.materialModel,...(materialList?{flow_id:terms.materialCode}:{})};
+  const certificationInbox=staffInbox&&group===certification;
+  const labels={...columnLabels,material_model:terms.materialModel,certification_analysis:'报告分析 · A18',...(materialList?{flow_id:terms.materialCode}:{})};
   const selectedType=history?historyFilters.flow_type:group;
   const surveyList=selectedType===survey;
   const mixedList=history&&!selectedType;
@@ -178,6 +180,7 @@ export default function TaskCenter({history=false, renderTask}) {
     cols.push(...(materialList?['material_model']:['brand','mpn']));
   }
   cols.push('supplier');
+  if(certificationInbox)cols.push('certification_analysis');
   cols.push('submitted_at','due','overdue');
   const hasSupplierReturns=supplier&&shown.some(row=>row.status_name==='驳回'&&row.review_note);
   if(!materialList||hasSupplierReturns)cols.push('review_note');
@@ -208,15 +211,20 @@ export default function TaskCenter({history=false, renderTask}) {
     } catch(error) {setEditError(error.message);}
     finally {setEditing(null);}
   }
-  function actions(row) {
+  function actions(row,review,reload) {
     if(supplier&&history)return <>
       <Btn link onClick={()=>view(row,true)}>{terms.viewFlow}</Btn>
       {row.flow_type===certification&&row.received&&['OPEN','REVIEW'].includes(row.state)&&!row.current_reviewer&&
         <Btn link disabled={editing!==null} onClick={()=>editCertification(row)}>{row.state==='REVIEW'?'撤回并编辑':'编辑'}</Btn>}
     </>;
     if(!supplier) {
-      const {actionable}=staffReviewAccess(row,data.user);
+      const {actionable,reason}=staffReviewAccess(row,data.user);
       const readOnly=data.user.role!=='reviewer'||(row.state==='REVIEW'&&!actionable);
+      if(certificationInbox)return <span className="cert-list-actions">
+        {actionable&&<DecisionButtons key={row.id+'|'+(row.round_token||'')} review={review} done={setNotice} reload={reload}/>}
+        {!actionable&&reason&&<small>{reason}</small>}
+        <Btn link onClick={()=>view(row,readOnly)}>查看资料</Btn>
+      </span>;
       return <Btn link={!actionable} onClick={()=>view(row,readOnly)}>{actionable?'办理审核':terms.viewFlow}</Btn>;
     }
     if(row.flow_type===material) return <>
@@ -235,10 +243,13 @@ export default function TaskCenter({history=false, renderTask}) {
       <button type="button" key={type} aria-pressed={group===type} onClick={()=>setGroup(type)}>{t(type)}
         <span>{active.filter(row=>row.flow_type===type).length}</span></button>)}</div>}
     <Panel title={history?'全部流程':group}>
-      <SearchTable key={history?'history':group} rows={shown} cols={cols}
+      <SearchTable key={history?'history':group} rows={shown} cols={cols} resultTable={certificationInbox?CertificationTable:Table}
+        pageSizes={certificationInbox?[10,20,30]:undefined}
         searchColumns={[...cols,'flow_name','material_model']} columnLabels={labels}
-        defaultColumns={staffInbox?['flow_id','status_name',materialList?'material_model':surveyList?'survey_title':'item',...(!materialList&&!surveyList?['item_name']:[]),'supplier','submitted_at','due','current_handler']:undefined}
-        mobileColumns={mobileColumns} compactColumns={compactColumns}
+        defaultColumns={certificationInbox?['flow_id','item','item_name','supplier','certification_analysis','due']:
+          staffInbox?['flow_id','status_name',materialList?'material_model':surveyList?'survey_title':'item',...(!materialList&&!surveyList?['item_name']:[]),'supplier','submitted_at','due','current_handler']:undefined}
+        mobileColumns={certificationInbox?['flow_id','item_name','certification_analysis']:mobileColumns}
+        compactColumns={certificationInbox?['flow_id','item_name','supplier','certification_analysis']:compactColumns}
         selectedFilters={history?historyFilters:undefined} onFiltersChange={history?setHistoryFilters:undefined}
         filters={staffInbox?{}:history?{flow_type:types,status_name:historyStatuses}:{status_name:filterValues('status_name')}}
         renderCell={(column,row)=>{
@@ -256,14 +267,14 @@ export default function TaskCenter({history=false, renderTask}) {
         searchLabel={searchLabel} searchPlaceholder={searchLabel} empty={history?'暂无流程记录。':'当前没有此类待办流程。'}
         toolbarActions={!materialList?results=>
           <><Btn quiet disabled={!results.length} title={!results.length?t('当前没有可导出的流程。'):undefined}
-            aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>exportFlows(results,cols,labels,t)}>导出流程清单</Btn>
+            aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>exportFlows(results,cols.filter(column=>column!=='certification_analysis'),labels,t)}>导出流程清单</Btn>
             {!results.length&&<small id="no-flow-export" className="hint">{t('当前没有可导出的流程。')}</small>}</>:undefined}
         actions={actions}/>
     </Panel>
   </div>;
 }
 
-export function TaskEvidence({detail, summary=false}) {
+export function TaskEvidence({detail, summary=false,readOnly=false}) {
   const {data}=useApp();
   const english=useContext(SupplierLanguage)==='en';
   const t=useSupplierText();
@@ -286,6 +297,6 @@ export function TaskEvidence({detail, summary=false}) {
       }}/></Panel>
     {!!controls.length&&<Panel title="当前供应商采购与交期卡控"><Table rows={controls} cols={['operation','result','reason']}
       columnLabels={{operation:'业务操作',result:'卡控状态',reason:'依据'}}/>
-      {data.user.role==='reviewer'&&<Actions names={['gate_check','freeze','exception']} initial={{supplier:detail.task.supplier}}/>}</Panel>}
+      {!readOnly&&data.user.role==='reviewer'&&<Actions names={['gate_check','freeze','exception']} initial={{supplier:detail.task.supplier}}/>}</Panel>}
   </>;
 }

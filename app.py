@@ -188,8 +188,9 @@ def app_for(path, ticket=None):
         if request.method == "POST" and not multipart_report:
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
-        writable = (request.method=="POST" and request.endpoint not in ("deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "help_ask")
-                    or request.method=="GET" and request.path.startswith("/api/tasks/"))
+        writable = (request.method=="POST" and request.endpoint not in ("deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "help_ask")
+                    or request.method=="GET" and request.path.startswith("/api/tasks/")
+                    and request.endpoint not in ("pending_certification_reviews","certification_review_detail"))
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
             return
@@ -679,6 +680,23 @@ def app_for(path, ticket=None):
         from communications import save_supplier_contact
         return jsonify(save_supplier_contact(g.db,request.get_json(),g.user))
 
+    @app.get("/api/tasks/certification-reviews")
+    def pending_certification_reviews():
+        if not employee():
+            return jsonify(error="仅员工可查看物料认证分析"),403
+        from certification_review import pending_summaries
+        return jsonify(reviews=pending_summaries(g.db,request.args.get("ids")))
+
+    @app.get("/api/tasks/<int:task_id>/certification-review")
+    def certification_review_detail(task_id):
+        if not employee():
+            return jsonify(error="仅员工可查看物料认证分析"),403
+        task=portal.task_for(g.db,task_id,g.user)
+        if not task:
+            return jsonify(error="任务不存在"),404
+        from certification_review import review_data
+        return jsonify(review_data(g.db,task)[2])
+
     @app.get("/api/tasks/<int:task_id>")
     def view_task(task_id):
         if g.user["role"]!="supplier" and not employee():
@@ -701,6 +719,26 @@ def app_for(path, ticket=None):
                 return jsonify(error="仅审核员可登记材料结论"),403
             return jsonify(portal.save_material_decision(g.db,task,customer,g.user,request.get_json()))
         return jsonify(portal.task_material_checks(g.db,task,customer))
+
+    @app.post("/api/reviews/ai-brief")
+    def certification_ai_brief():
+        if not employee():
+            return jsonify(error="仅公司员工可查看物料认证分析"),403
+        from certification_brief import get_brief
+        from certification_review import review_data
+        data=request.get_json()
+        ident=data.get("task")
+        require(type(ident) is int and 0<ident<2**63,"流程编号无效")
+        task=portal.task_for(g.db,ident,g.user)
+        if not task:
+            return jsonify(error="任务不存在"),404
+        require(task["kind"]!="环保调查","请选择物料认证流程")
+        if task["state"]!="REVIEW":
+            return jsonify(error="流程当前不在待审核状态，请刷新待办列表"),409
+        _,_,review=review_data(g.db,task)
+        if review["decision_token"]!=data.get("basis"):
+            return jsonify(error="审核资料已更新，请刷新流程"),409
+        return jsonify(get_brief(g.db,path,review))
 
     @app.post("/api/tasks/<int:task_id>/report-advice")
     def engineer_report_advice(task_id):
@@ -959,7 +997,7 @@ def app_for(path, ticket=None):
             elif enabled and draft.get("source_sha") and draft.get("page_count"):
                 pages=report_vision.recommended_pages(draft,kind,legacy=kind=="TEST" and mode=="local")
                 draft["vision"]={"available":True,"pages":list(range(1,draft["page_count"]+1)),
-                                 "auto_available":bool(pages),"auto_approved":bool(pages) and (kind=="TEST" or report_vision.auto_approved()),
+                                 "auto_available":bool(pages),"auto_approved":bool(pages) and report_vision.auto_approved(kind),
                                  "recommended_pages":pages,"token":consent_token(draft["source_sha"])}
             if kind=="TEST" and draft.get("source_sha"):
                 import rohs_jobs
@@ -1000,9 +1038,18 @@ def app_for(path, ticket=None):
         from reports import compare_report
         result=compare_report(g.db,report_id)
         g.db.commit()
+        configured=review_configured()
+        advice={}
+        if (request.get_json(silent=True) or {}).get("include_advice") is True and configured:
+            from ai_review import AIUnavailable
+            try:
+                advice["ai_advice"]=report_guidance(report_id,result)
+            except AIUnavailable as exc:
+                advice["ai_error"]=str(exc)
+            g.db.commit()
         g.db.execute("begin immediate")
         audit(g.db,g.user["name"],"辅助核对报告",{"evidence_id":report_id})
-        return jsonify({**result, "ai_configured": review_configured(), "return_draft":return_message(result)})
+        return jsonify({**result, "ai_configured":configured, "return_draft":return_message(result), **advice})
 
     @app.route("/api/evidence/<int:report_id>/authenticity",methods=["GET","POST"])
     def report_authenticity(report_id):
@@ -1078,30 +1125,38 @@ def app_for(path, ticket=None):
         result,status=save_comparison(g.db,report_id,sha,version,details,official_sha,reference,g.user["name"])
         return jsonify(result),status
 
-    @app.post("/api/report-review/<int:report_id>/ai")
-    def report_review_ai(report_id):
-        if not employee() or g.user["role"]!="reviewer":
-            return jsonify(error="仅内部审核员可使用 AI 核对建议"),403
-        from ai_review import AIUnavailable, match_review, review_configured
+    def report_guidance(report_id,comparison):
+        from ai_review import AIUnavailable, match_review
         from monitoring import capture_ai_calls, record_local_ai
-        from reports import compare_report
-        if not review_configured():
-            g.db.commit()
-            record_local_ai(path,"report","unavailable")
-            return jsonify(error="未配置 AI 核对建议，可以继续使用系统核对表"),503
-        comparison = compare_report(g.db, report_id)
-        g.db.commit()
         try:
             with capture_ai_calls(path) as call:
                 advice = match_review(comparison)
             if advice["mode"]=="PREGENERATED" or not call["attempted"]:
                 record_local_ai(path,"report","saved" if advice["mode"]=="PREGENERATED" else "reuse")
-        except AIUnavailable as exc:
+        except AIUnavailable:
             record_local_ai(path,"report","unavailable")
-            return jsonify(error=str(exc)),503
+            raise
         g.db.execute("begin immediate")
         audit(g.db, g.user["name"], "AI 核对建议", {"evidence_id":report_id,"model":advice["model"],"mode":advice["mode"]})
-        return jsonify(advice)
+        return advice
+
+    @app.post("/api/report-review/<int:report_id>/ai")
+    def report_review_ai(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅内部审核员可使用 AI 核对建议"),403
+        from ai_review import AIUnavailable, review_configured
+        from monitoring import record_local_ai
+        from reports import compare_report
+        if not review_configured():
+            g.db.commit()
+            record_local_ai(path,"report","unavailable")
+            return jsonify(error="未配置 AI 核对建议，可以继续使用系统核对表"),503
+        comparison=compare_report(g.db,report_id)
+        g.db.commit()
+        try:
+            return jsonify(report_guidance(report_id,comparison))
+        except AIUnavailable as exc:
+            return jsonify(error=str(exc)),503
 
     def msds_token(report_id, source_sha):
         message = js(["msds-review-v1", g.user["name"], session.get("sid"), report_id, source_sha])
@@ -1252,6 +1307,32 @@ def app_for(path, ticket=None):
 
     @app.get("/api/item")
     def item_detail():
+        if request.args.get("export")=="dossier":
+            from item_dossier import dossier_package, dossier_sources, published_materials
+            if not employee():
+                return jsonify(error="仅员工可下载物料明细及报告"),403
+            code=string(request.args,"item")
+            item=one(g.db,"select code,description from item where code=?",code)
+            if not item:
+                return jsonify(error="料号不存在"),404
+            suppliers=dossier_sources(g.db,code)
+            if not suppliers:
+                return jsonify(error="此料号尚未关联均质材料，请先核对物料的供货来源和材料关联。"),409
+            supplier=request.args.get("supplier")
+            if not supplier and len(suppliers)>1:
+                return jsonify(error="此料号有多个供应商的材料，请选择本次导出的供应商。",suppliers=suppliers),409
+            supplier=supplier or suppliers[0]["code"]
+            if supplier not in {s["code"] for s in suppliers}:
+                return jsonify(error="此料号未关联所选供应商的材料，请重新选择。",suppliers=suppliers),409
+            issues=[]
+            materials=published_materials(g.db,code,supplier,issues)
+            if not materials:
+                return jsonify(error="此料号尚无可导出的已发布均质材料，请核对关联及材料审核状态。"),409
+            package,filename=dossier_package(g.db,item,materials,issues)
+            response=send_file(package,as_attachment=True,download_name=filename,mimetype="application/zip")
+            response.headers["X-Item-Export-Warnings"]=str(len(issues))
+            response.call_on_close(package.close)
+            return response
         internal()
         item=string(request.args,"item")
         if request.args.get("export")=="1":

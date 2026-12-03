@@ -6,7 +6,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
-from core import COMPANY, js, _link_usage, _weight_total, active_reports_due, audit, catalog_links, control, day, notify, one, pending_source_task, require, rows, string, task_new
+from core import COMPANY, js, _link_usage, _weight_total, active_reports_due, audit, catalog_links, control, day, notify, one, other_component_lines, pending_source_task, require, rows, string, task_new
 from history import audit_timestamp, capture_link, read_object, utc_now
 from reports import effective_expiry
 import flow_review
@@ -293,13 +293,17 @@ def first_stage_basis(db, task, customer):
     return hashlib.sha256(js([basis,relations,master]).encode()).hexdigest()
 
 
-def task_material_checks(db, task, customer, assessment=None):
+def task_material_checks(db, task, customer, assessment=None, *, report_analysis=False):
     import hashlib
     from communications import SHANGHAI
     from core import assess, latest, verdict_for
-    from reports import ROHS_KEYS, test_key
+    from reports import ROHS_KEYS
+    from engineer_report import declared_readings
     require(task["kind"]!="环保调查","环保调查没有物料认证判据")
     require(isinstance(customer,str) and len(customer)<=200,"客户名称无效")
+    if task["state"]=="REVIEW" and customer!=COMPANY:
+        require(not one(db,"select 1 from standard where customer=? and version='A18' and active=1",COMPANY),
+                "本轮物料认证仅适用公司 A18 规范")
     closed=one(db,"select approved_at,snapshot from task_certification where task_id=?",task["id"]) if task["state"]=="CLOSED" else None
     if task["state"]=="CLOSED" and not closed:
         archived=one(db,"select result from task_final_material_checks where task_id=?",task["id"])
@@ -323,7 +327,7 @@ def task_material_checks(db, task, customer, assessment=None):
     from a18_policy import CONTROLLED_VERSIONS, review_requirements
     from core import standards_for
     version=assessment["versions"].get(COMPANY)
-    scoped=active_round and version in CONTROLLED_VERSIONS
+    scoped=active_round and version in CONTROLLED_VERSIONS and not report_analysis
     rules=standards_for(db,customer)[0] if scoped else ()
     reviews={r["material"]:r for r in rows(db,"select * from task_a17_review where task_id=? and round_token=? and customer=? and standard_version=?",
             *active_round,customer,version)} if scoped else {}
@@ -338,7 +342,7 @@ def task_material_checks(db, task, customer, assessment=None):
         revision=link["revision"]
         current_reports=link["reports"] if closed else latest(db,mid,revision)
         report=current_reports.get("TEST") or {}
-        readings={test_key(k):v for k,v in json.loads(report.get("values_json") or "{}").items()}
+        readings=declared_readings(report) or {}
         matches=[entry for entry in assessment["details"] if entry["material"]==mid]
         issues=[gap for gap in assessment["gaps"] if gap.startswith(mid+"：") or gap.startswith(mid+" 第 ")
                 or gap.startswith("缺少已批准的标准版本")]
@@ -347,7 +351,9 @@ def task_material_checks(db, task, customer, assessment=None):
         row={"material":mid,"revision":revision,"readings":{key:readings.get(key) for key in ROHS_KEYS},
             "number":report.get("number"),"expires":report.get("expires"),"evidence":report.get("id"),
             "details":matches,"gaps":issues,"report_state":state,"verdict":verdict_for(matches,issues)}
-        if active_round and assessment["versions"].get(COMPANY)=="A18":
+        if report_analysis:
+            row.update(name=link["name"] or mid,material_class=link["class"])
+        if (active_round or report_analysis) and assessment["versions"].get(COMPANY)=="A18":
             from engineer_report import TITLES, review_report
             report_reviews=[review_report(db,current_reports[kind],today) for kind in TITLES if kind in current_reports]
             row["engineer_reports"]=report_reviews
@@ -368,7 +374,12 @@ def task_material_checks(db, task, customer, assessment=None):
                     record.pop("scope_checks",None)
             row["a17_review"]=dict(required=True,version=version,record=record,nd_substances=nd_substances(readings),
                                    requirements=review_requirements(version,link["class"]))
-        basis=json.dumps([row,assessment["versions"]],sort_keys=True,ensure_ascii=False)
+        basis_data=[row,assessment["versions"]]
+        if report_analysis:
+            basis_data.extend([current_reports,rows(db,
+                "select cas,ppm from composition where material=? and revision=? order by cas",mid,revision),
+                other_component_lines(db,mid,revision)])
+        basis=json.dumps(basis_data,sort_keys=True,ensure_ascii=False)
         row["basis"]=hashlib.sha256(basis.encode()).hexdigest()
         if scoped:
             # Form options are derived display data, not part of a previously signed basis.
@@ -386,8 +397,11 @@ def task_material_checks(db, task, customer, assessment=None):
         by_material[mid]=row
     complete=bool(by_material) and all(row["manual"] and row["manual"]["decision"]=="确认" for row in by_material.values())
     outcome="PENDING" if task["state"]=="REVIEW" and not complete and assessment["verdict"]=="PASS" else assessment["verdict"]
-    return {"materials":list(by_material.values()),"verdict":outcome,"gaps":assessment["gaps"],
+    result={"materials":list(by_material.values()),"verdict":outcome,"gaps":assessment["gaps"],
             "customer":assessment["customer"],"versions":assessment["versions"],"snapshot":bool(closed),"round_token":round_token}
+    if report_analysis:
+        result["structure_basis"]=hashlib.sha256(js(links).encode()).hexdigest()
+    return result
 
 
 def save_material_decision(db,task,customer,user,data):

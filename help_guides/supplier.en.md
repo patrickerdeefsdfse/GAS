@@ -36,6 +36,8 @@ Under Materials → New Homogeneous Material, enter the name, base material cate
 
 Select Save Draft and wait for confirmation before closing the page or signing out. Reopen a saved draft using Edit in Material Library. Uploads, automatically filled data and manual changes persist when saved. If recognition is running when you save, the draft retains the file and values available then. Reopen the draft to review the report and save any further changes. Select Submit Material for Review when the declaration is ready.
 
+You can save a draft while the material category is blank or while you are checking duplicate CAS numbers. Before submitting, select the category under Basic Information and check the flagged rows against the MSDS. For a report covering several components, use only the data for the component you are declaring.
+
 ## Enter composition, CAS numbers and MSDS evidence
 
 Keywords: CAS, composition, substance, percentage, MSDS, component, concentration

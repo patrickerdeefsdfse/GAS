@@ -18,13 +18,13 @@ function eventRows(events) {
 
 function TaskPage({history=false}) {
   return <TaskCenter history={history} renderTask={(task,back,readOnly)=><section className="workspace-detail">
-    <div className="actions"><Btn quiet onClick={back}>返回流程列表</Btn></div><AdminTaskDetail key={task.id} task={task} history={history} readOnly={readOnly}/>
+    <div className="actions"><Btn quiet onClick={back}>返回流程列表</Btn></div><AdminTaskDetail key={task.id} task={task} history={history} readOnly={readOnly} onDecided={back}/>
   </section>}/>;
 }
 
 function MaterialPage() {
   const {data, open} = useApp();
-  const columns=['id','name','report_status','flow_status','report_due','supplier','class','model','color','revision','rohs_expires','msds_expires','surveys'];
+  const columns=['id','name','report_status','flow_status','report_due','supplier','class','model','color','revision','rohs_expires','msds_expires'];
   return <Panel title="均质材料清单"><SearchTable rows={data.materials.map(m=>({...m,report_status:reportLibraryStatus(m,data.today),flow_status:statusName(m),
       rohs_expires:expiryText(m,'rohs'),msds_expires:expiryText(m,'msds'),
       report_due:m.report_updates_due?.length?m.report_updates_due:'暂无到期提醒'}))}
@@ -33,8 +33,8 @@ function MaterialPage() {
         report_status:terms.reportStatus,flow_status:terms.flowStatus,rohs_expires:'RoHS 失效日期',msds_expires:'MSDS 失效日期',report_due:'到期提醒'}}
       defaultColumns={columns.slice(0,5)} mobileColumns={columns.slice(0,5)}
       empty="暂无均质材料。供应商建档后，可按供应商、报告状态和流程状态查看。"
-      filters={{report_status:reportLibraryStatuses,flow_status:['草稿','待审核','驳回','通过'],surveys:data.surveys}}
-      actions={r => <Btn link onClick={() => open('material',{material:r.id})}>查看</Btn>}/></Panel>;
+      filters={{report_status:reportLibraryStatuses,flow_status:['草稿','待审核','驳回','通过']}}
+      actions={r => <Btn link onClick={() => open('material',{material:r.id,showLinkHistory:false})}>查看</Btn>}/></Panel>;
 }
 
 function CasCatalogTable({rows,empty}) {

@@ -3,6 +3,7 @@ import json
 from contextlib import closing
 from datetime import date,timedelta
 from io import BytesIO
+from unittest.mock import patch
 
 from openpyxl import load_workbook
 
@@ -17,6 +18,65 @@ class MaterialIntakeTest(WorkbenchCase):
     def stage(self, user, name):
         return self.post("/api/material-intake/pdf",{"filename":name+".pdf",
             "data":base64.b64encode(pdf_fixture(name)).decode()},user).get_json()
+
+    def test_staff_can_decline_without_customer_evidence_then_correct_with_valid_basis(self):
+        packet=test_packet.PacketTests.packet(self)
+        self.standard()
+        clause=dict(code="QA-CLAIM",substance="Pb",description="内部验证",active=True)
+        self.post("/api/material-policy/clause",clause)
+        next(r for r in packet["reports"] if r["kind"]=="TEST")["exemptions"]={"Pb":clause["code"]}
+        self.act("material_packet",packet,"vendor")
+        stage=self.post("/api/reviews/start",{"material":MATERIAL,"revision":1}).json
+        route="/api/material-policy/confirm"
+        def detail():
+            return self.get("/api/material",{"material":MATERIAL}).json
+        def report(data):
+            return next(r for r in data["reports"] if r["kind"]=="TEST")
+        initial=detail()
+        original=report(initial)
+        choice=original["exemptions"]["Pb"]["review_action"]
+        record=dict(evidence_id=original["id"],substance="Pb",expected_round=stage["round_token"],
+                    claim_token=choice["claim_token"],acceptance="不接受")
+        self.assertEqual(choice["decision"],None)
+        self.assertTrue(choice["can_accept"])
+        self.assertFalse(choice["customer"])
+        self.assertEqual(choice["rationale"],clause["description"])
+        self.assertEqual((choice["basis_expires"],choice["clause_expires"]),("",""))
+        self.post(route,record,user="vendor",status=403)
+        self.post(route,{**record,"expected_round":"old-round"},status=400)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update flow_review_stage set reviewer='另一员工' where round_token=?",(stage["round_token"],))
+        self.assertIn("其他员工",self.post(route,record,status=400).json["error"])
+        with closing(connect(self.database)) as db,db:
+            db.execute("update flow_review_stage set reviewer='review' where round_token=?",(stage["round_token"],))
+        first=self.post(route,record).json
+        self.assertEqual(first,self.post(route,record).json)
+        self.assertEqual(first["claim"]["review_action"]["decision"],"不接受")
+        self.assertEqual(first["claim"]["customer"],"")
+        self.assertNotEqual(first["review_token"],initial["review_token"])
+        self.assertEqual(first["claim"],report(detail())["exemptions"]["Pb"])
+        self.assertIn("未采用",self.act("approve",{"material":MATERIAL},status=400)["error"])
+        self.post("/api/material-policy/clause",{**clause,"review_config":{**self.claim_basis(),"customer":"合成客户"}})
+        ready=report(detail())["exemptions"]["Pb"]["review_action"]
+        self.assertEqual((ready["decision"],ready["customer"],ready["can_accept"]),("不接受","合成客户",True))
+        self.post(route,{**record,"acceptance":"接受"},status=400)
+        confirmed={**record,"claim_token":ready["claim_token"],"acceptance":"接受"}
+        approved=self.post(route,confirmed).json
+        self.assertEqual(approved,self.post(route,confirmed).json)
+        self.assertEqual((approved["claim"]["customer"],approved["claim"]["review_action"]["decision"]),("合成客户","接受"))
+        self.assertNotIn("review_config",approved["claim"])
+        self.post(route,record,status=400)
+        refused=self.post(route,{**record,"claim_token":approved["claim"]["review_action"]["claim_token"]}).json
+        self.assertEqual((refused["claim"]["customer"],refused["claim"]["review_action"]["decision"]),("合成客户","不接受"))
+        self.assertEqual(refused["review_token"],detail()["review_token"])
+        self.assertEqual(report(self.get("/api/material",{"material":MATERIAL},"vendor").json)["exemptions"],
+                         {"Pb":{"code":clause["code"]}})
+        with closing(connect(self.database)) as db,db:
+            saved=list(db.execute("select detail from audit where action=? order by id",("审核豁免适用性",)))
+            self.assertEqual([(x["customer"],x["acceptance"]) for x in [json.loads(r["detail"]) for r in saved]],
+                             [("","不接受"),("合成客户","接受"),("合成客户","不接受")])
+            db.execute("update material set revision=2 where id=?",(MATERIAL,))
+        self.post(route,confirmed,status=400)
 
     def test_claim_requires_matching_material_basis_and_reviewer_acceptance(self):
         packet=test_packet.PacketTests.packet(self)
@@ -41,7 +101,7 @@ class MaterialIntakeTest(WorkbenchCase):
         self.post("/api/material-policy/confirm",record,"vendor",403)
         self.post("/api/material-policy/confirm",record,"review",400)
         self.post("/api/reviews/start",{"material":MATERIAL,"revision":1})
-        self.assertIn("先在 RoHS",self.post("/api/material-policy/confirm",record,"review",400).json["error"])
+        self.assertIn("刷新",self.post("/api/material-policy/confirm",record,"review",400).json["error"])
         claim["basis"]=self.stage("review","BASIS")
         self.post("/api/material-policy/clause",{**clause,"review_config":{**claim,"customer_acceptance":"不接受"}})
         def current_template():
@@ -69,6 +129,90 @@ class MaterialIntakeTest(WorkbenchCase):
         with closing(connect(self.database)) as db:
             row=exemption_register(db,eid)[0]
             self.assertEqual((row["approved_by"],row["basis_sha"],row["customer_acceptance"]),("review",claim["basis"]["sha"],"接受"))
+
+    def test_long_term_material_review_and_customer_documents_are_separate(self):
+        from a18_policy import documented_exemptions
+        from material_policy import check_claims
+        self.standard()
+        clause=dict(code="QA-LONG-TERM",substance="Pb",description="仅适用于端子镀层",active=True)
+        self.post("/api/material-policy/clause",clause)
+        packet=test_packet.PacketTests.packet(self)
+        packet["class"]="金属"
+        next(r for r in packet["reports"] if r["kind"]=="TEST")["exemptions"]={"Pb":clause["code"]}
+        self.act("material_packet",packet,"vendor")
+        stage=self.post("/api/reviews/start",{"material":MATERIAL,"revision":1}).json
+        def claim_and_report():
+            detail=self.get("/api/material",{"material":MATERIAL}).json
+            report=next(r for r in detail["reports"] if r["kind"]=="TEST")
+            return report["exemptions"]["Pb"],report
+        def accept():
+            claim,report=claim_and_report()
+            return self.post("/api/material-policy/confirm",dict(evidence_id=report["id"],substance="Pb",
+                    expected_round=stage["round_token"],acceptance="接受",claim_token=claim["review_action"]["claim_token"])).json["claim"]
+        application=accept()
+        self.assertEqual((application["customer"],application["basis_sha"],application["expires"]),("","",""))
+        self.assertEqual(application["rationale"],clause["description"])
+        _,report=claim_and_report()
+        eid=report["id"]
+        with closing(connect(self.database)) as db,patch("material_policy.policy_today",return_value="2049-01-01"):
+            self.assertTrue(check_claims(db,eid,"金属",approve=True))
+            self.assertEqual(documented_exemptions(db,report,"金属","目标客户"),{})
+            with self.assertRaisesRegex(ValueError,"交付客户不一致"):
+                check_claims(db,eid,"金属",approve=True,delivery_customer="目标客户")
+        template={"customer":"目标客户","expires":"","rationale":"","customer_acceptance":"待确认"}
+        self.post("/api/material-policy/clause",{**clause,"review_config":template})
+        self.assertEqual(claim_and_report()[0]["customer"],"")
+        self.assertEqual(accept()["customer"],"目标客户")
+        with closing(connect(self.database)) as db:
+            with self.assertRaisesRegex(ValueError,"依据文件"):
+                check_claims(db,eid,"金属",approve=True,delivery_customer="目标客户")
+            self.assertEqual(documented_exemptions(db,report,"金属","目标客户"),{})
+        deadline=(date.today()+timedelta(days=12)).isoformat()
+        basis=self.stage("review","LONG-TERM-BASIS")
+        self.post("/api/material-policy/clause",{**clause,"categories":["金属"],"expires":deadline,
+                       "review_config":{**template,"basis":basis,"customer_acceptance":"接受"}})
+        accepted=accept()
+        self.assertEqual(accepted["rationale"],clause["description"])
+        self.assertEqual((accepted["review_action"]["basis_expires"],accepted["review_action"]["clause_expires"]),("",deadline))
+        with closing(connect(self.database)) as db:
+            self.assertEqual(check_claims(db,eid,"金属",approve=True,delivery_customer="目标客户")[0]["expires"],deadline)
+            self.assertEqual(documented_exemptions(db,report,"金属","目标客户")["Pb"]["expires"],deadline)
+            self.assertEqual(documented_exemptions(db,report,"金属","其他客户"),{})
+            with patch("material_policy.policy_today",return_value="2049-01-01"):
+                self.assertEqual(documented_exemptions(db,report,"金属","目标客户"),{})
+        self.post("/api/material-policy/clause",{**clause,"review_config":{**template,"customer":"其他客户","customer_acceptance":"不接受"}})
+        with closing(connect(self.database)) as db:
+            self.assertEqual(documented_exemptions(db,report,"金属","目标客户")["Pb"]["expires"],deadline)
+            self.assertEqual(documented_exemptions(db,report,"金属","其他客户"),{})
+        self.post("/api/material-policy/clause",{**clause,"review_config":{**template,"customer_acceptance":"不接受"}})
+        self.assertFalse(claim_and_report()[0]["review_action"]["can_accept"])
+        self.assertIn("客户不接受",self.act("approve",{"material":MATERIAL},status=400)["error"])
+        with closing(connect(self.database)) as db:
+            self.assertEqual(documented_exemptions(db,report,"金属","目标客户"),{})
+        self.post("/api/material-policy/clause",{**clause,"review_config":template})
+        self.act("approve",{"material":MATERIAL})
+
+    def test_expired_catalog_clause_can_be_declined_without_approving_the_material(self):
+        packet=test_packet.PacketTests.packet(self)
+        self.standard()
+        clause=dict(code="QA-EXPIRED",substance="Pb",description="内部验证",categories=["金属"],
+                    active=True,review_config=self.claim_basis())
+        self.post("/api/material-policy/clause",clause)
+        next(r for r in packet["reports"] if r["kind"]=="TEST")["exemptions"]={"Pb":clause["code"]}
+        self.act("material_packet",packet,"vendor")
+        stage=self.post("/api/reviews/start",{"material":MATERIAL,"revision":1}).json
+        self.post("/api/material-policy/clause",{k:v for k,v in {**clause,"expires":(date.today()-timedelta(days=1)).isoformat()}.items()
+                                                 if k!="review_config"})
+        detail=self.get("/api/material",{"material":MATERIAL}).json
+        evidence=next(r for r in detail["reports"] if r["kind"]=="TEST")
+        action=evidence["exemptions"]["Pb"]["review_action"]
+        self.assertIn("条款已到期",action["accept_reason"])
+        self.assertFalse(action["can_accept"])
+        record=dict(evidence_id=evidence["id"],substance="Pb",claim_token=action["claim_token"],expected_round=stage["round_token"])
+        self.post("/api/material-policy/confirm",{**record,"acceptance":"接受"},status=400)
+        result=self.post("/api/material-policy/confirm",{**record,"acceptance":"不接受"}).json
+        self.assertEqual(result["claim"]["review_action"]["decision"],"不接受")
+        self.act("approve",{"material":MATERIAL},status=400)
 
     def test_archived_and_draft_expired_clauses_must_be_replaced_before_resubmission(self):
         packet=test_packet.PacketTests.packet(self)

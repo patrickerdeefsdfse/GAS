@@ -1,5 +1,5 @@
 import {statusName,taskFlowType,TaskEvidence} from './TaskCenter';
-import {Basis,emptyReturn,Rectification,ReturnFields,ReviewOwner,toReturn,useReviewClaim,versionsFor} from './FlowReview';
+import {emptyReturn,Rectification,ReturnFields,ReviewOwner,toReturn,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
 import {api, associationUsage, can, decode, fmt, localMinute as dayTime, terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, Table, useApp} from './ui';
@@ -7,8 +7,7 @@ import './admin-portal.css';
 import {AnnouncementContent,AnnouncementDialog,AnnouncementList,AttachmentLinks,CompanyContact,latestAnnouncements,readAnnouncementFiles,readAttachmentFiles} from './Communications';
 import {SupplierLearningFile} from './LearningCenter';
 import PriorityTasks from './PriorityTasks';
-import TaskA17Review from './TaskA17Review';
-import EngineerReportReview from './EngineerReportReview';
+import CertificationReview from './CertificationReview';
 
 const tables = {
   account: {name:'账号', role:'权限', account_status:'账号状态',display_name:'员工姓名',display_source:'姓名来源'},
@@ -396,246 +395,9 @@ export function SurveyReview({task,save,attachments,replyAttachments,rectificati
   </article>;
 }
 
-function reviewInstruction(gap,material){
-  const text=gap.startsWith(material+'：')?gap.slice(material.length+1):gap;
-  if(text==='请复核并确认此材料的使用位置')return '打开均质材料档案，核对「关联物料与使用位置」中的部件及材料版本。';
-  if(text==='请先审核通过该均质材料')return '这份均质材料尚未通过审核，请先办理对应的均质材料认证流程。';
-  return text;
-}
-
-function needsA17(card){
-  return card.a17_review?.required&&!card.a17_review.record;
-}
-
-function materialAction(card){
-  if(card.manual?.decision==='确认')return {status:'已确认',target:'conclusion'};
-  const verification=card.engineer_reports?.find(report=>report.third_party?.blocking)?.third_party;
-  if(verification)return {status:verification.label,target:'verification',
-    hint:verification.status==='AWAITING_COMPARISON'?'机构原件已经取得，请完成两份文件的比对。':'请查看机构核验明细，并退回有差异的报告补正。'};
-  if(card.report_state!=='有效')return {status:'RoHS 报告'+card.report_state,target:'report',
-    hint:'核对报告编号和有效期。需要供应商更新报告时，可退回整单。'};
-  const association=card.gaps?.find(gap=>gap.includes('使用位置')||gap.includes('先审核通过该均质材料'));
-  if(association)return {status:'待核对材料关联',target:'archive',hint:reviewInstruction(association,card.material)};
-  if(needsA17(card))return {status:'待选材料用途',target:'a17',hint:'选择本次材料用途，填写报告编号、页码或其他复核依据，然后保存。'};
-  if(card.verdict==='FAIL')return {status:'检测结果超限',target:'readings',hint:'核对检测结果与适用限值，再决定是否退回供应商。'};
-  const a17=card.a17_review;
-  if(a17?.record&&card.verdict!=='PASS'){
-    const unresolved=(card.details||[]).filter(rule=>rule.source==='公司'&&rule.version===(a17.version||'A17')&&rule.path==='test'&&rule.verdict==='PENDING');
-    const keys=(a17.nd_by_application?.[a17.record.application]||[]).filter(key=>
-      unresolved.some(rule=>rule.substances?.includes(key)));
-    if(keys.length)return {status:'待核对 '+keys.join('、')+' 检出限',target:'bounds',key:keys[0],
-      hint:'打开 RoHS 原件，核对相应样品的检出限、单位和页码。当前报告不足以判定时，可退回供应商补充。'};
-  }
-  if(card.verdict!=='PASS'&&card.gaps?.length)return {status:'待补充核对',target:'gaps',hint:reviewInstruction(card.gaps[0],card.material)};
-  if(card.verdict!=='PASS')return {status:'检测判据待核对',target:'readings',hint:'查看这份材料的检测读数和未通过的判据，对照原件确认。'};
-  if(card.manual?.decision==='需补正')return {status:'已标记该材料需补正',target:'conclusion',hint:card.manual.note};
-  return {status:'待确认材料',target:'conclusion',hint:'核对报告和读数后，保存这份材料的核对结论。'};
-}
-
-function CertificationReview({task,detail,customer,changeCustomer,history,readOnly}){
-  const {data,navigate,refresh,open}=useApp();
-  const [returning,setReturning]=useState(false),[reason,setReason]=useState(''),[fix,setFix]=useState(emptyReturn);
-  const [result,setResult]=useState(null),[checkError,setCheckError]=useState('');
-  const [showHistory,setShowHistory]=useState(false),[saving,setSaving]=useState(false);
-  const cardNodes=useRef(new Map());
-  const approvalButton=useRef(null),focusAfterDecision=useRef(false);
-  const {stage,available,ensureReview}=useReviewClaim({task_id:task.id},detail.review_stage);
-  const form=useSubmit();
-  const pending=task.state==='REVIEW';
-  const reviewable=pending&&data.user.role==='reviewer'&&available&&!readOnly;
-  const versions=versionsFor(data,customer);
-  const route='/api/tasks/'+encodeURIComponent(task.id)+'/material-checks?customer='+encodeURIComponent(customer);
-  useEffect(()=>{
-    if(!pending&&!showHistory)return;
-    const request=new AbortController();
-    setCheckError('');
-    api(route,undefined,request.signal).then(value=>{if(!request.signal.aborted)setResult(value);})
-      .catch(error=>{if(!request.signal.aborted)setCheckError(error.message);});
-    return ()=>request.abort();
-  },[pending,showHistory,route,task.submitted_at,stage?.round_token]);
-  const cards=result?.materials||[];
-  const confirmed=cards.filter(card=>card.manual?.decision==='确认').length;
-  const outstanding=cards.filter(card=>card.manual?.decision!=='确认');
-  const next=outstanding.find(card=>!card.manual)||outstanding[0];
-  const nextAction=next&&materialAction(next);
-  const materialName=card=>(detail.links||[]).find(link=>link.material===card.material)?.name
-    ||data.materials?.find(item=>item.id===card.material)?.name||card.material;
-  const ready=result?.verdict==='PASS'&&cards.length>0&&confirmed===cards.length;
-  const busy=form.busy||saving;
-  useEffect(()=>{
-    if(!focusAfterDecision.current||busy)return;
-    focusAfterDecision.current=false;
-    if(!ready||!reviewable||!approvalButton.current)return;
-    approvalButton.current.focus({preventScroll:true});
-    approvalButton.current.scrollIntoView({block:'center'});
-  },[result,busy,ready,reviewable]);
-  function locateNext(){
-    const card=cardNodes.current.get(next?.material);
-    if(!card)return;
-    card.open=true;
-    const a17Action=['a17','bounds'].includes(nextAction.target);
-    const selector=a17Action?'[data-a17-review]':'[data-review-part="'+nextAction.target+'"]';
-    let part=card.querySelector(selector);
-    if(part?.tagName==='DETAILS')part.open=true;
-    if(nextAction.target==='bounds'){
-      const bounds=part?.querySelector('.a17-bounds');
-      if(bounds){
-        bounds.open=true;
-        part=[...bounds.querySelectorAll('fieldset')].find(row=>row.querySelector('legend')?.textContent===nextAction.key)||bounds;
-      }
-    }
-    const focus=part?.querySelector('select,input,button,a[href]')||part?.querySelector('summary')||part||card.querySelector('summary');
-    focus?.focus({preventScroll:true});
-    (part||card).scrollIntoView({block:'center'});
-  }
-  async function approve(event){
-    await form.submit(event,async()=>{
-      const current=await api(route);
-      setResult(current);
-      if(current.verdict!=='PASS'||!current.materials.length||current.materials.some(card=>card.manual?.decision!=='确认'))
-        throw Error('材料判定已更新，请按当前提示核对后再同意整单。');
-      const claimed=await ensureReview();
-      await api('/api/action/close',{task:task.id,expected_submission:task.submitted_at??null,
-        expected_round:claimed.round_token,customer,expected_versions:versions});
-      await refresh();
-      return '整单认证已通过。';
-    });
-  }
-  async function reject(event){
-    await form.submit(event,async()=>{
-      const claimed=await ensureReview();
-      const rectification=toReturn(fix);
-      await api('/api/admin/task_return',{task_id:task.id,reason:reason.trim()||rectification.checklist[0],
-        expected_submission:task.submitted_at??null,expected_round:claimed.round_token,rectification});
-      setReason('');setReturning(false);await refresh();
-      return '整单已驳回供应商，补充后可以重新提交。';
-    });
-  }
-  async function refreshChecks(){
-    setResult(await api(route));setCheckError('');form.clearError();
-  }
-  return <section className="cert-review">
-    {pending&&<section className="cert-next" aria-label="本次审核">
-      <div className="cert-next-head"><h3>{reviewable?'下一步':'审核进度'}</h3>
-        {result&&<span>已确认 {confirmed} / {cards.length} 种材料</span>}</div>
-      <ReviewOwner stage={stage}/>
-      {!reviewable&&data.user.role==='reader'&&<p>当前账号仅可查看。办理审核需要内部审核权限。</p>}
-      {next&&<><strong className="cert-next-material">{materialName(next)}{materialName(next)!==next.material?' · '+next.material:''}</strong>
-        <p>{nextAction.status}{nextAction.hint?'。'+nextAction.hint:''}</p></>}
-      {ready&&<p>所有材料已确认，可以同意整单。</p>}
-      {!result&&!checkError&&<p role="status">正在读取材料核对进度…</p>}
-      {result&&!next&&!ready&&<p>{cards.length?'请核对整单仍缺少的资料。':'当前流程没有关联的材料，请核对供货关系或退回供应商补充。'}</p>}
-      <ErrorText error={checkError}/>
-      {checkError&&<Btn quiet onClick={refreshChecks}>重新读取材料</Btn>}
-      {!returning&&<div className="review-decision-bar">
-        {next&&<button type="button" disabled={busy} onClick={locateNext}>{reviewable?'核对下一份材料':'查看待核对材料'}</button>}
-        {reviewable&&ready&&<form onSubmit={approve}><button ref={approvalButton} disabled={busy}>同意整单</button></form>}
-        {reviewable&&<button type="button" className="review-reject" disabled={busy} onClick={()=>{form.clearError();setReturning(true);}}>驳回供应商</button>}
-      </div>}
-      {returning&&reviewable&&<form className="admin-form cert-return" onSubmit={reject}>
-        <h4>驳回整单给供应商</h4><ReturnFields value={fix} onChange={setFix}/>
-        <details><summary>另写驳回意见（选填）</summary><label>驳回意见<textarea value={reason} maxLength={2000} rows={2} onChange={e=>setReason(e.target.value)}/></label></details>
-        <div className="actions"><button className="review-reject" disabled={busy}>确认驳回</button>
-          <Btn quiet disabled={busy} onClick={()=>{setReturning(false);setReason('');form.clearError();}}>取消驳回</Btn></div>
-      </form>}
-      {form.feedback}
-    </section>}
-    {pending&&<details className="cert-disclosure"><summary>适用标准 · {customer==='公司'?'仅公司标准':customer}</summary>
-      <Basis customer={customer} change={changeCustomer}/></details>}
-    <TaskMaterialChecks task={task} result={result} customer={customer} route={route} history={history} readOnly={readOnly}
-      reviewable={reviewable} ensureReview={ensureReview} cardNodes={cardNodes} materialName={materialName} open={open}
-      showHistory={showHistory} setShowHistory={setShowHistory} busy={busy} setSaving={setSaving} checkError={checkError}
-      applyResult={value=>{focusAfterDecision.current=!ready;setResult(value);form.clearError();}} refreshChecks={refreshChecks}/>
-    {(task.supplier_feedback||task.review_note||detail.rectification)&&<details className="cert-disclosure"><summary>供应商反馈与整改记录</summary>
-      <dl>{task.supplier_feedback&&<><dt>供应商反馈</dt><dd>{fmt(task.supplier_feedback)}</dd></>}
-        {task.review_note&&<><dt>{terms.flowNote}</dt><dd>{fmt(task.review_note)}</dd></>}</dl>
-      <Rectification detail={detail.rectification} record={{task_id:task.id}} employee={data.user.role==='reviewer'}/>
-    </details>}
-    {reviewable&&form.error?.message.includes('缺少已批准的标准版本')&&<Btn link onClick={()=>navigate('麦米环保标准')}>查看麦米环保标准</Btn>}
-    {reviewable&&form.error?.message.includes('供应商已重新提交')&&<Btn link onClick={refresh}>刷新流程</Btn>}
-  </section>;
-}
-
-function TaskMaterialChecks({task,result,customer,route,history,readOnly,reviewable,ensureReview,cardNodes,materialName,open,
-  showHistory,setShowHistory,busy,setSaving,checkError,applyResult,refreshChecks}){
-  const [error,setError]=useState(null);
-  const pending=task.state==='REVIEW',Container=pending?'section':'details';
-  const cards=result?.materials||[];
-  const materialGaps=new Set(cards.flatMap(card=>card.gaps||[]));
-  const generalGaps=result?.gaps.filter(gap=>!materialGaps.has(gap))||[];
-  async function decide(event,card){
-    event.preventDefault();
-    if(busy)return;
-    const values=new FormData(event.currentTarget);
-    const decision=values.get('decision'),note=String(values.get('note')||'').trim();
-    if(decision==='需补正'&&!note){setError({material:card.material,message:'请写明这份材料需要补充什么。'});return;}
-    setSaving(true);setError(null);
-    try{
-      const claimed=await ensureReview();
-      applyResult(await api(route,{material:card.material,basis:card.basis,decision,note,expected_round:claimed.round_token}));
-    }catch(err){setError({material:card.material,message:err.message});}finally{setSaving(false);}
-  }
-  return <Container className="review-material-list" {...(!pending&&{onToggle:e=>{if(e.target===e.currentTarget)setShowHistory(e.currentTarget.open);}})}>
-    {pending?<h3>逐项核对材料</h3>:<summary>查看材料核对结论与报告</summary>}
-    {!pending&&<ErrorText error={checkError}/>}
-    {!pending&&showHistory&&!result&&!checkError&&<p role="status">正在读取材料判定依据…</p>}
-    {!!generalGaps.length&&<ul className="cert-gaps">{generalGaps.map(gap=><li key={gap}>{gap}</li>)}</ul>}
-    {!pending&&result&&<p>{result.snapshot?'结案时':'当前'}整单判定 · {fmt(result.verdict)}</p>}
-    {cards.map(card=>{
-      const action=materialAction(card);
-      const gaps=(card.gaps||[]).filter(gap=>!needsA17(card)||
-        !(gap.includes('本轮物料认证第一阶段登记 '+(card.a17_review?.version||'A17'))||gap.endsWith('：此材质及判定路径缺少适用的公司标准')));
-      const editable=reviewable&&!result.snapshot;
-      return <details className="review-material-card" key={card.material} ref={node=>{
-        if(node)cardNodes.current.set(card.material,node);else cardNodes.current.delete(card.material);
-      }}>
-        <summary><strong>{materialName(card)}</strong><span>{action.status}</span></summary>
-        <div className="cert-material-body">
-          <div className="cert-report-line" data-review-part="report" tabIndex={-1}><span>{card.material} · 第 {card.revision} 版</span>
-            <span>RoHS 报告 {card.evidence?<a href={'/api/evidence/'+card.evidence+'?inline=1'} target="_blank" rel="noreferrer">{card.number||'打开原件'}</a>:'未提交'}</span>
-            <span>{card.report_state}{card.expires?' · 有效至 '+dayTime(card.expires):''}</span></div>
-          {!!card.engineer_reports?.length&&<div data-review-part="verification" tabIndex={-1}>
-            <EngineerReportReview card={card} task={task.id} customer={customer} editable={editable} refresh={refreshChecks}/>
-          </div>}
-          {!!gaps.length&&<div data-review-part="gaps" tabIndex={-1}><ul className="cert-gaps">{gaps.map((gap,i)=><li key={i}>{reviewInstruction(gap,card.material)}</li>)}</ul></div>}
-          {card.a17_review&&(card.a17_review.required||card.a17_review.record)&&<TaskA17Review
-            key={'a17|'+card.basis+'|'+customer} task={task} card={card} customer={customer} versions={result.versions}
-            editable={editable&&card.a17_review.required} ensureReview={ensureReview} refreshChecks={refreshChecks}/>}
-          <details className="cert-disclosure" data-review-part="readings"><summary>原始检测读数与判定依据</summary>
-            <p>{Object.entries(card.readings).map(([k,v])=>k+' '+(typeof v==='number'?v+' ppm':fmt(v))).join('　')}</p>
-            {!!card.details.length&&<Table rows={card.details} cols={['source','version','substances','measured','op','limit','verdict']}/>}
-            {card.details.filter(r=>r.scope_limits?.length).map((r,index)=><details key={index}>
-              <summary>{r.substances.join('、')} · {r.reference}</summary>
-              <p>{r.note}</p>
-              <ul>{r.scope_limits.map((s,i)=><li key={i}>{s.scope}：{s.requirement}</li>)}</ul>
-            </details>)}
-            {!!card.gaps?.length&&<ul>{card.gaps.map((gap,i)=><li key={i}>{gap}</li>)}</ul>}
-          </details>
-          {card.manual&&<p className="cert-saved">已保存 · {card.manual.decision==='确认'?'已确认该材料':'已标记该材料需补正'}
-            {card.manual.note?' · '+card.manual.note:''}　{card.manual.actor}　{dayTime(card.manual.decided_at)}</p>}
-          {editable&&<form className="admin-inline-fields cert-material-decision" data-review-part="conclusion"
-            key={card.basis+'|'+customer+'|'+card.verdict} onSubmit={event=>decide(event,card)}>
-            <label>本材料结论<select name="decision" defaultValue={card.manual?.decision||(card.verdict==='PASS'?'确认':'需补正')}>
-              {card.verdict==='PASS'&&<option value="确认">确认该材料</option>}<option value="需补正">标记该材料需补正</option></select></label>
-            <label>核对意见<input name="note" maxLength={2000} required={card.engineer_reports?.some(r=>r.needs_note)}
-              placeholder={card.engineer_reports?.some(r=>r.needs_note)?'填写差异核实依据及原件页码':'需补正时，写明要补什么'} defaultValue={card.manual?.note||''}/></label>
-            <button disabled={busy||!editable}>保存材料结论</button>
-            <small>标记需补正只记录本材料意见。需要供应商补交时，请在整单上选择「驳回供应商」。</small>
-          </form>}
-          {error?.material===card.material&&<ErrorText error={error.message}/>}
-          <div data-review-part="archive"><Btn link onClick={()=>open('material',{material:card.material,flowQuery:history,
-            readOnly:readOnly||history||result.snapshot||!reviewable,historyRevision:result.snapshot?card.revision:undefined})}>
-            {history||result.snapshot?'查看本版材料':'打开均质材料档案'}</Btn></div>
-        </div>
-      </details>;
-    })}
-  </Container>;
-}
-
-export function AdminTaskDetail({task,history=false,readOnly=false}) {
+export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
   const {data,open} = useApp();
   const [detail,setDetail]=useState(null);
-  const [customer,setCustomer]=useState('公司');
   const [error,setError]=useState(null);
   useEffect(()=>{
     const request=new AbortController();
@@ -657,34 +419,37 @@ export function AdminTaskDetail({task,history=false,readOnly=false}) {
     <ErrorText error={error}/>
     {!detail&&!error&&<p role="status">正在读取流程 {task.id}…</p>}
     {detail&&<>
-      {record.kind!=='环保调查'&&<Panel title={'物料认证 · 流程 '+record.id+' · '+record.item}>
-        {detail.description&&<p className="cert-item-name">{detail.description}</p>}
-        <dl className="supplier-facts cert-task-facts">
-          <div><dt>供应商</dt><dd>{fmt(record.supplier)}</dd></div>
-          <div><dt>{terms.flowDue}</dt><dd>{fmt(dayTime(record.due))}</dd></div>
-          <div><dt>办理状态</dt><dd>{statusName(record)}{readOnly||data.user.role==='reader'?' · 仅查看':''}</dd></div>
-        </dl>
-        <CertificationReview key={[task.id,record.state,detail.review_stage?.round_token,customer].join('|')} task={record} detail={detail}
-          customer={customer} changeCustomer={setCustomer} history={history} readOnly={readOnly}/>
-        <details className="admin-content-detail"><summary>查看流程基本信息</summary><dl className="supplier-facts">
-          <div><dt>{terms.flowNumber}</dt><dd>{record.id}</dd></div>
-          <div><dt>{terms.flowType}</dt><dd>{taskFlowType(record)}</dd></div>
-          <div><dt>供应商送审时间</dt><dd>{fmt(dayTime(record.submitted_at))}</dd></div>
-          <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{record.mpn||'待 ERP 回填'} / {record.brand||'待 ERP 回填'}</dd></div>
-          <div><dt>{terms.flowIssued}</dt><dd>{fmt(dayTime(record.issued))}</dd></div>
-          <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>
-          <div><dt>{terms.itemWeight}</dt><dd>{Number.isFinite(detail.item_weight_g)?fmt(detail.item_weight_g)+' g':linked.length?'待核实':'—'}</dd></div>
-        </dl></details>
-        <details className="review-linked-materials"><summary>{detail.links_caption||terms.linkSection}（{linked.length} 条）</summary>
-        <Table rows={linked} cols={['material','name','revision','subpart','totalWeight','unit','flow_status']}
-          columnLabels={{material:terms.materialCode,name:terms.materialName,revision:'版本',subpart:terms.subpart,
-            totalWeight:terms.totalWeight,unit:terms.weightUnit,flow_status:terms.flowStatus}}
-          empty="此供应商尚未关联均质材料。" mobileColumns={['material','name','revision','subpart','totalWeight','unit','flow_status']}
-          actions={r=><Btn link onClick={()=>open('material',{material:r.material,
-            historyRevision:fromSnapshot?r.revision:undefined,historyName:r.name,flowQuery:history,readOnly:readOnly||history||fromSnapshot})}>查看</Btn>}/></details>
-      </Panel>}
+      {record.kind!=='环保调查'&&<>
+        <Panel title="流程基本信息">
+          <dl className="supplier-facts cert-task-facts">
+            <div><dt>{terms.flowNumber}</dt><dd>{record.id}</dd></div>
+            <div><dt>物料编码</dt><dd>{fmt(record.item)}</dd></div>
+            <div><dt>物料名称</dt><dd>{fmt(detail.description||record.item_name)}</dd></div>
+            <div><dt>供应商</dt><dd>{fmt(record.supplier)}</dd></div>
+            <div><dt>办理状态</dt><dd>{statusName(record)}{readOnly||data.user.role==='reader'?' · 仅查看':''}</dd></div>
+            <div><dt>{terms.flowDue}</dt><dd>{fmt(dayTime(record.due))}</dd></div>
+            <div><dt>供应商送审时间</dt><dd>{fmt(dayTime(record.submitted_at))}</dd></div>
+            <div><dt>{terms.flowType}</dt><dd>{taskFlowType(record)}</dd></div>
+            <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{record.mpn||'待 ERP 回填'} / {record.brand||'待 ERP 回填'}</dd></div>
+            <div><dt>{terms.flowIssued}</dt><dd>{fmt(dayTime(record.issued))}</dd></div>
+            <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>
+            <div><dt>{terms.itemWeight}</dt><dd>{Number.isFinite(detail.item_weight_g)?fmt(detail.item_weight_g)+' g':linked.length?'待核实':'—'}</dd></div>
+          </dl>
+        </Panel>
+        <Panel title={terms.linkSection+'（'+linked.length+' 条）'}>
+          {detail.links_caption&&detail.links_caption!==terms.linkSection&&<p className="hint">{detail.links_caption}</p>}
+          <Table rows={linked} cols={['material','name','revision','subpart','totalWeight','unit','flow_status']}
+            columnLabels={{material:terms.materialCode,name:terms.materialName,revision:'版本',subpart:terms.subpart,
+              totalWeight:terms.totalWeight,unit:terms.weightUnit,flow_status:terms.flowStatus}}
+            empty="本流程暂无关联均质材料。" mobileColumns={['material','name','revision','subpart','totalWeight','unit','flow_status']}
+            actions={r=><Btn link onClick={()=>open('material',{material:r.material,
+              historyRevision:fromSnapshot?r.revision:undefined,historyName:r.name,flowQuery:history,readOnly:true})}>查看</Btn>}/>
+        </Panel>
+        <CertificationReview key={[task.id,record.state,detail.review_stage?.round_token].join('|')} task={record} detail={detail}
+          readOnly={readOnly} done={onDecided}/>
+      </>}
       {record.kind!=='环保调查'||record.state==='REVIEW'?<details className="admin-content-detail"><summary>查看办理记录与采购卡控</summary>
-        <TaskEvidence detail={detail}/></details>:<TaskEvidence detail={detail}/>}
+        <TaskEvidence detail={detail} readOnly={record.kind!=='环保调查'}/></details>:<TaskEvidence detail={detail}/>}
     </>}
   </div>;
 }
@@ -782,6 +547,48 @@ function Surveys({workspace,loading,error,save}) {
 
 export const bomKey=({project,bom})=>JSON.stringify([project,bom]);
 
+function ItemDossierDownload({item}) {
+  const [suppliers,setSuppliers]=useState([]),[supplier,setSupplier]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState(null),[notice,setNotice]=useState('');
+  const request=useRef(null);
+  useEffect(()=>()=>request.current?.abort(),[]);
+
+  async function download() {
+    if(request.current)return;
+    const controller=new AbortController();
+    request.current=controller;
+    setBusy(true);setError(null);setNotice('');
+    try {
+      const params=new URLSearchParams({item,export:'dossier'});
+      if(supplier)params.set('supplier',supplier);
+      const {blob,warnings}=await api('/api/item?'+params,undefined,controller.signal,{downloadInfo:true});
+      if(controller.signal.aborted)return;
+      const href=URL.createObjectURL(blob);
+      const link=document.createElement('a');
+      link.href=href;link.download=[item,supplier,'环保资料'].filter(Boolean).join('-')+'.zip';
+      document.body.append(link);link.click();link.remove();
+      window.setTimeout(()=>URL.revokeObjectURL(href),3000);
+      setNotice(warnings?'已下载现有资料。请在 Excel 的「资料提示」查看需核对的内容。':'已下载物料明细及报告。');
+    } catch (e) {
+      if(controller.signal.aborted)return;
+      if(e.suppliers?.length){setSuppliers(e.suppliers);setSupplier('');}
+      else setError(e);
+    } finally {
+      if(!controller.signal.aborted){request.current=null;setBusy(false);}
+    }
+  }
+  return <>
+    {!!suppliers.length&&<label>选择供货供应商
+      <select value={supplier} disabled={busy} onChange={e=>{setSupplier(e.target.value);setError(null);setNotice('');}}>
+        <option value="">请选择供应商</option>
+        {suppliers.map(s=><option key={s.code} value={s.code}>{s.name&&s.name!==s.code?s.name+' · ':''}{s.code}</option>)}
+      </select>
+    </label>}
+    <Btn link disabled={busy||!!suppliers.length&&!supplier} onClick={download}>{busy?'正在打包…':'导出明细及报告'}</Btn>
+    {notice&&<p className="hint" role="status">{notice}</p>}<ErrorText error={error}/>
+  </>;
+}
+
 export function ProductLookup({selectedBom,selectBom,disabled}) {
   const {data,open} = useApp();
   const [query,setQuery] = useState('');
@@ -797,7 +604,8 @@ export function ProductLookup({selectedBom,selectBom,disabled}) {
       {!foundItems.length&&!foundBoms.length&&<p className="hint">没有匹配的物料或 BOM。</p>}
       {!!foundItems.length&&<><h4>物料（{foundItems.length}）</h4><Table rows={foundItems.slice(0,limit)} cols={['code','description']}
         actions={item=><><Btn link onClick={()=>open('item',{item:item.code})}>查看环保资料</Btn>
-          <a href={'/api/item?'+new URLSearchParams({item:item.code,export:'1'})}>导出物料明细</a></>}/></>}
+          {['reader','reviewer'].includes(data.user.role)?<ItemDossierDownload key={item.code} item={item.code}/>:
+            <a href={'/api/item?'+new URLSearchParams({item:item.code,export:'1'})}>导出物料明细</a>}</>}/></>}
       {!!foundBoms.length&&<><h4>项目与 BOM（{foundBoms.length}）</h4><Table rows={foundBoms.slice(0,limit)} cols={['project','bom']}
         actions={b=><Btn link disabled={disabled} onClick={()=>selectBom(bomKey(b))}>{bomKey(b)===selectedBom?'查看当前 BOM':'选择并查看'}</Btn>}/></>}
       {Math.max(foundItems.length,foundBoms.length)>limit&&<Btn quiet onClick={()=>setLimit(limit+30)}>继续显示</Btn>}

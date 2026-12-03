@@ -69,6 +69,8 @@ export const flowEnglish = {
   "/ 3 个分组完成": "/ 3 sections complete",
   "提交前检查 ·": "Before submission ·",
   "提交前检查": "Before submission",
+  "提交前请补充或更正以下内容": "Complete or correct these items before submitting",
+  "查看其余待补项": "Show remaining items",
   "必填项已齐": "All required fields complete",
   "测试报告齐备情况 ·": "Report coverage ·",
   "/ 3 类": "/ 3 report types",
@@ -518,6 +520,11 @@ export const flowEnglish = {
 export function translateFlowMessage(value, t) {
   if (typeof value !== 'string') return value;
   let match;
+  if ((match=/^第 (\d+) 行 CAS 号 (\d{2,7}-\d{2}-\d) 与第 (\d+) 行重复，请合并两行或更正 CAS 号。$/.exec(value)))
+    return 'Row '+match[1]+' repeats CAS '+match[2]+' from row '+match[3]+'. Merge the two rows or correct the CAS number.';
+  if ((match=/^(MSDS 文件|RoHS 测试报告|卤素报告|REACH 报告) · (.+)$/.exec(value)))return t(match[1])+' · '+t(match[2]);
+  if ((match=/^仅适用于(.+)$/.exec(value)))return 'Eligible material categories: '+match[1].split('、').map(t).join(', ');
+  if ((match=/^(\S+) (.+)，请重新选择。$/.exec(value)))return match[1]+' · '+t(match[2])+'. Select an available exemption.';
   if ((match=/^(原件|模型补读|查看)?第\s*(\d+)\s*页$/.exec(value))) {
     const prefix = {原件:'Source, ',模型补读:'AI extraction, ',查看:'View '}[match[1]] || '';
     return prefix + 'page ' + match[2];
@@ -541,7 +548,7 @@ export function translateFlowMessage(value, t) {
   if ((match=/^请填写\s*([^。]+)\s*\(([^)]+)\) 的检测结果。$/.exec(value))) return 'Enter the result for '+t(match[1].trim())+' ('+match[2]+').';
   if ((match=/^([^。]+) \(([^)]+)\) 只能填 ND、NA 或 0 至 1000000 之间的 ppm 数值。$/.exec(value))) return 'Enter ND, NA or 0–1,000,000 ppm for '+match[2]+'.';
   if ((match=/^(.+)（([^）]+)）请填写 ND、NA 或有效读数$/.exec(value))) return 'Enter ND, NA or a valid reading for '+match[2]+'.';
-  if ((match=/^请填写(.+)$/.exec(value)) && Object.hasOwn(flowEnglish,match[1])) return 'Enter '+t(match[1]);
+  if ((match=/^请填写(.+)$/.exec(value)) && t(match[1])!==match[1]) return 'Enter '+t(match[1]);
   if ((match=/^请上传 (.+) 的 PDF 原件。$/.exec(value))) return 'Upload the original '+t(match[1])+' PDF.';
   if ((match=/^请补全 (.+) 的(生效日期|报告编号和生效日期)。$/.exec(value))) return 'Enter the '+(match[2]==='生效日期'?'effective date':'report number and effective date')+' for '+t(match[1])+'.';
   if ((match=/^请核对 (.+) 的有效期。$/.exec(value))) return 'Check the validity dates for '+t(match[1])+'.';

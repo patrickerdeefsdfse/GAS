@@ -4,7 +4,7 @@ import {Btn,ErrorText,Field,Table} from './ui';
 
 const names={report:'报告复核',delivery:'交付补件',verification:'服务验证',legacy:'历史调用（未分场景）',
   report_qr:'报告二维码识别',report_compare:'机构 PDF 比对',report_vision:'报告页面模型补读',supplier_draft:'报告文字与表格读取',help:'操作问答',
-  help_screenshot:'历史截图处理',help_vision:'截图多模态识别',rectification:'整改差异复核'};
+  help_screenshot:'历史截图处理',help_vision:'截图多模态识别',rectification:'整改差异复核',certification_brief:'物料认证 A18 审核摘要'};
 const modes={reuse:'复用已生成建议',saved:'使用留存建议',fallback:'使用内置建议',unavailable:'服务不可用',
   local:'本地处理，未调用模型',not_sent:'补读在发出模型请求前中止'};
 const fields={day:'日期（北京时间）',display_time:'调用时间',feature:'使用环节',model:'请求模型',served_model:'服务返回模型',

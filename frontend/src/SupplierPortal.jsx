@@ -304,10 +304,10 @@ function SupplierLibrary({materials}) {
     <Panel title="均质材料与报告">
       {notice&&<p className="good" role="status">{t(notice.label)} · {notice.value}</p>}
       <ErrorText error={error}/>
-      <SearchTable rows={rows} cols={['select','id','name','report_status','flow_status','到期提醒','class','model','color','revision','RoHS 失效日期','MSDS 失效日期','surveys']}
+      <SearchTable rows={rows} cols={['select','id','name','report_status','flow_status','到期提醒','class','model','color','revision','RoHS 失效日期','MSDS 失效日期']}
         defaultColumns={['select','id','name','report_status','flow_status','到期提醒']}
         searchLabel="搜索编码、名称、报告编号或状态" searchPlaceholder="搜索编码、名称、报告编号或状态"
-        searchColumns={['id','name','class','model','report_status','flow_status','到期提醒','surveys','report_numbers']}
+        searchColumns={['id','name','class','model','report_status','flow_status','到期提醒','report_numbers']}
         columnLabels={{color:"均质材料颜色",select:'选择',id:terms.materialCode,name:terms.materialName,model:terms.materialModel,class:terms.materialCategory,revision:'版本',report_status:terms.reportStatus,flow_status:terms.flowStatus}}
         mobileColumns={['select','id','name','report_status','flow_status','到期提醒']}
         empty="尚未建档。请从材料填报进入创建均质材料。"

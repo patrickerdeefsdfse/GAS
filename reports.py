@@ -56,6 +56,22 @@ def test_key(name):
     return _ROHS_ALIASES.get(_normalize(name), name)
 
 
+def rohs_not_detected(key, value):
+    """Recognize qualitative RoHS results without assigning a numeric concentration."""
+    if not isinstance(value, str) or not isinstance(key, str):
+        return False
+    key = test_key(key)
+    if key not in ROHS_KEYS:
+        return False
+    token = unicodedata.normalize("NFKC", value).strip().casefold()
+    token = re.sub(r"\s+(?:ppm|mg\s*/\s*kg)$", "", token)
+    if key == "Cr6+":
+        token = re.sub(r"\s+(?:μ|u)g\s*/\s*cm\^?2$", "", token)
+        if token in ("negative", "阴性", "陰性"):
+            return True
+    return token in ("nd", "n.d.", "n.d", "not detected", "未检出", "未檢出")
+
+
 def max_expiry(kind, issued):
     start = date.fromisoformat(issued)
     year = start.year + REPORT_YEARS[kind]
@@ -167,7 +183,7 @@ _LABELS = {
     key: re.compile("|".join(sorted((_label_pattern(label) for label in (key, chinese, *aliases)), key=len, reverse=True)), re.I)
     for key, chinese, aliases in ROHS_ITEMS
 }
-_RESULT = re.compile(r"\s*[:=：]?\s*(ND|NA|\d+(?:\.\d+)?)\s*(ppm|mg\s*/\s*kg)?\s*", re.I)
+_RESULT = re.compile(r"\s*[:=：]?\s*(N\.?D\.?|NA|Not Detected|未[检檢]出|Negative|[阴陰]性|\d+(?:\.\d+)?)\s*(ppm|mg\s*/\s*kg)?\s*", re.I)
 
 
 def _text_rows(text):
@@ -187,9 +203,11 @@ def _text_rows(text):
         if not result:
             continue
         source, unit = result.groups()
-        if source.upper() in ("ND", "NA"):
-            value = source.upper()
-        elif unit and float(source) <= 1_000_000:
+        if rohs_not_detected(key,source):
+            value = "Negative" if source.casefold() in ("negative","阴性","陰性") else "ND"
+        elif source.upper()=="NA":
+            value="NA"
+        elif unit and source[0].isdigit() and float(source) <= 1_000_000:
             value = float(source)
         else:
             continue
@@ -257,7 +275,7 @@ def _table_readings(tables):
     for key, results in candidates.items():
         value, page, specimen, fields = results[0]
         origin = dict(zip(("unit","raw"),fields))
-        if len({result[0] for result in results}) > 1:
+        if len({"ND" if rohs_not_detected(key,result[0]) else result[0] for result in results}) > 1:
             notes[key] = {"page":page,"sample":specimen,"note": "原件同一项目出现不同结果，请核对测试方法及适用样品。"}
         elif value is None:
             notes[key] = {**origin, "page": page, "sample": specimen, "note": "原件单位或结果形式不适合直接比较。"}
@@ -325,7 +343,7 @@ def _selected_sample(original, sample):
         origin = {"sample":sample, "page":first.get("page"), "unit":first.get("unit"), "raw":first.get("raw")}
         if any(row.get("issue") or row.get("value") is None for row in matches):
             notes[key] = {**origin, "note":"该样品的原文单位或读数需要人工核对。"}
-        elif len({row["value"] for row in matches}) != 1:
+        elif len({"ND" if rohs_not_detected(key,row["value"]) else row["value"] for row in matches}) != 1:
             notes[key] = {**origin, "note":"该样品含多个不同读数，请人工核对。"}
         else:
             readings[key] = {**origin, "value":first["value"], "source":"TABLE"}
@@ -357,8 +375,10 @@ def compare_report(db, report_id):
     for key, label, _ in ROHS_ITEMS:
         reading = detected.get(key, notes.get(key, {}))
         actual, filled, source = reading.get("value"), entered.get(key), reading.get("source")
-        outcome = "缺少填报" if filled is None else "人工核对" if actual is None else "一致" if actual == filled else "有差异"
-        if key=="Cr6+" and isinstance(filled,str) and filled.endswith(" µg/cm²"):
+        both_nd = rohs_not_detected(key,actual) and rohs_not_detected(key,filled)
+        outcome = "缺少填报" if filled is None else "人工核对" if actual is None else "一致" if actual == filled or both_nd else "有差异"
+        if key=="Cr6+" and isinstance(filled,str) and filled.endswith(" µg/cm²") and (
+                not both_nd or _normalize(reading.get("unit") or "") in ("ppm","mg/kg")):
             outcome="人工核对面积单位和原件"
         if filled is None and required is not None and key not in required:
             outcome = "选测未填"

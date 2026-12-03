@@ -9,7 +9,7 @@ from core import (COMPANY, UNITS, assess, audit, checked_reports, control, cover
                   number, one, other_component_lines, receive, record_certification, require, rows, save_assessment, standards_for, string, task_new, verdict_for)
 from files import decode_report_pdf, evidence_bytes, retention_metadata, store_file
 from history import capture_link, capture_material, draft_deletion_options, record_event
-from reports import LAB_REPORT_LABELS, REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, document_page_count, max_expiry, test_key, validate_pdf
+from reports import LAB_REPORT_LABELS, REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, document_page_count, max_expiry, rohs_not_detected, test_key, validate_pdf
 from material_policy import MATERIAL_CLASSES, check_composition_total, composition_total, replace_other_components, required_results, save_other_remark, save_policy
 from a17_policy import VERSION as A17_VERSION, company_standard as a17_company_standard, is_metal_plating
 import a18_policy
@@ -98,6 +98,10 @@ def readings(raw, path, allow_blank=False):
         if path == "composition":
             require(key == "/" or cas_ok(key), "成分应填写有效 CAS 号：" + key)
         if allow_blank and (value is None or value == ""):
+            continue
+        if path=="test" and rohs_not_detected(key,value):
+            require(len(value.strip())<=80,"检测结果文字过长")
+            result[key] = "ND" if value.strip().upper()=="ND" else value.strip()
             continue
         if key=="Cr6+" and path=="test" and isinstance(value,str) and value.endswith(" µg/cm²"):
             amount=value.removesuffix(" µg/cm²").strip().upper()
@@ -201,13 +205,18 @@ def record_a17_review(db, m, data, actor, reports, key):
             f"现有材料分类和用途无法对应到 {version} 判据，请核实实际用途或由供应商修正均质材料分类后提交")
     resolve_a17_nd(details,values,bounds,chromium_unit=unit)
     if version==a18_policy.VERSION:
-        a18_policy.apply_documented_exemptions(db,details,report,m["class"],application,key[2])
+        from core import _link_usage
+        links=rows(db,"""select l.* from link l join task t on t.item=l.item where t.id=?
+                         and l.material=? and l.valid_revision=?""",key[0],mid,rev)
+        paths=[{step["name"].strip() for step in (_link_usage(link)[0] or [])} | {application} for link in links]
+        a18_policy.apply_documented_exemptions(db,details,report,m["class"],application,key[2],use_paths=paths)
     failed=[", ".join(row["substances"]) for row in details if row["verdict"]=="FAIL"]
     require(not failed,"已录数值超出适用标准，无法确认通过："+"、".join(failed))
     unresolved=[", ".join(row["substances"]) for row in details
                 if row["source"]==COMPANY and row["verdict"]=="PENDING"]
     require(not unresolved,f"适用的 {version} 检测项目缺少足以判定的证据："+ "、".join(unresolved)
-            +"。ND 请补充原件的检出限及页码；NA、缺值或检出限过高请补充适用报告。")
+            +("。请核对未填项目、NA 或组合限值所需的原件依据。" if version==a18_policy.VERSION else
+              "。ND 请补充原件的检出限及页码；NA、缺值或检出限过高请补充适用报告。"))
     # Preserve prior evidence which the current use cannot edit. Only this use's supplied
     # evidence was evaluated above; changing use is not an implicit attestation.
     bounds={**{k:v for k,v in stored.items() if k not in eligible},**bounds}
@@ -531,9 +540,27 @@ def sync_supplier(db,d):
     return dict(code=code,name=name,address=address,source=source,synced_at=stamp,source_version=version,active=int(active),applied=True)
 
 
-def apply(db, action, d, user):
+def material_basics(data, *, partial=False):
+    labels={"name":"均质名称","class":"材料类别","model":"均质型号","maker":"均质供应商名称","supplier":"填报供应商"}
+    fields=[]
+    missing=[]
+    for key,label in labels.items():
+        value=data.get(key,"")
+        require(isinstance(value,str) and len(value.strip())<=1000, label+"格式无效，最多 1000 字")
+        value=value.strip()
+        if not value and (not partial or key=="supplier"):
+            missing.append(label)
+        fields.append(value)
+    require(not missing,"请补全材料基础信息："+"、".join(missing))
+    return tuple(fields)
+
+
+def apply(db, action, d, user, *, partial_material=False):
     role, actor = user["role"], user["name"]
     require(role=="reviewer" or role=="supplier" and action in SUPPLIER_ACTIONS or role=="integration" and action in INTEGRATION_ACTIONS, "此账号无操作权限")
+    if action=="certification_decision":
+        from certification_decision import decide
+        return decide(db,d,user)
     if action == "preview":
         return preview(db, d, user)
     result = {"saved":True}
@@ -598,6 +625,10 @@ def apply(db, action, d, user):
         if "expected_versions" in d:
             flow_review.approval_versions(db,d)
         customer=d.get("customer") or COMPANY
+        require(customer==COMPANY or not user.get("require_task_submission") and
+                standards_for(db,COMPANY)[1].get(COMPANY)!="A18","物料认证仅适用公司 A18 规范")
+        if user.get("require_task_submission"):
+            require(standards_for(db,COMPANY)[1].get(COMPANY)=="A18","公司 A18 规范尚未启用")
         checks=None
         if standards_for(db,customer)[1].get(COMPANY) in a18_policy.CONTROLLED_VERSIONS:
             from portal import first_stage_basis
@@ -610,6 +641,12 @@ def apply(db, action, d, user):
             require(current_basis==saved["fingerprint"],"第一阶段核对后材料、来源或标准已变化，请刷新并重新逐项确认")
             checks=json.loads(saved["checks"])
             a=json.loads(saved["assessment"])
+            if a["versions"].get(COMPANY)==a18_policy.VERSION:
+                # Active rounds may still have confirmations made using the old review form.
+                from certification_review import review_data
+                _,_,current_review=review_data(db,t)
+                require(current_review["can_approve"] and not current_review["blocking_reasons"],
+                        "请在当前物料审核页面核对提示并办理："+"；".join(current_review["blocking_reasons"][:3]))
             for row in a["details"]:
                 proof=row.get("nd_bounds",{}).get("Cr6+")
                 if row["path"]=="test" and proof:
@@ -675,21 +712,21 @@ def apply(db, action, d, user):
     elif action=="survey_type":
         db.execute("insert into survey_type values(?)",(string(d,"name"),))
     elif action=="material":
-        fields = tuple(string(d,k) for k in ("name","class","model","maker","supplier"))
-        owned(fields[-1],user)
         mid = string(d,"material")
         color=d.get("color")
         require(color is None or isinstance(color,str) and len(color)<=100 and (not color or color.isprintable()),"颜色最多 100 字")
-        if one(db,"select id from material where id=?",mid):
-            m = get_material(db,mid,user,True)
+        m=get_material(db,mid,user,draft=True) if one(db,"select id from material where id=?",mid) else None
+        fields=material_basics({**m,**d} if partial_material and m else d,partial=partial_material)
+        owned(fields[-1],user)
+        if m:
             require(m["supplier"]==fields[-1],"材料归属不可更改")
             if m["revision"]>1 and (fields[:-1]!=tuple(m[k] for k in ("name","class","model","maker")) or color is not None and color.strip()!=m["color"]):
                 require(d.get("raw_material_change") is True, "更新基础资料前请勾选原材料变更")
-            if user.get("require_rohs10") and fields[1]!=m["class"]:
+            if user.get("require_rohs10") and fields[1]!=m["class"] and fields[1]:
                 require(fields[1] in MATERIAL_CLASSES,"请选择系统提供的材料类别")
             db.execute("update material set name=?,class=?,model=?,maker=? where id=?",(*fields[:-1],mid))
         else:
-            if user.get("require_rohs10"):
+            if user.get("require_rohs10") and fields[1]:
                 require(fields[1] in MATERIAL_CLASSES,"请选择系统提供的材料类别")
             db.execute("insert into material(id,name,class,model,maker,supplier,state) values(?,?,?,?,?,?,'DRAFT')",(mid,*fields))
         if color is not None:
@@ -735,8 +772,12 @@ def apply(db, action, d, user):
                 "材料版本已变化，请刷新本轮物料认证")
         require(isinstance(d.get("expected_versions"),dict),"请重新读取当前标准版本")
         versions=flow_review.approval_versions(db,d)
+        if user.get("require_task_submission"):
+            require(versions.get(COMPANY)=="A18","物料认证仅适用公司 A18 规范")
         require(versions.get(COMPANY) in a18_policy.CONTROLLED_VERSIONS,"公司当前未启用物料环保认证规范")
         customer=d.get("customer") or COMPANY
+        require(customer==COMPANY or not user.get("require_task_submission") and versions.get(COMPANY)!="A18",
+                "物料认证仅适用公司 A18 规范")
         checks=task_material_checks(db,task,customer)
         card=next((row for row in checks["materials"] if row["material"]==m["id"]),None)
         require(card and card["basis"]==d.get("basis"),"材料、关联或判断依据已变化，请刷新认证流程")
@@ -764,12 +805,14 @@ def apply(db, action, d, user):
                 flow_review.return_case(db,m,d,user)
                 db.execute("update material set state='DRAFT' where id=?",(mid,))
             else:
-                require(all(m[k] for k in ("name","class","model","maker","supplier")), "需补全材料基本字段")
+                material_basics(m)
                 if action=="submit":
-                    from packet import load_draft_form
+                    from packet import check_draft_components, load_draft_form
                     draft=load_draft_form(db,m) or {}
                     require(not draft.get("_files"),
                             "请填写已保存草稿附件的信息，或移除该附件后提交")
+                    if "components" in draft:
+                        check_draft_components(db,m,draft["components"])
                 reports, issues = checked_reports(db,mid,rev,{})
                 require(not issues, "；".join(issues))
                 from material_policy import check_claims

@@ -34,6 +34,28 @@ class ReportVisionTests(WorkbenchCase):
     def source(self, original=None):
         return {"kind":"MSDS","data":base64.b64encode(original or text_pdf(MSDS)).decode()}
 
+    def test_supplier_templates_reach_the_model_on_each_laboratory_upload(self):
+        from prompt_templates import supplier_report_guidance
+        data=self.source(text_pdf([]))
+        for kind in ("TEST","HALOGEN","REACH","MSDS"):
+            with (self.subTest(kind=kind),
+                  patch.dict("os.environ",{"ENV_REPORT_VISION_ENABLED":"1","ENV_REPORT_VISION_AUTO_ENABLED":"1"}),
+                  patch("report_vision._credential",return_value="tk-synthetic-only-for-test"),
+                  patch("report_vision._request_json",side_effect=lambda *args,**kwargs:args[3]({"rows":[]})) as model):
+                source={**data,"kind":kind}
+                local=self.post(self.endpoint,source,"vendor").json
+                self.assertTrue(local["vision"]["auto_approved"])
+                self.post(self.endpoint,{**source,"mode":"vision_auto","confirmed":True,"vision_token":local["vision"]["token"]},"vendor")
+                model.assert_called_once()
+                prompt=model.call_args.args[1]
+                if kind=="MSDS":
+                    self.assertNotIn("V1.5",prompt)
+                else:
+                    self.assertIn(supplier_report_guidance(kind),prompt)
+                    self.assertIn("V1.5",prompt)
+                    self.assertIn("仅返回以下本页 JSON 结构",prompt)
+                self.assertTrue(model.call_args.kwargs["image"].startswith("data:image/"))
+
     def test_whole_report_job_waits_for_an_interactive_request(self):
         from report_vision import extract_vision
         with patch("report_vision._slot") as slot:
@@ -488,7 +510,8 @@ class ReportVisionTests(WorkbenchCase):
         rows=validate_rows({"rows":items},"TEST",4)
         self.assertEqual(len(rows),6)
         self.assertEqual([(r["key"],r["value"]) for r in rows],
-                         [("Pb","ND"),("Cd",None),("Cr6+","ND"),("DBP","ND"),("PBB",None),("PBDE","ND")])
+                         [("Pb","ND"),("Cd","ND"),("Cr6+","ND"),("DBP","ND"),("PBB",None),("PBDE","ND")])
+        self.assertEqual(rows[1]["unit"],"")
         self.assertEqual(rows[2]["unit"],"μg/cm2")
 
     def test_model_parent_company_alone_does_not_identify_issuing_branch(self):

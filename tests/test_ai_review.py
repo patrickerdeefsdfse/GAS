@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler
 
 import ai_review
+from prompt_templates import ENGINEER_VERSION, engineer_report_guidance
 from monitoring import capture_ai_calls
 from test_workflows import WorkbenchCase
 
@@ -38,12 +39,13 @@ class CompanyGatewayRequestTest(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertIsNone(redirects.redirect_request(request, None, code, "", {}, "https://external.invalid/"))
         payload = json.loads(request.data)
-        self.assertEqual(payload["messages"], [{"role":"user","content":ai_review.PROMPT}])
+        self.assertEqual(payload["messages"], [{"role":"user","content":engineer_report_guidance("TEST")+"\n\n"+ai_review.PROMPT}])
+        self.assertEqual(result["template_version"],ENGINEER_VERSION)
         self.assertEqual(payload["model"], "deepseek-v4.1-flash")
         self.assertEqual(result["checks"], GUIDE["checks"])
 
     def test_public_key_cannot_reach_gateway_and_old_paths_are_ignored(self):
-        old_secret = "sk-obsolete-synthetic-credential"
+        old_secret = "sk-test-legacy-only"
         with tempfile.TemporaryDirectory() as folder:
             legacy_key = Path(folder)/"old.key"
             legacy_guide = Path(folder)/"old-guide.json"
@@ -68,7 +70,7 @@ class CompanyGatewayRequestTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             guide = Path(folder)/"guide.json"
             key = Path(folder)/"key"
-            cached = {**GUIDE, "generated_at":stamp, "model":ai_review.MODEL}
+            cached = {**GUIDE, "generated_at":stamp, "model":ai_review.MODEL, "template_version":ENGINEER_VERSION}
             live = {**cached, "summary":"Review the original evidence."}
             guide.write_text(json.dumps(cached), encoding="utf-8")
             key.write_text("tk-fixture-placeholder", encoding="ascii")
@@ -87,6 +89,9 @@ class CompanyGatewayRequestTest(unittest.TestCase):
             guide = Path(folder)/"guide.json"
             key = Path(folder)/"key"
             guide.write_text(json.dumps({**GUIDE,"generated_at":stamp,"model":ai_review.MODEL}), encoding="utf-8")
+            self.assertIsNone(ai_review._snapshot(guide))
+            guide.write_text(json.dumps({**GUIDE,"generated_at":stamp,"model":ai_review.MODEL,
+                                         "template_version":ENGINEER_VERSION}), encoding="utf-8")
             key.write_text("tk-fixture-placeholder",encoding="ascii")
             with patch.dict(os.environ,{"ENV_COMPANY_MODEL_KEY_FILE":str(key),"ENV_COMPANY_MODEL_GUIDE_FILE":str(guide)}), \
                  patch.object(ai_review,"_current_guide",None), patch.object(ai_review,"_retry_after",0.0), \
@@ -112,13 +117,31 @@ class CompanyGatewayRequestTest(unittest.TestCase):
                  patch.object(ai_review,"generate_guide",return_value=response) as provider:
                 self.assertEqual(ai_review.match_review(COMPARISON)["mode"], "LIVE")
                 self.assertEqual(ai_review.match_review(COMPARISON)["mode"], "LIVE")
-                key.write_text("tk-rotated-fixture-placeholder", encoding="ascii")
+                key.write_text("tk-fixture-key-rotated", encoding="ascii")
                 self.assertEqual(ai_review.match_review(COMPARISON)["mode"], "LIVE")
                 self.assertEqual([call.args for call in provider.call_args_list],
-                                 [("tk-fixture-placeholder",), ("tk-rotated-fixture-placeholder",)])
+                                 [("tk-fixture-placeholder",), ("tk-fixture-key-rotated",)])
 
 
 class ReviewAdviceAccessTest(WorkbenchCase):
+    def test_homogeneous_review_reads_once_and_keeps_comparison_if_model_is_unavailable(self):
+        route="/api/report-review/7"
+        facts={**COMPARISON,"id":7}
+        with patch("ai_review.review_configured",return_value=True),patch("reports.compare_report",return_value=facts) as read, \
+                patch("ai_review._pick_guide",return_value=({**GUIDE,"model":ai_review.MODEL},"LIVE")) as guide:
+            self.post(route,{"include_advice":True},user="vendor",status=403)
+            guide.assert_not_called()
+            first=self.post(route,{"include_advice":True}).get_json()
+            self.assertEqual(first["records"],facts["records"])
+            self.assertEqual(first["ai_advice"]["summary"],GUIDE["summary"])
+            read.assert_called_once()
+            guide.assert_called_once()
+            guide.side_effect=ai_review.AIUnavailable("服务暂不可用")
+            after=self.post(route,{"include_advice":True}).get_json()
+            self.assertEqual(after["records"],facts["records"])
+            self.assertEqual(after["ai_error"],"服务暂不可用")
+            self.assertNotIn("ai_advice",after)
+
     def test_advice_is_available_only_to_reviewer(self):
         route = "/api/report-review/7/ai"
         with patch("ai_review.review_configured",return_value=True), \

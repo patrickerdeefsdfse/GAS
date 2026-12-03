@@ -4,3 +4,4 @@
 *.pdf binary
 *.docx binary
 /static/** -text
+/prompts/*.md -text

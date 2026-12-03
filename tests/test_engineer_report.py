@@ -8,12 +8,35 @@ from unittest.mock import patch
 import a18_policy
 from core import connect
 from engineer_report import _discrepancies, model_review_guide
+from prompt_templates import engineer_report_guidance
 from report_comparison import ComparisonUnavailable
 from reports import ROHS_KEYS
 from test_workflows import MATERIAL, RELATION, WorkbenchCase, future_clock, pdf_fixture
 
 
 class EngineerReadingsTest(unittest.TestCase):
+    def test_rohs_negative_means_nd_only_for_chromium_in_the_selected_sample(self):
+        source=dict(key="Cr6+",raw="Negative",value=None,issue="请核对原文限定符、单位或读数",
+                    unit="µg/cm²",sample="A",page=2)
+        report={"kind":"TEST"}
+        reading={"sample":"A","readings":[source]}
+        self.assertEqual(_discrepancies(report,{},"A",reading,{"Cr6+":"ND"}),[])
+        conflict=_discrepancies(report,{},"A",reading,{"Cr6+":0.2})[0]
+        self.assertEqual(conflict["field"],"Cr6+")
+        self.assertNotIn("unconfirmed",conflict)
+        reading["readings"]=[{**source,"issue":"同一样品同一检测项读数不一致，请对照原页"}]
+        self.assertTrue(_discrepancies(report,{},"A",reading,{"Cr6+":"ND"})[0]["unconfirmed"])
+        reading["readings"]=[{**source,"key":"Cd","unit":"ppm","value":"Negative","issue":""}]
+        self.assertEqual(_discrepancies(report,{},"A",reading,{"Cd":"ND"})[0]["field"],"Cd")
+
+    def test_supplemental_conclusion_compares_equivalent_terms_and_preserves_qualifiers(self):
+        reading={"fields":{"conclusion":{"value":"PASS","page":1}}}
+        report={"kind":"HALOGEN"}
+        self.assertEqual(_discrepancies(report,{"conclusion":"合格"},"",reading,{}),[])
+        for entered in ("不符合","部分项目合格"):
+            with self.subTest(entered=entered):
+                self.assertEqual(_discrepancies(report,{"conclusion":entered},"",reading,{})[0]["field"],"报告自身结论")
+
     def test_converted_reach_concentration_compares_ppm_and_shows_original_percent(self):
         reading={"readings":[dict(key="SVHC",raw="0.15",source_unit="wt%",unit="ppm",value=1500,page=2)]}
         self.assertEqual(_discrepancies({},{},"",reading,{"SVHC":1500}),[])
@@ -24,6 +47,8 @@ class EngineerReadingsTest(unittest.TestCase):
         report=dict(kind="TEST",blockers=["机构原件有差异"],differences=[{"field":"Cd"}],missing_items=["Pb"],
                     standard_alerts=[],third_party={"status":"DIFFERENT"})
         def proposed(key,prompt,feature,validate,**kwargs):
+            self.assertIn(engineer_report_guidance("TEST"),prompt)
+            self.assertNotIn("机构原件有差异",prompt)
             return validate({"checks":["sample","signatures","difference","coverage"]})
         with patch("ai_review._request_json",side_effect=proposed),patch("ai_review._bounded_file",return_value=""):
             guide=model_review_guide(report)

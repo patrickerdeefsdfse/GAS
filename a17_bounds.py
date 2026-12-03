@@ -5,7 +5,7 @@ from threading import Lock
 import unicodedata
 
 from a18_policy import CONTROLLED_VERSIONS, VERSION as A18_VERSION, applications_for, applies_to
-from reports import ROHS_KEYS, test_key
+from reports import ROHS_KEYS, rohs_not_detected, test_key
 
 
 _unit_cache = OrderedDict()
@@ -44,7 +44,7 @@ def _original_cr6_unit(draft, selected):
     sample = selected or (samples[0] if samples else None)
     readings = [r for r in draft.get("records",[]) if r.get("key")=="Cr6+" and
                 (r.get("sample") or None)==sample]
-    if not readings or any(r.get("issue") or r.get("value")!="ND" for r in readings):
+    if not readings or any(r.get("issue") or not rohs_not_detected("Cr6+",r.get("value")) for r in readings):
         return "unknown"
     units = {_unit_kind(r.get("unit")) for r in readings}
     if len(units)==1:
@@ -55,9 +55,10 @@ def _original_cr6_unit(draft, selected):
 def cr6_nd_unit(db, report, values):
     """Only a unit-bound declaration or a matching row in the original can identify the ND unit."""
     chromium = str(_readings(values).get("Cr6+") or "").strip()
-    if chromium.upper()!="ND":
-        parts = chromium.split(None,1)
-        return _unit_kind(parts[1]) if len(parts)==2 and parts[0].upper()=="ND" else None
+    if not rohs_not_detected("Cr6+", chromium):
+        return None
+    if len(parts := chromium.rsplit(None,1))==2 and _unit_kind(parts[1])!="unknown":
+        return _unit_kind(parts[1])
     if not report.get("id") or not report.get("sha"):
         return "unknown"
     sample_row = db.execute("select sample from evidence_sample where evidence_id=?", (report["id"],)).fetchone()
@@ -83,6 +84,9 @@ def cr6_nd_unit(db, report, values):
 
 def nd_applications(rules, category, values, chromium_unit):
     observed = set(nd_substances(values))
+    readings = _readings(values)
+    if any(s=="公司" and v==A18_VERSION for s,v,_,_ in rules):
+        observed.update(key for key,val in readings.items() if rohs_not_detected(key,val))
     if chromium_unit:
         observed.add("Cr6+")
     by_application, notes = {}, {}
@@ -90,7 +94,8 @@ def nd_applications(rules, category, values, chromium_unit):
     for usage in uses:
         eligible = {test_key(name) for source,version,_,rule in rules if
                     source=="公司" and version in CONTROLLED_VERSIONS and rule["path"]=="test" and
-                    rule["op"] in ("<","<=") and applies_to(version,rule,category,usage)
+                    rule["op"] in ("<","<=") and applies_to(version,rule,category,usage) and
+                    (version!=A18_VERSION or not all(rohs_not_detected(k,readings.get(k)) for k in rule["substances"]))
                     for name in rule["substances"]}
         keys = eligible & observed
         notes[usage] = []
@@ -109,7 +114,7 @@ def validate_nd_bounds(payload, raw_test_values, *, page_count=None, chromium_un
     readings = _readings(raw_test_values)
     result = {}
     for key, proof in payload.items():
-        if key not in ROHS_KEYS or str(readings.get(key)).strip().upper() != "ND":
+        if key not in ROHS_KEYS or not rohs_not_detected(key,readings.get(key)):
             raise ValueError("检出限只能用于原报告标为 ND 的对应项目")
         if not isinstance(proof, dict):
             raise ValueError("请填写 ND 项目的检出限和原件页码")
@@ -163,7 +168,8 @@ def resolve_a17_nd(details, raw_test_values, bounds, *, chromium_unit=None):
         for substance in row["substances"]:
             key = test_key(substance)
             raw = readings.get(key)
-            if str(raw).strip().upper()=="ND" and key in bounds:
+            is_nd = rohs_not_detected(key,raw) if row["version"]==A18_VERSION else str(raw).strip().upper()=="ND"
+            if is_nd and key in bounds:
                 if key=="Cr6+" and (chromium_unit in ("area","conflict") or
                                      chromium_unit=="unknown" and bounds[key].get("unit")!="ppm"):
                     unresolved.append(substance)

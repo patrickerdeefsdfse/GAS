@@ -3,6 +3,7 @@ from decimal import Decimal
 from functools import lru_cache
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -309,35 +310,118 @@ def review_requirements(version,category):
     if version==a17_policy.VERSION:
         return a17_policy.review_requirements(category)
     return ["4.1 表一：按实测和成分核对适用物质、范围和单位。多种限值先按最严筛选，超出时根据实际材料或用途选择适用范围并记录依据。",
-            "电池、包装、金属镀层和塑料中的颜料/油墨/涂层有单独要求。对禁用、不得有意添加、ND 或面积单位的项目，请结合方法、检出限和相应声明核对。",
+            "电池、包装、金属镀层和塑料中的颜料/油墨/涂层有单独要求。物料认证第一阶段将 RoHS 十项中的 ND 及六价铬的 Negative 作为未检出，单项符合。禁用、不得有意添加和面积计量的实测值仍需按适用条款核对。",
             "4.2–4.5：书面无卤要求适用时核查 Cl、Br 及合计；按材料风险核查 REACH、SVHC 披露及其他专项报告或声明。",
             "6.2、7：确认报告对应所供样品、出具时间、实验室资质和客户要求。豁免须有对应的有效条款及证据，注明报告页码。"]
 
 
 def documented_exemptions(db,report,category,customer):
-    if not report.get("id"):
+    if not report.get("id") or not customer:
         return {}
-    from material_policy import accepted_snapshot, exemption_register, selectable_clause
+    from core import COMPANY
+    from material_policy import accepted_snapshot, describe_review_choice, exemption_register
     from files import stored_file_bytes
+    internal=customer==COMPANY
+    company_scopes={"","所有","全部","所有客户","全部客户",COMPANY}
     approvals={}
     for claim in exemption_register(db,report["id"]):
-        if claim["customer"]!=customer or not accepted_snapshot(claim,category) or not claim["basis_sha"]:
+        if not accepted_snapshot(claim,category):
+            continue
+        scope=(claim["customer"] or "").strip()
+        if (scope not in company_scopes if internal else claim["customer"]!=customer):
+            continue
+        # A signed internal applicability decision may use the controlled clause itself.
+        # Named customers still require their own approval and readable evidence file.
+        if bool(claim["basis_sha"])!=bool(claim["basis_filename"]) or (not internal and not claim["basis_sha"]):
             continue
         try:
-            selectable_clause(db,claim["substance"],claim["code"],category)
-            stored_file_bytes(db,claim["basis_sha"])
+            describe_review_choice(db,report["id"],claim["substance"],claim,category,recorded=not internal)
+            action=claim["review_action"]
+            if not action["can_accept"] or (internal and (action["customer"] or "").strip() not in company_scopes):
+                continue
+            if claim["basis_sha"]:
+                stored_file_bytes(db,claim["basis_sha"])
         except (ValueError,OSError):
             continue
-        approvals[claim["substance"]]={"code":claim["code"],"customer":customer,"expires":claim["expires"],
+        expires=min(filter(None,(claim["expires"],action["basis_expires"],action["clause_expires"])),default="")
+        approval={"code":claim["code"],"customer":claim["customer"],"expires":expires,
                                       "reviewer":claim["approved_by"],"basis_sha":claim["basis_sha"]}
+        if internal:
+            approval.update(rationale=claim["rationale"],current_rationale=action["rationale"])
+        approvals[claim["substance"]]=approval
     return approvals
 
 
-def apply_documented_exemptions(db,details,report,category,application,customer):
-    """Apply a previously approved, customer-specific exception only to the matching RoHS rule."""
+def _company_scope_issue(db, report, category, material_id, revision, chemical, approval, use_names):
+    """Check measurable material conditions or an exact documented use; never infer an end use from a part number."""
+    from core import one
+    from rohs_catalog import catalog_reference, normalize_code
+    material=one(db,"""select m.id,m.name,m.model,m.revision from evidence e join material m on m.id=e.material
+                    where e.id=? and e.kind='TEST' and e.revision=m.revision and m.state='PUBLISHED'
+                    and m.class=? and m.id=? and m.revision=?""",report["id"],category,material_id,revision)
+    if not material:
+        return "当前均质材料版本与已审核的报告不符"
+    code=normalize_code(approval["code"])
+    uses={_normalize(value) for value in use_names if value}
+    if any(_normalize(special) in uses for special in APPLICATIONS if special!="普通"):
+        return "当前使用位置须按 A18 特殊用途要求单独判断"
+    def declared_scope(reason):
+        match=re.fullmatch(r"(?:仅适用于|只适用于|适用于|适用用途[：:]|适用位置[：:])\s*(.+?)[。.]?",reason.strip())
+        return _normalize(match[1]) if match else None
+    signed_use=declared_scope(approval["rationale"])
+    current_use=declared_scope(approval["current_rationale"])
+    if any(scope not in uses for scope in (signed_use,current_use) if scope):
+        return "本物料的使用位置与已核定的用途不一致"
+    if chemical=="Pb" and code in ("6(b)","6(c)","7(a)"):
+        from core import material_key
+        from reports import test_key
+        labels=" ".join((category,material["name"] or "",material["model"] or ""))
+        if material_key(category) not in {material_key(c) for c in _METALS}:
+            return "材料类别不符合该合金或焊料条款"
+        if code=="7(a)":
+            actual_use=" ".join(use_names)
+            if (re.search(r"第\s*24\s*(?:条|项)|(?:point|entry|exemption)\s*24\b",actual_use,re.I)
+                    or re.search(r"盘式|平面阵列|discoid|planar.array",actual_use,re.I)
+                    and re.search(r"陶瓷电容|陶瓷多层电容|多层陶瓷电容|ceramic.*capacitor|mlcc",actual_use,re.I)):
+                return "当前使用位置涉及 7(a) 已排除的附件第 24 项"
+            solder=material_key(category)=="solder" or re.search(r"焊料|焊膏|锡膏|焊锡|锡焊丝|\bsolder\b",labels,re.I)
+            if not solder or re.search(r"solder\s*(?:mask|resist)|lead[- ]?free|无铅|阻焊",labels,re.I):
+                return "材料资料未标明属于高温型含铅焊料"
+            low,high,requirement=850_000,1_000_000,"焊料含铅至少 85%"
+        elif code=="6(b)":
+            if not re.search(r"铝合金|\balumin(?:i)?um alloy\b",labels,re.I):
+                return "材料资料未标明属于铝合金"
+            low,high,requirement=0,4_000,"铝合金中铅不超过 0.4%"
+        else:
+            if not re.search(r"铜合金|黄铜|青铜|\b(?:copper alloy|brass|bronze)\b",labels,re.I):
+                return "材料资料未标明属于铜合金"
+            low,high,requirement=0,40_000,"铜合金中铅不超过 4%"
+        lead=[v for k,v in json.loads(report["values_json"] or "{}").items() if test_key(k)=="Pb"]
+        declared=one(db,"select ppm from composition where material=? and revision=? and cas=?",
+                     material["id"],material["revision"],"7439-92-1")
+        readings=lead+([declared["ppm"]] if declared else [])
+        if not lead or any(not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?",str(value))
+                           or not low<=Decimal(str(value))<=high for value in readings):
+            return "现有铅读数未能证明"+requirement
+        return ""
+    reference=catalog_reference(chemical,code)
+    if reference and (code.startswith("7(a)-") or re.search(r"\d\s*(?:%|wt%|mg|[μµu]g|[μµu]m|[vVwW]|℃|lm)",reference["summary_zh"],re.I)):
+        return "该条款含专门的数值或工艺条件，需有相应证据"
+    # A recorded use is affirmative evidence; copying the catalogue title or
+    # declaring only 'ordinary' does not establish a particular device or process.
+    if (signed_use and signed_use==current_use and signed_use in uses and
+            (not reference or signed_use not in {_normalize(n) for n in APPLICATIONS})):
+        return ""
+    return "尚无证据表明本物料的使用位置符合该条款的适用范围"
+
+
+def apply_documented_exemptions(db,details,report,category,application,customer,*,use_paths=()):
+    """Reuse an approved exception only for its own A18 rule, report and applicable material use."""
+    from core import COMPANY
     if application!="普通" or not any(row["verdict"]=="FAIL" for row in details):
         return
     approvals=documented_exemptions(db,report,category,customer)
+    scope_issues={}
     for row in details:
         if (row["source"]!="公司" or row["version"]!=VERSION or row["verdict"]!="FAIL" or
                 row["op"]!="<=" or len(row["substances"])!=1):
@@ -349,4 +433,16 @@ def apply_documented_exemptions(db,details,report,category,application,customer)
             chemical={"cd":"Cd","hg":"Hg","pb":"Pb"}.get(symbol)
         claim=approvals.get(chemical)
         if claim:
-            row.update(verdict="PASS",without_exemption="FAIL",exemption=claim)
+            if customer==COMPANY:
+                key=(row["material"],row["revision"],chemical)
+                if key not in scope_issues:
+                    scope_issues[key]="未找到该材料本次使用位置"
+                    for names in use_paths:
+                        reason=_company_scope_issue(db,report,category,*key,claim,names)
+                        scope_issues[key]=reason
+                        if reason:
+                            break
+                if scope_issues[key]:
+                    row["exemption_issue"]=f"{chemical} {claim['code']} 未沿用：{scope_issues[key]}。"
+                    continue
+            row.update(verdict="PASS",without_exemption="FAIL",exemption={**claim,"substance":chemical,"evidence_id":report["id"]})
