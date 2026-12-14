@@ -36,7 +36,7 @@ class ErpDemoScopeTest(DatabaseCase):
     def batch(self, client, kind, batch_id, *records, status=200):
         response=client.post(f"{BASE}/batches/{kind}",json={"batch_id":batch_id,"records":list(records)},headers=HEADERS)
         self.assertEqual(response.status_code,status,response.get_json())
-        return response.get_json()
+        return response.get_json()["DATA"]
 
     def test_one_out_of_scope_key_rejects_the_entire_batch(self):
         self.batch(self.formal,"suppliers","ERP-MASTER",{"code":"VENDOR-LIVE","name":"正式供应商样例","active":True})
@@ -65,10 +65,10 @@ class ErpDemoScopeTest(DatabaseCase):
         receipt=self.batch(self.qa,"orders","QA-ORDERS",QA_ORDER)
         self.assertEqual(receipt["rows"][0]["status"],"OPEN")
         self.assertEqual(self.batch(self.qa,"orders","QA-ORDERS",QA_ORDER),receipt)
-        self.assertEqual(self.qa.get(f"{BASE}/batches/orders?batch_id=QA-ORDERS").json,receipt)
-        source=self.qa.get(f"{BASE}/certifications?item=QA-PART&supplier=QA-VENDOR").json["sources"][0]
+        self.assertEqual(self.qa.get(f"{BASE}/batches/orders?batch_id=QA-ORDERS").json["DATA"],receipt)
+        source=self.qa.get(f"{BASE}/certifications?item=QA-PART&supplier=QA-VENDOR").json["DATA"]["sources"][0]
         self.assertEqual(source["task_id"],receipt["rows"][0]["task"])
-        self.assertTrue(self.qa.post(f"{BASE}/control/purchase",json={"supplier":"QA-VENDOR"},headers=HEADERS).json["allowed"])
+        self.assertTrue(self.qa.post(f"{BASE}/control/purchase",json={"supplier":"QA-VENDOR"},headers=HEADERS).json["DATA"]["allowed"])
         self.assertEqual(self.qa.get(f"{BASE}/batches/items?batch_id=REAL-ITEMS").status_code,403)
         self.assertEqual(self.qa.get(f"{BASE}/certifications?item=LIVE-PART&supplier=QA-VENDOR").status_code,403)
         self.assertEqual(self.qa.post(f"{BASE}/control/promise",json={"supplier":"LIVE-VENDOR"},headers=HEADERS).status_code,403)

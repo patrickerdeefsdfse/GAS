@@ -30,15 +30,31 @@ export function PasswordHelp({mailConfigured=true}) {
   </details>;
 }
 
-export function RecoveryForm({mailConfigured=true}) {
+export function readSupplierInvitation(){
+  const params=new URLSearchParams(location.hash.slice(1));
+  if(!params.has('challenge')&&!params.has('link_token'))return null;
+  const name=params.get('account'),challenge=params.get('challenge'),purpose=params.get('purpose');
+  const token=params.get('link_token'),code=params.get('code');
+  if(!name||!challenge||!['activate','recover'].includes(purpose))return null;
+  if(token&&/^[A-Za-z0-9_-]{43}$/.test(token))return {name,challenge,purpose,credential:{link_token:token}};
+  if(!token&&/^\d{6}$/.test(code||''))return {name,challenge,purpose,credential:{code}};
+  return null;
+}
+
+export function clearSupplierFragment(){
+  const params=new URLSearchParams(location.hash.slice(1));
+  if(!params.has('challenge')&&!params.has('link_token'))return;
+  for(const key of ['account','challenge','purpose','link_token','code'])params.delete(key);
+  const rest=params.toString();
+  history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));
+}
+
+export function RecoveryForm({mailConfigured=true,invitation,clearInvitation}) {
   const t=useSupplierText();
-  const [link]=useState(()=>new URLSearchParams(window.location.hash.slice(1)));
-  const valid=link.has('challenge')&&['activate','recover'].includes(link.get('purpose'))&&/^\d{6}$/.test(link.get('code')||'');
-  const [mode,setMode]=useState(valid?link.get('purpose'):''),[challenge,setChallenge]=useState(valid?link.get('challenge'):''),
-    [name,setName]=useState(valid?link.get('account'):'');
-  useEffect(()=>{if(valid)history.replaceState(history.state,'',location.pathname+location.search)},[valid]);
+  const [mode,setMode]=useState(invitation?.purpose||''),[challenge,setChallenge]=useState(invitation?.challenge||''),
+    [name,setName]=useState(invitation?.name||'');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
-  function select(next) {setMode(next);setChallenge('');setError('');setMessage('');}
+  function select(next) {clearInvitation();setMode(next);setChallenge('');setError('');setMessage('');}
   async function submit(event) {
     event.preventDefault();if(busy)return;
     const fields=Object.fromEntries(new FormData(event.currentTarget));
@@ -46,7 +62,8 @@ export function RecoveryForm({mailConfigured=true}) {
     try{
       if(challenge) {
         if(fields.password!==fields.confirmPassword)throw new Error('两次新密码不一致。');
-        await api('/api/supplier-access/verify',{name,challenge,code:fields.code,password:fields.password});
+        const credential=invitation?.challenge===challenge?invitation.credential:{code:fields.code};
+        await api('/api/supplier-access/verify',{name,challenge,...credential,password:fields.password});
         select('');setMessage('密码设置成功，请使用厂商代码和新密码登录。');
       }else{
         const result=await api('/api/supplier-access/request-code',{name,purpose:mode});
@@ -59,7 +76,7 @@ export function RecoveryForm({mailConfigured=true}) {
     <button className="link" type="button" disabled={busy} onClick={()=>select('activate')}>{t('首次激活')}</button></div>
     {mode&&<form onSubmit={submit} className="admin-form"><h3>{t(mode==='activate'?'首次激活':'找回密码')}</h3>
       <label>{t('厂商代码')}<input required maxLength={200} value={name} readOnly={Boolean(challenge)} onChange={e=>setName(e.target.value)}/></label>
-      {challenge&&<><label>{t('邮箱验证码')}<input name="code" required pattern="[0-9]{6}" defaultValue={valid&&link.get('challenge')===challenge?link.get('code'):''} autoComplete="one-time-code" inputMode="numeric" maxLength={6}/></label>
+      {challenge&&<>{!invitation&&<label>{t('邮箱验证码')}<input name="code" required pattern="[0-9]{6}" autoComplete="one-time-code" inputMode="numeric" maxLength={6}/></label>}
         <PasswordInput name="password" label="新密码（至少 12 位）" minimum={12}/><PasswordInput name="confirmPassword" label="确认新密码" minimum={12}/></>}
       <div className="actions"><button disabled={busy}>{t(challenge?'确认设置密码':'发送邮箱验证码')}</button>
       {challenge&&<button type="button" className="link" disabled={busy} onClick={()=>select(mode)}>{t('重新获取验证码')}</button>}

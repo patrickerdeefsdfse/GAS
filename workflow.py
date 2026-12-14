@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from core import (COMPANY, UNITS, assess, audit, checked_reports, control, coverage_gaps, day, event, generate_reminders, js, latest, material_rules,
                   number, one, other_component_lines, receive, record_certification, require, rows, save_assessment, standards_for, string, task_new, verdict_for)
-from files import decode_report_pdf, evidence_bytes, retention_metadata, store_file
+from files import decode_report_pdf, evidence_bytes, retention_metadata, store_file, stored_file_bytes
 from history import capture_link, capture_material, draft_deletion_options, record_event
 from reports import LAB_REPORT_LABELS, REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, document_page_count, max_expiry, rohs_not_detected, test_key, validate_pdf
 from material_policy import MATERIAL_CLASSES, check_composition_total, composition_total, replace_other_components, required_results, save_other_remark, save_policy
@@ -555,7 +555,7 @@ def material_basics(data, *, partial=False):
     return tuple(fields)
 
 
-def apply(db, action, d, user, *, partial_material=False):
+def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
     role, actor = user["role"], user["name"]
     require(role=="reviewer" or role=="supplier" and action in SUPPLIER_ACTIONS or role=="integration" and action in INTEGRATION_ACTIONS, "此账号无操作权限")
     if action=="certification_decision":
@@ -566,7 +566,8 @@ def apply(db, action, d, user, *, partial_material=False):
     result = {"saved":True}
     if action=="item":
         code = string(d,"item")
-        db.execute("insert into item values(?,?) on conflict(code) do update set description=excluded.description", (code,string(d,"description")))
+        db.execute("""insert into item values(?,?) on conflict(code) do update set description=excluded.description
+                      where item.description<>excluded.description""",(code,string(d,"description")))
     elif action=="bom":
         db.execute("insert into bom values(?,?,?) on conflict(project,bom,item) do nothing",
                    tuple(string(d,k) for k in ("project","bom","item")))
@@ -587,7 +588,10 @@ def apply(db, action, d, user, *, partial_material=False):
         active = d.get("active")
         require(isinstance(active,bool), "须明确交易关系是否有效")
         db.execute("""insert into relation values(?,?,?,?,?,?) on conflict(item,supplier,mpn,brand) do update
-                      set active=excluded.active,exempt=excluded.exempt""",(*[string(d,k) for k in ("item","supplier","mpn","brand")],int(active),d.get("exempt","")))
+                      set active=excluded.active,exempt=excluded.exempt
+                      where relation.active is distinct from excluded.active
+                         or relation.exempt is distinct from excluded.exempt""",
+                   (*[string(d,k) for k in ("item","supplier","mpn","brand")],int(active),d.get("exempt","")))
     elif action in ("order","change"):
         result = event(db,d,action,actor)
     elif action=="gate_check":
@@ -712,7 +716,12 @@ def apply(db, action, d, user, *, partial_material=False):
     elif action=="survey_type":
         db.execute("insert into survey_type values(?)",(string(d,"name"),))
     elif action=="material":
-        mid = string(d,"material")
+        from material_number import DAILY_NUMBER,next_material_number
+        generated=d.get("material") in (None,"")
+        mid=next_material_number(db) if generated else string(d,"material")
+        if generated:
+            d={**d,"material":mid}
+            result["material"]=mid
         color=d.get("color")
         require(color is None or isinstance(color,str) and len(color)<=100 and (not color or color.isprintable()),"颜色最多 100 字")
         m=get_material(db,mid,user,draft=True) if one(db,"select id from material where id=?",mid) else None
@@ -726,6 +735,7 @@ def apply(db, action, d, user, *, partial_material=False):
                 require(fields[1] in MATERIAL_CLASSES,"请选择系统提供的材料类别")
             db.execute("update material set name=?,class=?,model=?,maker=? where id=?",(*fields[:-1],mid))
         else:
+            require(generated or not DAILY_NUMBER.fullmatch(mid),"新建均质材料时请留空编码，由系统按保存顺序分配。")
             if user.get("require_rohs10") and fields[1]:
                 require(fields[1] in MATERIAL_CLASSES,"请选择系统提供的材料类别")
             db.execute("insert into material(id,name,class,model,maker,supplier,state) values(?,?,?,?,?,?,'DRAFT')",(mid,*fields))
@@ -840,6 +850,9 @@ def apply(db, action, d, user, *, partial_material=False):
                         require(not one(db,"select 1 from composition_other_line where material=? and revision=? and trim(remark)=''",mid,rev),
                                 "选择其他（Other）时请填写每一行的成分备注")
                     db.execute("delete from material_draft_form where material=? and revision=?",(mid,rev))
+                    if user["role"]=="supplier":
+                        from ai_usage import record_rohs_submission
+                        record_rohs_submission(db,mid,rev,reports["TEST"])
                 db.execute("update material set state=? where id=?",("REVIEW" if action=="submit" else "PUBLISHED",mid))
                 if action=="approve":
                     flow_review.check_round(db,m,d,actor)
@@ -903,7 +916,8 @@ def apply(db, action, d, user, *, partial_material=False):
             require(kind not in ("TEST","MSDS") or not d.get("conclusion","").strip(),"RoHS 和 MSDS 请按项目填写")
             filename = string(d,"filename")
             require(filename.lower().endswith(".pdf"),"仅接受 PDF 原件")
-            data = decode_report_pdf(d.get("data"))
+            # Only packet.py supplies this keyword, after resolving the supplier's staged file or saved draft.
+            data = stored_file_bytes(db,archived_sha) if archived_sha else decode_report_pdf(d.get("data"))
             values = d.get("values",{})
             require(isinstance(values,dict) and (kind!="TEST" or values),"测试报告需录入检测值（ppm）")
             if kind in ("REACH","HALOGEN") and values:
@@ -922,7 +936,7 @@ def apply(db, action, d, user, *, partial_material=False):
             if user["role"] == "supplier" and kind in LAB_REPORT_LABELS:
                 require(expires >= date.today().isoformat(), f"{LAB_REPORT_LABELS[kind]}已过期，请上传有效的报告原件")
             values_json = js(values)
-            digest = hashlib.sha256(data).hexdigest()
+            digest = archived_sha or hashlib.sha256(data).hexdigest()
             report_number = ("MSDS-"+digest[:24].upper()) if kind=="MSDS" and d.get("number") in (None,"") else string(d,"number")
             sample=d.get("sample")
             if sample is not None:
@@ -939,7 +953,8 @@ def apply(db, action, d, user, *, partial_material=False):
                 if kind=="TEST" and "exemptions" in d:
                     claimed={r["substance"]:r["code"] for r in rows(db,"select substance,code from evidence_exemption where evidence_id=?",previous["id"])}
                     require(claimed==d["exemptions"],"同编号报告的豁免条款不一致，请核对原记录")
-                store_file(db,data)
+                if not archived_sha:
+                    store_file(db,data)
                 result["id"] = previous["id"]
             else:
                 if kind=="TEST":
@@ -950,11 +965,12 @@ def apply(db, action, d, user, *, partial_material=False):
                         verify=user.get("verify_report_sample")
                         require(verify and verify(digest,sample,d.get("sample_proof")),
                                 "所选样品无法在本份原件中核实")
-                require(validate_pdf(data),"PDF 原件损坏、需要打开密码或无法读取，请检查后重传")
+                if not archived_sha:
+                    require(validate_pdf(data),"PDF 原件损坏、需要打开密码或无法读取，请检查后重传")
                 current = latest(db,*mr).get(kind)
                 require(not current or not current["issued"] or issued>=current["issued"],
                         "上传报告的生效日期早于本修订当前报告，请核对后上传")
-                stored_digest = store_file(db, data)
+                stored_digest = archived_sha or store_file(db, data)
                 result["id"] = db.execute("""insert into evidence(material,revision,kind,number,issued,expires,filename,sha,data,values_json)
                          values(?,?,?,?,?,?,?,?,?,?)""",(*mr,kind,report_number,issued,expires,filename,stored_digest,b"",values_json)).lastrowid
                 if kind=="TEST":
@@ -1039,6 +1055,9 @@ def apply(db, action, d, user, *, partial_material=False):
         generate_reminders(db)
     else:
         raise ValueError("未知操作")
+    # Legacy ingestion archives every input row and its result in this same transaction.
+    if action in ("item","relation") and user.get("erp_legacy_archive_id"):
+        return result
     audit_fields = {k:v for k,v in d.items() if k not in ("data","sample_proof")}
     audit_fields.pop("approval_versions",None)
     if action=="approve" and result.get("approval_versions"):

@@ -180,12 +180,16 @@ def model_review_guide(report):
         options["blocker"]="先处理暂不能接受的依据："+"；".join(report["blockers"])+"。"
     differences=[row for row in report["differences"] if not row.get("unconfirmed")]
     unconfirmed=[row for row in report["differences"] if row.get("unconfirmed")]
+    def references(findings):
+        return "、".join(dict.fromkeys(
+            f"{r['field']}（第 {r['page']} 页）" if type(r.get("page")) is int and r["page"]>0 else r["field"]
+            for r in findings[:10]))
     if differences:
-        options["difference"]="对照原件页码核实填报差异："+"、".join(x["field"] for x in differences[:10])+"。"
+        options["difference"]="对照原件核实填报差异："+references(differences)+"。"
     if unconfirmed:
-        options["reading"]="对照原件确认尚未读清的项目："+"、".join(x["field"] for x in unconfirmed[:10])+"。"
+        options["reading"]="对照原件确认尚未读清的项目："+references(unconfirmed)+"。"
     if report["missing_items"]:
-        options["coverage"]="逐项检查未填项目的检测覆盖和适用性；请向供应商索取尚缺的依据。"
+        options["coverage"]="核对未填项目（"+"、".join(report["missing_items"][:10])+"）是否在报告检测范围内，缺少依据时请供应商补件。"
     if report["standard_alerts"]:
         options["standard"]="依规范 4.1 核实成分对应的管控范围、限值、计量单位及适用豁免；记录实际适用条款。"
     if report["third_party"]["status"]=="NOT_CHECKED":
@@ -203,6 +207,7 @@ def model_review_guide(report):
         if (not isinstance(chosen,list) or not 1<=len(chosen)<=4
                 or any(not isinstance(key,str) or key not in options for key in chosen) or len(set(chosen))!=len(chosen)):
             raise ValueError("invalid review checks")
-        keys=list(dict.fromkeys((["blocker"] if "blocker" in options else [])+chosen))
+        priorities=[key for key in ("blocker","difference","reading") if key in options]
+        keys=list(dict.fromkeys(priorities+chosen))
         return {"checks":[options[key] for key in keys[:4]],"executed_by_model":False}
-    return _request_json(_bounded_file(_paths()[0],256),prompt,"report",validated,max_tokens=220,timeout=16)
+    return _request_json(_bounded_file(_paths()[0],256),prompt,"report",validated,max_tokens=450,timeout=16)

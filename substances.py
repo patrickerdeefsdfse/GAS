@@ -83,10 +83,25 @@ def list_chemicals(db, query, limit=50, *, exact_only=False):
             return with_aliases(db, records, like)
         unicode_slice = isinstance(db, Postgres) and any("\u3400" <= ch <= "\u9fff" for ch in query)
         if len(query) < 3 and not unicode_slice:
-            # Use the name-ordered index to stop early on common short searches.
-            partial = rows(db, sql + """ where c.cas like ? escape '!' or lower(c.name) like ? escape '!'
-                  or exists(select 1 from alias a where a.cas=c.cas and lower(a.term) like ? escape '!')
-                  order by c.name,c.cas limit ?""", like, like, like, limit)
+            if isinstance(db, Postgres):
+                # Avoid random-IO full scans along chemical_name_key on rare 1-2 char queries over 4M+ rows.
+                numeric_query = all(ch.isdecimal() or ch == "-" for ch in query)
+                fetch_limit = min(limit * 2, limit + len(records))
+                direct_where = "cas like ? escape '!' or lower(name) like ? escape '!'" if numeric_query else "lower(name) like ? escape '!'"
+                direct_params = (like, like, fetch_limit) if numeric_query else (like, fetch_limit)
+                partial = rows(db, f"""with aliased as (
+                      select distinct cas from alias where lower(term) like ? escape '!' limit ?
+                    ), direct as (
+                      select cas from chemical where {direct_where} limit ?
+                    ), matched as (
+                      select cas from aliased union select cas from direct
+                    ) """ + sql + """ join matched m on m.cas=c.cas order by c.name,c.cas limit ?""",
+                    like, fetch_limit, *direct_params, limit)
+            else:
+                # Use the name-ordered index to stop early on common short searches.
+                partial = rows(db, sql + """ where c.cas like ? escape '!' or lower(c.name) like ? escape '!'
+                      or exists(select 1 from alias a where a.cas=c.cas and lower(a.term) like ? escape '!')
+                      order by c.name,c.cas limit ?""", like, like, like, limit)
         else:
             # Keep the candidate branches independent so PostgreSQL can use each text index.
             # A row outside the first N in any branch cannot be in the union's first N.
@@ -137,13 +152,22 @@ def exact_chemical_names(db, term, escaped, limit):
         term, escaped + " [cas %]", term, term, term, term, limit)
 
 
+def _chemical_total(db):
+    if isinstance(db, Postgres):
+        est = one(db, "select reltuples::bigint as n from pg_class where oid='chemical'::regclass")
+        if est and est["n"] is not None and est["n"] >= 10000:
+            has_other = 1 if one(db, "select 1 from chemical where cas='/'") else 0
+            return max(0, int(est["n"]) - has_other)
+    return one(db, "select count(*) as n from chemical where cas<>'/'")["n"]
+
+
 def browse_chemicals(db, after, limit=100):
     require(not after or after=="/" or after.isascii() and cas_ok(after), "CAS 翻页位置无效")
     records = rows(db, DICTIONARY_SELECT + " where c.cas>? and c.cas<>'/' order by c.cas limit ?", after, limit+1)
     page = records[:limit]
     result = {"chemicals":with_aliases(db,page), "next_cursor":page[-1]["cas"] if len(records)>limit else None}
     if not after:
-        result["total"] = one(db,"select count(*) as n from chemical where cas<>'/'")["n"]
+        result["total"] = _chemical_total(db)
     return result
 
 

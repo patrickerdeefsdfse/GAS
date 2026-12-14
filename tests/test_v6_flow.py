@@ -26,6 +26,11 @@ class ReviewControlsTest(WorkbenchCase):
         self.assertIsNone(listing().get("current_reviewer"))
         self.post("/api/reviews/start",doc)
         self.assertEqual(listing()["current_reviewer"],"review")
+        supplier_listing=self.get("/api/overview",user="vendor").json["materials"][0]
+        supplier_stage=self.get("/api/material",{"material":MATERIAL},"vendor").json["review_stage"]
+        for record in (supplier_listing,supplier_stage):
+            self.assertIs(record["under_review"],True)
+            self.assertTrue({"reviewer","current_reviewer","reviewer_name","can_reassign"}.isdisjoint(record))
         self.assertFalse(listing()["can_reassign"])
         self.post("/api/reviews/start",doc,user="colleague",status=400)
         for role,enabled in (("reader",1),("reviewer",0)):

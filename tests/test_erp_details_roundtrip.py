@@ -1,9 +1,8 @@
 """ERP reference details stay aligned with versioned business records."""
 
 from contextlib import closing
-from unittest.mock import patch
+from test_erp_direct import authenticated_erp_client
 
-from app import app_for
 from core import connect, one
 from test_workflows import DatabaseCase
 
@@ -20,23 +19,23 @@ SOURCE = {"item": ITEM, "supplier": SUPPLIER, "mpn": "M-001", "brand": "Test Bra
 class ErpDetailsRoundTripTest(DatabaseCase):
     def setUp(self):
         super().setUp()
-        with patch.dict("os.environ", {"ENV_AUTH_MODE": "iam_supplier", "ENV_ERP_V1_AUTH": "direct"}):
-            self.client = app_for(self.database).test_client(use_cookies=False)
+        self.client = authenticated_erp_client(self.database)
 
     def send(self, kind, batch_id, *records):
         response = self.client.post(f"{BASE}/batches/{kind}", json={"batch_id": batch_id, "records": list(records)})
         self.assertEqual(response.status_code, 200, response.json)
         self.assertNotIn("Set-Cookie", response.headers)
-        return response.json
+        return response.json["DATA"]
 
     def find(self, kind, key, status=200):
         response = self.client.get(f"{BASE}/reference/{kind}", query_string=key)
         self.assertEqual(response.status_code, status, response.json)
         self.assertNotIn("Set-Cookie", response.headers)
         if status == 200:
-            self.assertEqual(response.json["kind"], kind)
-            self.assertTrue(response.json["updated_at"])
-            return response.json["record"]
+            detail = response.json["DATA"]
+            self.assertEqual(detail["kind"], kind)
+            self.assertTrue(detail["updated_at"])
+            return detail["record"]
 
     def seed_bom_items(self):
         records = [{"item": item, "description": "ERP test item"} for item in (ITEM, PARENT, ALTERNATIVE)]
@@ -63,8 +62,8 @@ class ErpDetailsRoundTripTest(DatabaseCase):
         route = f"{BASE}/batches/items"
         result = self.client.post(route, data=payload, content_type="application/json")
         self.assertEqual(result.status_code, 200, result.json)
-        self.assertEqual(result.json["status"], "PARTIAL")
-        self.assertEqual([row["status"] for row in result.json["rows"]], ["ERROR", "APPLIED"])
+        self.assertEqual(result.json["DATA"]["status"], "PARTIAL")
+        self.assertEqual([row["status"] for row in result.json["DATA"]["rows"]], ["ERROR", "APPLIED"])
         replay = self.client.post(route, data=payload, content_type="application/json")
         self.assertEqual(replay.json, result.json)
         self.find("items", {"item":"QA-TOO-LARGE"}, 404)
@@ -174,7 +173,8 @@ class ErpDetailsRoundTripTest(DatabaseCase):
         self.assertEqual(self.find("orders", order_key), order)
         query = self.client.get(f"{BASE}/certifications", query_string=SOURCE)
         self.assertEqual(query.status_code, 200, query.json)
-        self.assertEqual(query.json["sources"][0]["task_id"], receipt["rows"][0]["task"])
-        self.assertEqual(query.json["sources"][0]["workflow_state"], "AWAITING_RECEIPT")
+        source = query.json["DATA"]["sources"][0]
+        self.assertEqual(source["task_id"], receipt["rows"][0]["task"])
+        self.assertEqual(source["workflow_state"], "AWAITING_RECEIPT")
         with closing(connect(self.database)) as db:
             self.assertEqual(one(db, "select count(*) as n from task")["n"], 1)

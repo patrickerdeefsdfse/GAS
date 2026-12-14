@@ -127,7 +127,7 @@ export const exportFields={item:'物料编码',description:'物料描述',projec
   test_values:'实测物质及数值（ppm）',report:'测试报告编号',msds:'成分报告编号',surveys:'符合性调查',pfas_survey:'PFAS 调查登记状态'};
 
 
-export const pages=['工作台','待办任务','流程查询','均质库','产品管理','供应商管理','麦米环保标准','物质库','环保调查','变更','ERP 联调','MCP 插件平台','系统管理','系统设置','监控日志','培训与知识库'];
+export const pages=['工作台','待办任务','流程查询','均质库','产品管理','历史报告','供应商管理','麦米环保标准','物质库','环保调查','冲突矿产调查','变更','ERP 联调','MCP 插件平台','系统管理','系统设置','监控日志','培训与知识库'];
 export function pageTitle(page) {
   if(page==='创建均质') return terms.newMaterial;
   if(page==='工作台') return '首页';
@@ -136,14 +136,17 @@ export function pageTitle(page) {
 export function navigationPages(role,mcpPlatform=false) {
   if(role==='integration') return ['产品管理','物质库'];
   const employee=['reader','reviewer'].includes(role);
-  return pages.filter(page=>(page!=='ERP 联调'||employee)&&(page!=='MCP 插件平台'||employee&&mcpPlatform===true));
+  return pages.filter(page=>(page!=='历史报告'||employee)&&(page!=='ERP 联调'||employee)&&(page!=='MCP 插件平台'||employee&&mcpPlatform===true));
 }
 export function can(data,action) {
   if(action==='chemical') return data.can_add_chemical===true;
   return data.user.role==='reviewer' || (data.user.role==='supplier' && ['material','link','contact','remove_contact','receive','revise'].includes(action)) ||
     (data.user.role==='integration' && ['item','bom','bom_source','relation','order','change','gate_check','supplier_sync','bom_change'].includes(action));
 }
-export function decode(value,fallback) { return typeof value==='string'?JSON.parse(value):value??fallback; }
+export function decode(value,fallback) {
+  if(typeof value!=='string')return value??fallback;
+  try{return JSON.parse(value)??fallback;}catch{return fallback;}
+}
 export function pathLabel(path) { return decode(path,[]).map(s=>s.name+' × '+s.qty).join(' / ') || '直接关联'; }
 export function associationUsage(row,directLabel='直接关联') {
   const gramsPerUnit={mg:0.001,g:1,kg:1000}[row.unit];

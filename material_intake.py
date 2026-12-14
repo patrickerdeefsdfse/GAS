@@ -77,13 +77,15 @@ def apply_file_changes(db, material, revision, actor, changes):
         audit(db,actor,"更新报告补充件",{"material":material,"revision":revision,"count":len(changes)})
 
 
-def register_intake(app, employee):
+def register_intake(app, employee, authorize_account):
     def can_edit():
         require(g.user["role"]=="supplier" or (employee() and g.user["role"]=="reviewer"),"需要材料填报权限")
 
     @app.post("/api/material-intake/pdf")
     def stage_material_pdf():
         can_edit()
+        # The immutable file can be validated and published without a database transaction.
+        g.db.commit()
         if request.mimetype=="multipart/form-data":
             filename,data=read_multipart_report()
         else:
@@ -93,6 +95,11 @@ def register_intake(app, employee):
             data=decode_report_pdf(d.get("data"))
             require(validate_pdf(data),"PDF 原件损坏、需要打开密码或无法读取，请检查后重传")
         sha=store_file(g.db,data)
+        g.db.execute("begin immediate")
+        rejected=authorize_account()
+        if rejected is not None:
+            return rejected
+        can_edit()
         g.db.execute("insert into material_staged_pdf values(?,?,?) on conflict(actor,sha,filename) do nothing",
                      (g.user["name"],sha,filename))
         return jsonify(sha=sha,filename=filename)

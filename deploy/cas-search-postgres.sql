@@ -7,6 +7,10 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS chemical_name_trigram
     ON chemical USING gin (lower(name) public.gin_trgm_ops);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS alias_term_trigram
     ON alias USING gin (lower(term) public.gin_trgm_ops);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS chemical_labels_zh_trigram
+    ON chemical_labels USING gin (lower(name_zh) public.gin_trgm_ops);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS chemical_labels_en_trigram
+    ON chemical_labels USING gin (lower(name_en) public.gin_trgm_ops);
 -- Short Chinese substrings can use the small set of non-ASCII names and aliases.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS chemical_non_ascii_names
     ON chemical (name,cas) WHERE octet_length(name)>length(name);
@@ -14,3 +18,4 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS alias_non_ascii_terms
     ON alias (term,cas) WHERE octet_length(term)>length(term);
 ANALYZE chemical;
 ANALYZE alias;
+ANALYZE chemical_labels;

@@ -8,7 +8,7 @@ import re
 import secrets
 import shutil
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -107,7 +107,8 @@ def audit_detail(action, value):
 
 
 def start_request():
-    if request.path.startswith("/api/") or request.endpoint in ("legacy_sync","erp_get_token","mcp_rpc"):
+    if (request.path.startswith(("/api/", "/SyncService/")) or request.path == "/Authentication/GetToken"
+            or request.endpoint == "mcp_rpc"):
         g.monitor_request_id = secrets.token_hex(16)
         g.monitor_started = time.perf_counter()
         g.monitor_occurred_at = utc_now()
@@ -118,9 +119,9 @@ def request_id():
     return getattr(g, "monitor_request_id", None)
 
 
-def write_request_log(database, record):
+def write_request_log(database, record, *, connection=None):
     """Called only after the business transaction ends; never takes its global lock."""
-    with closing(connect(database, timeout=0.15)) as db:
+    with (nullcontext(connection) if connection is not None else closing(connect(database, timeout=0.15))) as db:
         try:
             if postgres(database):
                 db.execute("SET LOCAL lock_timeout = '150ms'")
@@ -246,7 +247,10 @@ def finish_request(database, response):
                   status=response.status_code, duration_ms=round(max(0, time.perf_counter() - g.monitor_started) * 1000, 3),
                   request_id=rid, outcome=outcome)
     try:
-        write_request_log(database, record)
+        # after_request has already committed or rolled back the business transaction.
+        # Keep SQLite's separately configured short lock timeout.
+        connection = getattr(g,"db",None) if postgres(database) else None
+        write_request_log(database, record, connection=connection)
     except Exception as exc:
         # Database errors can contain bound values. Preserve only the class and our ID.
         LOGGER.warning("Request log unavailable (%s), request_id=%s", type(exc).__name__, rid)

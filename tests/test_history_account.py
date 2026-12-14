@@ -61,6 +61,15 @@ class AccountHistoryTests(DatabaseCase):
         with self.db:
             self.assertEqual(one(self.db, "select count(*) as n from login_attempt")["n"], 0)
 
+    def test_public_password_failures_do_not_distinguish_employee_from_unknown_account(self):
+        for attempt in range(6):
+            known=self.login(self.client,"incorrect")
+            other=self.client.post("/api/login",json={"name":"unknown","password":"incorrect"},headers=HEADERS)
+            self.assertEqual(known.status_code,401 if attempt<5 else 429)
+            self.assertEqual((known.status_code,known.json),(other.status_code,other.json))
+        invalid=self.client.post("/api/login",json={"name":"a\0b","password":"incorrect"},headers=HEADERS)
+        self.assertEqual(invalid.status_code,400)
+
     def test_snapshots_and_chronology_use_original_values_and_timestamp(self):
         with self.db:
             self.db.execute("insert into item values('P','x')")

@@ -1,0 +1,84 @@
+import csv
+import io
+import json
+from datetime import datetime,timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from flask import Flask,g,request
+
+from core import Problem
+from database import connect,initialize
+from erp_pending_review import register_pending_review
+
+
+class PendingReviewTests(unittest.TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.path=Path(tmp.name)/"review.sqlite";initialize(self.path)
+        self.db=connect(self.path);self.addCleanup(self.db.close)
+        app=Flask(__name__)
+        @app.before_request
+        def begin():
+            g.db=self.db;g.user={"role":request.headers.get("Test-Role","reviewer")}
+            g.db.execute("pragma query_only=on")
+        @app.teardown_request
+        def end(_):
+            g.db.rollback()
+            g.db.execute("pragma query_only=off")
+        @app.errorhandler(Problem)
+        def handle(err):return {"error":str(err)},400
+        register_pending_review(app,lambda:g.user["role"] in ("reader","reviewer"))
+        self.client=app.test_client()
+        self.stamp=datetime.now(timezone.utc).isoformat()
+        self.base="/api/erp-console/pending-review"
+
+    def message(self,kind,msg,rows,reason,*,revision="one"):
+        raw=json.dumps({"REQUESTS":rows})
+        result=json.dumps({"pending":len(rows),"rows":[{"row":n,"status":"PENDING","reason":reason} for n in range(1,len(rows)+1)]})
+        self.db.execute("""insert into erp_legacy_message(kind,message_id,digest,raw_payload,received_at,row_count,result)
+                        values(?,?,?,?,?,?,?)""",(kind,msg,revision,raw,self.stamp,len(rows),result))
+        self.db.commit()
+
+    def test_rechecks_receipt_with_current_masters_and_never_dispatches(self):
+        self.db.execute("insert into item values ('P','Parent'),('C','Child')")
+        self.db.execute("insert into supplier_master(code,name,address,source,synced_at) values('S','S','','ERP','')")
+        self.db.commit()
+        parent={"ID":"9","PARENT_PART":"P","ITEMS":[{"PART":"C","NUM":"1"}]}
+        self.message("syncbom","1",[parent,{**parent,"PARENT_PART":"=MISSING"}],"物料 P 尚未同步，保留原 BOM。")
+        source={"ID":"j","SUPPLIER":"S","PART":"C","MPN":"MC","MPN_MODEL_ID":"5","SUPPLIER_STATUS":"1"}
+        self.message("syncpartsupplierrel","2",[source,source],"该料号尚未同步，请先同步物料档案。")
+        self.message("syncflow","3",[{**source,"TYPE":"1"}],"该料号尚未同步，请先同步物料档案。")
+        result=self.client.get(self.base)
+        self.assertEqual(result.status_code,200)
+        data=result.json
+        self.assertEqual((data["pending_count"],data["recorded"]),(5,{"item":5}))
+        self.assertEqual((data["repeated_source_groups"],data["repeated_source_rows"]),(1,2))
+        kinds={r["kind"]:r["counts"] for r in data["current"]}
+        self.assertEqual(kinds,{"SyncBom":{"ready":1,"item":1},"SyncPartSupplierRel":{"ready":2},"SyncFlow":{"supply":1}})
+        with patch("erp_pending_review._snapshot",side_effect=AssertionError("must use cached result")):
+            exported=self.client.get(self.base+".csv?snapshot="+data["snapshot"])
+            self.assertEqual(exported.status_code,200)
+            lines=list(csv.reader(io.StringIO(exported.data.decode("utf-8-sig"))))
+            self.assertEqual(len(lines),6)
+            self.assertEqual(lines[2][3],"'=MISSING")
+            self.assertEqual(self.client.get(self.base+".csv?snapshot=obsolete").status_code,409)
+        self.assertEqual(self.db.execute("select count(*) from task").fetchone()[0],0)
+        self.assertEqual(self.db.execute("select count(*) from relation").fetchone()[0],0)
+        self.assertEqual(self.db.execute("select count(*) from notice").fetchone()[0],0)
+        self.assertEqual(self.db.execute("select count(*) from erp_legacy_message").fetchone()[0],3)
+
+    def test_access_old_message_and_date_limits(self):
+        self.message("syncflow","99",[{"PART":"P"}],"",revision="one")
+        self.message("syncflow","99",[{"PART":"C"}],"",revision="two")
+        for role in ("supplier","integration","reader"):
+            with self.subTest(role=role):
+                for path in (self.base,self.base+".csv"):
+                    self.assertEqual(self.client.get(path,headers={"Test-Role":role}).status_code,403)
+        response=self.client.get(self.base).json
+        self.assertEqual(response["current"][0]["counts"],{"replaced":1,"item":1})
+        self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-05-31").status_code,400)
+        self.assertEqual(self.client.get(self.base+"?from=2020-02-30").status_code,400)
+        self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-01-01").json["pending_count"],0)

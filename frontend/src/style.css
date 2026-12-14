@@ -1,7 +1,8 @@
 /* Workbench layout */
 :root {
   color-scheme: light;
-  font: 125%/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --ui-font: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  font: 125%/1.55 var(--ui-font);
   --font-ui: .95rem;
   --font-meta: .85rem;
   --font-caption: .8rem;
@@ -56,7 +57,7 @@ h3 { margin:0 0 10px; font-size:var(--font-panel); }
 .scroll-table {isolation:isolate;}
 .scroll-hint {margin:0 0 6px;color:var(--muted);font-size:var(--font-meta);}
 table { width:100%; border-collapse: collapse; font-size:var(--font-ui); text-align:left; }
-th,td { padding:10px 12px; border-bottom:1px solid #e7ede9; max-width:430px; overflow-wrap:anywhere; }
+th,td { padding:11px 14px; border-bottom:1px solid var(--line); max-width:430px; overflow-wrap:anywhere; }
 th {background:#edf3f2;color:#435955;position:sticky;top:0;z-index:2;font-weight:650;white-space:nowrap;}
 td { font-variant-numeric:tabular-nums; }
 .sticky-actions {position:sticky;right:0;background:#fff;z-index:1;box-shadow:-1px 0 var(--line);}
@@ -84,19 +85,20 @@ tbody tr:hover { background: #f8faf8; }
 .toolbar input { min-width:min(180px,100%); }
 button,select,input,textarea { font:inherit; }
 button {
-  cursor:pointer; border:0; border-radius:6px; min-height:var(--control-height); padding:6px 14px; background:var(--primary);
+  cursor:pointer; border:0; border-radius:8px; min-height:var(--control-height); padding:6px 14px; background:var(--primary);
   color:#fff; font-weight:600; font-size:var(--font-ui);
 }
 button:hover { filter:brightness(.94); }
 button:disabled { opacity:.55; cursor:not-allowed; }
 button.quiet,.action-secondary { background:#edf3ef; color:#2c5845; }
 .link { color:var(--primary); background:transparent; text-decoration:underline; text-underline-offset:2px; padding:2px; }
-input,select,textarea { background:#fff; color:var(--ink); border:1px solid #bacac1; border-radius:5px; padding:8px; max-width:100%; }
+input,select,textarea { background:#fff; color:var(--ink); border:1px solid #a9bdb4; border-radius:7px; padding:8px 10px; max-width:100%; }
+input::placeholder,textarea::placeholder {color:#627268;opacity:1;}
 input:not([type=checkbox],[type=radio],[type=hidden],[type=range],[type=color]),select,textarea {min-height:var(--control-height);font-size:var(--font-ui);}
 input[type=checkbox],input[type=radio] {width:1em;height:1em;flex-shrink:0;}
 .login-iam,.supplier-download {display:inline-flex;align-items:center;justify-content:center;min-height:var(--control-height);}
 input[type=checkbox] { accent-color:var(--primary); }
-:focus-visible { outline:2px solid #308a80; outline-offset:2px; }
+:focus-visible { outline:3px solid #22755d; outline-offset:2px; }
 label { display:grid; gap:4px; font-size:var(--font-ui); color:#3b5549; }
 .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .grid > label {min-width:0;}
@@ -126,11 +128,11 @@ legend { font-weight:650; padding:0 6px; }
 a { color:var(--primary); }
 #loginError,.error-msg { color:#9c3025; }
 .error-msg { padding:9px 12px; background:#fff0ec; border-left:3px solid #b35442; }
-dialog { width:min(1080px,calc(100% - 40px)); max-height:calc(100vh - 40px); max-height:calc(100dvh - 40px); border:1px solid #b8cbbd; border-radius:12px; color:inherit; padding:0; }
+dialog { width:min(1080px,calc(100% - 40px)); max-height:calc(100vh - 40px); max-height:calc(100dvh - 40px); border:1px solid var(--line); border-radius:14px; color:var(--ink); background:var(--paper); padding:0; box-shadow:0 20px 68px #123d2b33; }
 dialog[open] {display:flex;flex-direction:column;overflow:hidden;}
-dialog::backdrop { background:#162c2390; }
+dialog::backdrop { background:#102e2494; }
 #modal {margin-block:var(--dialog-inset) auto;max-height:calc(100dvh - 2 * var(--dialog-inset));}
-.dialog-head { display:flex; flex:none; justify-content:space-between; align-items:center; gap:12px; background:white; padding:8px 21px; border-bottom:1px solid var(--line); }
+.dialog-head { display:flex; flex:none; justify-content:space-between; align-items:center; gap:12px; background:var(--paper); padding:12px 21px; border-bottom:1px solid var(--line); }
 .dialog-head h2 {min-width:0;overflow-wrap:anywhere;max-height:20vh;overflow:auto;line-height:1.35;}
 .dialog-head button {flex-shrink:0;}
 #dialogBody { padding:10px 21px 16px; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable;scroll-padding-block:8px 70px;}

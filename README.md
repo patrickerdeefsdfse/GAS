@@ -1,16 +1,16 @@
 # GAS
 
-Green Assessment System · 物料环保认证工作台
+麦格米特绿色产品GPM管理平台 · Megmeet Green Product (GPM) Management Platform
 
-本项目供内部试用与接口联调。供应商从认证任务进入，同屏填写均质材料、成分和重量，上传成分报告与测试报告。内部审核员发布材料后，可以按料号判定、按 CAS 追溯及按客户模板导出。
+供应商从认证任务进入，同屏填写均质材料、成分和重量，上传成分报告与测试报告。内部审核员发布材料后，可以按料号判定、按 CAS 追溯及按客户模板导出。
 
 前端采用 React 19 和 Vite，构建产物由同一台 Ubuntu 服务器的 Nginx 与 Flask 提供。服务器运行应用时使用已构建的静态文件。本地修改前端后，在 `frontend` 目录执行 `npm ci` 和 `npm run build`，产物写入 `static`。
 
-主机为 `10.4.56.62`，服务域名为 `gas.megmeet.com`。生产配置 `ENV_AUTH_MODE=iam_supplier`。公司员工通过 IAM 登录。首次登录的员工默认只读，已有员工沿用其已配置角色。在 `ENV_IAM_ADMIN_NAMES` 配置负责权限的 IAM 登录名，多个登录名以逗号分隔。指定人员可在「系统设置」调整其他员工角色。审核权限通过独立角色授予。
+主机为 `10.4.56.62`，新版 ERP 正式地址为 `https://gpm.megmeet.com/api/erp/v2`。生产配置 `ENV_AUTH_MODE=iam_supplier`。公司员工通过 IAM 登录。首次登录的员工默认只读，已有员工沿用其已配置角色。在 `ENV_IAM_ADMIN_NAMES` 配置负责权限的 IAM 登录名，多个登录名以逗号分隔。指定人员可在「系统设置」调整其他员工角色。审核权限通过独立角色授予。
 
-会话有效期自登录起为 8 小时，退出后立即失效。ERP v1 支持从服务端直接调用。MCP 只读账号使用按料号、材料、CAS 和判定的查询接口。现有对接账号的工作台概览仅返回自身账号和业务日期。
+会话有效期自登录起为 8 小时，退出后立即失效。ERP 服务端的两类令牌新签发后均有效 12 小时（43,200 秒）。由 `/Authentication/GetToken` 签发的令牌用于 `/SyncService/…` 和 `/api/erp/v1/…`，由 `/api/erp/v2/token` 签发的令牌用于 `/api/erp/v2/…`。已有令牌按其中的 `exp` 到期。MCP 只读账号使用按料号、材料、CAS 和判定的查询接口。现有对接账号的工作台概览仅返回自身账号和业务日期。
 
-供应商使用 ERP 厂商代码登录。在 ERP 同步供应商后，由审核员进入「供应商管理」为该厂商代码启用独立账号和初始密码。供应商可查看本厂资料、任务和报告，停用主数据或重置密码后原会话失效。
+供应商使用 ERP 厂商代码登录。在 ERP 同步供应商后，由审核员在「供应商管理」启用独立账号并发送激活邀请，供应商自行设置密码。供应商可查看本厂资料、任务和报告，停用主数据或重置密码后原会话失效。
 
 报告复核和客户交付补件通过麦米模型网关 `https://tokenkey.megmeet.com/v1/chat/completions` 调用 `deepseek-v4.1-flash`。网关接收固定的通用复核或补件问题。报告原件、供应商申报值、实际差异和补件清单都在工作台本地处理。审核员可在待审核材料中编辑意见草稿，确认后才执行退回。
 
@@ -20,15 +20,15 @@ Green Assessment System · 物料环保认证工作台
 
 供应商的 RoHS 和 MSDS 先在服务器读取 PDF 的文字层，配置 DeepSeek 连接后可在原件填报草稿里用模型补读。供应商选页并点击补读后，系统向模型服务发送该页渲染图。模型结果带原件页码，供核对后用于草稿。限制文字提取的 PDF 由人工核对。监控记录调用状态、耗时、流量和 token 用量。关闭该入口可设置 `ENV_REPORT_VISION_ENABLED=0`。
 
-员工和供应商均可在登录后的「AI 操作问答」下载各自的 Markdown 手册，输入问题，或上传、粘贴工作台截图。手册的对应章节用于生成操作说明，回复会附上可打开的手册章节。用户预览截图并确认已移除业务和个人资料后，62 清除图片元数据并将该截图传给麦米模型网关。视觉模型只返回当前身份手册中匹配的界面标签。手册问答是只读服务。模型暂不可用时，文字问题仍可使用手册节选。问答从回答完成起在当前标签页保留 1 小时，文字问答可在同一登录会话内刷新恢复。退出登录时清除记录。
+登录后点「操作手册」即可按章节阅读、搜索并下载 PDF。员工只可查阅员工手册，供应商根据当前界面语言查看中文或英文供应商手册。
 
-通过 IAM 登录的员工可在「MCP 插件平台」生成有效期 30 天的个人凭据，复制该页的配置，加入公司 DSH 对应的 profile patch。服务地址为 `https://gas.megmeet.com/mcp`，通过 Streamable HTTP 提供按订单或料号查任务、查任务节点、查认证状态和查材料版本四个工具。换发或撤销后旧凭据失效。DSH 使用单独的个人凭据，服务端按当前员工权限返回流程摘要，调用记录可按员工和请求编号追溯。
+通过 IAM 登录的员工可在「MCP 插件平台」生成有效期 30 天的个人凭据，复制该页的配置，加入公司 DSH 对应的 profile patch。服务地址为 `https://gpm.megmeet.com/mcp`，通过 Streamable HTTP 提供按订单或料号查任务、查任务节点、查认证状态和查材料版本四个工具。换发或撤销后旧凭据失效。DSH 使用单独的个人凭据，服务端按当前员工权限返回流程摘要，调用记录可按员工和请求编号追溯。
 
 审核员可在材料档案对应报告的「真伪核验」查看官方入口，手动登记查询回执或出具方书面回复。核验历史绑定上传原件指纹，记录与机构信息一致、不一致及暂无法核实三种结果。外部核验由审核员主动办理，系统仅保存人工记录。MSDS 核对会在质量基准明确时将同一 CAS 的申报含量与原件区间比较。
 
 RoHS 报告的「机构原件比对」支持本地识别报告二维码，以及比对审核员从机构取得的 PDF。系统按全文件 SHA-256 判断是否完全一致，指纹不同时按页标出文本和画面差异，并注明明细的扫描范围。二维码只显示页码、协议和域名。机构 PDF 只用于本轮处理，比较记录保留来源说明、指纹、结果和摘要，绑定到供应商提交的该版原件。系统在内部处理 PDF 和检测数据。此功能依赖 PyMuPDF 与 zxing-cpp。
 
-IAM 回调地址为 `https://gas.megmeet.com/api/iam/callback`。服务端配置 `ENV_IAM_BASE_URL`、`ENV_IAM_PUBLIC_ORIGIN`、`ENV_IAM_CLIENT_ID` 和 `ENV_IAM_CLIENT_SECRET_FILE`；如公司使用自建 CA，可设置 `ENV_IAM_CA_FILE`。secret 文件留在服务器私密目录，服务用户需可读。该域名的 DNS、HTTPS 入口与 IAM 注册参数由公司现场提供；缺配置时页面明确显示待配置，员工入口不会退回本地密码或匿名访问。
+IAM 回调地址为 `https://gpm.megmeet.com/api/iam/callback`。服务端配置 `ENV_IAM_BASE_URL`、`ENV_IAM_PUBLIC_ORIGIN`、`ENV_IAM_CLIENT_ID` 和 `ENV_IAM_CLIENT_SECRET_FILE`；如公司使用自建 CA，可设置 `ENV_IAM_CA_FILE`。secret 文件留在服务器私密目录，服务用户需可读。该域名的 DNS、HTTPS 入口与 IAM 注册参数由公司现场提供；缺配置时页面明确显示待配置，员工入口不会退回本地密码或匿名访问。
 
 ## 按 11 项清单试用
 
@@ -48,9 +48,17 @@ IAM 回调地址为 `https://gas.megmeet.com/api/iam/callback`。服务端配置
 | R10 供应商资料 | 在「供应商资料」查看编码、名称、地址，维护姓名、职位、邮箱和电话。下发和提醒按所属供应商选取收件人。 | 源系统使用稳定的供应商编码同步主数据；供应商账号绑定同一编码。 |
 | R11 调查与即时预判 | 供应商从环保调查任务查看主题和需求附件，填写反馈并回传文件。均质材料填报中可根据 RoHS 检测值查看超限提示并选择适用的豁免条款。 | 员工配置适用规则、维护豁免条款并审核供应商提交的资料。 |
 
+## 2026-12-14 版本恢复要点
+
+- 供应商入口使用 `https://gpm.megmeet.com:7443/`。ERP 仍使用原来约定的 API 地址，不能把邮件入口的端口套到 ERP 接口上。
+- 这次新增的均质编号计数保存在 `material_daily_counter`，建表语句见两份 schema。恢复已有库时保留计数与材料数据，避免已删除草稿的编号被复用。每日按北京时间分配，首次保存时取号，修改和升级沿用原编码。
+- 供应商管理导出、材料行审核和 ERP 待匹配复核均要求相应员工权限。操作步骤见 [员工手册](help_guides/employee.pdf)、[供应商手册](help_guides/supplier.pdf) 和 [Supplier manual](help_guides/supplier.en.pdf)。
+- 仓库保存程序、当前网页构建产物和测试。还原正式环境还需使用受控备份，恢复数据库、报告原件、配置和密钥。MES 查询标识随备份单独保存，路径及权限见下文。旧版代码回退时也需核对与该版本对应的数据库和配置。
+- 离线浏览器测试需要可用的 Playwright 和浏览器。Windows 可设置 `GPM_BROWSER_CHANNEL=msedge` 后运行 `node tests/browser/draft_table_scope.cjs` 等用例。测试使用临时数据。
+
 ## 从 Git 仓库部署
 
-以下相对路径均以本 README 所在的应用目录为准。Python 服务入口为 `wsgi.py`，物料认证、供应商填报和审核流程由 Flask 应用提供。ERP 接入见 [ERP 接口联调说明](ERP接口联调说明.md)，员工的 DSH 工具通过该应用的 `/mcp` 提供。要重建网页，在 `frontend/` 执行 `npm ci` 和 `npm run build`，确认生成 `static/index.html` 后，按下文 Ubuntu 部署步骤安装。
+以下相对路径均以本 README 所在的应用目录为准。Python 服务入口为 `wsgi.py`，物料认证、供应商填报和审核流程由 Flask 应用提供。新版 ERP 接入见 [v2 调用说明](references/erp_v2/对接说明.md)、[字段映射](references/erp_v2/字段对照.md) 和 [Postman 样例](references/erp_v2/ERP-v2.postman_collection.json)，v1 说明见 [旧版联调文档](ERP接口联调说明.md)，员工的 DSH 工具通过该应用的 `/mcp` 提供。要重建网页，在 `frontend/` 执行 `npm ci` 和 `npm run build`，确认生成 `static/index.html` 后，按下文 Ubuntu 部署步骤安装。
 
 下列文件与数据通过公司内部渠道单独交付。克隆仓库后按表内路径配置或恢复。
 
@@ -112,9 +120,11 @@ sudo bash /opt/env-workbench/deploy/manage.sh add-user supplier01 --role supplie
 
 `env-workbench-backup.timer` 按北京时间每天 03:30 执行备份，附加不超过 5 分钟随机延迟。备份对照同一数据库快照检查所有报告引用，并验证原件内容与 SHA-256 摘要；缺失或损坏会标记失败。相邻快照复用未变化原件，保留旧快照，避免每天重复占用相同文件的空间。员工监控页只读取安全的备份状态，不提供密钥和备份目录下载。原件及其历史版本不设自动删除日期，空间不足需扩容；同机备份仍需由公司备份平台提供异机保护。
 
+MES 的 PCN 变更数据使用 `query_pcn_env_impact` 接口读取。将接口分配的查询身份配置在 `/etc/env-workbench.env` 的 `ENV_MES_PCN_USER_CODE`，将公司提供的查询标识单独放入 `/etc/env-workbench-secrets/mes-pcn-sql-id`（单行 UUID，root 所有，envworkbench 组可读，权限 0640，恢复时取同名备份文件）。启用 `env-workbench-mes-pcn.timer` 后每天北京时间 06:00 同步。查询范围从 2026-10-01 到运行时刻，按创建时间筛选，覆盖期间原单的后续更正。运维可用 `systemctl start env-workbench-mes-pcn.service` 立即刷新，员工可在「认证流程 → 变更」按 PCN 编码或料号查看变更前后差异和潜在影响。
+
 由 62 本机提供 HTTPS 时，使用公司签发的完整证书链及配套 PEM 私钥执行 `sudo bash /opt/env-workbench/deploy/enable-https.sh /证书路径/fullchain.pem /私钥路径/private-key.pem`。脚本先验证域名、公有 CA 链、有效期和密钥匹配，再启用 443、HTTP 跳转和 Secure 会话 Cookie；配置或实际 TLS 健康检查失败会恢复之前的入口配置。私钥不写入源码目录。公司统一网关终结 HTTPS 时由网关配置证书，仍需启用应用的 `ENV_HTTPS=1`。
 
-2026-11-17 已在 62 启用 `https://gas.megmeet.com`，证书覆盖 `*.megmeet.com`，北京时间 2026-12-26 07:59:59 到期。公司 DNS `10.3.1.2` 的 A 记录已指向 62，其余 DNS 的同步需由内网管理员完成。应用能够生成公司 IAM 授权跳转，真实员工登录还需首次浏览器完整回调验收。
+62 的正式站点是 `https://gpm.megmeet.com`。ERP、IAM 回调、MCP 和供应商密码设置链接都使用该域名。核对 HTTPS 健康状态时访问 `https://gpm.megmeet.com/health`。
 
 默认 PostgreSQL 连接为 `postgresql:///envworkbench`。服务通过本机 Unix 套接字及 peer 认证，使用系统账号 `envworkbench` 访问同名数据库。维护时使用上面的 `sudo bash /opt/env-workbench/deploy/manage.sh ...`，脚本会切换到该系统账号，再创建工作台登录账号。
 
@@ -132,6 +142,7 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 ## 接口与首轮验收
 
 - 登录使用 `POST /api/login` 与会话 Cookie。业务 POST 使用 JSON，携带 `Content-Type: application/json` 和 `X-Workbench: 1`。
+- 新接入的六种 ERP 写入、批次回执与认证状态查询统一使用 v2 服务令牌。v2 独立于 `ENV_ERP_V1_AUTH`，未配置凭据时拒绝调用。默认使用已配置的环保系统 ERP 凭据，也可通过 `ENV_ERP_V2_TOKEN_CONFIG_FILE` 指定独立的受限配置文件。启用该选项时需将此文件纳入公司受控备份，勿将其加入仓库或联调包。
 - ERP/SCM 的采购下单和交期回复提交点分别调用 `/api/erp/v1/control/purchase` 与 `/api/erp/v1/control/promise`。已同步且符合条件的供应商返回 HTTP 200，业务阻断返回 HTTP 409，未同步返回 HTTP 404。超时处理由双方联调确认。
 - ERP 使用新的版本化 JSON 接口同步主数据、供货关系及订单，分别查询批次处理与认证状态。联调说明、合成样例及回执详见《ERP接口联调说明.md》。
 - 在服务器 `/etc/env-workbench.env` 中设置 `ENV_ERP_V1_AUTH=direct` 并重启工作台服务。开启后，能够访问 GAS 的服务端均可直接调用已发布的 ERP v1 业务接口。Nginx 将实际来源地址交给应用，用于记录调用日志。

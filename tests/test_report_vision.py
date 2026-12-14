@@ -2,9 +2,11 @@
 import base64
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import date
 from io import BytesIO
+from threading import Barrier
 from unittest.mock import patch
 
 from pypdf import PdfReader, PdfWriter
@@ -60,10 +62,29 @@ class ReportVisionTests(WorkbenchCase):
         from report_vision import extract_vision
         with patch("report_vision._slot") as slot:
             slot.acquire.return_value=False
-            for kind,automatic,timeout in [("TEST",True,30),("TEST",False,0),("MSDS",True,0)]:
+            for kind,automatic,timeout in [("TEST",True,30),("TEST",False,1),("MSDS",True,1)]:
                 with self.assertRaisesRegex(AIUnavailable,"正忙"):
                     extract_vision(b"fixture",kind,1,automatic=automatic)
                 slot.acquire.assert_called_with(timeout=timeout)
+
+    def test_two_model_requests_can_wait_on_provider_after_page_render(self):
+        import report_vision
+        at_provider = Barrier(2, timeout=4)
+        def render(*args, **kwargs):
+            self.assertFalse(report_vision._render_slot.acquire(blocking=False))
+            return "data:image/png;base64,cG5n"
+
+        def provider(secret, prompt, feature, validate, **kwargs):
+            self.assertEqual(kwargs["timeout"],15)
+            at_provider.wait()
+            return validate({"rows":[]})
+
+        with (patch("report_vision._render_image",side_effect=render),
+              patch("report_vision._credential",return_value="fixture"),
+              patch("report_vision._request_json",side_effect=provider), ThreadPoolExecutor(2) as workers):
+            results=[workers.submit(report_vision.extract_vision,b"synthetic","MSDS",page,automatic=True)
+                     for page in (1,2)]
+            self.assertEqual([f.result()["records"] for f in results],[[],[]])
 
     def test_actual_model_count_excludes_render_failures_and_includes_empty_answers(self):
         source=self.source(text_pdf([]))
@@ -627,7 +648,7 @@ class ReportVisionTests(WorkbenchCase):
             outcome=self.post(self.endpoint,request,"vendor").get_json()
             self.assertEqual(outcome["model_status"],"EXTRACTED")
             self.assertEqual(outcome["model_pages"],supported["recommended_pages"])
-            self.assertEqual(calls,[9,9,9])
+            self.assertEqual(calls,[15,15,15])
             self.assertEqual(outcome["fields"]["number"]["value"],"LOCAL-123")
             self.assertEqual(outcome["fields"]["issued"]["value"],"2026-01-01")
             self.assertEqual(outcome["fields"]["issuer"]["read_source"],"MODEL")

@@ -1,4 +1,4 @@
-import React,{useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {api,EMPTY_DISPLAY,isBlankValue,localMinute} from './domain';
 import {AnnouncementDialog as ContactDialog,supplierContactRoles} from './Communications';
 import {Btn,ErrorText,Field,Panel,SearchTable,useApp} from './ui';
@@ -12,7 +12,7 @@ const headings={seq:'序号',name:'姓名',gender:'性别',phone:'电话',email:
 const listColumns=['seq','name','phone','email','job','remark'];
 const detailFields=Object.keys(headings).filter(key=>key!=='seq');
 
-export default function SupplierContacts({contacts,confirmation}){
+export default function SupplierContacts({contacts,confirmation,onboarding}){
   const {data,refresh}=useApp(),t=useSupplierText(),supplier=data.user.supplier;
   const [dialog,setDialog]=useState(null),[draft,setDraft]=useState(null),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -20,7 +20,16 @@ export default function SupplierContacts({contacts,confirmation}){
   const ordered=supplierContactRoles.flatMap(role=>roleRecords.filter(r=>r.role===role));
   const rows=[...ordered,...contacts].map((r,i)=>({...r,seq:i+1,job:r.role?t(roleTitle(r.role)):r.job,
     responsible:r.role?'是':'否',push:(r.mail_enabled??mailDefault(r.role))?'已开启':'已关闭'}));
-  const missing=confirmation.missing_roles||[];
+  const missing=confirmation.missing_roles||(onboarding?supplierContactRoles:[]);
+  const readyToConfirm=Array.isArray(confirmation.missing_roles)&&missing.length===0;
+  const guide=useRef(null),confirmButton=useRef(null),focusConfirm=useRef(false);
+  useEffect(()=>{
+    if(focusConfirm.current&&onboarding&&readyToConfirm&&!dialog&&!busy){
+      focusConfirm.current=false;
+      confirmButton.current?.focus({preventScroll:true});
+      confirmButton.current?.scrollIntoView({block:'center'});
+    }
+  },[onboarding,readyToConfirm,dialog,busy]);
   const vacant=supplierContactRoles.filter(role=>!roleRecords.some(r=>r.role===role));
   function edit(row,role){
     const type=row?.role||(row?other:role||vacant[0]||other);
@@ -35,7 +44,16 @@ export default function SupplierContacts({contacts,confirmation}){
     if(busy)return;
     setBusy(true);setError('');setNotice('');
     try{
-      await api(path,payload);await refresh();setDialog(null);setDraft(null);setNotice(message);
+      await api(path,payload);
+      const latest=await refresh();
+      if(onboarding&&path==='/api/supplier/contact-confirmation'){
+        if(latest.contact_confirmation?.first_required!==false)throw Error('联系方式确认尚未完成，请重试。');
+        onboarding.complete();return;
+      }
+      if(onboarding&&path==='/api/supplier/role-contact'&&missing.length>0&&latest.contact_confirmation?.missing_roles?.length===0){
+        focusConfirm.current=true;
+      }
+      setDialog(null);setDraft(null);setNotice(message);
     }catch(e){setError(e.message);}finally{setBusy(false);}
   }
   function save(event){
@@ -46,9 +64,47 @@ export default function SupplierContacts({contacts,confirmation}){
   }
   const formOpen=dialog?.mode==='add'||dialog?.mode==='edit';
   const title=dialog?.mode==='view'?'联系人详情':dialog?.mode==='delete'?'删除联系人':dialog?.mode==='edit'?'修改联系人':'新增联系人';
+  const confirm=()=>update('/api/supplier/contact-confirmation',{},'已确认联系方式。');
+  function closePrompt(){
+    if(busy)return;
+    onboarding.closePrompt();setError('');
+    requestAnimationFrame(()=>{guide.current?.focus({preventScroll:true});guide.current?.scrollIntoView({block:'start'});});
+  }
+  function editMissing(){
+    const role=missing[0];
+    if(!role)return;
+    onboarding.closePrompt();edit(rows.find(row=>row.role===role),role);
+  }
   return <div id="supplier-role-contacts">
+    {onboarding&&<section ref={guide} id="supplier-first-contact-guide" tabIndex={-1}
+      className="first-contact-guide" aria-labelledby="first-contact-heading">
+      <h2 id="first-contact-heading">{t('首次使用，请确认联系方式')}</h2>
+      <h3>{t('第 1 步 · 填写三组负责人')} <small className="first-contact-progress" aria-live="polite">{supplierContactRoles.length-missing.length}/{supplierContactRoles.length}</small></h3>
+      <p>{t('每组需填写姓名、电话和邮箱。')}</p>
+      <ul className="first-contact-roles">{supplierContactRoles.map(role=><li key={role}>
+        <strong>{t(roleTitle(role))}</strong>
+        <span>{t(missing.includes(role)?'待完善':'已填写')}</span>
+        <button type="button" className="link" disabled={busy}
+          aria-label={t(missing.includes(role)?'填写':'修改')+' '+t(roleTitle(role))}
+          onClick={()=>edit(rows.find(row=>row.role===role),role)}>{t(missing.includes(role)?'填写':'修改')}</button>
+      </li>)}</ul>
+      <h3>{t('第 2 步 · 确认并解锁业务功能')}</h3>
+      <p role="status">{t(readyToConfirm?'三组资料已齐，请确认当前联系方式。':'三组负责人资料填写完整后，即可确认。')}</p>
+      <button id="first-contact-confirm" ref={confirmButton} type="button" disabled={busy||!readyToConfirm} onClick={confirm}>
+        {t('确认当前联系方式')}</button>
+      {!dialog&&!onboarding.prompt&&<ErrorText error={error}/>}
+    </section>}
+    {onboarding?.prompt&&<ContactDialog title={t('请先确认联系方式')} onClose={closePrompt}>
+      <p>{t(readyToConfirm?'三组资料已齐，确认后即可前往所选页面。':'进入所选页面前，请先补齐以下负责人资料，再确认联系方式。')}</p>
+      {!readyToConfirm&&<ul>{missing.map(role=><li key={role}>{t(roleTitle(role))}</li>)}</ul>}
+      <ErrorText error={error}/><div className="actions">
+        <button type="button" disabled={busy||(!readyToConfirm&&!missing.length)} onClick={readyToConfirm?confirm:editMissing}>
+          {t(readyToConfirm?'确认当前联系方式':'去填写')}</button>
+        <Btn quiet disabled={busy} onClick={closePrompt}>关闭</Btn>
+      </div>
+    </ContactDialog>}
     <Panel title="联系方式"><div className="supplier-contact-list">
-      {!dialog&&<><ErrorText error={error}/>{notice&&<p className="good" role="status">{t(notice)}</p>}</>}
+      {!dialog&&<>{!onboarding&&<ErrorText error={error}/>} {notice&&<p className="good" role="status">{t(notice)}</p>}</>}
       <SearchTable rows={rows} cols={listColumns} columnLabels={headings} initialPageSize={10} mobileColumns={['name','job','phone','email']}
         searchPlaceholder="搜索姓名、电话、邮箱或职务" searchColumns={['name','phone','email','job','remark']}
         toolbarActions={()=><Btn disabled={busy} onClick={()=>edit(null)}>新增联系人</Btn>}
@@ -57,7 +113,7 @@ export default function SupplierContacts({contacts,confirmation}){
           <Btn link disabled={busy} onClick={()=>edit(row)}>修改</Btn>
           {!row.role&&<Btn link disabled={busy} onClick={()=>show('delete',row)}>删除</Btn>}</div>}/>
     </div></Panel>
-    <Panel title="联系方式确认">
+    {!onboarding&&<Panel title="联系方式确认">
       <dl className="supplier-facts">
         <div><dt>{t('上次确认时间')}</dt><dd title={confirmation.last_confirmed_at?undefined:t('尚未确认')}>{localMinute(confirmation.last_confirmed_at)||EMPTY_DISPLAY}</dd></div>
         <div><dt>{t(confirmation.last_confirmed_at?'下次确认日期':'首次确认日期')}</dt><dd title={confirmation.next_due_on?undefined:t('确认日期待核实')}>{localMinute(confirmation.next_due_on)||EMPTY_DISPLAY}</dd></div>
@@ -66,8 +122,8 @@ export default function SupplierContacts({contacts,confirmation}){
       {missing.length>0&&<div id="missing-role-contacts" className="actions">
         {missing.map(role=><Btn quiet disabled={busy} key={role} onClick={()=>edit(rows.find(r=>r.role===role),role)}>{t('填写')+t(roleTitle(role))}</Btn>)}
       </div>}
-      <Btn disabled={busy||!confirmation.missing_roles||missing.length>0} onClick={()=>update('/api/supplier/contact-confirmation',{},'已确认联系方式。')}>确认当前联系方式</Btn>
-    </Panel>
+      <Btn disabled={busy||!readyToConfirm} onClick={confirm}>确认当前联系方式</Btn>
+    </Panel>}
     {dialog&&<ContactDialog title={t(title)} onClose={close}>
       {formOpen&&<form className="contact-editor" onSubmit={save}><fieldset disabled={busy}><div className="grid">
         <Field label="联系人类型" disabled={!!dialog.row} value={draft.type}

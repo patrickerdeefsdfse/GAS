@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from flask import g, jsonify, request
 
-from core import COMPANY, audit, day, js, one, require, rows, string, task_new
+from core import COMPANY, audit, day, hide_internal_actors, js, one, require, rows, string, task_new
 from history import utc_now
 
 TYPES = ("人员变更", "设备变更", "原材料变更", "工艺变更", "其他变更")
@@ -46,6 +46,20 @@ def apply_pcn(db, user, data, operation):
     require(user["role"] == "reviewer" or is_supplier and operation == "create", "当前角色无法办理此 PCN")
     actor = user["name"]
     if operation == "create":
+        mes = data.get("source_mes_code")
+        if mes is not None:
+            require(not is_supplier and isinstance(mes,str) and 0<len(mes)<=256, "仅审核员可从 MES 转入评估")
+            item = string(data,"item")
+            require(not data.get("material"),"MES 记录须关联其原始料号")
+            linked = one(db,"select pcn_id from mes_pcn_link where code=? and item=?",mes,item)
+            if linked:
+                return {"id":linked["pcn_id"],"saved":False,"existing":True}
+            source=one(db,"select supplier_name,changed_at from mes_pcn_record where code=? and item=? and is_current=1",mes,item)
+            require(source,
+                    "这条 MES 变更已更新，请刷新后重新核对")
+            require("source_changed_at" not in data or source["changed_at"]==data["source_changed_at"],
+                    "这条 MES 变更已更新，请刷新后重新核对")
+            require(one(db,"select 1 from item where code=?",item),"该料号尚未由 ERP 同步入库，暂不能转入评估")
         kind, reason, date = string(data, "kind"), string(data, "reason"), day(string(data, "effective"))
         require(all(isinstance(data.get(k,""),str) and len(data.get(k,""))<=1000 for k in ("material","item")),
                 "请输入有效的料号或均质材料编码")
@@ -61,11 +75,21 @@ def apply_pcn(db, user, data, operation):
             require(one(db,"select code from item where code=?",item) and
                     (not is_supplier or one(db,"select 1 from relation where item=? and supplier=? and active=1",item,supplier)),
                     "找不到可办理的料号")
+            if not is_supplier and data.get("supplier"):
+                supplier=string(data,"supplier")
+                vendor=one(db,"""select s.code,s.name from relation r join supplier_master s on s.code=r.supplier
+                            where r.item=? and r.supplier=? and r.active=1 and s.active=1""",item,supplier)
+                require(vendor,"该供应商没有此料号的有效供货关系，请重新核对")
+                if mes is not None:
+                    require(source["supplier_name"] in (vendor["code"],vendor["name"]),
+                            "该供应商与 MES 记录不匹配，请核对供应商及供货范围")
         ident = "PCN-" + uuid4().hex[:14].upper()
         db.execute("""insert into product_change_notice
             (id,kind,item,material,supplier,effective,reason,customer_plan,state,actor,updated)
             values(?,?,?,?,?,?,?,?,?,?,?)""",
             (ident,kind,item,material,supplier,date,reason,string(data,"customer_plan"),"待评估",actor,utc_now()))
+        if mes is not None:
+            db.execute("insert into mes_pcn_link(code,item,pcn_id) values(?,?,?)",(mes,item,ident))
     else:
         ident = string(data,"id")
         rec = one(db,"select * from product_change_notice where id=?",ident)
@@ -114,15 +138,41 @@ def apply_pcn(db, user, data, operation):
     return {"id":ident,"saved":True}
 
 
-def register_pcn(app, employee):
+def register_pcn(app, employee, path):
+    @app.get("/api/mes/pcn")
+    def list_mes_pcn():
+        if not employee():
+            return jsonify(error="仅员工可查询 MES 变更记录"), 403
+        from mes_pcn_sync import read_records
+
+        page = request.args.get("page", "1")
+        require(page.isascii() and page.isdecimal() and len(page) <= 9 and int(page) > 0, "页码无效")
+        query = request.args.get("query", "").strip()
+        code = request.args.get("code", "").strip()
+        require(len(query) <= 256 and len(code) <= 256, "查询条件过长")
+        return jsonify(read_records(g.db, query=query, code=code, page=int(page),
+                        environmental=request.args.get("environmental",""),erp=request.args.get("erp",""),
+                        linked=request.args.get("linked","")))
+
+    @app.post("/api/mes/pcn/sync")
+    def request_mes_sync():
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅审核员可发起同步"),403
+        from mes_pcn_sync import request_sync
+        result = request_sync(g.db,path)
+        return jsonify(result),202 if result["status"]=="running" else 200
+
     @app.get("/api/pcn")
     def list_pcn():
         supplier = g.user["role"] == "supplier"
         if not employee() and not supplier:
             return jsonify(error="需要员工或供应商身份"),403
-        sql = "select * from product_change_notice"
-        result = rows(g.db,sql+(" where supplier=?" if supplier else "")+" order by updated desc,id",
+        sql = """select p.*,l.code as source_mes_code from product_change_notice p
+                 left join mes_pcn_link l on l.pcn_id=p.id"""
+        result = rows(g.db,sql+(" where supplier=? and l.code is null" if supplier else "")+" order by updated desc,id",
                       *([g.user["supplier"]] if supplier else []))
+        if supplier:
+            hide_internal_actors(result,g.user)
         for r in result:
             if supplier:
                 for key in ("assessment","notifications","tasks","customer_plan"):

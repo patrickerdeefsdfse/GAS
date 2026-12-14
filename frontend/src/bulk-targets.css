@@ -1,0 +1,45 @@
+.admin-form > fieldset.survey-fields {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.survey-fields .admin-inline-fields { margin: 0; }
+.survey-fields .admin-supplier-disclosure .admin-inline-fields { margin-block: 10px; }
+.bulk-targets {
+  margin-block: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #f6faf6;
+  min-width: 0;
+}
+.bulk-targets > ul {
+  padding: 0;
+  margin: 6px 0;
+  max-height: 17rem;
+  overflow-y: auto;
+  list-style: none;
+}
+.bulk-targets-heading,.bulk-targets > ul > li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.bulk-targets > ul > li {
+  padding-block: 4px;
+  border-top: 1px solid var(--line);
+}
+.bulk-targets > ul > li > span { flex: 1; min-width: 7em; overflow-wrap: anywhere; }
+.bulk-targets-warning {
+  border-left: 3px solid #ab550b;
+  background: #fff2df;
+  color: #733206;
+  padding: 7px 9px;
+  margin: 8px 0;
+  font-weight: 600;
+}

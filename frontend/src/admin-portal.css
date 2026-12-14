@@ -16,6 +16,9 @@
 .admin-metric:first-child {background: var(--wash);}
 .admin-metric:only-child {grid-column:1/-1;}
 .admin-metric span {display: block; color: var(--muted);}
+.activity-counts {grid-template-columns:repeat(auto-fit,minmax(155px,1fr));}
+.activity-counts .admin-metric {background:var(--surface,white);}
+.activity-counts .admin-metric[aria-pressed=true] {background:var(--wash);border-color:var(--ink);}
 .admin-metric strong {display: block; font-size: 30px; font-variant-numeric: tabular-nums;}
 .admin-dashboard {display: grid; grid-template-columns: minmax(0, 2fr) minmax(210px, 1fr); gap: 16px; align-items: start;}
 .admin-shortcuts {display: flex; flex-wrap: wrap; gap: 8px;}
@@ -114,6 +117,13 @@
 }
 button.review-reject {color:#8a2824;background:#fff5f2;border:1px solid #b8584f;}
 button.review-reject:hover:not(:disabled) {background:#ffe8e1;}
+.linked-material-actions {display:inline-flex;align-items:center;gap:.35rem;white-space:nowrap;}
+.linked-material-actions button {padding:.35rem .65rem;}
+dialog.linked-material-dialog {width:min(31rem,calc(100% - 1.5rem));}
+.linked-material-dialog form {padding:1.1rem 1.3rem;overflow:auto;overflow-wrap:anywhere;}
+.linked-material-dialog form :is(h2,p,.actions) {margin:0 0 .85rem;}
+.linked-material-dialog form p {margin-top:.4rem;color:var(--muted);}
+.linked-material-dialog form .actions:last-child {margin:1rem 0 0;justify-content:flex-end;}
 @media(max-width: 800px) {
   .admin-metrics {grid-template-columns: repeat(2,minmax(0,1fr));}
   .admin-dashboard,.admin-supplier-picker {grid-template-columns: minmax(0,1fr);}

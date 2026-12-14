@@ -16,12 +16,28 @@ CREATE TABLE IF NOT EXISTS product_change_notice(
  effective TEXT NOT NULL,reason TEXT NOT NULL,customer_plan TEXT NOT NULL,state TEXT NOT NULL,actor TEXT NOT NULL,
  updated TEXT NOT NULL,assessment TEXT NOT NULL DEFAULT '{}',notifications TEXT NOT NULL DEFAULT '{}',tasks TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX IF NOT EXISTS pcn_supplier ON product_change_notice(supplier,updated);
+CREATE TABLE IF NOT EXISTS mes_pcn_record(
+ code TEXT NOT NULL,item TEXT NOT NULL,applied_at TEXT NOT NULL,supplier_name TEXT NOT NULL,
+ model TEXT NOT NULL,category TEXT NOT NULL,impact TEXT NOT NULL,details TEXT NOT NULL,fingerprint TEXT NOT NULL,
+ is_current INTEGER NOT NULL DEFAULT 1,changed_at TEXT NOT NULL,PRIMARY KEY(code,item));
+CREATE INDEX IF NOT EXISTS mes_pcn_latest ON mes_pcn_record(is_current,applied_at,code,item);
+CREATE INDEX IF NOT EXISTS mes_pcn_item ON mes_pcn_record(item,code);
+CREATE TABLE IF NOT EXISTS mes_pcn_link(
+ code TEXT NOT NULL,item TEXT NOT NULL,pcn_id TEXT NOT NULL UNIQUE REFERENCES product_change_notice(id),
+ PRIMARY KEY(code,item),FOREIGN KEY(code,item) REFERENCES mes_pcn_record(code,item));
+CREATE TABLE IF NOT EXISTS mes_pcn_sync_run(
+ started_at TEXT PRIMARY KEY,finished_at TEXT,status TEXT NOT NULL,from_date TEXT NOT NULL,
+ source_count INTEGER NOT NULL DEFAULT 0,record_count INTEGER NOT NULL DEFAULT 0,
+ changed_count INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS employee_display(account_name TEXT PRIMARY KEY REFERENCES account(name),display_name TEXT NOT NULL,
     name_source TEXT NOT NULL DEFAULT 'iam');
 CREATE TABLE IF NOT EXISTS template_trial(actor TEXT NOT NULL,customer TEXT NOT NULL,version TEXT NOT NULL,preset TEXT NOT NULL,
  mapping TEXT NOT NULL,surveys TEXT NOT NULL,PRIMARY KEY(actor,customer,version));
 CREATE TABLE IF NOT EXISTS session(token TEXT PRIMARY KEY, name TEXT REFERENCES account, expires DOUBLE PRECISION NOT NULL);
 CREATE TABLE IF NOT EXISTS item(code TEXT PRIMARY KEY, description TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS qa_fixture_source(
+    item TEXT NOT NULL REFERENCES item(code) ON DELETE CASCADE,
+    supplier TEXT NOT NULL, PRIMARY KEY(item,supplier));
 CREATE TABLE IF NOT EXISTS bom(project TEXT NOT NULL,bom TEXT NOT NULL,item TEXT REFERENCES item, PRIMARY KEY(project,bom,item));
 CREATE INDEX IF NOT EXISTS bom_item ON bom(item);
 CREATE TABLE IF NOT EXISTS bom_source(
@@ -29,6 +45,7 @@ CREATE TABLE IF NOT EXISTS bom_source(
     actor TEXT NOT NULL,selected_at TEXT NOT NULL,PRIMARY KEY(project,bom,item),
     FOREIGN KEY(project,bom,item) REFERENCES bom(project,bom,item) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS relation(item TEXT REFERENCES item,supplier TEXT,mpn TEXT,brand TEXT,active INTEGER,exempt TEXT,PRIMARY KEY(item,supplier,mpn,brand));
+CREATE INDEX IF NOT EXISTS relation_supplier_active ON relation(supplier,active);
 CREATE TABLE IF NOT EXISTS supplier_master(
     code TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -44,6 +61,8 @@ CREATE TABLE IF NOT EXISTS task(id BIGSERIAL PRIMARY KEY,item TEXT REFERENCES it
     issued TEXT,issue_source TEXT NOT NULL DEFAULT 'recorded');
 CREATE INDEX IF NOT EXISTS task_scope ON task(supplier,state,due);
 CREATE INDEX IF NOT EXISTS task_source ON task(item,supplier,state,mpn,brand);
+CREATE INDEX IF NOT EXISTS task_state_id ON task(state,id DESC);
+CREATE INDEX IF NOT EXISTS task_order_no ON task(order_no) WHERE order_no IS NOT NULL;
 CREATE TABLE IF NOT EXISTS event(id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT, payload TEXT);
 CREATE TABLE IF NOT EXISTS event_order(seq BIGSERIAL PRIMARY KEY,event_id TEXT UNIQUE NOT NULL REFERENCES event(id),
     kind TEXT NOT NULL,occurred_at TEXT,source TEXT NOT NULL);
@@ -59,6 +78,8 @@ CREATE TABLE IF NOT EXISTS order_line(order_no TEXT,line TEXT,payload TEXT,resul
 CREATE TABLE IF NOT EXISTS gate(supplier TEXT PRIMARY KEY,frozen INTEGER,reason TEXT,actor TEXT);
 CREATE TABLE IF NOT EXISTS exception_grant(id BIGSERIAL PRIMARY KEY,supplier TEXT,action TEXT,until_day TEXT,reason TEXT,actor TEXT);
 CREATE TABLE IF NOT EXISTS material(id TEXT PRIMARY KEY, name TEXT, class TEXT, model TEXT, maker TEXT, supplier TEXT, state TEXT,revision INTEGER NOT NULL DEFAULT 1,color TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS material_daily_counter(
+ business_day TEXT PRIMARY KEY, last_number INTEGER NOT NULL CHECK(last_number BETWEEN 0 AND 9999));
 CREATE TABLE IF NOT EXISTS a17_material_review(
     material TEXT NOT NULL REFERENCES material(id), revision INTEGER NOT NULL, version TEXT NOT NULL,
     reviewer TEXT NOT NULL, reviewed_at TEXT NOT NULL, note TEXT NOT NULL,
@@ -109,7 +130,11 @@ CREATE TABLE IF NOT EXISTS notice(id BIGSERIAL PRIMARY KEY,kind TEXT,ref TEXT,re
 CREATE TABLE IF NOT EXISTS notice_delivery(notice_id BIGINT PRIMARY KEY REFERENCES notice(id),
     attempts INTEGER NOT NULL DEFAULT 0, claimed_at TEXT, retry_at TEXT, sent_at TEXT, last_error TEXT);
 CREATE INDEX IF NOT EXISTS notice_status ON notice(status,id);
+CREATE INDEX IF NOT EXISTS notice_kind_ref ON notice(kind,ref);
 CREATE TABLE IF NOT EXISTS audit(id BIGSERIAL PRIMARY KEY,created TEXT DEFAULT (CURRENT_TIMESTAMP::TEXT),actor TEXT,action TEXT,detail TEXT);
+CREATE INDEX IF NOT EXISTS audit_action_id ON audit(action,id DESC);
+CREATE INDEX IF NOT EXISTS audit_material_events ON audit ((detail::jsonb ->> 'material'),id);
+CREATE INDEX IF NOT EXISTS audit_task_events ON audit ((coalesce(detail::jsonb ->> 'task_id',detail::jsonb ->> 'task')),id);
 CREATE TABLE IF NOT EXISTS request_log(id BIGSERIAL PRIMARY KEY,occurred_at TEXT NOT NULL,occurred_epoch BIGINT NOT NULL,
     actor TEXT NOT NULL,role TEXT NOT NULL,supplier TEXT NOT NULL,peer TEXT NOT NULL DEFAULT '',method TEXT NOT NULL,path TEXT NOT NULL,
     status INTEGER NOT NULL,duration_ms DOUBLE PRECISION NOT NULL,request_id TEXT NOT NULL UNIQUE,outcome TEXT NOT NULL);
@@ -181,11 +206,15 @@ CREATE TABLE IF NOT EXISTS supplier_password_attempt(token TEXT PRIMARY KEY,owne
 CREATE INDEX IF NOT EXISTS supplier_password_owner ON supplier_password_attempt(owner,at_epoch);
 CREATE TABLE IF NOT EXISTS supplier_access_challenge(id TEXT PRIMARY KEY,owner TEXT NOT NULL,purpose TEXT NOT NULL,
  peer TEXT NOT NULL,created_at BIGINT NOT NULL,code_hash TEXT NOT NULL,recipient_hash TEXT NOT NULL,
- version INTEGER NOT NULL,delivered INTEGER NOT NULL,attempts INTEGER NOT NULL);
+ version INTEGER NOT NULL,delivered INTEGER NOT NULL,attempts INTEGER NOT NULL,expires_at BIGINT,link_hash TEXT);
 CREATE INDEX IF NOT EXISTS supplier_access_peer ON supplier_access_challenge(peer,created_at);
 CREATE INDEX IF NOT EXISTS supplier_access_owner ON supplier_access_challenge(owner,created_at);
 CREATE TABLE IF NOT EXISTS supplier_login_device(id TEXT PRIMARY KEY,name TEXT NOT NULL,at_time TEXT NOT NULL,peer TEXT NOT NULL,device TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS supplier_login_device_name ON supplier_login_device(name,at_time);
+CREATE INDEX IF NOT EXISTS audit_supplier_activity ON audit(actor,action,created,id);
+CREATE INDEX IF NOT EXISTS audit_supplier_invitation ON audit(created) WHERE action='发送供应商密码设置链接';
+CREATE INDEX IF NOT EXISTS supplier_last_business ON audit(actor,created DESC,id DESC) WHERE action IN ('receive','material','material_packet','composition','evidence','submit','delete_material','revise','link','batch_link','task_submit','task_edit','task_material_detach','contact','remove_contact','提交调查反馈','提交认证审核','修正草稿报告信息','修正草稿 RoHS 结果','更新报告补充件','撤回材料审核','撤回认证审核','撤回调查审核','维护供应商负责人','确认供应商联系方式','PCN 申请');
+CREATE INDEX IF NOT EXISTS supplier_member_account ON account(supplier,name) WHERE role='supplier';
 CREATE TABLE IF NOT EXISTS supplier_password_policy(name TEXT PRIMARY KEY REFERENCES account(name), changed_at BIGINT NOT NULL, first_contacts INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS contact_confirmation_event(id TEXT PRIMARY KEY,supplier TEXT NOT NULL,actor TEXT NOT NULL,at_time TEXT NOT NULL,peer TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS contact_confirmation_supplier ON contact_confirmation_event(supplier,at_time);
@@ -226,6 +255,14 @@ CREATE TABLE IF NOT EXISTS chemical_source(cas TEXT PRIMARY KEY REFERENCES chemi
 CREATE TABLE IF NOT EXISTS erp_batch(kind TEXT NOT NULL,batch_id TEXT NOT NULL,payload_sha TEXT NOT NULL,
     result TEXT NOT NULL,received_at TEXT NOT NULL,PRIMARY KEY(kind,batch_id));
 CREATE INDEX IF NOT EXISTS erp_batch_recent ON erp_batch(received_at DESC,kind,batch_id);
+CREATE TABLE IF NOT EXISTS erp_v2_batch (
+    resource TEXT NOT NULL, batch_id TEXT NOT NULL, payload_sha TEXT NOT NULL,
+    result TEXT NOT NULL, received_at TEXT NOT NULL, PRIMARY KEY (resource,batch_id)
+);
+CREATE TABLE IF NOT EXISTS erp_v2_cert_request (
+    request_id TEXT PRIMARY KEY NOT NULL, payload_sha TEXT NOT NULL,
+    result TEXT NOT NULL, received_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS erp_account_scope(name TEXT PRIMARY KEY REFERENCES account(name) ON DELETE CASCADE,
     prefix TEXT NOT NULL CHECK (prefix='QA-'));
 CREATE TABLE IF NOT EXISTS rohs_exemption_clause(code TEXT NOT NULL,substance TEXT NOT NULL,description TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(code,substance));
@@ -241,11 +278,17 @@ CREATE TABLE IF NOT EXISTS report_metadata(
     evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), issuer TEXT NOT NULL, conclusion TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS supplier_report_reading(
     evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), summary_json TEXT NOT NULL, supplier_note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS ai_rohs_submission_stat(
+    occurred_epoch BIGINT NOT NULL, issuer_group TEXT NOT NULL, substance TEXT NOT NULL,
+    compared INTEGER NOT NULL, matched INTEGER NOT NULL, PRIMARY KEY(occurred_epoch,issuer_group,substance));
 CREATE TABLE IF NOT EXISTS evidence_rohs_limits(evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), limits_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS erp_bom_snapshot(project TEXT NOT NULL,bom TEXT NOT NULL,version TEXT NOT NULL,
     source_version BIGINT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(project,bom));
 CREATE TABLE IF NOT EXISTS erp_reference(kind TEXT NOT NULL,record_key TEXT NOT NULL,payload TEXT NOT NULL,
     updated_at TEXT NOT NULL,PRIMARY KEY(kind,record_key));
+CREATE INDEX IF NOT EXISTS erp_reference_erp_id ON erp_reference(kind,(payload::jsonb #>> '{details,erp_id}')) WHERE (payload::jsonb #>> '{details,erp_id}') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS erp_reference_mfg_item ON erp_reference(kind,(payload::jsonb ->> 'item'),(payload::jsonb ->> 'manufacturer_code')) WHERE (payload::jsonb ->> 'item') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS erp_reference_source_supplier_id ON erp_reference(kind,(payload::jsonb #>> '{details,supplier_id}')) WHERE (payload::jsonb #>> '{details,supplier_id}') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS erp_legacy_message(
     id BIGSERIAL PRIMARY KEY,kind TEXT NOT NULL,message_id TEXT NOT NULL,digest TEXT NOT NULL,
     raw_payload TEXT NOT NULL,received_at TEXT NOT NULL,row_count INTEGER NOT NULL,
@@ -254,8 +297,11 @@ CREATE INDEX IF NOT EXISTS erp_legacy_latest ON erp_legacy_message(kind,message_
 CREATE TABLE IF NOT EXISTS task_submission(task_id BIGINT PRIMARY KEY REFERENCES task(id),
     feedback TEXT NOT NULL DEFAULT '', review_note TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS material_supplier_id ON material(supplier,id);
+CREATE INDEX IF NOT EXISTS material_state_id ON material(state,id);
+CREATE INDEX IF NOT EXISTS material_state_supplier ON material(state,supplier);
 CREATE INDEX IF NOT EXISTS task_supplier_id ON task(supplier,id);
 CREATE INDEX IF NOT EXISTS evidence_latest_report ON evidence(material,revision,kind,issued DESC,id DESC);
+CREATE INDEX IF NOT EXISTS evidence_sha ON evidence(sha);
 CREATE TABLE IF NOT EXISTS company_environment_contact(
     id INTEGER PRIMARY KEY CHECK(id=1),name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS company_contact_directory(
@@ -311,3 +357,59 @@ CREATE TABLE IF NOT EXISTS flow_rectification(
   returned_at TEXT NOT NULL, actor TEXT NOT NULL, target TEXT NOT NULL, category TEXT NOT NULL,
   checklist TEXT NOT NULL, baseline TEXT NOT NULL, correction_note TEXT, differences TEXT,
   PRIMARY KEY(subject,ref,cycle));
+
+CREATE TABLE IF NOT EXISTS mineral_task(
+ id TEXT PRIMARY KEY, supplier TEXT NOT NULL REFERENCES supplier_master(code), title TEXT NOT NULL, year INTEGER NOT NULL,
+ requirements TEXT NOT NULL, due TEXT NOT NULL, correction_due TEXT NOT NULL DEFAULT '',
+ state TEXT NOT NULL DEFAULT 'OPEN', created TEXT NOT NULL, creator TEXT NOT NULL, updated TEXT NOT NULL,
+ dispute_state TEXT NOT NULL DEFAULT '', dispute_note TEXT NOT NULL DEFAULT '', dispute_proof TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS mineral_task_supplier ON mineral_task(supplier,state,due);
+CREATE INDEX IF NOT EXISTS mineral_task_state ON mineral_task(state,due);
+CREATE TABLE IF NOT EXISTS mineral_issue_member(task TEXT PRIMARY KEY REFERENCES mineral_task(id), batch_id TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS mineral_issue_batch ON mineral_issue_member(batch_id,task);
+CREATE TABLE IF NOT EXISTS mineral_factory(
+ task TEXT NOT NULL REFERENCES mineral_task(id), name TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+ note TEXT NOT NULL DEFAULT '', proof_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(task,name));
+CREATE TABLE IF NOT EXISTS mineral_blob(sha TEXT PRIMARY KEY,data BYTEA NOT NULL);
+CREATE TABLE IF NOT EXISTS mineral_file(
+ id TEXT PRIMARY KEY, task TEXT REFERENCES mineral_task(id), factory TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL,
+ filename TEXT NOT NULL, sha TEXT NOT NULL REFERENCES mineral_blob(sha), created TEXT NOT NULL, active INTEGER NOT NULL,
+ evaluated TEXT NOT NULL DEFAULT '', list_version TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS mineral_file_task ON mineral_file(task,active,factory,kind);
+CREATE UNIQUE INDEX IF NOT EXISTS mineral_resource_version ON mineral_file(kind,version) WHERE task IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS mineral_resource_current ON mineral_file(kind) WHERE task IS NULL AND active=1;
+CREATE TABLE IF NOT EXISTS mineral_policy(id INTEGER PRIMARY KEY,mapping TEXT NOT NULL,exception_enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mineral_event(
+ id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES mineral_task(id), at TEXT NOT NULL,actor TEXT NOT NULL,
+ action TEXT NOT NULL, note TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS mineral_event_task ON mineral_event(task,at);
+
+CREATE TABLE IF NOT EXISTS legacy_report_blob(
+ sha TEXT PRIMARY KEY, byte_size BIGINT NOT NULL CHECK(byte_size>0), content BYTEA NOT NULL);
+CREATE TABLE IF NOT EXISTS legacy_report(
+ id TEXT PRIMARY KEY, category TEXT, owner_code TEXT, owner_name TEXT, expiry TEXT, old_status TEXT,
+ captured_at TEXT NOT NULL, source_json TEXT NOT NULL, detail_json TEXT, report_number TEXT, registration TEXT, sample TEXT,
+ filename TEXT, original_sha TEXT REFERENCES legacy_report_blob(sha), media_type TEXT);
+CREATE INDEX IF NOT EXISTS legacy_report_owner ON legacy_report(owner_code);
+CREATE INDEX IF NOT EXISTS legacy_report_expiry ON legacy_report(expiry,id);
+CREATE TABLE IF NOT EXISTS legacy_report_part(
+ report_id TEXT NOT NULL REFERENCES legacy_report(id), part_code TEXT NOT NULL,
+ PRIMARY KEY(report_id,part_code));
+CREATE INDEX IF NOT EXISTS legacy_report_part_code ON legacy_report_part(part_code,report_id);
+
+
+CREATE TABLE IF NOT EXISTS iam_directory_account (
+    account_no TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    source_created_at TEXT,
+    source_updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS iam_directory_status ON iam_directory_account(status,account_no);
+CREATE TABLE IF NOT EXISTS iam_directory_checkpoint (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    watermark_ms BIGINT NOT NULL,
+    last_sync_at TEXT
+);
+INSERT INTO iam_directory_checkpoint(singleton,watermark_ms) VALUES (1,0)
+    ON CONFLICT(singleton) DO NOTHING;

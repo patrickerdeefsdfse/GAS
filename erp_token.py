@@ -1,4 +1,4 @@
-"""Short-lived bearer tokens for the legacy ERP integration only."""
+"""Short-lived, audience-bound bearer tokens for ERP server integrations."""
 
 import base64
 import binascii
@@ -17,12 +17,16 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.security import check_password_hash
 
 from core import Problem, connect, one
+from database import postgres
 from erp_legacy import payload_from, wrapper
 
 
 TOKEN_PATH = "/Authentication/GetToken"
-TOKEN_LIFETIME = 20 * 60
+TOKEN_LIFETIME = 12 * 60 * 60
+# Tokens issued before the lifetime change remain valid until their signed expiry.
+ISSUED_LIFETIMES = (20 * 60, TOKEN_LIFETIME)
 TOKEN_AUDIENCE = "gas-erp-legacy"
+TOKEN_V2_AUDIENCE = "gas-erp-v2"
 MAX_TOKEN_BYTES = 4096
 MAX_REQUEST_BYTES = 8192
 JWT_HEADER = {"alg": "HS256", "typ": "JWT"}
@@ -55,15 +59,15 @@ class TokenConfig:
     password_hash: str
     signing_key: bytes
 
-    def issue(self):
+    def issue(self, *, audience=TOKEN_AUDIENCE):
         now = int(time.time())
-        claims = {"sub": self.username, NAME_IDENTIFIER: self.username, "aud": TOKEN_AUDIENCE,
+        claims = {"sub": self.username, NAME_IDENTIFIER: self.username, "aud": audience,
                   "iat": now, "nbf": now, "exp": now + TOKEN_LIFETIME, "jti": secrets.token_urlsafe(16)}
         message = json_segment(JWT_HEADER) + "." + json_segment(claims)
         signature = hmac.digest(self.signing_key, message.encode("ascii"), hashlib.sha256)
         return message + "." + encode_segment(signature)
 
-    def authorization_status(self, authorization):
+    def authorization_status(self, authorization, *, audience=TOKEN_AUDIENCE):
         if len(authorization) > MAX_TOKEN_BYTES:
             return "invalid"
         scheme, separator, token = authorization.partition(" ")
@@ -78,10 +82,10 @@ class TokenConfig:
             if json.loads(decode_segment(header)) != JWT_HEADER:
                 return "invalid"
             claims = json.loads(decode_segment(body))
-            if not isinstance(claims, dict) or claims.get("sub") != self.username or claims.get("aud") != TOKEN_AUDIENCE:
+            if not isinstance(claims, dict) or claims.get("sub") != self.username or claims.get("aud") != audience:
                 return "invalid"
             issued, expires = claims.get("iat"), claims.get("exp")
-            if type(issued) is not int or type(expires) is not int or expires - issued != TOKEN_LIFETIME:
+            if type(issued) is not int or type(expires) is not int or expires - issued not in ISSUED_LIFETIMES:
                 return "invalid"
             now = int(time.time())
             if claims.get("nbf") != issued or issued > now:
@@ -118,8 +122,12 @@ def reserve_attempt(database_path):
     peer = "erp-token:" + (request.remote_addr or "unknown")
     now = int(time.time())
     with closing(connect(database_path)) as db, db:
-        db.execute("begin immediate")
-        db.execute("delete from login_attempt where at_epoch<=?", (now - 60,))
+        if postgres(database_path):
+            # Both token endpoints share this short reservation, independent of ERP imports.
+            db.execute("SELECT pg_advisory_xact_lock(27621119)").fetchone()
+        else:
+            db.execute("begin immediate")
+        db.execute("delete from login_attempt where at_epoch<=? and peer like ?", (now - 60, "erp-token:%"))
         attempts = one(db, "select count(*) as n from login_attempt where peer=?", peer)["n"]
         if attempts >= 12:
             return None
@@ -136,12 +144,15 @@ def reject_authorization(status, *, legacy):
     return jsonify(wrapper(None, 401, message) if legacy else {"error": message}), 401, headers
 
 
-def issue_response(database_path, config, configured):
+def issue_response(database_path, config, configured, *, v2=False):
+    def failure(code, message, headers=None):
+        data = {"error": message} if v2 else wrapper(None, code, message)
+        return jsonify(data), code, headers or {}
     if config is None:
-        code = 503 if configured else 404
-        return jsonify(wrapper(None, code, "ERP 令牌服务尚未启用")), code
+        code = 503 if configured or v2 else 404
+        return failure(code, "ERP 令牌服务尚未启用")
     if request.mimetype != "application/json":
-        return jsonify(wrapper(None, 400, "请发送 JSON 对象")), 400
+        return failure(415 if v2 else 400, "请发送 JSON 对象")
     try:
         if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
             raise RequestEntityTooLarge()
@@ -150,23 +161,31 @@ def issue_response(database_path, config, configured):
             raise RequestEntityTooLarge()
         _, fields, _ = payload_from(raw)
     except RequestEntityTooLarge:
-        return jsonify(wrapper(None, 413, "请求内容过大")), 413
+        return failure(413, "请求内容过大")
     except Problem:
-        return jsonify(wrapper(None, 400, "请发送 JSON 对象")), 400
-    supplied_name, supplied_password = fields.get("UserName"), fields.get("PassWord")
+        return failure(400, "请发送 JSON 对象")
+    name_key, password_key = "UserName", "PassWord"
+    if v2 and ("client_id" in fields or "client_secret" in fields):
+        if name_key in fields or password_key in fields:
+            return failure(400, "请只使用一组 ERP 账号和密码字段")
+        name_key, password_key = "client_id", "client_secret"
+    supplied_name, supplied_password = fields.get(name_key), fields.get(password_key)
     if not (isinstance(supplied_name, str) and 0 < len(supplied_name) <= 160
             and isinstance(supplied_password, str) and 0 < len(supplied_password) <= 1024):
-        return jsonify(wrapper(None, 401, "ERP 账号或密码错误")), 401
+        return failure(401, "ERP 账号或密码错误")
     attempt = reserve_attempt(database_path)
     if attempt is None:
-        return jsonify(wrapper(None, 429, "请稍后重新获取令牌")), 429, {"Retry-After": "60"}
+        return failure(429, "请稍后重新获取令牌", {"Retry-After": "60"})
     try:
         password_ok = check_password_hash(config.password_hash, supplied_password)
     except (ValueError, TypeError, OverflowError):
-        return jsonify(wrapper(None, 503, "ERP 令牌服务尚未启用")), 503
+        return failure(503, "ERP 令牌服务尚未启用")
     if not (hmac.compare_digest(config.username.encode("utf-8"), supplied_name.encode("utf-8")) and password_ok):
-        return jsonify(wrapper(None, 401, "ERP 账号或密码错误")), 401
+        return failure(401, "ERP 账号或密码错误")
     with closing(connect(database_path)) as db, db:
         db.execute("delete from login_attempt where token=?", (attempt,))
+    if v2:
+        g.user = {"name": "erp-v2", "role": "integration", "supplier": ""}
+        return jsonify(access_token=config.issue(audience=TOKEN_V2_AUDIENCE), token_type="Bearer", expires_in=TOKEN_LIFETIME)
     g.user = dict(TOKEN_ACTOR)
     return jsonify(wrapper(config.issue(), message="请求成功"))

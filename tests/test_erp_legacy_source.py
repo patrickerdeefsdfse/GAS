@@ -1,0 +1,153 @@
+import json
+from contextlib import closing
+
+from core import connect,initialize,one,rows
+from erp import receive_batch
+from erp_legacy import receive,receipt
+from erp_legacy_source import LEGACY_IDENTITIES,MANUFACTURER_LABEL,MODEL_LABEL,project_flow,project_source
+from test_workflows import DatabaseCase
+from workflow import apply
+
+
+USER={"name":"legacy-fixture","role":"integration"}
+VENDOR={"name":"supplier-fixture","role":"supplier","supplier":"S-1"}
+SUP={"CODE":"S-1","NAME":"合成供应商","STATUS":"1","ID":"00011"}
+ITEM={"CODE":"P-1","NAME":"合成物料","ID":"000A","COMPANY":"甲"}
+MF={"ID":"J-M","PART_CODE":"P-1","PART_ID":"000A","MPN_CODE":"MF-01","MPN_ID":"0099",
+    "MPN_MODEL_ID":"007","MPN_MODEL_NAME":"M1","MPN_NAME":"合成制造商","MPN_ENABLE":"1"}
+SOURCE={"ID":"J-S","PART":"P-1","PART_ID":"000A","MPN":"MF-01","MPN_ID":"0099","MPN_MODEL_ID":"007",
+        "MPN_MODEL":"M1","SUPPLIER":"00011","SUPPLIER_STATUS":"1","Deault_STATUS":"1","REMARK1":"合成"}
+FLOW={"ID":"J-F","PART":"P-1","PART_ID":"000A","MPN":"MF-01","MPN_MODEL_ID":"007",
+      "MPN_MODEL":"M1","SUPPLIER":"00011","TYPE":"1","OWNER":"","CE":""}
+
+
+class LegacyFlowSourceTests(DatabaseCase):
+    def setUp(self):
+        super().setUp()
+        initialize(self.database)
+        self.db=self.enterContext(closing(connect(self.database)))
+        self.db.execute("begin immediate")
+        for kind,record in (("syncsupplier",SUP),("syncpart",ITEM),("syncpartmpnrel",MF)):
+            self.assertEqual(self.send(kind,"seed",record)["TOTAL_STATUS"],1)
+
+    def send(self,kind,id,*records):
+        body=json.dumps({"MESSAGE_HEADER":{"MESSAGE_ID":id},"REQUESTS":records}).encode()
+        receive(self.db,kind,body,None,USER)
+        return receipt(self.db,{"API_NAME":kind,"MESSAGE_ID":id})["DATA"]
+
+    def catalog(self,model="007",name="M1",brand="合成品牌"):
+        row={"item":"P-1","manufacturer_code":"MF-01","model_id":model,"model_code":model,
+             "model_name":name,"brand":brand,"manufacturer_name":"合成制造商","active":True}
+        result=receive_batch(self.db,"manufacturers",{"batch_id":"catalog-"+model,"records":[row]},USER)
+        self.assertEqual(result["status"],"PROCESSED")
+
+    def test_legacy_envelopes_create_real_source_and_receivable_tasks_without_order(self):
+        self.catalog()
+        self.assertEqual(self.send("syncpartsupplierrel","s1",SOURCE)["TOTAL_STATUS"],1)
+        src=one(self.db,"select * from relation")
+        self.assertEqual((src["item"],src["supplier"],src["brand"],src["mpn"],src["active"]),
+                         ("P-1","S-1","合成品牌","M1",1))
+        details=json.loads(one(self.db,"select payload from erp_reference where kind='sources'")["payload"])["details"]
+        self.assertEqual((details["manufacturer_code"],details["model_id"],details["supplier_id"]),
+                         ("MF-01","007","00011"))
+        self.assertEqual(self.send("syncflow","f1",FLOW,FLOW)["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","f1",FLOW,FLOW)["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","f2",FLOW)["TOTAL_STATUS"],1)
+        [task]=rows(self.db,"select * from task")
+        self.assertEqual((task["item"],task["supplier"],task["mpn"],task["brand"],task["order_no"],task["line"]),
+                         ("P-1","S-1","M1","合成品牌",None,None))
+        apply(self.db,"receive",{"task":task["id"]},VENDOR)
+        self.assertTrue(one(self.db,"select received from task where id=?",task["id"])["received"])
+        self.assertEqual(one(self.db,"select count(*) as n from order_line")["n"],0)
+        self.assertEqual(one(self.db,"select count(*) as n from erp_v2_cert_request")["n"],1)
+
+    def test_rows_with_shared_job_id_keep_distinct_source_identity(self):
+        self.catalog()
+        self.catalog("008","M2")
+        different={"MPN_MODEL_ID":"008","MPN_MODEL":"M2"}
+        self.assertEqual(self.send("syncpartsupplierrel","s1",SOURCE,{**SOURCE,**different})["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","f1",FLOW,FLOW,{**FLOW,**different})["TOTAL_STATUS"],1)
+        self.assertEqual([r["mpn"] for r in rows(self.db,"select mpn from task order by mpn")],["M1","M2"])
+
+    def test_native_source_identifiers_can_resolve_missing_model_label_and_preserve_exemption(self):
+        native={"item":"P-1","supplier":"S-1","mpn":"M-actual","brand":"注册品牌","active":True,"exempt":"已登记免认证",
+                "details":{"manufacturer_code":"MF-01","model_id":"007"}}
+        receive_batch(self.db,"sources",{"batch_id":"native","records":[native]},USER)
+        for flag,expected in (("0",0),("1",1)):
+            result=project_source(self.db,{**SOURCE,"MPN_MODEL":"","SUPPLIER_STATUS":flag},USER)
+            self.assertEqual(result["status"],"APPLIED",result)
+            rel=one(self.db,"select active,exempt from relation")
+            self.assertEqual((rel["active"],rel["exempt"]),(expected,native["exempt"]))
+        result=project_flow(self.db,{**FLOW,"MPN_MODEL":"","TYPE":"0"},USER)
+        self.assertEqual((result["status"],result["task_id"]),("SKIPPED",None))
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],0)
+
+    def test_no_brand_guess_strict_ids_and_no_ambiguous_source(self):
+        for row in ({**SOURCE,"PART_ID":"000Other"},{**SOURCE,"SUPPLIER":"missing"},
+                    {**SOURCE,"MPN_MODEL":"","MPN_MODEL_ID":""}):
+            self.assertEqual(project_source(self.db,row,USER)["status"],"PENDING")
+        self.assertEqual(one(self.db,"select count(*) as n from relation")["n"],0)
+        for brand in ("品牌一","品牌二"):
+            record={"item":"P-1","supplier":"S-1","brand":brand,"mpn":"M1","active":True,
+                    "details":{"model_id":"007","manufacturer_code":"MF-01"}}
+            receive_batch(self.db,"sources",{"batch_id":brand,"records":[record]},USER)
+        self.assertEqual(project_flow(self.db,FLOW,USER)["status"],"PENDING")
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],0)
+
+    def test_only_old_envelopes_use_named_manufacturer_identity_without_an_invented_brand(self):
+        # setUp used the unchanged old vendor, item and manufacturer envelopes only.
+        source2={**SOURCE,"MPN_MODEL_ID":"008","MPN_MODEL":""}
+        self.assertEqual(self.send("syncpartsupplierrel","s1",SOURCE,source2)["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","f1",FLOW,{**FLOW,"MPN_MODEL_ID":"008","MPN_MODEL":""})["TOTAL_STATUS"],1)
+        tasks=rows(self.db,"select * from task order by id")
+        self.assertEqual(len(tasks),2)
+        self.assertEqual(tasks[0]["brand"],MANUFACTURER_LABEL+SOURCE["MPN"])
+        self.assertTrue(tasks[1]["mpn"].startswith(MODEL_LABEL))
+        self.assertEqual({t["brand"] for t in tasks},{MANUFACTURER_LABEL+SOURCE["MPN"]})
+        stored=[json.loads(r["payload"]) for r in rows(self.db,"select payload from erp_reference where kind=?",LEGACY_IDENTITIES)]
+        self.assertEqual({s["model_id"] for s in stored},{"007","008"})
+        self.assertEqual({s["brand_identity"] for s in stored},{"manufacturer_code"})
+        apply(self.db,"receive",{"task":tasks[1]["id"]},VENDOR)
+        self.assertTrue(one(self.db,"select received from task where id=?",tasks[1]["id"])["received"])
+        self.send("syncflow","f2",FLOW)
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],2)
+        self.assertEqual(one(self.db,"select count(*) as n from order_line")["n"],0)
+
+    def test_same_old_label_distinct_model_ids_stay_separate(self):
+        self.assertEqual(self.send("syncpartsupplierrel","s1",SOURCE,{**SOURCE,"MPN_MODEL_ID":"008"})["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","f1",FLOW,{**FLOW,"MPN_MODEL_ID":"008"})["TOTAL_STATUS"],1)
+        records=rows(self.db,"select mpn,brand from task")
+        self.assertEqual(len({r['mpn'] for r in records}),2)
+        self.assertEqual({r['brand'] for r in records},{MANUFACTURER_LABEL+SOURCE["MPN"]})
+        self.assertEqual(project_flow(self.db,{**FLOW,"MPN_MODEL_ID":""},USER)["status"],"PENDING")
+
+    def test_unique_matching_registered_source_preserves_real_brand(self):
+        native={"item":"P-1","supplier":"S-1","brand":"注册商业品牌","mpn":"M1","active":True}
+        receive_batch(self.db,"sources",{"batch_id":"already","records":[native]},USER)
+        self.assertEqual(project_source(self.db,SOURCE,USER)["status"],"APPLIED")
+        self.assertEqual(project_flow(self.db,FLOW,USER)["brand"],native["brand"])
+        self.assertEqual(one(self.db,"select count(*) as n from relation")["n"],1)
+
+    def test_native_model_label_alone_cannot_claim_other_known_manufacturers_source(self):
+        receive_batch(self.db,"sources",{"batch_id":"already","records":[
+          {"item":"P-1","supplier":"S-1","brand":"注册商业品牌","mpn":"M1","active":True}]},USER)
+        result=project_source(self.db,{**SOURCE,"MPN":"another-maker","MPN_MODEL_ID":"another-model"},USER)
+        self.assertEqual(result["status"],"PENDING",result)
+        self.assertEqual(one(self.db,"select count(*) as n from relation")["n"],1)
+
+    def test_new_source_cannot_overwrite_another_maker_at_same_native_key(self):
+        self.catalog()
+        native={"item":"P-1","supplier":"S-1","mpn":"M1","brand":"合成品牌","active":True,
+                "details":{"manufacturer_code":"OTHER","model_id":"007"}}
+        receive_batch(self.db,"sources",{"batch_id":"different-mf","records":[native]},USER)
+        result=project_source(self.db,{**SOURCE,"SUPPLIER_STATUS":"0"},USER)
+        self.assertEqual(result["status"],"PENDING",result)
+        self.assertEqual(one(self.db,"select active from relation")["active"],1)
+
+    def test_inconsistent_internal_maker_identifier_does_not_change_source(self):
+        self.catalog()
+        self.assertEqual(project_source(self.db,SOURCE,USER)["status"],"APPLIED")
+        for field in ("MPN_ID","PART_ID","MPN_MODEL_ID"):
+            result=project_source(self.db,{**SOURCE,field:"new-id","SUPPLIER_STATUS":"0"},USER)
+            self.assertEqual(result["status"],"PENDING",result)
+        self.assertEqual(one(self.db,"select active from relation")["active"],1)

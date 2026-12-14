@@ -1,13 +1,19 @@
+import {useCatalog,CatalogControls,CatalogTable} from './Catalog';
 import {statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {emptyReturn,Rectification,ReturnFields,ReviewOwner,toReturn,useReviewClaim} from './FlowReview';
-import React, {useCallback, useEffect, useId, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, associationUsage, can, decode, fmt, localMinute as dayTime, terms} from './domain';
-import {Actions, Btn, ErrorText, Field, Panel, SearchTable, Table, useApp} from './ui';
+import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import './admin-portal.css';
+import './bulk-targets.css';
+import {useNamedRows} from './ColumnSearch';
 import {AnnouncementContent,AnnouncementDialog,AnnouncementList,AttachmentLinks,CompanyContact,latestAnnouncements,readAnnouncementFiles,readAttachmentFiles} from './Communications';
 import {SupplierLearningFile} from './LearningCenter';
+import IamDirectory from './IamDirectory';
 import PriorityTasks from './PriorityTasks';
 import CertificationReview from './CertificationReview';
+import {LinkedMaterialActions,LinkedMaterialDecision} from './LinkedMaterialReview';
+import {activityNames,activityFilters,invitationFeedback,SupplierActivityDetail} from './SupplierActivity';
 
 const tables = {
   account: {name:'账号', role:'权限', account_status:'账号状态',display_name:'员工姓名',display_source:'姓名来源'},
@@ -23,7 +29,8 @@ function nextWeek(today) {
   return date.toISOString().slice(0,10);
 }
 
-function useAdminWorkspace() {
+function useAdminWorkspace(page) {
+  const section={工作台:'home',系统管理:'notices',系统设置:'settings',供应商管理:'suppliers',环保调查:'surveys'}[page];
   const {data,refresh} = useApp();
   const enabled = ['reader','reviewer'].includes(data.user.role);
   const [workspace,setWorkspace] = useState(null);
@@ -31,15 +38,16 @@ function useAdminWorkspace() {
   const [error,setError] = useState(null);
   const load = useCallback(async signal => {
     if (!enabled) return;
-    const result = await api('/api/admin/workspace',undefined,signal);
+    const result = await api('/api/admin/workspace?'+new URLSearchParams({section,paged:'1'}),undefined,signal);
     if (!signal?.aborted) setWorkspace(result);
-  },[enabled]);
+  },[enabled,section]);
   useEffect(() => {
+    setWorkspace(null);setError(null);setLoading(enabled);
     const request = new AbortController();
     load(request.signal).catch(e=>{if(!request.signal.aborted)setError(e);})
       .finally(()=>{if(!request.signal.aborted)setLoading(false);});
     return ()=>request.abort();
-  },[load]);
+  },[enabled,load]);
   const save = async (operation,body,{updateOverview=false}={}) => {
     const result = await api('/api/admin/'+operation,body);
     try {
@@ -80,15 +88,16 @@ function Dashboard({workspace,loading,error}) {
   const reviewMaterials = (data.materials||[]).filter(material=>material.state==='REVIEW').length;
   const announcements=(workspace?.announcements || []).filter(a=>a.published_at);
   const preparation=[
-    [!data.suppliers?.length,'等待 ERP 同步厂商主数据','供应商管理','查看供应商'],
-    [!data.boms?.length,'等待 ERP 接入项目 BOM','产品管理','查看产品'],
+    [!(data.catalog_available?.suppliers??data.suppliers?.length),'等待 ERP 同步厂商主数据','供应商管理','查看供应商'],
+    [!(data.catalog_available?.boms??data.boms?.length),'等待 ERP 接入项目 BOM','产品管理','查看产品'],
     [!data.rules?.some(rule=>rule.customer==='公司'&&rule.active),'尚无已发布的公司标准','麦米环保标准','查看标准'],
     [!data.templates?.some(template=>template.active),'尚无已发布的客户模板','产品管理','查看模板'],
   ].filter(([missing])=>missing);
   return <div className="admin-workspace">
     <div className="admin-metrics"><button type="button" className="admin-metric" onClick={()=>navigate?.(terms.taskList)}>
       <span>{terms.taskList}</span><strong>{reviewTasks.length+reviewMaterials}</strong>
-    </button></div>
+    </button>{data.mes_pending_environmental>0&&<a className="admin-metric" href={'?'+new URLSearchParams({page:'变更',mes:'pending'})}>
+      <span>MES 影响描述含“环保”且未转评估的物料</span><strong>{data.mes_pending_environmental}</strong></a>}</div>
     <div className="admin-dashboard">
       <PriorityTasks tasks={reviewTasks} today={data.today}/>
       <Panel title="常用入口"><div className="admin-shortcuts">
@@ -106,7 +115,7 @@ function Dashboard({workspace,loading,error}) {
   </div>;
 }
 
-const emptyAnnouncement={title:'',content:'',published:false};
+const emptyAnnouncement={title:'',content:'',published:false,email_suppliers:false};
 
 function Announcements({workspace,loading,error,save}) {
   const [edit,setEdit] = useState(emptyAnnouncement);
@@ -123,6 +132,7 @@ function Announcements({workspace,loading,error,save}) {
   function submit(event) {
     form.submit(event,async()=>{
       await save('announcement',{id:edit.id,title:edit.title.trim(),content:edit.content.trim(),published:edit.published,
+        email_suppliers:Boolean(edit.published&&!edit.wasPublished&&edit.email_suppliers),
         new_attachments:await readAnnouncementFiles(files),remove_attachments:removed});
       choose(emptyAnnouncement);
       return edit.published?'公告已发布。':'公告已保存为未发布。';
@@ -141,7 +151,9 @@ function Announcements({workspace,loading,error,save}) {
           return <label className="check" key={sha}><input type="checkbox" checked={removed.includes(sha)}
             onChange={e=>setRemoved(e.target.checked?[...removed,sha]:removed.filter(x=>x!==sha))}/>移除 {file.filename}</label>;
         })}
-        <label className="check"><input type="checkbox" checked={edit.published} onChange={e=>setEdit({...edit,published:e.target.checked})}/>发布给所有供应商</label>
+        <label className="check"><input type="checkbox" checked={edit.published} onChange={e=>setEdit({...edit,published:e.target.checked,email_suppliers:false})}/>发布给所有供应商</label>
+        {edit.published&&!edit.wasPublished&&<label className="check"><input type="checkbox" checked={Boolean(edit.email_suppliers)}
+          onChange={e=>setEdit({...edit,email_suppliers:e.target.checked})}/>同时邮件提醒供应商</label>}
         <div className="actions"><button disabled={form.busy||!edit.title.trim()||!edit.content.trim()}>{form.busy?'正在保存…':'保存公告'}</button>
           {edit.id&&<Btn quiet disabled={form.busy} onClick={()=>choose(emptyAnnouncement)}>取消编辑</Btn>}
         </div>
@@ -151,7 +163,7 @@ function Announcements({workspace,loading,error,save}) {
     <Panel title="公告列表"><SearchTable rows={records} cols={['title','publication','published_time','updated_time']} columnLabels={tables.announcement}
       filters={{publication:['已发布','未发布']}} pageSizes={[8,16,32]} initialPageSize={8} actions={r=><>
         <Btn link aria-haspopup="dialog" onClick={()=>setView(r)}>查看</Btn>
-        {workspace?.can_manage&&<Btn link onClick={()=>choose({id:r.id,title:r.title,content:r.content,published:Boolean(r.published_at),attachments:r.attachments})}>编辑</Btn>}
+        {workspace?.can_manage&&<Btn link onClick={()=>choose({id:r.id,title:r.title,content:r.content,published:Boolean(r.published_at),wasPublished:Boolean(r.published_at),attachments:r.attachments})}>编辑</Btn>}
       </>}/></Panel>
     {view&&<AnnouncementDialog title={view.title} onClose={()=>setView(null)}><AnnouncementContent note={view}/></AnnouncementDialog>}
   </div>;
@@ -249,21 +261,22 @@ function Settings({workspace,loading,error,save,children}) {
         actions={r=><>{r.display_source!=='IAM 同步'&&<Btn link onClick={()=>{setSelected(null);setNameEditor(r)}}>{r.display_source==='待补录'?'补录姓名':'更新姓名'}</Btn>}
           {r.name!==data.user.name&&<Btn link onClick={()=>{setNameEditor(null);setSelected(r)}}>编辑权限</Btn>}</>}/>
     </Panel>}
+    {workspace?.can_manage_users&&<IamDirectory/>}
     {children}
   </div>;
 }
 
-function SupplierAccountEditor({current,save,onCancel}) {
+function SupplierAccountEditor({current,save,onCancel,onSaved}) {
   const [recoveryEmail,setRecoveryEmail]=useState(current.recovery_email||'');
   const [enabled,setEnabled]=useState(current.account_name?Boolean(current.enabled):true);
   const form=useSubmit();
   return <form className="admin-form" onSubmit={e=>form.submit(e,async()=>{
     const send=e.nativeEvent.submitter?.value==='invite'||!current.account_name;
     await save('supplier_account',{supplier:current.supplier_code,enabled,recovery_email:recoveryEmail,email_activation:!current.account_name});
+    onSaved();
     if(send){
-      try{await api('/api/admin/supplier-invite',{supplier:current.supplier_code});}
+      try{const result=await api('/api/admin/supplier-invite',{supplier:current.supplier_code});onSaved();return invitationFeedback(result);}
       catch(err){throw Error('账号资料已保存。'+err.message);}
-      return '密码设置链接已发至登记邮箱，10 分钟内有效。';
     }
     return '供应商账号已保存。';
   })}>
@@ -277,63 +290,114 @@ function SupplierAccountEditor({current,save,onCancel}) {
   </form>;
 }
 
+function SupplierExport({catalog}) {
+  const request=useRef(null);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(null),[notice,setNotice]=useState('');
+  const filters=JSON.stringify(catalog.filters);
+  useEffect(()=>{
+    setBusy(false);setError(null);setNotice('');
+    return ()=>{request.current?.abort();request.current=null;};
+  },[filters]);
+  async function download(){
+    if(request.current||catalog.loading||catalog.error||!catalog.total)return;
+    const controller=new AbortController();
+    request.current=controller;
+    setBusy(true);setError(null);setNotice('');
+    try{
+      const response=await fetch('/api/admin/suppliers.xlsx',{method:'POST',signal:controller.signal,
+        headers:{'Content-Type':'application/json','X-Workbench':'1'},body:filters});
+      if(!response.ok||!response.headers.get('Content-Type')?.includes('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')){
+        const result=await response.json().catch(()=>({}));
+        throw Error(result.error||'供应商导出失败，请稍后重试。');
+      }
+      const blob=await response.blob();
+      if(controller.signal.aborted)return;
+      const href=URL.createObjectURL(blob),link=document.createElement('a');
+      link.href=href;link.download='供应商管理.xlsx';
+      document.body.append(link);link.click();link.remove();
+      window.setTimeout(()=>URL.revokeObjectURL(href),3000);
+      setNotice('已导出 '+(response.headers.get('X-Supplier-Count')||catalog.total)+' 家供应商。');
+    }catch(e){if(!controller.signal.aborted)setError(e);}
+    finally{if(request.current===controller){request.current=null;setBusy(false);}}
+  }
+  return <div className="toolbar">
+    <Btn quiet disabled={busy||catalog.loading||!!catalog.error||!catalog.total} onClick={download}>
+      {busy?'正在导出…':'导出筛选结果（Excel）'}</Btn>
+    {!catalog.loading&&!catalog.error&&<span className="hint">导出全部匹配的 {catalog.total} 家供应商，包含其他页。</span>}
+    {notice&&<span role="status" className="admin-success">{notice}</span>}
+    <ErrorText error={error}/>
+  </div>;
+}
+
 function Suppliers({workspace,loading,error,save}) {
   const {data,open} = useApp();
   const [selected,setSelected] = useState('');
   const [contactSupplier,setContactSupplier] = useState('');
+  const [trainingSupplier,setTrainingSupplier] = useState('');
+  const trainingSection=useRef(null),contactSection=useRef(null);
+  function locate(ref){requestAnimationFrame(()=>ref.current?.scrollIntoView({block:'start'}));}
   const [contactQuery,setContactQuery] = useState('');
-  const directory = new Map();
-  for(const row of [...(data.role_contacts||[]),...(data.contacts||[])]){
-    if(!directory.has(row.supplier))directory.set(row.supplier,[]);
-    directory.get(row.supplier).push(row);
-  }
-  const contactKey=contactQuery.trim().toLowerCase();
-  const supplierAccounts = new Map((workspace?.supplier_accounts||[]).map(a=>[a.supplier,a]));
-  const confirmations = new Map((workspace?.supplier_confirmations||[]).map(r=>[r.supplier,r.confirmed_on]));
-  const suppliers=(data.suppliers||[]).map(s=>{
-    const a=supplierAccounts.get(s.code);
-    const contact_rows=directory.get(s.code)||[];
-    const matching=contact_rows.filter(c=>[c.name,c.email,c.phone,c.role,c.job].filter(Boolean).some(text=>String(text).toLowerCase().includes(contactKey)));
-    return {...s,contact_matches:matching.length,contact_names:[...new Set(matching.map(c=>c.name).filter(Boolean))].join('、'),
-      supplier_code:s.code,synced_at:dayTime(s.synced_at),account_name:a?.name,enabled:a?.enabled,recovery_email:a?.recovery_email,
-      supplier_status:s.active===undefined||s.active?'有效':'停用', contact_confirmed:confirmations.get(s.code)||'待首次确认',
-      account_status:workspace?.can_manage?(a?(a.enabled?'已启用':'已停用'):'未创建'):null};
+  const [supplierQuery,setSupplierQuery]=useState('');
+  const [status,setStatus]=useState('');
+  const [accountState,setAccountState]=useState('');
+  const [activity,setActivity]=useState('all'),[detailCode,setDetailCode]=useState('');
+  const manages=Boolean(workspace?.can_manage);
+  const catalog=useCatalog('suppliers',{q:supplierQuery,contact:contactQuery,active:status,account:accountState,directory:'1',
+    ...(manages?{activity}: {})});
+  const suppliers=catalog.rows.map(s=>{
+    return {...s,supplier_code:s.code,synced_at:dayTime(s.synced_at),
+      activity_label:activityNames[s.activity_status],display_login:s.last_login_at?dayTime(s.last_login_at):'从未登录',display_action:dayTime(s.last_action_at),
+      supplier_status:s.active===undefined||s.active?'有效':'停用', contact_confirmed:s.confirmed_on||'待首次确认',
+      account_status:manages?(s.account_name?(s.enabled?'已启用':'已停用'):'未创建'):null};
   });
   const current = suppliers.find(s=>s.supplier_code===selected);
-  const contacts=(data.contacts||[]).filter(c=>!contactSupplier||c.supplier===contactSupplier);
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
     <Panel title="供应商账号与主数据">
-      {workspace?.can_manage&&current&&<SupplierAccountEditor key={current.supplier_code} current={current} save={save} onCancel={()=>setSelected('')}/>}
+      {manages&&catalog.activitySummary&&<div className="admin-metrics activity-counts">{activityFilters.map(([code,title])=>
+        <button type="button" className="admin-metric" aria-pressed={activity===code} key={code}
+          onClick={()=>setActivity(code===activity?'all':code)}><span>{title}</span><strong>{catalog.activitySummary[code]??0}</strong></button>)}</div>}
+      {manages&&current&&<SupplierAccountEditor key={current.supplier_code} current={current} save={save} onSaved={catalog.retry} onCancel={()=>setSelected('')}/>}
       <Field label="按联系人筛选供应商" placeholder="姓名、邮箱、电话或职务" value={contactQuery} onChange={setContactQuery}/>
-      <SearchTable rows={suppliers.filter(s=>!contactKey||s.contact_matches)} searchLabel="搜索厂商代码、账号或名称" searchPlaceholder="厂商代码、账号或供应商名称"
-        searchColumns={['supplier_code','account_name','name','address','source']} cols={['supplier_code','name','address','source','synced_at','supplier_status','contact_names',...(workspace?.can_manage?['account_status','contact_confirmed']:[])]}
-        columnLabels={{...tables.supplier,contact_names:'联系人'}} filters={{supplier_status:['有效','停用'],...(workspace?.can_manage?{account_status:['未创建','已启用','已停用']}:{})}} actions={s=><>
+      <div className="toolbar">
+        <Field label="搜索厂商代码、账号或名称" type="search" value={supplierQuery} onChange={setSupplierQuery}/>
+        <Field label="供应商状态" value={status} onChange={setStatus} options={[['','全部'],['1','有效'],['0','停用']]}/>
+        {workspace?.can_manage&&<Field label="账号状态" value={accountState} onChange={setAccountState}
+          options={[['','全部'],['missing','未创建'],['enabled','已启用'],['disabled','已停用']]}/>}
+        {manages&&<Field label="账号活跃度" value={activity} onChange={setActivity} options={[['all','全部'],...activityFilters]}/>}
+      </div>
+      {manages&&<SupplierExport catalog={catalog}/>}
+      <Table {...catalog.tableFilters} rows={suppliers} cols={['supplier_code','name',...(manages?['activity_label','display_login','display_action']:[]),'address','source','synced_at','supplier_status','contact_names',...(manages?['account_status','contact_confirmed']:[])]}
+        columnLabels={{...tables.supplier,contact_names:'联系人',activity_label:'活跃状态',display_login:'最近登录',display_action:'最近业务操作'}} actions={s=><div className="supplier-list-actions">
+          {manages&&<Btn link onClick={()=>setDetailCode(s.supplier_code)}>活跃明细</Btn>}
           {workspace?.can_manage&&<Btn link onClick={()=>setSelected(s.supplier_code)}>{s.account_name?'编辑账号':'开通账号'}</Btn>}
-          <Btn link onClick={()=>setContactSupplier(s.supplier_code)}>查看联系人</Btn>
-          <Btn link onClick={()=>setContactSupplier(s.supplier_code)}>查看培训档案</Btn>
-        </>}/>
+          <Btn link onClick={()=>{setContactSupplier(s.supplier_code);locate(contactSection)}}>查看联系人</Btn>
+          <Btn link onClick={()=>{setTrainingSupplier(s.supplier_code);locate(trainingSection)}}>查看培训档案</Btn>
+        </div>}/>
+      <CatalogControls catalog={catalog}/>
     </Panel>
-    <SupplierLearningFile supplier={contactSupplier}/>
-    <Panel title="环保联系人">
+    {manages&&detailCode&&<SupplierActivityDetail key={detailCode} supplier={detailCode} onClose={()=>setDetailCode('')}
+      onChange={catalog.retry} save={save}/>}
+    <div ref={trainingSection}><SupplierLearningFile supplier={trainingSupplier}/></div>
+    <div ref={contactSection}><Panel title="环保联系人">
       <div className="admin-inline-fields">
-        <Field label="供应商" value={contactSupplier} onChange={setContactSupplier} options={[[ '','全部供应商'],...suppliers.map(s=>[s.supplier_code,`${s.supplier_code} · ${s.name}`])]}/>
+        <Field label="供应商代码" value={contactSupplier} placeholder="全部供应商" onChange={setContactSupplier}/>
         {can(data,'contact')&&<Btn onClick={()=>open('action',{action:'contact',supplier:contactSupplier})}>新增联系人</Btn>}
       </div>
       <h4>供应商负责人</h4>
-      <SearchTable rows={(data.role_contacts||[]).filter(c=>!contactSupplier||c.supplier===contactSupplier)}
+      <CatalogTable kind="role-contacts" filters={{supplier:contactSupplier}} searchLabel="搜索负责人"
         cols={['supplier','role','name','email','phone']} columnLabels={{role:'负责人类型',name:'姓名'}}/>
       <h4>其他联系人</h4>
-      <SearchTable rows={contacts} cols={['supplier','name','job','email','phone']} columnLabels={tables.contact}
+      <CatalogTable kind="contacts" filters={{supplier:contactSupplier}} searchLabel="搜索联系人" cols={['supplier','name','job','email','phone']} columnLabels={tables.contact}
         actions={can(data,'contact')?r=><>
           <Btn link onClick={()=>open('action',{...r,action:'contact'})}>编辑</Btn>
           <Btn link onClick={()=>open('action',{...r,action:'remove_contact'})}>移除</Btn>
         </>:undefined}/>
-    </Panel>
+    </Panel></div>
   </div>;
 }
 
-export function SurveyReview({task,save,attachments,replyAttachments,rectification,reviewStage}) {
+export function SurveyReview({task,save,attachments,replyAttachments,rectification,reviewStage,onDecided}) {
   const {data,refresh} = useApp();
   const [reason,setReason]=useState('');
   const [decision,setDecision]=useState('approve');
@@ -368,16 +432,19 @@ export function SurveyReview({task,save,attachments,replyAttachments,rectificati
         await api('/api/admin/survey_review',payload);
         await refresh();
       }
-      return decision==='approve'?'已审核通过。':'已驳回，供应商可补充后重新提交。';
+      const message=decision==='approve'?'已审核通过。':'已驳回，供应商可补充后重新提交。';
+      onDecided?.(message);
+      return message;
     });
   }
   return <article className="admin-review">
-    <h4>{title} · {task.supplier}</h4>
+    <h4>{title}</h4>
     <p className="admin-survey-prompt">{task.survey_prompt}</p>
     <ErrorText error={fileError}/>
     {!files&&!fileError&&<p className="hint" role="status">正在读取调查附件…</p>}
     {!!files?.length&&<><h5>需求附件</h5><AttachmentLinks files={files} downloadButtons/></>}
-    <dl><dt>{terms.flowNumber}</dt><dd>{task.id}</dd><dt>{terms.flowStatus}</dt><dd>{statusName(task)}</dd>
+    <dl><dt>供应商</dt><dd><SupplierIdentity code={task.supplier} name={task.supplier_name}/></dd>
+      <dt>{terms.flowNumber}</dt><dd>{task.id}</dd><dt>{terms.flowStatus}</dt><dd>{statusName(task)}</dd>
       <dt>{terms.flowDue}</dt><dd>{fmt(dayTime(task.due))}</dd>
       {response&&<><dt>供应商反馈</dt><dd>{response}</dd></>}
       {task.review_note&&<><dt>{terms.flowNote}</dt><dd>{task.review_note}</dd></>}</dl>
@@ -396,9 +463,19 @@ export function SurveyReview({task,save,attachments,replyAttachments,rectificati
 }
 
 export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
-  const {data,open} = useApp();
+  const {data,refresh} = useApp();
   const [detail,setDetail]=useState(null);
   const [error,setError]=useState(null);
+  const [intent,chooseMaterial]=useState(null);
+  const [message,notify]=useState('');
+  const [generation,reload]=useState(0);
+  async function updateMaterials(result){
+    chooseMaterial(null);
+    notify(result);
+    reload(n=>n+1);
+    try{await refresh();}
+    catch{notify(result+' 待办列表刷新失败，请刷新页面查看最新状态。');}
+  }
   useEffect(()=>{
     const request=new AbortController();
     setError(null);setDetail(null);
@@ -406,17 +483,23 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
       .then(result=>{if(!request.signal.aborted)setDetail(result);})
       .catch(e=>{if(!request.signal.aborted)setError(e);});
     return ()=>request.abort();
-  },[task.id,task.state,task.submitted_at,task.round_token]);
+  },[task.id,task.state,task.submitted_at,task.round_token,generation]);
   const record=detail?.task||task;
   const fromSnapshot=detail?.evidence_source==='certification_snapshot';
   const materials=new Map(data.materials.map(row=>[row.id,row]));
-  const linked=(detail?.links||[]).map(row=>({...row,...associationUsage(row),flow_status:statusName((!fromSnapshot&&materials.get(row.material))||row)}));
+  const linked=(detail?.links||[]).map(row=>{
+    const current=materials.get(row.material);
+    const same=!fromSnapshot&&current?.revision===row.revision&&current?.state===row.state;
+    return {...row,...associationUsage(row),flow_status:statusName(same?current:row)};
+  });
   return <div className="admin-task-detail">
     {record.kind==='环保调查'&&record.state==='REVIEW'&&data.user.role==='reader'&&<p className="hint">当前账号仅可查看。办理审核需要“内部审核”权限。</p>}
-    {record.kind==='环保调查'&&detail&&<SurveyReview key={[task.id,record.state,detail.review_stage?.round_token].join('|')} task={record}
+    {record.kind==='环保调查'&&detail&&<SurveyReview key={[task.id,record.state,detail.review_stage?.round_token].join('|')} task={record} onDecided={onDecided}
       reviewStage={detail.review_stage} rectification={detail.rectification} attachments={detail.survey_attachments||[]}
       replyAttachments={detail.survey_reply_attachments||[]}/>}
+    {message&&<p className="good" role="status">{message}</p>}
     <ErrorText error={error}/>
+    {error&&<Btn quiet onClick={()=>reload(n=>n+1)}>重新读取流程</Btn>}
     {!detail&&!error&&<p role="status">正在读取流程 {task.id}…</p>}
     {detail&&<>
       {record.kind!=='环保调查'&&<>
@@ -425,7 +508,7 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
             <div><dt>{terms.flowNumber}</dt><dd>{record.id}</dd></div>
             <div><dt>物料编码</dt><dd>{fmt(record.item)}</dd></div>
             <div><dt>物料名称</dt><dd>{fmt(detail.description||record.item_name)}</dd></div>
-            <div><dt>供应商</dt><dd>{fmt(record.supplier)}</dd></div>
+            <div><dt>供应商</dt><dd><SupplierIdentity code={record.supplier} name={record.supplier_name}/></dd></div>
             <div><dt>办理状态</dt><dd>{statusName(record)}{readOnly||data.user.role==='reader'?' · 仅查看':''}</dd></div>
             <div><dt>{terms.flowDue}</dt><dd>{fmt(dayTime(record.due))}</dd></div>
             <div><dt>供应商送审时间</dt><dd>{fmt(dayTime(record.submitted_at))}</dd></div>
@@ -442,8 +525,9 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
             columnLabels={{material:terms.materialCode,name:terms.materialName,revision:'版本',subpart:terms.subpart,
               totalWeight:terms.totalWeight,unit:terms.weightUnit,flow_status:terms.flowStatus}}
             empty="本流程暂无关联均质材料。" mobileColumns={['material','name','revision','subpart','totalWeight','unit','flow_status']}
-            actions={r=><Btn link onClick={()=>open('material',{material:r.material,
-              historyRevision:fromSnapshot?r.revision:undefined,historyName:r.name,flowQuery:history,readOnly:true})}>查看</Btn>}/>
+            actions={row=><LinkedMaterialActions row={row} current={materials.get(row.material)}
+              task={record} detail={detail} history={history} readOnly={readOnly} choose={chooseMaterial}/>}/>
+          {intent&&<LinkedMaterialDecision intent={intent} task={record} close={()=>chooseMaterial(null)} done={updateMaterials}/>}
         </Panel>
         <CertificationReview key={[task.id,record.state,detail.review_stage?.round_token].join('|')} task={record} detail={detail}
           readOnly={readOnly} done={onDecided}/>
@@ -454,45 +538,116 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
   </div>;
 }
 
-const supplierNameOrder=new Intl.Collator('zh-CN-u-co-pinyin',{numeric:true,sensitivity:'base'});
+
+function SurveyRecipients({picked,suppliers,toggle,clear,disabled}) {
+  const {data}=useApp();
+  const [page,go]=useState(1);
+  const pages=Math.ceil(picked.size/8),current=Math.min(page,pages);
+  const visible=new Set(suppliers.map(s=>s.code));
+  const entries=[...picked].slice((current-1)*8,current*8).map(([supplier,supplier_name])=>({supplier,supplier_name}));
+  const rows=useNamedRows(entries,true,data.user.name);
+  return <>
+    <ul>{rows.map(({supplier,supplier_name})=><li key={supplier}>
+      <span>{supplier_name&&supplier_name!==supplier?supplier_name+' · ':''}{supplier}
+        {!visible.has(supplier)&&<small>（不在当前页）</small>}</span>
+      <Btn link disabled={disabled} aria-label={'移除 '+supplier} onClick={()=>toggle(supplier,false)}>移除</Btn>
+    </li>)}</ul>
+    <div className="bulk-targets-heading">
+      {pages>1&&<><Btn quiet disabled={disabled||current===1} onClick={()=>go(current-1)}>上一组</Btn>
+        <span>已选名单 {current} / {pages}</span>
+        <Btn quiet disabled={disabled||current===pages} onClick={()=>go(current+1)}>下一组</Btn></>}
+      <Btn link disabled={disabled} onClick={clear}>清空已选</Btn>
+    </div>
+  </>;
+}
 
 function Surveys({workspace,loading,error,save}) {
   const {data,navigate} = useApp();
   const [title,setTitle]=useState('');
   const [prompt,setPrompt]=useState('');
   const [due,setDue]=useState(()=>nextWeek(data.today));
-  const [picked,setPicked]=useState(()=>new Set());
+  const [picked,setPicked]=useState(()=>new Map());
   const [query,setQuery]=useState('');
   const [reviewId,setReviewId]=useState(null);
+  const [reviewMessage,setReviewMessage]=useState('');
   const [files,setFiles]=useState([]);
   const filePicker=useRef(null);
   const supplierPicker=useRef(null);
   const fileHelp=useId();
   const form=useSubmit();
-  const filter=query.toLowerCase().trim();
-  const eligible=useMemo(()=>(data.suppliers||[]).filter(s=>s.active===undefined||s.active)
-    .sort((a,b)=>supplierNameOrder.compare(a.name||a.code,b.name||b.code)||supplierNameOrder.compare(a.code,b.code)),[data.suppliers]);
-  const suppliers=eligible.filter(s=>`${s.code} ${s.name}`.toLowerCase().includes(filter));
-  const supplierNames=useMemo(()=>new Map((data.suppliers||[]).map(s=>[s.code,s.name])),[data.suppliers]);
+  const term=query.trim();
+  const catalog=useCatalog('suppliers',{active:'1',target_q:term,order:'name'},!!workspace?.can_manage);
+  const suppliers=catalog.rows;
+  const hasEligible=data.catalog_available?.active_suppliers;
+  const [selecting,setSelecting]=useState(false),[selectionError,setSelectionError]=useState('');
+  const [activeCount,setActiveCount]=useState(0);
+  const selection=useRef(null),sending=useRef(false);
+  useEffect(()=>()=>selection.current?.abort(),[]);
+  useEffect(()=>{
+    if(!term&&!catalog.loading&&!catalog.error)setActiveCount(catalog.total);
+  },[term,catalog.loading,catalog.error,catalog.total]);
+  const locked=selecting||form.busy;
+  const hidden=picked.size-suppliers.filter(s=>picked.has(s.code)).length;
+  const warning=activeCount&&picked.size===activeCount?'已选择全部启用供应商。':picked.size>=100?'本次将批量通知大量供应商。':'';
+  function toggle(code,checked,name){
+    setPicked(previous=>{
+      const next=new Map(previous);
+      if(checked)next.set(code,name);else next.delete(code);
+      return next;
+    });
+  }
+  async function selectScope(all) {
+    if(selection.current||sending.current||(!all&&(!term||!catalog.total||catalog.loading||catalog.error)))return;
+    const controller=new AbortController();
+    selection.current=controller;setSelecting(true);setSelectionError('');
+    try {
+      const url='/api/catalog/active-supplier-codes'+(all?'':'?'+new URLSearchParams({target_q:term}));
+      const result=await api(url,undefined,controller.signal);
+      if(controller.signal.aborted)return;
+      const codes=result.codes;
+      if(!Array.isArray(codes)||!codes.length||codes.some(c=>typeof c!=='string'||!c.trim())||
+        new Set(codes).size!==codes.length||(!all&&(result.target_q!==term||codes.length!==catalog.total))){
+        catalog.retry();
+        throw Error('供应商名单已变化或查询结果不完整，原有选择已保留，请核对后重试。');
+      }
+      if(all){
+        setActiveCount(codes.length);
+        if(!window.confirm('确定选择全部 '+codes.length+' 家启用供应商？\n此操作会忽略搜索条件并替换当前名单。点击「下发调查」并确认后才会发送。'))return;
+      }
+      const names=new Map(suppliers.map(s=>[s.code,s.name]));
+      setPicked(new Map(codes.map(code=>[code,names.get(code)??picked.get(code)])));
+    } catch(e) { if(!controller.signal.aborted)setSelectionError(e.message); }
+    finally {selection.current=null;if(!controller.signal.aborted)setSelecting(false);}
+  }
   const tasks=(data.tasks||[]).filter(t=>t.kind==='环保调查');
   const selected=tasks.find(t=>t.id===reviewId);
   function submit(e) {
+    e.preventDefault();
+    if(sending.current||selection.current||!picked.size||catalog.loading||!title.trim()||!prompt.trim())return;
+    const codes=[...picked.keys()];
+    const names=codes.slice(0,8).map(c=>picked.get(c)&&picked.get(c)!==c?picked.get(c)+' · '+c:c);
+    const summary=[warning,'确认向 '+codes.length+' 家供应商下发「'+title.trim()+'」？',
+      hidden?'其中 '+hidden+' 家不在当前列表页，仍会收到调查。':'',
+      ...names,codes.length>8?'完整名单请在页面核对。':'','确认后会创建任务并按联系方式发送通知。'];
+    if(!window.confirm(summary.filter(Boolean).join('\n')))return;
+    sending.current=true;
     form.submit(e,async()=>{
       const newAttachments=await readAttachmentFiles(files,'调查');
-      const result=await save('survey',{title:title.trim(),prompt:prompt.trim(),due,suppliers:[...picked],
+      const result=await save('survey',{title:title.trim(),prompt:prompt.trim(),due,suppliers:codes,
         new_attachments:newAttachments},{updateOverview:true});
       const count=result.task_count??picked.size;
-      setTitle('');setPrompt('');setPicked(new Set());setQuery('');setFiles([]);
+      setTitle('');setPrompt('');setPicked(new Map());setQuery('');setFiles([]);setSelectionError('');
       if(filePicker.current)filePicker.current.value='';
       if(supplierPicker.current)supplierPicker.current.open=false;
       return `已向 ${count} 家供应商下发环保调查。`;
-    });
+    }).finally(()=>{sending.current=false;});
   }
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
-    {workspace?.can_manage&&!eligible.length&&<Panel title="发起环保调查"><p className="hint">同步有效供应商后，可选择接收调查的厂商。</p>
+    {workspace?.can_manage&&!hasEligible&&<Panel title="发起环保调查"><p className="hint">同步有效供应商后，可选择接收调查的厂商。</p>
       <Btn quiet onClick={()=>navigate?.('供应商管理')}>查看供应商</Btn></Panel>}
-    {workspace?.can_manage&&!!eligible.length&&<Panel title="发起环保调查"><form className="admin-form" onSubmit={submit}>
+    {workspace?.can_manage&&!!hasEligible&&<Panel title="发起环保调查"><form className="admin-form" onSubmit={submit}>
+      <fieldset className="survey-fields" disabled={locked}>
       <div className="admin-inline-fields">
         <Field label={terms.surveyTheme} required value={title} maxLength={150} onChange={setTitle}/>
         <Field label={terms.flowDue} type="date" required min={data.today} value={due} onChange={setDue}/>
@@ -511,34 +666,41 @@ function Surveys({workspace,loading,error,save}) {
       <details ref={supplierPicker} className="admin-supplier-disclosure">
         <summary>选择供应商（已选 {picked.size} 家）</summary>
         <div className="admin-inline-fields">
-          <Field label="搜索供应商" type="search" value={query} onChange={setQuery} placeholder="编码或名称"/>
-          <Btn quiet disabled={picked.size===eligible.length} onClick={()=>setPicked(new Set(eligible.map(s=>s.code)))}>全选所有供应商</Btn>
-          <Btn quiet disabled={!picked.size} onClick={()=>setPicked(new Set())}>清空已选</Btn>
+          <Field label="搜索供应商" type="search" value={query} maxLength={200} onChange={value=>{setQuery(value);setSelectionError('');}}
+            onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}} placeholder="编码或名称"/>
+          <Btn quiet disabled={!term||!catalog.total||catalog.loading||!!catalog.error} onClick={()=>selectScope(false)}>
+            仅选搜索结果{term&&!catalog.loading?'（'+catalog.total+' 家）':''}</Btn>
+          <Btn link onClick={()=>selectScope(true)}>全选所有启用供应商</Btn>
         </div>
+        <p className="hint">逐家勾选可跨页累加。「仅选搜索结果」用所有匹配项替换已选名单。全选所有启用供应商会忽略搜索条件。</p>
         <div className="admin-supplier-picker" role="group" aria-label="可选供应商">{suppliers.map(s=><label key={s.code} className="check">
-          <input type="checkbox" checked={picked.has(s.code)} onChange={e=>{
-            const checked=e.target.checked;
-            setPicked(value=>{
-              const next=new Set(value);
-              if(checked)next.add(s.code);
-              else next.delete(s.code);
-              return next;
-            });
-          }}/>
+          <input type="checkbox" checked={picked.has(s.code)} onChange={e=>toggle(s.code,e.target.checked,s.name)}/>
           {s.name} · {s.code}
         </label>)}</div>
-        {!suppliers.length&&<p className="hint">没有匹配的供应商。</p>}
+        {!catalog.loading&&!catalog.error&&!suppliers.length&&<p className="hint">没有匹配的供应商。</p>}
+        <CatalogControls catalog={catalog}/>
       </details>
-      <div className="actions"><button disabled={form.busy||!picked.size||!title.trim()||!prompt.trim()}>{form.busy?'正在下发…':'下发调查'}</button></div>
+      </fieldset>
+      {selecting&&<p role="status">正在核对供应商名单…</p>}
+      <ErrorText error={selectionError}/>
+      {picked.size>0&&<div className="bulk-targets">
+        <strong role="status">实际接收名单 · {picked.size} 家供应商</strong>
+        {(warning||hidden>0&&!catalog.loading)&&<p className="bulk-targets-warning" role="alert">{warning}
+          {hidden>0&&!catalog.loading?'有 '+hidden+' 家不在当前列表页，仍会收到调查。':''}</p>}
+        <SurveyRecipients picked={picked} suppliers={suppliers} toggle={toggle} disabled={locked} clear={()=>setPicked(new Map())}/>
+      </div>}
+      <div className="actions"><button disabled={locked||catalog.loading||!picked.size||!title.trim()||!prompt.trim()}>{form.busy?'正在下发…':'下发调查'+(picked.size?'（'+picked.size+' 家）':'')}</button></div>
       {form.feedback}
     </form></Panel>}
     <Panel title="调查批次"><SearchTable rows={workspace?.survey_batches||[]} cols={['title','due','task_count','open_count','review_count','closed_count']} columnLabels={tables.survey}/></Panel>
     <Panel title="供应商调查反馈">
-      {selected&&<><SurveyReview key={selected.id+'|'+(selected.round_token||'')} task={selected} save={save}/><Btn quiet onClick={()=>setReviewId(null)}>收起反馈</Btn></>}
-      <SearchTable rows={tasks.map(t=>({...t,title:t.survey_title||t.reason,supplier_name:supplierNames.get(t.supplier),flow_status:statusName(t)}))}
+      {reviewMessage&&<p role="status">{reviewMessage}</p>}
+      {selected&&<><SurveyReview key={selected.id+'|'+(selected.round_token||'')} task={selected} save={save} onDecided={message=>{setReviewMessage(message);setReviewId(null)}}/><Btn quiet onClick={()=>setReviewId(null)}>收起反馈</Btn></>}
+      <SearchTable rows={tasks.map(t=>({...t,title:t.survey_title||t.reason,flow_status:statusName(t)}))}
         cols={['id','title','supplier','due','flow_status']} columnLabels={{...tables.survey,id:terms.flowNumber,flow_status:terms.flowStatus}}
         searchLabel="按环保调查主题、流程编号或供应商搜索" searchPlaceholder="按环保调查主题、流程编号或供应商搜索"
         searchColumns={['title','id','supplier','supplier_name']}
+        renderCell={(column,row)=>column==='supplier'?<SupplierIdentity code={row.supplier} name={row.supplier_name}/>:undefined}
         filters={{flow_status:[...new Set(tasks.map(statusName))]}} actions={t=><Btn link onClick={()=>setReviewId(t.id)}>{
           t.state==='REVIEW'&&data.user.role==='reviewer'?'审核反馈':terms.viewFlow}</Btn>}/>
     </Panel>
@@ -593,22 +755,21 @@ export function ProductLookup({selectedBom,selectBom,disabled}) {
   const {data,open} = useApp();
   const [query,setQuery] = useState('');
   const needle=query.trim().toLowerCase();
-  const boms=data.boms||[];
-  const items=data.items||[];
-  const foundItems=needle?items.filter(i=>`${i.code} ${i.description||''}`.toLowerCase().includes(needle)):[];
-  const foundBoms=needle?boms.filter(b=>`${b.bom} ${b.project}`.toLowerCase().includes(needle)):[];
-  const [limit,setLimit]=useState(20);
+  const bomCatalog=useCatalog('boms',{q:needle},!!needle);
+  const itemCatalog=useCatalog('items',{q:needle},!!needle);
+  const foundItems=itemCatalog.rows,foundBoms=bomCatalog.rows;
   return <Panel title="按料号或 BOM 查询环保资料">
-    <Field label="料号、品名、BOM 编号或项目" type="search" placeholder="输入编号或名称" value={query} onChange={v=>{setQuery(v);setLimit(20);}}/>
+    <Field label="料号、品名、BOM 编号或项目" type="search" placeholder="输入编号或名称" value={query} onChange={setQuery}/>
     {needle&&<div className="admin-product-results" aria-live="polite">
-      {!foundItems.length&&!foundBoms.length&&<p className="hint">没有匹配的物料或 BOM。</p>}
-      {!!foundItems.length&&<><h4>物料（{foundItems.length}）</h4><Table rows={foundItems.slice(0,limit)} cols={['code','description']}
+      {!itemCatalog.loading&&!bomCatalog.loading&&!itemCatalog.error&&!bomCatalog.error&&!foundItems.length&&!foundBoms.length&&<p className="hint">没有匹配的物料或 BOM。</p>}
+      {(!!foundItems.length||itemCatalog.hasColumns)&&<><h4>物料（{itemCatalog.total}）</h4><Table {...itemCatalog.tableFilters} rows={foundItems} cols={['code','description']}
         actions={item=><><Btn link onClick={()=>open('item',{item:item.code})}>查看环保资料</Btn>
           {['reader','reviewer'].includes(data.user.role)?<ItemDossierDownload key={item.code} item={item.code}/>:
             <a href={'/api/item?'+new URLSearchParams({item:item.code,export:'1'})}>导出物料明细</a>}</>}/></>}
-      {!!foundBoms.length&&<><h4>项目与 BOM（{foundBoms.length}）</h4><Table rows={foundBoms.slice(0,limit)} cols={['project','bom']}
+      <CatalogControls catalog={itemCatalog}/>
+      {(!!foundBoms.length||bomCatalog.hasColumns)&&<><h4>项目与 BOM（{bomCatalog.total}）</h4><Table {...bomCatalog.tableFilters} rows={foundBoms} cols={['project','bom']}
         actions={b=><Btn link disabled={disabled} onClick={()=>selectBom(bomKey(b))}>{bomKey(b)===selectedBom?'查看当前 BOM':'选择并查看'}</Btn>}/></>}
-      {Math.max(foundItems.length,foundBoms.length)>limit&&<Btn quiet onClick={()=>setLimit(limit+30)}>继续显示</Btn>}
+      <CatalogControls catalog={bomCatalog}/>
     </div>}
   </Panel>;
 }
@@ -620,12 +781,14 @@ export function ManualIssue() {
   const [reason,setReason] = useState('');
   const itemId=useId();
   const form=useSubmit();
+  const reviewer=data.user.role==='reviewer';
+  const itemOptions=useCatalog('items',{q:item.trim()},reviewer&&!!item.trim());
+  const sourceOptions=useCatalog('relations',{item:item.trim(),eligible:'1'},reviewer&&!!item.trim());
   if (data.user.role!=='reviewer') return null;
-  if (!data.relations?.some(r=>r.active)) return <Panel title="补发物料环保认证">
+  if (!data.catalog_available?.relations) return <Panel title="补发物料环保认证">
     <p className="empty">ERP 同步有效的物料和供货关系后，可在此为漏发的认证任务补发。</p>
   </Panel>;
-  const inactive=new Set((data.suppliers||[]).filter(s=>s.active===0||s.active===false).map(s=>s.code));
-  const sources=(data.relations||[]).filter(r=>r.item===item.trim()&&r.active&&!inactive.has(r.supplier));
+  const sources=sourceOptions.rows;
   const selected=sources.find(r=>source===JSON.stringify([r.supplier,r.mpn,r.brand]));
   return <Panel title="补发物料环保认证">
     <p className="hint">ERP 未下发时可在这里选择有效供货来源，注明补发原因。</p>
@@ -636,12 +799,14 @@ export function ManualIssue() {
       return result.existing?`已有待办任务 ${result.task_id}。`:`任务 ${result.task_id} 已下发。`;
     })}>
       <Field label="物料编码" value={item} onChange={value=>{setItem(value);setSource('');}} list={itemId} required/>
-      <datalist id={itemId}>{(data.items||[]).map(i=><option key={i.code} value={i.code}>{i.description}</option>)}</datalist>
-      <Field label="供货来源" required value={source} onChange={setSource} options={[[ '','请选择'],...sources.map(r=>[JSON.stringify([r.supplier,r.mpn,r.brand]),`${r.supplier} · ${r.brand} · ${r.mpn}`])]}/>
+      <datalist id={itemId}>{itemOptions.rows.map(i=><option key={i.code} value={i.code}>{i.description}</option>)}</datalist>
+      <Field label="供货来源" required value={source} onChange={setSource} options={[[ '','请选择'],...sources.map(r=>[JSON.stringify([r.supplier,r.mpn,r.brand]),[r.supplier,r.supplier_name,r.brand,r.mpn].filter(Boolean).join(" · ")])]}/>
       <Field label="补发原因" value={reason} required maxLength={1000} onChange={setReason}/>
       <button disabled={form.busy||!selected||!reason.trim()}>{form.busy?'正在下发…':'下发任务'}</button>
     </form>
-    {item.trim()&&!sources.length&&<p className="hint">没有匹配的有效供货来源。</p>}
+    {itemOptions.total>itemOptions.limit&&<div aria-label="候选物料"><CatalogControls catalog={itemOptions}/></div>}
+    {item.trim()&&<CatalogControls catalog={sourceOptions}/>}
+    {item.trim()&&!sourceOptions.loading&&!sourceOptions.error&&!sources.length&&<p className="hint">没有匹配的有效供货来源。</p>}
     {form.feedback}
   </Panel>;
 }
@@ -690,7 +855,7 @@ export function StandardsPage() {
 const workspacePages={工作台:Dashboard,系统管理:Announcements,系统设置:Settings,供应商管理:Suppliers,环保调查:Surveys};
 
 export default function AdminPortal({page,children}) {
-  const state=useAdminWorkspace();
+  const state=useAdminWorkspace(page);
   const Screen=workspacePages[page];
   return Screen?<Screen {...state}>{children}</Screen>:children;
 }

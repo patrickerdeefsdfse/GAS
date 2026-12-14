@@ -15,7 +15,13 @@ def subject(record):
     return "material", js([record["id"], record["revision"]])
 
 
-def stage(db, record):
+def stage(db, record, *, internal=True):
+    if not internal:
+        public=one(db,"""select round_token,(reviewer is not null) as under_review from flow_review_stage
+                         where subject=? and ref=?""",*subject(record))
+        if public:
+            public["under_review"]=bool(public["under_review"])
+        return public
     return one(db, """select s.round_token,s.reviewer,s.started_at,
                         (s.reviewer is not null and a.name is null) as can_reassign
                       from flow_review_stage s left join account a

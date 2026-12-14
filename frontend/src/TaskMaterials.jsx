@@ -1,11 +1,15 @@
-import React,{useState} from 'react';
+import React,{useContext,useRef,useState} from 'react';
 import {api,localMinute,reportLibraryStatus,terms} from './domain';
 import {Btn,Panel,SearchTable,useApp} from './ui';
-import {useSupplierText} from './SupplierLanguage';
+import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import {statusName} from './TaskCenter';
+import './bulk-targets.css';
 
 function BulkAssociations({task,materials}) {
   const {data,refresh}=useApp(),t=useSupplierText();
+  const english=useContext(SupplierLanguage)==='en';
+  const w=(zh,en)=>english?en:zh;
+  const sending=useRef(false);
   const [mode,setMode]=useState('select'),[query,search]=useState(''),[itemQuery,searchItems]=useState('');
   const [source,setSource]=useState(''),[chosen,choose]=useState({}),[extra,setExtra]=useState([]);
   const [busy,setBusy]=useState(false),[message,setMessage]=useState('');
@@ -13,24 +17,36 @@ function BulkAssociations({task,materials}) {
   const sources=[...new Set(materials.flatMap(m=>(m.linked_items||[]).map(i=>i.code)))].filter(item=>item!==task.item);
   const historical=data.tasks.filter(r=>r.supplier===task.supplier&&r.structure_approved_at&&r.id!==task.id);
   const match=(text,search)=>String(text).toLowerCase().includes(search.trim().toLowerCase());
+  const visible=targets.filter(r=>match([r.item,r.description,r.item_name].join(' '),itemQuery));
+  const byId=new Map(targets.map(row=>[row.id,row]));
+  const recipients=[task,...extra.map(id=>byId.get(id)||{id})];
+  const hidden=extra.length-visible.filter(row=>extra.includes(row.id)).length;
+  const stale=extra.some(id=>!byId.has(id));
+  const label=r=>[r.item||w('已不可选','No longer available'),r.mpn,'#'+r.id].filter(Boolean).join(' · ');
+  const remove=id=>setExtra(previous=>previous.filter(value=>value!==id));
   function update(id,field,value){choose(prev=>({...prev,[id]:{...prev[id],[field]:value}}));}
   function toggle(row){
     choose(prev=>{const next={...prev};if(next[row.id])delete next[row.id];
       else next[row.id]={weight:'',part:''};return next;});
   }
   async function submit(){
-    if(busy)return;
-    const tasks=[task.id,...extra],entries=Object.entries(chosen).map(([material,{part,weight}])=>({
+    if(busy||sending.current||stale)return;
+    const tasks=recipients.map(r=>r.id),entries=Object.entries(chosen).map(([material,{part,weight}])=>({
       material,path:[{name:part.trim(),qty:1}],weight:Number(weight),unit:'g'}));
     if(mode!=='select'?!source:!entries.length||entries.some(e=>!(e.weight>0)||!e.path[0].name)){
       setMessage(t('请选择来源，或为所选材料填写子部件名称和正数重量。'));return;
     }
-    setBusy(true);setMessage('');
+    const sourceText=mode==='select'?w('已选均质材料 '+entries.length+' 种',entries.length+' selected material(s)'):
+      mode==='history'?w('复制历史流程 #','Copy from workflow #')+source:w('复制来源料号 ','Copy from item ')+source;
+    const question=w('确认关联到以下 '+tasks.length+' 个任务？','Link to these '+tasks.length+' tasks?');
+    const summary=recipients.slice(0,8).map(label).join('\n')+(tasks.length>8?w('\n其余任务请核对页面清单。','\nSee the full list on the page.'):'');
+    if(!window.confirm([question,sourceText,hidden?w('另选的任务中有 '+hidden+' 个未在当前搜索结果显示。',hidden+' additional selection(s) are outside the current search results.'):'',summary].filter(Boolean).join('\n')))return;
+    sending.current=true;setBusy(true);setMessage('');
     try{
       const basis=mode==='history'?{source_task:Number(source)}:mode==='copy'?{source_item:source}:{entries};
       const reply=await api('/api/action/batch_link',{tasks,...basis});
       choose({});setExtra([]);setSource('');await refresh();setMessage(t('使用位置已保存')+' · '+reply.positions);
-    }catch(e){setMessage(e.message)}finally{setBusy(false)}
+    }catch(e){setMessage(t(e.message))}finally{sending.current=false;setBusy(false)}
   }
   return <details><summary>{t('批量关联 / 从其他物料复制结构')}</summary><fieldset disabled={busy}>
     <label>{t('操作方式')}<select value={mode} onChange={e=>{setMode(e.target.value);setSource('');setMessage('');}}>
@@ -46,12 +62,22 @@ function BulkAssociations({task,materials}) {
       {Object.entries(chosen).map(([id,row])=><div className="grid" key={id}><label>{id} · {t('子部件名称')}<input value={row.part} onChange={e=>update(id,'part',e.target.value)}/></label>
         <label>{t(terms.totalWeight)} (g)<input type="number" min="0" step="any" value={row.weight} onChange={e=>update(id,'weight',e.target.value)}/></label></div>)}
     </>}
-    <p>{t('当前目标料号')} · {task.item}</p>
     {targets.length>0&&<details><summary>{t('按物料描述批量生成')} · {extra.length}</summary>
       <input aria-label={t('筛选其他物料')} placeholder={t('物料编码或描述')} value={itemQuery} onChange={e=>searchItems(e.target.value)}/>
-      <div style={{maxHeight:'12rem',overflowY:'auto'}}>{targets.filter(r=>match([r.item,r.description,r.item_name].join(' '),itemQuery)).map(r=>
-        <label key={r.id}><input type="checkbox" checked={extra.includes(r.id)} onChange={()=>setExtra(prev=>prev.includes(r.id)?prev.filter(id=>id!==r.id):[...prev,r.id])}/>{r.item} · {r.description||r.item_name} · #{r.id}</label>)}</div></details>}
-    <Btn disabled={busy} onClick={submit}>{t('确认批量关联')}</Btn><p role="status">{message}</p>
+      <div style={{maxHeight:'12rem',overflowY:'auto'}}>{visible.map(r=>
+        <label key={r.id}><input type="checkbox" checked={extra.includes(r.id)} disabled={recipients.length>=100&&!extra.includes(r.id)}
+          onChange={()=>setExtra(prev=>prev.includes(r.id)?prev.filter(id=>id!==r.id):[...prev,r.id])}/>{label(r)} · {r.description||r.item_name}</label>)}</div>
+      {recipients.length>=100&&<p className="hint">{w('每次最多关联 100 个任务。','You can link up to 100 tasks at a time.')}</p>}</details>}
+    <div className="bulk-targets">
+      <div className="bulk-targets-heading"><strong>{w('本次关联任务','Target tasks')} ({recipients.length})</strong>
+        {extra.length>0&&<Btn link onClick={()=>setExtra([])}>{w('仅保留当前任务','Keep current task only')}</Btn>}</div>
+      {hidden>0&&<p className="bulk-targets-warning" role="status">{w('有 '+hidden+' 个已选任务不在当前搜索结果中，仍会一起关联。',hidden+' selected task(s) outside the current search will also be linked.')}</p>}
+      {stale&&<p role="alert">{w('任务状态已变化，请移除不可选的任务后再提交。','Remove unavailable tasks before submitting.')}</p>}
+      <ul>{recipients.map((r,i)=><li key={r.id}><span>{label(r)}</span>
+        {i===0?<small>{w('当前任务','Current task')}</small>:
+          <Btn link aria-label={w('移除 ','Remove ')+label(r)} onClick={()=>remove(r.id)}>{w('移除','Remove')}</Btn>}</li>)}</ul>
+    </div>
+    <Btn disabled={busy||stale} onClick={submit}>{t('确认批量关联')}</Btn><p role="status">{message}</p>
   </fieldset></details>;
 }
 export default function TaskMaterials({task,canLink}) {

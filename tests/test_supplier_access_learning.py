@@ -1,11 +1,15 @@
 import os
 import re
 import secrets
+import time
+from urllib.parse import parse_qs,urlsplit
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 from app import account,app_for
 from core import connect,one
+from notification_worker import SendFailure
 from test_workflows import DatabaseCase,HEADERS,sign_in_fixture
 
 
@@ -29,6 +33,78 @@ class SupplierAccessLearningTest(DatabaseCase):
     def login(self,client=None,password=None):
         return self.post("/api/login",{"name":"QA-MAIL","password":password or self.secret},client=client)
 
+    def test_invitation_link_and_numeric_code_have_independent_lifetimes(self):
+        staff=self.app.test_client()
+        sign_in_fixture(staff,self.database,"QA-EMPLOYEE")
+        live=int(time.time())
+        captured=[]
+        with closing(connect(self.database)) as db,db:
+            db.execute("update supplier_master set name=? where code='QA-MAIL'",("Synthetic\r\nLine",))
+            for i in range(4):
+                db.execute("insert into company_contact_directory(name,email,phone) values(?,?,?)",
+                           ("Contact "+str(i),f"a{i}@example.invalid","555-0100"))
+        options={"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid","ENV_IAM_PUBLIC_ORIGIN":"https://unused.invalid"}
+        with patch.dict(os.environ,options),patch("supplier_access.SmtpSender",return_value=captured.append):
+            sent=self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
+            self.assertEqual((sent["expires_in"],sent["purpose"]),(86400,"activate"))
+            n=captured.pop()
+            self.assertNotRegex(n["subject"],r"[\r\n]")
+            self.assertIn("Synthetic Line / QA-MAIL",n["subject"])
+            self.assertTrue(n["subject"].startswith("【麦格米特绿色产品GPM管理平台】"))
+            for text in ("【新系统上线与邮箱切换说明】","首批供应商","逐步替代旧环保系统",
+                         "sender@example.invalid","报告到期提醒","白名单","原系统密码","24 小时",
+                         "至少 12 位","请认准 megmeet.com","深圳麦格米特电气股份有限公司 · 环保合规团队"):
+                self.assertIn(text,n["body"])
+            self.assertNotIn("unused.invalid",n["body"])
+            self.assertIn("Contact 2",n["body"])
+            self.assertNotIn("Contact 3",n["body"])
+            url=urlsplit(next(l for l in n["body"].splitlines() if "/#" in l))
+            self.assertEqual((url.netloc,url.path),("gpm.megmeet.com:7443","/"))
+            self.assertIn("https://gpm.megmeet.com:7443/", n["body"].splitlines())
+            fields={k:v[0] for k,v in parse_qs(url.fragment).items()}
+            self.assertNotIn("code",fields)
+            code=re.search(r"验证码为 ([0-9]{6})",n["body"])[1]
+            verify={"challenge":fields["challenge"],"name":"QA-MAIL","password":secrets.token_urlsafe(20)}
+            with patch("supplier_access.time.time",return_value=live+3610):
+                self.post("/api/supplier-access/request-code",{"name":"unused","purpose":"activate"})
+                self.post("/api/supplier-access/verify",{**verify,"code":code},400)
+                self.post("/api/supplier-access/verify",{**verify,"link_token":fields["link_token"]})
+                self.post("/api/supplier-access/verify",{**verify,"link_token":fields["link_token"]},400)
+                sent=self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
+                self.assertEqual((sent["expires_in"],sent["purpose"]),(600,"recover"))
+            n=captured.pop()
+            self.assertIn("密码重置链接",n["subject"])
+            self.assertIn("https://gpm.megmeet.com:7443/#",n["body"])
+            newer=parse_qs(urlsplit(next(l for l in n["body"].splitlines() if "/#" in l)).fragment)
+            with patch("supplier_access.time.time",return_value=live+4211):
+                self.post("/api/supplier-access/verify",{**verify,"challenge":newer["challenge"][0],"link_token":newer["link_token"][0]},400)
+            with closing(connect(self.database)) as db:
+                persisted=str(list(db.execute("select detail from audit")))+str(list(db.execute("select link_hash,code_hash from supplier_access_challenge")))
+            for value in (code,fields["link_token"],newer["link_token"][0]):
+                self.assertNotIn(value,persisted)
+
+    def test_migrated_code_and_first_invite_expiry(self):
+        staff=self.app.test_client()
+        sign_in_fixture(staff,self.database,"QA-EMPLOYEE")
+        now=int(time.time())
+        captured=[]
+        with patch.dict(os.environ,{"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}),patch(
+                "supplier_access.SmtpSender",return_value=captured.append):
+            self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
+            url=next(l for l in captured.pop()["body"].splitlines() if "/#" in l)
+            frag=parse_qs(urlsplit(url).fragment)
+            verify={"name":"QA-MAIL","challenge":frag["challenge"][0],"link_token":frag["link_token"][0],
+                    "password":secrets.token_urlsafe(20)}
+            with patch("supplier_access.time.time",return_value=now+86410):
+                self.post("/api/supplier-access/verify",verify,400)
+                # Legacy entries had neither an expiry column value nor a link proof.
+                challenge=self.post("/api/supplier-access/request-code",{"name":"QA-MAIL","purpose":"activate"})["challenge"]
+                code=re.search(r"验证码为 ([0-9]{6})",captured.pop()["body"])[1]
+                with closing(connect(self.database)) as db,db:
+                    db.execute("update supplier_access_challenge set expires_at=null,link_hash=null where id=?",(challenge,))
+                self.post("/api/supplier-access/verify",{"name":"QA-MAIL","challenge":challenge,"code":code,
+                          "password":secrets.token_urlsafe(20)})
+
     def test_mail_verification_single_use_and_session_revocation(self):
         old=self.app.test_client()
         self.login(old)
@@ -37,6 +113,7 @@ class SupplierAccessLearningTest(DatabaseCase):
                 "supplier_access.SmtpSender",return_value=lambda notice:mail.append(notice)):
             result=self.post("/api/supplier-access/request-code",{"name":"QA-MAIL","purpose":"recover"})
         self.assertEqual(mail[0]["recipient"],"test@example.invalid")
+        self.assertIn("https://gpm.megmeet.com:7443/",mail[0]["body"].splitlines())
         code=re.search(r"验证码为 ([0-9]{6})",mail[0]["body"])[1]
         new=secrets.token_urlsafe(20)
         fields={"name":"QA-MAIL","password":new,"challenge":result["challenge"],"code":code}
@@ -77,6 +154,50 @@ class SupplierAccessLearningTest(DatabaseCase):
                 self.post("/api/supplier-access/request-code",{"name":"QA-MAIL","purpose":"activate"},503)
         with closing(connect(self.database)) as db:
             self.assertEqual(one(db,"select count(*) n from supplier_access_challenge")["n"],0)
+
+    def test_staff_quota_is_independent_of_public_ip_and_shares_account_cooldown(self):
+        staff=self.app.test_client()
+        sign_in_fixture(staff,self.database,"QA-EMPLOYEE")
+        options={"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}
+        def public(code,status=200):
+            return self.post("/api/supplier-access/request-code",{"name":code,"purpose":"activate"},status)
+        with patch.dict(os.environ,options),patch("supplier_access.SmtpSender") as relay:
+            self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
+            public("QA-MAIL",429)
+            for i in range(16):
+                public(f"unknown-{i}")
+            public("another-unknown",429)
+            with closing(connect(self.database)) as db,db:
+                db.execute("update supplier_access_challenge set created_at=created_at-61")
+            self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
+            with closing(connect(self.database)) as db,db:
+                db.execute("update supplier_access_challenge set created_at=created_at-61")
+            with patch("supplier_access.STAFF_INVITES_PER_HOUR",2):
+                self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},429,client=staff)
+            self.assertEqual(relay.return_value.call_count,2)
+
+    def test_admin_reservation_blocks_concurrent_invites_and_only_refunds_definite_failures(self):
+        from unittest.mock import Mock
+        staff=self.app.test_client()
+        another=self.app.test_client()
+        sign_in_fixture(staff,self.database,"QA-EMPLOYEE")
+        sign_in_fixture(another,self.database,"QA-EMPLOYEE")
+        invite=lambda client,status:self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},status,client)
+        def busy(_):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                executor.submit(invite,another,429).result(timeout=10)
+            raise SendFailure("temporarily unavailable",transport=True)
+        relay=Mock(side_effect=[SendFailure("relay down",transport=True),SendFailure("unknown",uncertain=True)])
+        options={"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}
+        with patch.dict(os.environ,options):
+            with patch("supplier_access.SmtpSender",return_value=busy):
+                invite(staff,503)
+            with patch("supplier_access.SmtpSender",return_value=relay):
+                invite(staff,503)
+                self.assertIn("暂未确认",invite(staff,503)["error"])
+                invite(staff,429)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select count(*) n from supplier_access_challenge")["n"],1)
 
     def test_first_activation_is_single_use_even_before_a_login(self):
         mail=[]

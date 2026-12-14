@@ -35,7 +35,8 @@ class MCPAccessTests(WorkbenchCase):
         self.assertTrue(employee.get("/api/overview").get_json()["user"]["mcp_platform"])
         catalog=employee.get("/api/mcp/platform").get_json()
         self.assertIn("YOUR_MCP_TOKEN",catalog["dsh_config"])
-        self.assertEqual(catalog["endpoint"],"https://gas.megmeet.com/mcp")
+        self.assertEqual(catalog["endpoint"],"https://gpm.megmeet.com/mcp")
+        self.assertIn("url: "+catalog["endpoint"],catalog["dsh_config"])
         issued=self.issue(employee)
         self.assertEqual(issued.status_code,200)
         token=issued.get_json()["token"]
@@ -66,6 +67,8 @@ class MCPAccessTests(WorkbenchCase):
         self.assertIn({"tool":"env_task_status","success":False,"request_id":bad_id},[row["detail"] for row in audit_errors])
         self.assertNotIn(ok_id,{row["detail"].get("request_id") for row in audit_errors})
         self.assertEqual(self.rpc(token,Origin="https://unexpected.invalid").status_code,403)
+        self.assertEqual(self.rpc(token,Origin="https://gpm.megmeet.com").status_code,200)
+        self.assertEqual(self.rpc(token,Origin="https://gas.megmeet.com").status_code,403)
         self.assertEqual(employee.post("/mcp",json={}).status_code,401)
         rotated=self.issue(employee).get_json()["token"]
         self.assertEqual(self.rpc(token).status_code,401)

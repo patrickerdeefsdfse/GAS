@@ -47,6 +47,18 @@ class FeedbackPortalTest(DatabaseCase):
         self.post(client,"/api/login",{"name":code,"password":self.password,"entry":"supplier"})
         return client
 
+    def test_mes_pcn_only_employees_can_query(self):
+        path="/api/mes/pcn"
+        self.assertEqual(self.app.test_client().get(path).status_code,401)
+        for outsider in (self.v1,self.erp):
+            self.assertEqual(outsider.get(path).status_code,403)
+        for employee in (self.employee("qa-reader"),self.reviewer):
+            response=employee.get(path,query_string={"code":"QA-ABSENT"})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual((response.json["records"],response.json["pcn_count"],response.json["total"]),([],0,0))
+        for invalid in ({"page":"0"},{"page":"1.5"},{"page":"9"*20},{"query":"a"*257}):
+            self.assertEqual(self.reviewer.get(path,query_string=invalid).status_code,400)
+
     def post(self,client,path,data,status=200):
         reply=client.post(path,json=data,headers=HEADERS)
         self.assertEqual(reply.status_code,status,reply.get_json())
@@ -54,7 +66,7 @@ class FeedbackPortalTest(DatabaseCase):
 
     def batch(self,kind,ident,*records,client=None,code=200):
         return self.post(client or self.erp,"/api/erp/v1/batches/"+kind,
-                         {"batch_id":ident,"records":list(records)},code)
+                         {"batch_id":ident,"records":list(records)},code)["DATA"]
 
     def task_chain(self):
         self.batch("items","items",{"item":"QA-P","description":"Synthetic part"})
@@ -76,13 +88,13 @@ class FeedbackPortalTest(DatabaseCase):
         self.assertEqual((skipped["status"],bad["status"]),("SKIPPED","ERROR"))
         self.assertEqual(self.batch("orders","events",a,a,b,invalid),result)
         self.batch("orders","events",b,code=400)
-        self.assertEqual(self.erp.get("/api/erp/v1/batches/orders?batch_id=events").json,result)
+        self.assertEqual(self.erp.get("/api/erp/v1/batches/orders?batch_id=events").json["DATA"],result)
         task_id=one_task["task"]
         task=self.v1.get(f"/api/tasks/{task_id}").json["task"]
         self.assertEqual((task["order_no"],task["line"]),("PO-01","001"))
         self.assertEqual(date.fromisoformat(task["due"])-date.fromisoformat(task["issued"]),timedelta(days=15))
         self.assertEqual(self.v2.get(f"/api/tasks/{task_id}/download").status_code,404)
-        status=self.erp.get("/api/erp/v1/certifications?item=QA-P&supplier=QA-V1").json["sources"][0]
+        status=self.erp.get("/api/erp/v1/certifications?item=QA-P&supplier=QA-V1").json["DATA"]["sources"][0]
         self.assertEqual((status["task_id"],status["workflow_state"],status["certification_state"]),
                          (task_id,"AWAITING_RECEIPT","NEEDS_REVIEW"))
         self.assertEqual(self.erp.post("/api/erp/FLOW",json={},headers=HEADERS).status_code,404)
@@ -101,7 +113,7 @@ class FeedbackPortalTest(DatabaseCase):
         self.assertEqual(self.batch("orders","orders-before-source",order),early)
         applied = self.batch("orders","orders-after-source",order)
         self.assertEqual(applied["rows"][0]["status"],"OPEN")
-        self.assertEqual(self.erp.get("/api/erp/v1/batches/orders?batch_id=orders-after-source").json,applied)
+        self.assertEqual(self.erp.get("/api/erp/v1/batches/orders?batch_id=orders-after-source").json["DATA"],applied)
 
         self.batch("sources","inactive-source",{**source,"active":False})
         inactive = {**order,"event_id":"evt-inactive-source","line":"004"}
@@ -142,7 +154,10 @@ class FeedbackPortalTest(DatabaseCase):
         self.assertEqual(returned["task"]["review_note"],"Verify material")
         final=returned["flow_records"][-1]
         self.assertEqual((final["node"],final["result"],final["note"]),("环保审核","驳回","Verify material"))
-        self.assertEqual(returned["flow_records"],self.reviewer.get(f"/api/tasks/{task_id}").json["flow_records"])
+        internal=self.reviewer.get(f"/api/tasks/{task_id}").json["flow_records"]
+        self.assertEqual(internal[-1]["actor"],"iam:qa-reviewer")
+        self.assertEqual(final,{**internal[-1],"actor":None})
+        self.assertEqual(returned["flow_records"][:-1],internal[:-1])
 
         self.post(self.reviewer,"/api/admin/survey",{"title":"QA investigation","prompt":"Please respond",
                                                    "suppliers":["QA-V2"],"due":date.today().isoformat()})
@@ -173,7 +188,9 @@ class FeedbackPortalTest(DatabaseCase):
         self.assertEqual([(r["node"],r["result"]) for r in closed["flow_records"]],
                          [("下发任务","发起"),("供应商填写","提交"),("环保审核","驳回"),
                           ("供应商填写","提交"),("环保审核","通过")])
-        self.assertEqual(closed["flow_records"][0]["actor"],"iam:qa-reviewer")
+        self.assertIsNone(closed["flow_records"][0]["actor"])
+        self.assertEqual(closed["flow_records"][1]["actor"],"QA-V2")
+        self.assertNotIn("iam:qa-reviewer",str(closed))
         self.assertEqual(closed["flow_records"][2]["note"],"Check details")
 
     def test_review_can_be_reclaimed_after_original_reviewers_access_changes(self):
@@ -191,6 +208,12 @@ class FeedbackPortalTest(DatabaseCase):
                 detail = self.admin.get(f"/api/tasks/{task}").json
                 current = {"task_id":task, "expected_round":detail["review_stage"]["round_token"]}
                 self.post(reviewer, "/api/reviews/start", current)
+                listing=next(r for r in self.v2.get("/api/overview?slim=1").json["tasks"] if r["id"]==task)
+                public=self.v2.get(f"/api/tasks/{task}").json
+                for record in (listing,public["task"],public["review_stage"]):
+                    self.assertIs(record["under_review"],True)
+                    self.assertTrue({"reviewer","current_reviewer","reviewer_name","can_reassign"}.isdisjoint(record))
+                self.assertEqual(public["review_stage"]["round_token"],current["expected_round"])
                 self.post(self.admin, "/api/reviews/start", current, 400)
                 if older_claim:
                     # Model assignments left behind before this fix reached existing databases.
@@ -331,7 +354,7 @@ class FeedbackPortalTest(DatabaseCase):
         self.assertEqual(self.batch("bom","missing",{**source,"source_version":3,"items":["UNKNOWN"]})["rows"][0]["status"],"ERROR")
         with closing(connect(self.database)) as db, db:
             self.assertEqual(one(db,"select version from erp_bom_snapshot where project='QA-J'")["version"],"R2")
-        self.assertTrue(self.post(self.erp,"/api/erp/v1/control/purchase",{"supplier":"QA-V1"})["allowed"])
-        self.assertFalse(self.post(self.erp,"/api/erp/v1/control/promise",{"supplier":"INVALID"},404)["allowed"])
+        self.assertTrue(self.post(self.erp,"/api/erp/v1/control/purchase",{"supplier":"QA-V1"})["DATA"]["allowed"])
+        self.assertFalse(self.post(self.erp,"/api/erp/v1/control/promise",{"supplier":"INVALID"},404)["DATA"]["allowed"])
         self.batch("suppliers","inactive",{"code":"QA-V1","name":"Synthetic supplier","active":False})
-        self.assertTrue(self.post(self.erp,"/api/erp/v1/control/promise",{"supplier":"QA-V1"},409)["supplier_inactive"])
+        self.assertTrue(self.post(self.erp,"/api/erp/v1/control/promise",{"supplier":"QA-V1"},409)["DATA"]["supplier_inactive"])

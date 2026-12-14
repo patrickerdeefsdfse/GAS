@@ -1,5 +1,11 @@
 """ERP v1 accepts direct calls independently of browser sessions and caller IP."""
+import base64
+import json
+import os
+import secrets
+from pathlib import Path
 from contextlib import closing
+from werkzeug.security import generate_password_hash
 from unittest.mock import patch
 
 from app import app_for
@@ -17,16 +23,23 @@ FORMAL_ITEM = {
 }
 
 
+def authenticated_erp_client(database, extra=None):
+    filename = Path(os.environ["ENV_SECRET_FILE"]).with_name("erp-client-test.json")
+    password = secrets.token_urlsafe(20)
+    filename.write_text(json.dumps({"username":"test-erp", "password_hash":generate_password_hash(password, method="pbkdf2:sha256:1000"),
+                                    "signing_key":base64.urlsafe_b64encode(secrets.token_bytes(32)).decode("ascii")}), encoding="utf-8")
+    settings = {"ENV_AUTH_MODE":"iam_supplier","ENV_ERP_V1_AUTH":"direct","ENV_ERP_TOKEN_CONFIG_FILE":str(filename), **(extra or {})}
+    with patch.dict(os.environ,settings):
+        client = app_for(database).test_client(use_cookies=False)
+    login = client.post("/Authentication/GetToken",json={"UserName":"test-erp","PassWord":password})
+    assert login.status_code == 200
+    client.environ_base["HTTP_AUTHORIZATION"] = "Bearer " + login.json["DATA"]
+    return client
+
+
 class ErpDirectTest(DatabaseCase):
     def app_client(self):
-        settings = {
-            "ENV_AUTH_MODE": "iam_supplier",
-            "ENV_HTTPS": "1",
-            "ENV_TRUST_PROXY": "1",
-            "ENV_ERP_V1_AUTH": "direct",
-        }
-        with patch.dict("os.environ", settings):
-            return app_for(self.database).test_client()
+        return authenticated_erp_client(self.database, {"ENV_HTTPS":"1", "ENV_TRUST_PROXY":"1"})
 
     def request(self, client, method, route, *, source=CALLER_IPS[0], headers=None, **kwargs):
         headers = dict(headers or {})
@@ -43,19 +56,19 @@ class ErpDirectTest(DatabaseCase):
             received = self.request(client, "POST", route, json=payload)
             self.assertEqual(received.status_code, 200, received.json)
             self.assertNotIn("Set-Cookie", received.headers)
-            receipt = received.json
+            receipt = received.json["DATA"]
             self.assertEqual(receipt["status"], "PROCESSED")
             retrieved = self.request(client, "GET", route, query_string={"batch_id": payload["batch_id"]})
-            self.assertEqual(retrieved.json, receipt)
-            self.assertEqual(self.request(client, "POST", route, json=payload).json, receipt)
+            self.assertEqual(retrieved.json, received.json)
+            self.assertEqual(self.request(client, "POST", route, json=payload).json, received.json)
 
         order = batches["orders"]["records"][0]
         query = {key: order[key] for key in ("item", "supplier", "mpn", "brand")}
         status = self.request(client, "GET", BASE + "/certifications", query_string=query)
         self.assertEqual(status.status_code, 200, status.json)
-        self.assertEqual(status.json["sources"][0]["workflow_state"], "AWAITING_RECEIPT")
+        self.assertEqual(status.json["DATA"]["sources"][0]["workflow_state"], "AWAITING_RECEIPT")
         control = self.request(client, "POST", BASE + "/control/purchase", json={"supplier": order["supplier"]})
-        self.assertTrue(control.json["allowed"])
+        self.assertTrue(control.json["DATA"]["allowed"])
 
         with closing(connect(self.database)) as db:
             self.assertEqual(one(db, "select count(*) as n from erp_batch")["n"], len(batches))
@@ -63,7 +76,7 @@ class ErpDirectTest(DatabaseCase):
                               received.headers["X-Request-ID"])
             self.assertEqual(request_log["role"], "integration")
             self.assertEqual(request_log["peer"], CALLER_IPS[0])
-            self.assertEqual(request_log["actor"], "erp-direct")
+            self.assertEqual(request_log["actor"], "erp-token")
             self.assertIsNotNone(one(db, "select id from audit where actor=? and action=?",
                                      request_log["actor"], "ERP 批次处理"))
 
@@ -77,7 +90,7 @@ class ErpDirectTest(DatabaseCase):
             with self.subTest(source=source):
                 sent = self.request(client, "POST", ITEMS, source=source, json=payload)
                 self.assertEqual(sent.status_code, 200, sent.json)
-                self.assertEqual(sent.json["status"], "PROCESSED")
+                self.assertEqual(sent.json["DATA"]["status"], "PROCESSED")
                 self.assertNotIn("Set-Cookie", sent.headers)
                 viewed = self.request(client, "GET", ITEMS, source=CALLER_IPS[-1],
                                       query_string={"batch_id": payload["batch_id"]})
@@ -91,7 +104,7 @@ class ErpDirectTest(DatabaseCase):
         with closing(connect(self.database)) as db:
             for request_id, source in expected_peers.items():
                 record = one(db, "select actor,peer from request_log where request_id=?", request_id)
-                self.assertEqual(record, {"actor": "erp-direct", "peer": source})
+                self.assertEqual(record, {"actor": "erp-token", "peer": source})
 
     def test_browser_mutations_and_non_erp_routes_are_still_protected(self):
         anonymous = self.app_client()

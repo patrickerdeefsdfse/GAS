@@ -32,6 +32,23 @@ def announcement_deadline(published_at, months):
     return published.replace(year=year, month=month + 1, day=min(published.day, monthrange(year, month + 1)[1]))
 
 
+def queue_new_announcement(db, ident):
+    # Snapshot enabled business recipients at publication. Contacts can opt out before delivery.
+    db.execute("""insert into notice(kind,ref,recipient,status)
+        select '新公告',cast(? as text)||'@'||c.supplier,min(c.email),'待投递' from (
+          select c.supplier,c.email from contact c left join contact_preference p on p.contact_id=c.id
+          where coalesce(p.mail_enabled,1)=1
+          union all
+          select c.supplier,c.email from supplier_role_contact c left join supplier_role_contact_preference p
+          on p.supplier=c.supplier and p.role=c.role
+          where coalesce(p.mail_enabled,case when c.role='环保负责人' then 1 else 0 end)=1
+        ) c join supplier_master s on s.code=c.supplier and s.active=1
+        where nullif(trim(c.email),'') is not null and exists(
+          select 1 from account a where a.supplier=c.supplier and a.role='supplier' and a.enabled=1)
+        group by c.supplier,lower(c.email)
+        on conflict(kind,ref,recipient) do nothing""", (ident,))
+
+
 def save_announcement_retention(db, data, actor):
     months = data.get("months")
     require(type(months) is int and 1 <= months <= 36, "公告保留期须为 1 至 36 个月")

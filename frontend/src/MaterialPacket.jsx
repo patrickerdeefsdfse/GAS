@@ -1,4 +1,5 @@
 import SupplierFilePicker from './SupplierFilePicker';
+import {FlexibleTable} from './FlexibleTable';
 import ChemicalInput from './ChemicalInput';
 import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
 import {api,decode,localMinute,percentFromPpm,terms} from './domain';
@@ -86,19 +87,19 @@ function ChemicalRow({row,change,remove,resolve,chemicals,remember,index}) {
   const known=selectedCas(row.cas,resolve);
   const candidate=chemicals.find(record=>record.cas===known);
   return <tr>
-    <td data-label={t('CAS No.')}><ChemicalInput value={row.cas||''} index={index} remember={remember}
+    <td data-keep="true" data-label={t('CAS No.')}><ChemicalInput value={row.cas||''} index={index} remember={remember}
       knownNumber={Boolean(known&&row.cas===known)} onChange={cas=>change({...row,cas})}/>
     {row.originalName&&<small className="material-origin">{t('原件名称：')}{row.originalName}</small>}
     {row.fromDraft&&!known&&<small className="material-origin">{t('CAS 待匹配物质库')}</small>}
-    </td><td data-label={t('中文物质名称')}>{known==='/'?
+    </td><td data-keep={known==='/'?'true':undefined} data-label={t('中文物质名称')}>{known==='/'?
       <input aria-label={t('其他成分名称（选填）')} placeholder={t('其他成分名称（选填）')} maxLength={200}
         value={row.name||''} onChange={e=>change({...row,name:e.target.value})}/>:candidate?.name_zh||'—'}</td>
     <td data-label={t('英文物质名称')}>{known==='/'?'—':candidate?.name_en||'—'}</td>
-    <td data-label={t('成分百分比（%）')}><input data-entry={'percent-'+index} aria-label={t('成分百分比')} value={row.percent??''} onChange={e=>change({...row,percent:e.target.value})} type="number" min="0" max="100" step="any"/>
+    <td data-keep="true" data-label={t('成分百分比（%）')}><input data-entry={'percent-'+index} aria-label={t('成分百分比')} value={row.percent??''} onChange={e=>change({...row,percent:e.target.value})} type="number" min="0" max="100" step="any"/>
       {row.originalContent&&<small className="material-origin">{t('原文')} {row.originalContent}</small>}</td>
-    <td data-label={t('备注')}>{known==='/'?<label>{mandatory(t('其他成分备注'))}
+    <td data-keep={known==='/'?'true':undefined} data-label={t('备注')}>{known==='/'?<label>{mandatory(t('其他成分备注'))}
       <input data-entry={'remark-'+index} value={row.remark||''} required maxLength={500} onChange={e=>change({...row,remark:e.target.value})}/></label>:'—'}</td>
-    <td data-label={t('操作')}><Btn quiet onClick={remove}>移除</Btn></td></tr>;
+    <td data-keep="true" data-label={t('操作')}><Btn quiet onClick={remove}>移除</Btn></td></tr>;
 }
 function ReportInputs({kind,current,previous,value,change,children,extra}) {
   const t=useSupplierText();
@@ -206,8 +207,8 @@ export default function MaterialPacket(props) {
 function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetEditor}) {
   const {data,refresh,open}=useApp(),m=detail.material||{};
   const t=useSupplierText();
-  const supplierForm=data.user.role==='supplier',automaticCode=supplierForm&&!m.id;
-  const showChecklist=!(automaticCode&&!task);
+  const supplierForm=data.user.role==='supplier',automaticCode=!m.id;
+  const showChecklist=!(supplierForm&&automaticCode&&!task);
   const reportAssistance=['supplier','reviewer'].includes(data.user.role);
   const formId=useId();
   const sections=['基础信息','成分与 MSDS','测试报告'];
@@ -383,9 +384,12 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       value={...value,analyzing:false,checking:reportAssistance&&Boolean(value.file||value.pending)};
       if(kind==='HALOGEN'||kind==='REACH'){
         if(value.file){
-          const manual=Object.fromEntries(Object.entries(old.assays||{}).filter(([key])=>old.editedAssays?.[key]));
-          value={...value,assays:manual,editedAssays:old.editedAssays,unknownAssays:{},autoAssays:{}};
-        }else if(!value.pending)value={...value,assays:undefined,editedAssays:{},autoAssays:{}};
+          const replacing=Boolean(old.file||old.pending);
+          const editedAssays={...old.editedAssays};
+          if(replacing)for(const key of Object.keys(old.bulkAssays||{}))delete editedAssays[key];
+          const manual=Object.fromEntries(Object.entries(old.assays||{}).filter(([key])=>editedAssays[key]));
+          value={...value,assays:manual,editedAssays,bulkAssays:replacing?{}:old.bulkAssays,unknownAssays:{},autoAssays:{}};
+        }else if(!value.pending)value={...value,assays:undefined,editedAssays:{},bulkAssays:{},autoAssays:{}};
       }
       if(kind==='TEST'){
         if(value.pendingRemoval){
@@ -415,25 +419,33 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
   function applyAssays(kind,result) {
     setProof(previous=>{
       const state=previous[kind], assays={...state.assays}, automatic={};
+      const edited={...state.editedAssays},bulk={...state.bulkAssays};
       for(const [key,value] of Object.entries(state.autoAssays||{})){
         if(!state.editedAssays?.[key] && assays[key]===value)delete assays[key];
       }
       for(const row of result.records||[]){
-        if(result.supplemental_ambiguous || row.issue || row.qualified_for_review || row.value==null || state.editedAssays?.[row.key] || String(assays[row.key]??'').trim())continue;
+        if(result.supplemental_ambiguous || row.issue || row.qualified_for_review || row.value==null)continue;
+        // A reading that arrives after a bulk fill takes precedence over its ND placeholder.
+        if(!bulk[row.key]&&(edited[row.key]||String(assays[row.key]??'').trim()))continue;
+        delete bulk[row.key];delete edited[row.key];
         automatic[row.key]=String(row.value);
         assays[row.key]=automatic[row.key];
       }
       const envelopes=Object.values(result.interpretations||{});
-      return {...previous,[kind]:{...state,assays,autoAssays:automatic,reading:envelopes.length===1?envelopes[0]:undefined}};
+      return {...previous,[kind]:{...state,assays,editedAssays:edited,bulkAssays:bulk,autoAssays:automatic,reading:envelopes.length===1?envelopes[0]:undefined}};
     });
   }
-  function editAssays(kind,values) {
+  function editAssays(kind,values,fillBlanks=false) {
     setProof(previous=>{
       const state=previous[kind], edited={...state.editedAssays},automatic={...state.autoAssays},unknown={...state.unknownAssays};
+      const assays={...state.assays},bulk={...state.bulkAssays};
       for(const key of Object.keys(values)){
-        if(String(values[key]??'')!==String(state.assays?.[key]??'')){edited[key]=true;delete automatic[key];delete unknown[key];}
+        if(fillBlanks&&String(assays[key]??'').trim())continue;
+        if(String(values[key]??'')===String(assays[key]??''))continue;
+        assays[key]=values[key];edited[key]=true;delete automatic[key];delete unknown[key];
+        if(fillBlanks)bulk[key]=true;else delete bulk[key];
       }
-      return {...previous,[kind]:{...state,assays:values,editedAssays:edited,autoAssays:automatic,unknownAssays:unknown}};
+      return {...previous,[kind]:{...state,assays,editedAssays:edited,bulkAssays:bulk,autoAssays:automatic,unknownAssays:unknown}};
     });
   }
   function applyFields(kind,fields) {
@@ -571,7 +583,6 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       const missingSample=testSource&&proof.TEST.sampleCount>1&&!proof.TEST.sample;
       if(submit&&missingSample)throw Error('请先选择本次申报的 RoHS 样品列。');
       const fields=Object.fromEntries(Object.entries(basics).map(([k,v])=>[k,v.trim()]));
-      if(!automaticCode&&!m.id&&data.materials.some(r=>r.id===fields.material)) throw Error('此均质材料编码已建档，请打开已有记录编辑。');
       const draftComponents=components.map(r=>({cas:r.cas||'',percent:String(r.percent??''),remark:r.remark||'',
         ...(resolve(r.cas||'')==='/'&&r.name?.trim()?{name:r.name.trim()}:{}),
         original_content:r.originalContent||'',...(r.originalName?{original_name:r.originalName}:{}),
@@ -727,14 +738,14 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       </ReportInputs>
       <IngredientImport materials={data.materials} supplier={basics.supplier} {...{remember,append}}/>
       <p className="material-scroll-tip">{t('左右滑动表格可填写全部列。')}</p>
-      <div className="material-table component-grid" role="region" aria-label={t('材料成分录入表')} tabIndex={0}><table><thead><tr>{['CAS No.','中文物质名称','英文物质名称','成分百分比（%）','备注','操作'].map(c=><th key={c}>{t(c)}</th>)}</tr></thead>
+      <div className="material-table component-grid" role="region" aria-label={t('材料成分录入表')} tabIndex={0}><FlexibleTable tableId="material-components"><thead><tr>{['CAS No.','中文物质名称','英文物质名称','成分百分比（%）','备注','操作'].map(c=><th key={c} data-keep={c==='英文物质名称'?undefined:'true'}>{t(c)}</th>)}</tr></thead>
       <tbody>{components.map((row,index)=><ChemicalRow key={row._key??index} {...{row,resolve,chemicals,remember,index}}
         change={replacement=>setComponents(current=>current.map((r,i)=>i===index?{...replacement,fromDraft:false,
           originalName:replacement.cas===r.cas?r.originalName:undefined,
           originalContent:replacement.cas===r.cas?r.originalContent:undefined,
           originalSha:replacement.cas===r.cas?r.originalSha:undefined,
           name:replacement.cas===r.cas?replacement.name:'',remark:replacement.cas===r.cas?replacement.remark:''}:r))}
-        remove={()=>setComponents(components.filter((_,i)=>i!==index))}/>)}</tbody></table></div>
+        remove={()=>setComponents(components.filter((_,i)=>i!==index))}/>)}</tbody></FlexibleTable></div>
       <div className="actions"><Btn quiet onClick={()=>setComponents([...components,{_key:newRequestId()}])}>添加成分</Btn>
         <span tabIndex={-1} data-entry="total" className={Math.abs(total-100)>1e-9?'material-total-gap':'good'} aria-live="polite">{t('合计')} {Number(total.toPrecision(12))}% / 100%</span></div>
     </Group>
@@ -764,7 +775,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       <p className="hint">{t('请按原件补填 ND、NA 或数值。六价铬也可填 Negative，数值单位按原件选择 ppm 或 µg/cm²。')}</p>
       <ErrorText error={policyError}/>
       <p className="material-scroll-tip">{t('左右滑动表格可核对测试结果和豁免条款。')}</p>
-      <div className="material-table rohs-grid" role="region" aria-label={t('RoHS 测试项目')} tabIndex={0}><table><thead><tr>{['序号','物质缩写','中文物质名称','测试结果','测试单位','豁免条款'].map(c=><th key={c} scope="col">{t(c)}</th>)}</tr></thead><tbody>
+      <div className="material-table rohs-grid" role="region" aria-label={t('RoHS 测试项目')} tabIndex={0}><FlexibleTable tableId="material-rohs-values"><thead><tr>{['序号','物质缩写','中文物质名称','测试结果','测试单位','豁免条款'].map(c=><th key={c} scope="col" data-keep={['测试结果','测试单位','豁免条款'].includes(c)?'true':undefined}>{t(c)}</th>)}</tr></thead><tbody>
       {rohsItems.map(([key,label],i)=>{
         const trigger=key==='Cd'?100:1000,raw=String(tests[key]??'').trim(),
           over=(key!=='Cr6+'||cr6Unit==='ppm')&&validPpm(raw)&&Number(raw)>trigger,
@@ -784,13 +795,13 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
           else nextAction='当前没有可选的豁免条款，请联系环保审核员。';
         }
         return <tr key={key}><td data-label={t('序号')}>{i+1}</td><td data-label={t('物质缩写')}>{key}</td><td data-label={t('中文物质名称')}>{t(label)}</td>
-          <td className="rohs-value" data-label={t('测试结果')}><input data-entry={'test-'+key} aria-label={key+' '+t('测试结果')} value={tests[key]??''} onChange={e=>{
+          <td data-keep="true" className="rohs-value" data-label={t('测试结果')}><input data-entry={'test-'+key} aria-label={key+' '+t('测试结果')} value={tests[key]??''} onChange={e=>{
             delete autoTests.current[key];bulkNd.current.delete(key);editedTests.current.add(key);setTests({...tests,[key]:e.target.value});
           }} placeholder={proof.TEST.file||proof.TEST.pending?t('未识别 / 待填'):supplierForm?undefined:t('ND / NA / 数值')}/></td>
-          <td className="rohs-unit" data-label={t('测试单位')}>{key==='Cr6+'?<select aria-label={t('六价铬检测单位')} value={cr6Unit} onChange={e=>{setCr6Unit(e.target.value);delete autoTests.current[key];
+          <td data-keep={key==='Cr6+'?'true':undefined} className="rohs-unit" data-label={t('测试单位')}>{key==='Cr6+'?<select aria-label={t('六价铬检测单位')} value={cr6Unit} onChange={e=>{setCr6Unit(e.target.value);delete autoTests.current[key];
             bulkNd.current.delete(key);editedTests.current.add(key);setTests(prev=>({...prev,[key]:''}));}}><option>ppm</option><option>µg/cm²</option></select>:<span>ppm</span>}
           {key==='Cr6+'&&cr6Unit==='µg/cm²'&&<small>{t('请按原件保留六价铬的面积读数和单位。')}</small>}</td>
-          <td data-label={t('豁免条款')}><select data-entry={'claim-'+key} aria-label={key+' '+t('豁免条款')}
+          <td data-keep="true" data-label={t('豁免条款')}><select data-entry={'claim-'+key} aria-label={key+' '+t('豁免条款')}
             className={over&&supplierForm&&!selectedValid?'rohs-claim-warning':undefined}
             aria-describedby={over&&supplierForm?limitHintId:undefined} value={claims[key]||''} onChange={e=>{manualClaims.current.add(key);setClaims({...claims,[key]:e.target.value});if(!supplierForm)setClaimDetails(prev=>({...prev,[key]:{customer_acceptance:'待确认'}}));}}>
           <option value="">{t('不适用')}</option>{claims[key]&&!listed&&<option disabled={supplierForm} value={claims[key]}>{claims[key]}{t('（已存）')}</option>}
@@ -804,7 +815,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
             {t('超过 RoHS 限值')} {trigger} ppm · {t(nextAction)}</small>}
           {over&&!supplierForm&&(claims[key]?<span className="hint">{t('检测结果超过')} {trigger} ppm。{t('请核对所选条款的适用条件。')}</span>:
             <span className="error-msg">{t('检测结果超过')} {trigger} {t('ppm，请核对并选择适用的豁免条款。')}{!clauses.some(c=>c.active&&!c.reason)&&t('当前无可选条款，请联系审核员。')}</span>)}</td></tr>;
-      })}</tbody></table></div>
+      })}</tbody></FlexibleTable></div>
       </div>
       {reportKinds.slice(1).map(kind=>{
         const saved=current.find(report=>report.kind===kind);
@@ -819,6 +830,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
           </ReportInputs>
           <SupplementalResults kind={kind} values={editingResults?proof[kind].assays??{}:decode(saved.values_json,{})}
             readings={decode(proof[kind].reading?.data,{})?.readings||(!editingResults&&saved?.supplier_reading?.readings)||[]}
+            fillBlankND={supplierForm&&editingResults?keys=>editAssays(kind,Object.fromEntries(keys.map(key=>[key,'ND'])),true):undefined}
             change={editingResults?values=>editAssays(kind,values):undefined}/>
         </div>;
       })}

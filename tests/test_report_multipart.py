@@ -43,6 +43,20 @@ class MultipartReportTests(WorkbenchCase):
                 self.assertEqual(one(db, "select count(*) as n from "+table)["n"], 0, table)
         self.assertFalse(list(Path(os.environ["ENV_ATTACHMENT_DIR"]).rglob("*.pdf")))
 
+    def test_access_is_rechecked_after_upload_validation_outside_write_lock(self):
+        from files import store_file
+        def disable_during_upload(db, data):
+            with closing(connect(self.database,timeout=1)) as other:
+                other.execute("begin immediate")
+                other.execute("update account set enabled=0 where name='vendor'")
+                other.commit()
+            return store_file(db,data)
+
+        with patch("material_intake.store_file",side_effect=disable_during_upload):
+            self.upload(STAGE,text_pdf([HEAD]),status=401)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select count(*) as n from material_staged_pdf")["n"],0)
+
     def test_readable_forwarded_pdf_preview_save_and_reopen_same_bytes(self):
         pdf = text_pdf([HEAD, VALUES])
         digest = hashlib.sha256(pdf).hexdigest()

@@ -206,8 +206,11 @@ def delivery_actions(summary, guide=None):
     for category,(owner,instruction) in DELIVERY_ACTIONS.items():
         if category in by_category:
             facts=by_category[category]
+            first=next(iter(facts.values()))
+            subject=" · ".join(str(first[k]) for k in ("customer","item","material") if first.get(k))
+            focus=(subject+"：" if subject else "")+first["issue"]
             result.append(dict(owner=owner,action=guide["checks"][category] if guide else instruction,
-                               count=len(facts),examples=list(facts.values())[:5]))
+                               focus=focus,count=len(facts),examples=list(facts.values())[:5]))
     return result
 
 

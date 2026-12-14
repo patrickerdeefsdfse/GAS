@@ -177,7 +177,7 @@ class FlowCenterTest(WorkbenchCase):
             return self.get(f"/api/tasks/{task}", user=user).get_json()["flow_records"]
 
         records = get_records("review")
-        self.assertEqual(records, get_records("vendor"))
+        self.assertEqual(get_records("vendor"),[{**row,"actor":None} if row["node"]=="环保审核" else row for row in records])
         self.assertEqual([(row["node"], row["result"], row["note"]) for row in records], [
             ("下发任务", "发起", "订单触发"),
             ("供应商填写", "提交", "首次上传"),

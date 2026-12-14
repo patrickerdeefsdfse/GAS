@@ -1,15 +1,13 @@
 """Save a supplier's complete material submission in the request's existing transaction."""
-import base64
 import hashlib
 import json
 import re
 from collections import Counter
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from uuid import uuid4
 
 from core import audit, day, js, latest, number, one, require, rows, string
-from files import evidence_bytes, store_file, stored_file_bytes
+from files import evidence_bytes, store_file
 from reports import LAB_REPORT_LABELS, REPORT_KINDS, REPORT_YEARS, ROHS_KEYS, max_expiry, validate_pdf
 from material_policy import replace_other_components, required_results, save_exemptions, selectable_clause
 from workflow import apply, get_material, readings
@@ -264,8 +262,8 @@ def save_packet(db, payload, user):
     if saved:
         require(saved["fingerprint"] == digest, "同一提交编号对应不同内容，请重新提交")
         return json.loads(saved["result"])
-    generated = user["role"]=="supplier" and payload.get("material") in (None,"")
-    material = "MAT-"+uuid4().hex[:20].upper() if generated else string(payload,"material")
+    generated = payload.get("material") in (None,"")
+    material = "" if generated else string(payload,"material")
     submit = payload.get("submit", False)
     require(type(submit) is bool, "请明确是否提交审核")
     if user["role"]=="supplier":
@@ -289,7 +287,9 @@ def save_packet(db, payload, user):
     if "draft_token" in payload:
         require(not generated and draft_token(db,get_material(db,material,user,draft=True))==payload["draft_token"],
                 "材料草稿已由其他窗口更新，请重新打开档案核对")
-    apply(db, "material", basics, user, partial_material=user["role"]=="supplier" and not submit)
+    saved_basics=apply(db, "material", basics, user, partial_material=user["role"]=="supplier" and not submit)
+    if generated:
+        material=saved_basics["material"]
     current = get_material(db, material, user, draft=True)
     if "revision" in payload:
         require(type(payload["revision"]) is int and payload["revision"] == current["revision"],
@@ -358,7 +358,7 @@ def save_packet(db, payload, user):
     db.execute("delete from composition where material=? and revision=?", (material, current["revision"]))
     db.executemany("insert into composition values(?,?,?,?)",
                    [(material,current["revision"],cas,ppm) for cas,ppm in ordinary])
-    replace_other_components(db,material,current["revision"],other,generated or user.get("require_rohs10"))
+    replace_other_components(db,material,current["revision"],other,(generated and user["role"]=="supplier") or user.get("require_rohs10"))
     if submit and form is not None and "components" in form:
         check_draft_components(db,current,form["components"])
     audit(db,user["name"],"composition",{"material":material,"revision":current["revision"],"count":len(components)})
@@ -445,23 +445,24 @@ def save_packet(db, payload, user):
     # Check survey and association fields before creating immutable file objects.
     for report in reports:
         document = {**report, "material": material}
+        archived_sha = None
         if "staged_pdf" in document:
             from material_intake import staged_pdf
             require("draft_source_sha" not in document and "data" not in document,"原件来源重复")
             file=staged_pdf(db,user["name"],document.pop("staged_pdf"))
-            document.update(filename=file["filename"],data=base64.b64encode(stored_file_bytes(db,file["sha"])).decode("ascii"))
+            document["filename"], archived_sha = file["filename"], file["sha"]
         from_staged = "draft_source_sha" in document
         if from_staged:
             file=staged.get(report["kind"])
             require(user["role"]=="supplier" and submit and "data" not in document
                     and file and file["sha"]==document.pop("draft_source_sha"),"草稿附件已变更，请重新打开档案核对")
-            document.update(filename=file["filename"],data=base64.b64encode(stored_file_bytes(db,file["sha"])).decode("ascii"))
+            document["filename"], archived_sha = file["filename"], file["sha"]
         if report["kind"] == "TEST":
             document["values"] = fixed_rohs(report.get("values"),current["class"],
                                             all_ten=from_staged or form is not None or bool(user.get("require_rohs10")))
         reading=document.pop("reading",None)
         note=document.pop("supplier_note","")
-        result=apply(db, "evidence", document, user)
+        result=apply(db, "evidence", document, user, archived_sha=archived_sha)
         if reading is not None or note:
             from supplier_interpretation import save
             evidence=one(db,"select id,kind,sha,issued,expires from evidence where id=?",result["id"])

@@ -44,16 +44,18 @@ class EngineerReadingsTest(unittest.TestCase):
         self.assertEqual((finding["reported"],finding["entered"],finding["page"]),("0.15 wt%","150 ppm",2))
 
     def test_engineer_model_guide_limits_four_steps_and_prioritizes_blocking_issue(self):
-        report=dict(kind="TEST",blockers=["机构原件有差异"],differences=[{"field":"Cd"}],missing_items=["Pb"],
+        report=dict(kind="TEST",blockers=["机构原件有差异"],differences=[{"field":"Cd","page":3}],missing_items=["Pb"],
                     standard_alerts=[],third_party={"status":"DIFFERENT"})
         def proposed(key,prompt,feature,validate,**kwargs):
             self.assertIn(engineer_report_guidance("TEST"),prompt)
             self.assertNotIn("机构原件有差异",prompt)
+            self.assertEqual(kwargs["max_tokens"],450)
             return validate({"checks":["sample","signatures","difference","coverage"]})
         with patch("ai_review._request_json",side_effect=proposed),patch("ai_review._bounded_file",return_value=""):
             guide=model_review_guide(report)
         self.assertEqual(len(guide["checks"]),4)
         self.assertIn("机构原件有差异",guide["checks"][0])
+        self.assertIn("Cd（第 3 页）",guide["checks"][1])
         self.assertFalse(guide["executed_by_model"])
 
     def test_report_number_keeps_leading_zeroes_and_revision_letter_case(self):
@@ -211,7 +213,7 @@ class EngineerReportFlowTests(WorkbenchCase):
         self.confirm(self.card(),"已核对当日有效的报告。")
         self.act("close",{"task":self.task})
         def erp_status():
-            return self.get("/api/erp/v1/certifications",RELATION,"erp").json["sources"][0]
+            return self.get("/api/erp/v1/certifications",RELATION,"erp").json["DATA"]["sources"][0]
         self.assertEqual(erp_status()["certification_state"],"CURRENT")
         with patch("core.date",future_clock(1)):
             status=erp_status()

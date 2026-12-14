@@ -1,4 +1,15 @@
-import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
+import React,{lazy,Suspense,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
+// Keep the cascade identical when staff and supplier modules arrive in either order.
+import './contacts.css';
+import './supplier-file-picker.css';
+import './supplier-draft.css';
+import './material-form.css';
+import './report-comparison.css';
+import './a17-review.css';
+import './mcp-platform.css';
+import './admin-portal.css';
+import './supplier-portal.css';
+import './help-window.css';
 import {createRoot} from 'react-dom/client';
 import {api,fmt,forms,localMinute,navigationPages,pages,pageTitle,terms} from './domain';
 import {Btn,Context,ErrorText,Field,Result,useApp} from './ui';
@@ -6,18 +17,32 @@ import ActionForm,{TemplateDetail} from './ActionForm';
 import MaterialPacket from './MaterialPacket';
 import {Archive,ItemDetail,TaskMaterials} from './Archive';
 import {LinkForm,PickLinkMaterial} from './Association';
-import Pages from './Pages';
-import SupplierPortal,{supplierNavigation} from './SupplierPortal';
 import {UnreadAnnouncementGate} from './Communications';
-import {Brand,employeeSections,supplierSections,Navigation,MobileMenu} from './WorkspaceNavigation';
-import HelpSession,{clearHelpHistory} from './HelpWindow';
+import {Brand,employeeSections,supplierSections,Navigation,MobileMenu,platformName,platformNameEnglish} from './WorkspaceNavigation';
+import ManualReader from './HelpWindow';
 import {SupplierLanguage,rememberSupplierLanguage,savedSupplierLanguage,supplierText,useSupplierText} from './SupplierLanguage';
 import './style.css';
 import './studio.css';
 import './role-readability.css';
-import {PasswordInput,RecoveryForm} from './SupplierAccess';
+import './workspace-spacing.css';
+import {PasswordInput,RecoveryForm,readSupplierInvitation,clearSupplierFragment} from './SupplierAccess';
 
 const endedSessionKey='gpcm-ended-session';
+const Pages=lazy(()=>import('./Pages'));
+const SupplierPortal=lazy(()=>import('./SupplierPortal'));
+const supplierNavigation=['工作台',...supplierSections.flatMap(([,items])=>items)];
+
+class PageContent extends React.Component {
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true};}
+  render(){
+    const en=this.props.language==='en';
+    if(this.state.failed)return <div role="alert">
+      <p>{en?'The page could not be loaded. Check your connection and reload.':'页面加载失败，请检查网络后重新加载。'}</p>
+      <button type="button" onClick={()=>location.reload()}>{en?'Reload page':'重新加载页面'}</button></div>;
+    return <Suspense fallback={<p role="status">{en?'Loading page…':'正在加载页面…'}</p>}>{this.props.children}</Suspense>;
+  }
+}
 function WorkspaceClock() {
   const [now,setNow]=useState(()=>new Date());
   useEffect(()=>{
@@ -68,7 +93,7 @@ function LanguageSwitch({language,onToggle}) {
   const target=language==='en'?'zh-CN':'en';
   return <button type="button" className="quiet supplier-language-switch" lang={target} onClick={onToggle}>{target==='en'?'English':'中文'}</button>;
 }
-function Login({refresh,initialError,access,notice,language,onToggle}) {
+function Login({refresh,initialError,access,notice,language,onToggle,invitation,clearInvitation}) {
   const t=useSupplierText();
   const [rotate,setRotate]=useState(false);
   const [error,setError]=useState(''),[busy,working]=useState(false);
@@ -80,12 +105,12 @@ function Login({refresh,initialError,access,notice,language,onToggle}) {
       if(rotate&&credentials.new_password!==credentials.confirm)throw Error('两次新密码不一致。');
       delete credentials.confirm;
       if(separated) credentials.entry='supplier';
-      await api('/api/login',credentials);await refresh();
+      await api('/api/login',credentials);clearInvitation();await refresh();
     }
     catch(err){if(err.status===428)setRotate(true);setError(err.message)}finally{working(false)}
   }
   return <main id="login"><section className={'signin'+(separated?' signin-separated':'')}>
-    <div className="signin-heading"><Brand/><h1>{t('登录环保工作台')}</h1><LanguageSwitch language={language} onToggle={onToggle}/></div>
+    <div className="signin-heading"><Brand heading/><LanguageSwitch language={language} onToggle={onToggle}/></div>
     {!access?<><ErrorText error={initialError || '暂时无法读取登录配置，请重新打开页面。'}/>
       <button type="button" onClick={()=>location.reload()}>{t('重新读取登录配置')}</button></>:<>
     <div className={separated?'signin-options':undefined}>
@@ -100,7 +125,7 @@ function Login({refresh,initialError,access,notice,language,onToggle}) {
           {rotate&&<><PasswordInput name="new_password" minimum={12} label="新密码（至少 12 位）"/><PasswordInput name="confirm" minimum={12} label="确认新密码"/></>}
           <button disabled={busy}>{t(busy?'正在登录…':separated?'供应商登录':'登录')}</button>
         </form>
-        {separated&&<RecoveryForm mailConfigured={access.supplier_verification_mail_configured}/>}
+        {separated&&<RecoveryForm mailConfigured={access.supplier_verification_mail_configured} invitation={invitation} clearInvitation={clearInvitation}/>}
       </section></div><ErrorText error={error||initialError}/>
     {notice&&!error&&!initialError&&<p className="good" role="status">{t(notice)}</p>}
     </>}
@@ -124,6 +149,8 @@ function pageFromUrl(){
 }
 function writePageUrl(name,replace=false,task=null) {
   const url=new URL(location.href);
+  if(name!=='冲突矿产调查')url.searchParams.delete('mineral');
+  if(name!=='变更')url.searchParams.delete('mes');
   if(name!=='麦米环保标准'&&url.searchParams.has('clause')){
     url.searchParams.delete('clause');
     url.searchParams.delete('substance');
@@ -176,13 +203,18 @@ function Dialog({view,openHelp}) {
   }}>
     <div className="dialog-head"><h2 id="modalTitle">{titles[kind]}</h2>
       <div className="dialog-head-actions">
-        {openHelp&&<button type="button" className="quiet" aria-haspopup="dialog" onClick={event=>openHelp(event.currentTarget)}>{t('AI 操作问答')}</button>}
+        {openHelp&&<button type="button" className="quiet" aria-haspopup="dialog" onClick={event=>openHelp(event.currentTarget)}>{t('操作手册')}</button>}
         <button type="button" id="dismiss" className="quiet" onClick={close}>{t('关闭')}</button>
       </div>
     </div>
     <section id="dialogBody">{content}<ErrorText error={view.error}/></section></dialog>;
 }
+function clearLegacyHelpHistory() {
+  try { sessionStorage.removeItem('workbench.help-history.v1'); } catch {}
+}
 function App() {
+  const [invitation,setInvitation]=useState(readSupplierInvitation);
+  const openedInvitation=useRef(Boolean(invitation));
   const [data,setData]=useState(null),[ready,setReady]=useState(false),[error,setError]=useState(''),[page,setPage]=useState(pageFromUrl);
   const [access,setAccess]=useState(null);
   const [loginNotice,setLoginNotice]=useState('');
@@ -192,10 +224,12 @@ function App() {
   const activeSession=useRef(null),authEpoch=useRef(0);
   const heading=useRef(null),focusNext=useRef(false);
   const [initialTask,setInitialTask]=useState(()=>history.state?.task??null);
+  const contactIntent=useRef(null),completedFirstContacts=useRef(false);
+  const [contactPrompt,setContactPrompt]=useState(false),[contactsUnlocked,setContactsUnlocked]=useState(false);
   const [language,setLanguage]=useState(savedSupplierLanguage);
   const refresh=useCallback(async()=>{
     const epoch=authEpoch.current;
-    const next=await api('/api/overview');
+    const next=await api('/api/overview?slim=1');
     if(epoch!==authEpoch.current) throw Error('会话已结束，请重新登录。');
     activeSession.current=next.user.help_history_scope||true;
     setData(next);setReady(true);setError('');setLoginNotice('');return next;
@@ -209,7 +243,8 @@ function App() {
     }
     authEpoch.current+=1;
     activeSession.current=null;
-    clearHelpHistory();
+    contactIntent.current=null;completedFirstContacts.current=false;setContactPrompt(false);setContactsUnlocked(false);
+    clearLegacyHelpHistory();
     setData(null);setView(null);setReady(true);setLogoutError('');setHelpOpen(false);
     if(expired||!unauthorized){setPage(pages[0]);setInitialTask(null);writePageUrl(pages[0],true);}
     if(expired){setLoginNotice('');setError('登录状态已失效，请重新登录并检查刚才办理的资料。');}
@@ -230,6 +265,8 @@ function App() {
     }
   }
   useEffect(()=>{
+    clearLegacyHelpHistory();
+    clearSupplierFragment();
     function otherTabSignedOut(event){
       if(event.key===endedSessionKey&&event.newValue&&event.newValue===activeSession.current)signedOut(event);
     }
@@ -246,6 +283,7 @@ function App() {
         try {options=await api('/api/auth/options');}
         catch(err){if(err.status===404)options={mode:'accounts'};else throw err;}
         setAccess(options);
+        if(openedInvitation.current&&options.mode==='iam_supplier'){setReady(true);return;}
         const ticket=new URLSearchParams(location.hash.slice(1)).get('ticket');
         if(ticket){
           history.replaceState(null,'',location.pathname);
@@ -276,14 +314,31 @@ function App() {
   useEffect(()=>locale==='en'?enableEnglishValidation():undefined,[locale]);
   const t=value=>supplierText(locale,value);
   const allowed=supplier?supplierNavigation:navigationPages(data?.user.role,data?.user.mcp_platform);
-  const currentPage=allowed.includes(page)?page:allowed[0];
+  const firstContacts=Boolean(supplier&&data.contact_confirmation?.first_required);
+  const currentPage=firstContacts?'账户信息':allowed.includes(page)?page:allowed[0];
   const sections=supplier?supplierSections:employeeSections;
   const section=sections.find(([,items])=>items.includes(currentPage))?.[0];
   const identity=supplier?t('供应商工作台')+' · '+data.user.supplier:data?.user.role==='integration'?'接口工作台':'员工工作台';
   const description=pageHelp[currentPage]?.[supplier?1:0];
+  function rememberContactIntent(name,task=null){
+    contactIntent.current={supplier:data.user.supplier,page:name,task};
+    history.replaceState({...history.state,contactIntent:contactIntent.current},'',location.href);
+  }
+  function finishContactSetup(){
+    const intent=contactIntent.current;
+    const destination=allowed.includes(intent?.page)&&intent.supplier===data.user.supplier?intent.page:'工作台';
+    contactIntent.current=null;completedFirstContacts.current=true;setContactPrompt(false);setContactsUnlocked(true);
+    focusNext.current=true;writePageUrl(destination,true,intent?.task??null);
+    setInitialTask(intent?.task??null);setPage(destination);setError('');
+  }
   const navigate=(name,entry)=>{
-    if(allowed.includes(name)&&name!==currentPage){
-      const task=name===terms.taskList||name===terms.history?entry?.task??null:null;
+    if(!allowed.includes(name))return;
+    const task=name===terms.taskList||name===terms.history?entry?.task??null:null;
+    if(firstContacts&&name!=='账户信息'){
+      rememberContactIntent(name,task);setContactPrompt(true);return;
+    }
+    if(name!==currentPage){
+      setContactsUnlocked(false);
       focusNext.current=true;writePageUrl(name,false,task);setInitialTask(task);setPage(name);setError('');
     }
   };
@@ -293,14 +348,22 @@ function App() {
     window.addEventListener('popstate',restore);return ()=>window.removeEventListener('popstate',restore);
   },[]);
   useEffect(()=>{
-    if(data&&currentPage!==page){writePageUrl(currentPage,true);setPage(currentPage);}
-  },[data,currentPage,page]);
+    if(firstContacts){
+      const saved=history.state?.contactIntent;
+      if(!contactIntent.current&&saved?.supplier===data.user.supplier&&allowed.includes(saved.page))contactIntent.current=saved;
+      if(currentPage!==page){
+        const target=allowed.includes(page)?page:'工作台',task=initialTask;
+        writePageUrl(currentPage,true);rememberContactIntent(target,task);
+        setPage(currentPage);setInitialTask(null);
+      }
+    }else if(data&&currentPage!==page){writePageUrl(currentPage,true);setPage(currentPage);}
+  },[data,currentPage,page,firstContacts,initialTask]);
   useEffect(()=>{
     if(focusNext.current){focusNext.current=false;window.scrollTo(0,0);heading.current?.focus({preventScroll:true});}
   },[currentPage]);
   useEffect(()=>{
     document.documentElement.lang=locale==='en'?'en':'zh-CN';
-    document.title=locale==='en'?'Material Compliance Workspace':'物料环保认证工作台';
+    document.title=locale==='en'?platformNameEnglish:platformName;
   },[locale]);
   function changeLanguage(){
     const next=language==='en'?'zh':'en';
@@ -312,13 +375,13 @@ function App() {
     signedOut();setLoginNotice('密码已修改，请使用新密码重新登录。');
   }
   return <SupplierLanguage.Provider value={locale}><Context.Provider value={{data,refresh,passwordChanged,open,close,alert,navigate,initialTask,clearInitialTask}}>
-    {!ready?<p role="status" className="signin">{t('正在进入工作台…')}</p>:!data?<Login refresh={refresh} initialError={error} access={access} notice={loginNotice} language={language} onToggle={changeLanguage}/>:<div id="shell">
+    {!ready?<p role="status" className="signin">{t('正在进入工作台…')}</p>:!data?<Login refresh={refresh} initialError={error} access={access} notice={loginNotice} language={language} onToggle={changeLanguage} invitation={invitation} clearInvitation={()=>setInvitation(null)}/>:<div id="shell">
       <a href="#workspace-title" className="skip-link">{t('跳到页面内容')}</a>
-      <aside><Brand/><Navigation sections={sections} allowed={allowed} current={currentPage} navigate={navigate} openHelp={openHelp} supplier={supplier}/>
+      <aside><Brand/><Navigation sections={sections} allowed={allowed} current={currentPage} navigate={navigate} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
         <footer><i className="identity-monogram" aria-hidden="true">{Array.from(data.user.name)[0]}</i><div><strong>{data.user.name}</strong><span>{t(fmt(data.user.role))}</span></div></footer></aside>
       <main><header className="workspace-header">
         <div className="workspace-header-main">
-          <MobileMenu sections={sections} allowed={allowed} current={currentPage} navigate={navigate} identity={identity} openHelp={openHelp} supplier={supplier}/>
+          <MobileMenu sections={sections} allowed={allowed} current={currentPage} navigate={navigate} identity={identity} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
           <div className="workspace-trail"><span className="workspace-identity">{identity}</span>
             {section&&<><span className="trail-slash" aria-hidden="true">/</span><span>{t(section)}</span></>}</div>
           <div className="workspace-session"><WorkspaceClock/>
@@ -330,13 +393,19 @@ function App() {
           <h1 id="workspace-title" ref={heading} tabIndex={-1}>{displayPage}</h1>
           {description&&<p>{t(description)}</p>}
         </div>
-          <div id="content" data-page={currentPage}>{supplier?<SupplierPortal key={currentPage} page={currentPage} navigate={navigate}/>:
-            <Pages key={currentPage} page={currentPage}/>}</div><ErrorText error={error}/></section></main>
+          {supplier&&contactsUnlocked&&<div className="good"><span role="status">{t('联系方式已确认，业务功能已解锁。')}</span>
+            {data.announcements?.some(note=>note.unread)&&<Btn link onClick={()=>setContactsUnlocked(false)}>查看未读公告</Btn>}
+          </div>}
+          <div id="content" data-page={currentPage}><PageContent key={currentPage} language={locale}>
+            {supplier?<SupplierPortal page={currentPage} navigate={navigate} contactPrompt={contactPrompt}
+              closeContactPrompt={()=>setContactPrompt(false)} finishContactSetup={finishContactSetup}
+              completedFirstContacts={completedFirstContacts.current}/>:<Pages page={currentPage}/>}
+          </PageContent></div><ErrorText error={error}/></section></main>
       {view&&<Dialog key={view.key} view={view} openHelp={openHelp}/>}
-      {supplier&&<UnreadAnnouncementGate key={'announcements:'+ (data.user.help_history_scope??data.user.name)}
+      {supplier&&!firstContacts&&!contactsUnlocked&&<UnreadAnnouncementGate key={'announcements:'+ (data.user.help_history_scope??data.user.name)}
         announcements={data.announcements||[]} scope={data.user.help_history_scope}/>}
-      {openHelp&&<HelpSession key={'help:'+data.user.help_history_scope} scope={data.user.help_history_scope}
-        open={helpOpen} onClose={closeHelp}/>}</div>}
+      {openHelp&&helpOpen&&<ManualReader key={locale+data.user.help_history_scope}
+        onClose={closeHelp}/>}</div>}
   </Context.Provider></SupplierLanguage.Provider>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

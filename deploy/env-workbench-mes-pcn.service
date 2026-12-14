@@ -1,0 +1,20 @@
+[Unit]
+Description=Refresh MES product change notices for environmental review
+After=network-online.target postgresql.service env-workbench.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=envworkbench
+Group=envworkbench
+WorkingDirectory=/opt/env-workbench
+EnvironmentFile=/etc/env-workbench.env
+Environment=TZ=Asia/Shanghai
+ExecCondition=/usr/bin/test -n ${ENV_MES_PCN_USER_CODE}
+ExecStart=/opt/env-workbench/.venv/bin/python -B /opt/env-workbench/mes_pcn_sync.py
+TimeoutStartSec=20min
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict

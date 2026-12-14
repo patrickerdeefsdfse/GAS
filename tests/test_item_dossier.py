@@ -71,31 +71,33 @@ class ItemDossierTests(WorkbenchCase):
         self.assertEqual(len(files),3)
         self.assertCountEqual([v for k,v in files.items() if k.endswith(".pdf")],[rohs,msds])
         sheet = self.book(files).active
-        self.assertEqual((sheet.max_column,sheet.max_row),(20,4))
+        self.assertEqual((sheet.max_column,sheet.max_row),(22,4))
         self.assertEqual({str(r) for r in sheet.merged_cells.ranges},
-                         {"F1:O1",*(f"{c}1:{c}2" for c in "ABCDEPQRST")})
-        self.assertEqual([sheet.cell(1,i).value for i in [*range(1,6),*range(16,21)]],
-                         ["物料编码","物料名称","均质材料名称","均质材料型号","材料类别",
+                         {"H1:Q1",*(f"{c}1:{c}2" for c in "ABCDEFGRSTUV")})
+        self.assertEqual([sheet.cell(1,i).value for i in [*range(1,8),*range(18,23)]],
+                         ["物料编码","物料名称","物料重量（g）","均质材料名称","均质材料型号","材料类别","均质材料重量（g）",
                           "报告编号","报告日期","物质名称","CAS No.","物质含量%"])
-        self.assertIn("Test Result",sheet["F1"].value)
-        self.assertEqual([c.value for c in sheet[2][5:15]],list(self.results))
+        self.assertIn("Test Result",sheet["H1"].value)
+        self.assertEqual([c.value for c in sheet[2][7:17]],list(self.results))
         components = {}
         for data in list(sheet.rows)[2:]:
-            self.assertEqual([c.value for c in data[:5]],[ITEM,"=SYNTHETIC ITEM","DOC-A","MODEL-A","金属"])
+            self.assertEqual([c.value for c in data[:7]],[ITEM,"=SYNTHETIC ITEM",5,"DOC-A","MODEL-A","金属",5])
             self.assertEqual(data[1].data_type,"s")
-            self.assertEqual([c.value for c in data[5:15]],list(self.results.values()))
-            self.assertEqual((data[15].value,data[15].data_type),("0000123","s"))
-            self.assertEqual(data[16].value,datetime(2026,1,2))
-            self.assertIn("%",data[19].number_format)
-            components[data[18].value] = (data[17].value,data[19].value)
+            self.assertEqual((data[2].data_type,data[6].data_type),("n","n"))
+            self.assertEqual([c.value for c in data[7:17]],list(self.results.values()))
+            self.assertEqual((data[17].value,data[17].data_type),("0000123","s"))
+            self.assertEqual(data[18].value,datetime(2026,1,2))
+            self.assertIn("%",data[21].number_format)
+            components[data[20].value] = (data[19].value,data[21].value)
         self.assertEqual(components,{"7440-50-8":("铜",0.10125),"7440-31-5":("锡",0.89875)})
 
     def test_many_materials_duplicate_positions_and_shared_originals(self):
         with closing(connect(self.database)) as db,db:
             self.material(db,"A")
             self.material(db,"B")
+            db.execute("update link set weight=0.005,unit='kg' where material='B'")
             db.execute("""insert into link(item,material,path,quantity,weight,unit,valid_revision)
-                values(?,'A','[{"name":"端子","qty":1}]',1,1,'g',1)""",(ITEM,))
+                values(?,'A','[{"name":"端子","qty":2}]',3,250,'mg',1)""",(ITEM,))
             a = self.report(db,"A","TEST","TEST-A",filename="result.pdf")
             b = self.report(db,"B","TEST","TEST-B",filename="result.pdf")
             shared = self.report(db,"A","MSDS","COMMON")
@@ -109,16 +111,28 @@ class ItemDossierTests(WorkbenchCase):
         self.assertEqual([v for n,v in files.items() if n.endswith(".pdf")],[shared])
         book = self.book(files)
         lines = list(book.active.values)[2:]
-        self.assertCountEqual([(line[2],line[15]) for line in lines],[("A","TEST-A"),("B","TEST-B")])
+        self.assertCountEqual([(line[2],line[3],line[6],line[17]) for line in lines],
+                              [(11.5,"A",6.5,"TEST-A"),(11.5,"B",5,"TEST-B")])
         indexed = list(book["报告索引"].values)[1:]
         self.assertEqual(len(indexed),2)
         for row in indexed:
             line,material = int(row[0]),row[1]
-            self.assertEqual(book.active.cell(line,3).value,material)
+            self.assertEqual(book.active.cell(line,4).value,material)
             outer,inner = row[6].split(" / ")
             with zipfile.ZipFile(BytesIO(files[outer])) as originals:
                 self.assertEqual(originals.read(inner),pdf_fixture("TEST-"+material))
             self.assertEqual(files[row[7]],shared)
+
+    def test_incomplete_breakdown_leaves_unknown_weights_blank(self):
+        with closing(connect(self.database)) as db,db:
+            self.material(db,"A")
+            self.material(db,"B")
+            db.execute("""insert into link(item,material,path,quantity,weight,unit,valid_revision)
+                          values(?,'A','[{"name":"端子","qty":1}]',1,NULL,'g',1)""",(ITEM,))
+        book = self.book(self.download())
+        self.assertCountEqual([(r[3],r[2],r[6]) for r in list(book.active.values)[2:]],
+                              [("A",None,None),("B",None,5)])
+        self.assertTrue(any("重量" in row[0] for row in book["资料提示"].values))
 
     def test_supplements_only_include_current_nonremoved_slot_files(self):
         with closing(connect(self.database)) as db,db:
@@ -169,13 +183,16 @@ class ItemDossierTests(WorkbenchCase):
                 self.material(db,code,supplier)
                 self.report(db,code,"TEST","ROHS-"+code)
                 self.report(db,code,"MSDS","MSDS-"+code)
+            db.execute("update link set weight=12 where material='B'")
         query = {"item":ITEM,"export":"dossier"}
         ambiguous = self.get("/api/item",query,status=409).get_json()
         self.assertEqual({s["code"] for s in ambiguous["suppliers"]},{SUPPLIER,other})
         files = self.download(SUPPLIER)
         self.assertCountEqual([v for n,v in files.items() if n.endswith(".pdf")],
                               [pdf_fixture("ROHS-A"),pdf_fixture("MSDS-A")])
-        self.assertEqual([r[2] for r in list(self.book(files).active.values)[2:]],["A"])
+        self.assertEqual([(r[2],r[3],r[6]) for r in list(self.book(files).active.values)[2:]],[(5,"A",5)])
+        other_file = self.book(self.download(other))
+        self.assertEqual([(r[2],r[3],r[6]) for r in list(other_file.active.values)[2:]],[(12,"B",12)])
         for who in ("vendor","other","erp"):
             result = self.clients[who].get("/api/item",query_string={**query,"supplier":SUPPLIER})
             self.assertIn(result.status_code,(400,403))
@@ -195,4 +212,4 @@ class ItemDossierTests(WorkbenchCase):
         self.assertCountEqual([v for n,v in files.items() if n.endswith(".pdf")],
                               [pdf_fixture("OLD-TEST"),pdf_fixture("OLD-MSDS")])
         row = list(self.book(files).active.values)[2]
-        self.assertEqual((row[2],row[3],row[15]),("DOC-A","MODEL-A","OLD-TEST"))
+        self.assertEqual((row[2],row[3],row[4],row[6],row[17]),(5,"DOC-A","MODEL-A",5,"OLD-TEST"))

@@ -6,7 +6,7 @@ const names={report:'报告复核',delivery:'交付补件',verification:'服务�
   report_qr:'报告二维码识别',report_compare:'机构 PDF 比对',report_vision:'报告页面模型补读',supplier_draft:'报告文字与表格读取',help:'操作问答',
   help_screenshot:'历史截图处理',help_vision:'截图多模态识别',rectification:'整改差异复核',certification_brief:'物料认证 A18 审核摘要'};
 const modes={reuse:'复用已生成建议',saved:'使用留存建议',fallback:'使用内置建议',unavailable:'服务不可用',
-  local:'本地处理，未调用模型',not_sent:'补读在发出模型请求前中止'};
+  local:'本地处理，未调用模型',cache:'复用同一份报告的识别结果',not_sent:'补读在发出模型请求前中止'};
 const fields={day:'日期（北京时间）',display_time:'调用时间',feature:'使用环节',model:'请求模型',served_model:'服务返回模型',
   calls:'调用数',successes:'成功',total_tokens:'合计 token',input_tokens:'输入 token',output_tokens:'输出 token',
   cache_hit_tokens:'输入缓存命中',cache_miss_tokens:'输入缓存未命中',reasoning_tokens:'输出中的推理 token',
@@ -43,6 +43,14 @@ export default function AIUsage({time,bytes,outcomes}){
         ['实际调用',integer(s.calls)],['输入 token',s.calls?integer(s.input_tokens):'0'],['输出 token',s.calls?integer(s.output_tokens):'0'],
         ['合计 token',s.calls?integer(s.total_tokens):'0'],['请求体合计',s.calls?bytes(s.request_bytes):'0 B'],['响应体合计',s.calls?bytes(s.response_bytes):'0 B']
       ].map(([label,value])=><div className="card" key={label}>{label}<b>{value}</b></div>)}</div>
+      <details><summary>RoHS 模型预填与首次送审值一致率</summary>
+        <p className="hint">仅比较同一份报告、同一样品中可确认的模型预填项。数值和单位均一致计为一致。此统计反映填报差异，准确性须对照原件核实。</p>
+        <Table rows={(data.rohs_agreement||[]).map(r=>({...r,issuer_group:r.issuer_group==='OTHER'?'其他或未知':r.issuer_group,
+          different:r.compared-r.matched,agreement:(100*r.matched/r.compared).toFixed(1)+'%'}))}
+          cols={['issuer_group','substance','compared','matched','different','agreement']}
+          columnLabels={{issuer_group:'检测机构',substance:'RoHS 项目',compared:'可比字段数',matched:'一致',different:'有差异',agreement:'一致率'}}
+          empty="此时段暂无可比的模型预填项。"/>
+      </details>
       <p className="hint">成功 {s.successes} 次，失败 {s.calls-s.successes} 次。{s.with_usage}/{s.calls} 次有服务方 token 用量回执。
       请求体按组包大小统计，响应体按实际读取字节统计，仅汇总有记录的数据。</p>
       <dl className="monitor-fields">{[

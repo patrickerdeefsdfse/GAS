@@ -9,6 +9,7 @@ const messages = {
   '公司员工请通过 IAM 登录':'Employees should sign in through IAM.',
   '当前网络一分钟内已尝试 12 次，请等待一分钟后再登录，或使用忘记密码':'There have been 12 sign-in attempts from this network in one minute. Wait one minute or use Forgot password.',
   '该厂商代码 15 分钟内已连续尝试 5 次。请稍后再登录，或使用忘记密码重置':'There have been five attempts for this supplier code in 15 minutes. Try again later or use Forgot password.',
+  '该账号 15 分钟内已连续尝试 5 次。请稍后再登录，或使用忘记密码重置':'There have been five attempts for this account in 15 minutes. Try again later or use Forgot password.',
   '账号状态已更新，请重新登录':'The account status has changed. Sign in again.',
   '密码已满 90 天，请设置新密码后继续':'Your password is 90 days old. Change it to continue.',
   '首次使用请先在账户信息保存并确认三组负责人资料':'Open Account and save and confirm all three designated contacts before continuing.',

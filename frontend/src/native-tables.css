@@ -1,0 +1,17 @@
+.legacy-table-wrap {
+  max-width:100%;
+  overflow-x:auto;
+}
+.native-cell-details:not([open]) > summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.native-cell-details[open] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.report-draft-table td small {
+  display: inline;
+  margin-inline-start: .45em;
+}

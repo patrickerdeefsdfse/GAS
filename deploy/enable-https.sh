@@ -7,7 +7,7 @@ test "$#" = 2 || { echo 'Usage: enable-https.sh fullchain.pem private-key.pem'; 
 certificate=$(realpath -e -- "$1")
 private_key=$(realpath -e -- "$2")
 test -f "$certificate" && test -f "$private_key"
-openssl verify -purpose sslserver -verify_hostname gas.megmeet.com -untrusted "$certificate" "$certificate"
+openssl verify -purpose sslserver -verify_hostname gpm.megmeet.com -untrusted "$certificate" "$certificate"
 openssl x509 -in "$certificate" -noout -checkend 86400
 test "$(openssl x509 -in "$certificate" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum)" = \
      "$(openssl pkey -in "$private_key" -passin pass: -pubout -outform DER | sha256sum)" || {
@@ -40,17 +40,31 @@ trap rollback EXIT
 cat > "$site" <<'NGINX'
 server {
     listen 80;
+    listen [::]:80;
     listen 8080;
-    server_name gas.megmeet.com;
-    return 308 https://gas.megmeet.com$request_uri;
+    server_name "" ~^.+$;
+    return 421;
+}
+server {
+    listen 80;
+    listen [::]:80;
+    listen 8080;
+    server_name gpm.megmeet.com;
+    if ($http_host !~* "^gpm[.]megmeet[.]com(:[0-9]+)?$") { return 421; }
+    return 308 https://gpm.megmeet.com$request_uri;
 }
 server {
     listen 443 ssl;
-    server_name gas.megmeet.com;
+    http2 on;
+    server_name gpm.megmeet.com;
+    if ($http_host !~* "^gpm[.]megmeet[.]com(:[0-9]+)?$") { return 421; }
+    if ($ssl_server_name !~* "^gpm[.]megmeet[.]com$") { return 421; }
     ssl_certificate __TLS_DIRECTORY__/fullchain.pem;
     ssl_certificate_key __TLS_DIRECTORY__/private-key.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000" always;
     client_max_body_size 36m;
+    include /opt/env-workbench/deploy/nginx_static_assets.conf;
     location = /api/iam/callback {
         access_log off;
         proxy_pass http://127.0.0.1:8765;
@@ -70,7 +84,13 @@ server {
     }
 }
 NGINX
+if grep -Fqx '    listen 10.4.56.62:7443 ssl;' "$staging/previous-nginx.conf"; then
+    sed -i '/^    listen 443 ssl;$/a\    listen 10.4.56.62:7443 ssl;' "$site"
+fi
 sed -i "s|__TLS_DIRECTORY__|$staging|g" "$site"
+# Keep the ERP gateway responses when rotating the certificate.
+python3 "$(dirname "$0")/erp_nginx_errors.py" "$site" --output "$staging/site-with-erp.conf"
+install -m 644 "$staging/site-with-erp.conf" "$site"
 chmod 644 "$site"
 nginx -t
 python3 - "$staging" <<'PY'
@@ -84,12 +104,12 @@ PY
 systemctl restart env-workbench.service
 systemctl reload nginx
 for attempt in {1..20}; do
-    if curl --noproxy '*' --resolve gas.megmeet.com:443:127.0.0.1 --max-time 5 -fsS https://gas.megmeet.com/health 2>/dev/null |
+    if curl --noproxy '*' --resolve gpm.megmeet.com:443:127.0.0.1 --max-time 5 -fsS https://gpm.megmeet.com/health 2>/dev/null |
             python3 -c 'import json,sys
 try: healthy = json.load(sys.stdin).get("status") == "ok"
 except (ValueError, AttributeError): healthy = False
 sys.exit(0 if healthy else 1)'; then
-        printf '\nHTTPS_ENABLED=https://gas.megmeet.com\n'
+        printf '\nHTTPS_ENABLED=https://gpm.megmeet.com\n'
         exit 0
     fi
     sleep 1

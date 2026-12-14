@@ -13,7 +13,7 @@ from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from uuid import uuid4
 
 from openpyxl import load_workbook
@@ -90,13 +90,17 @@ class DatabaseCase(unittest.TestCase):
         schema = sql.Identifier(name)
         with psycopg.connect(dsn) as db:
             db.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        params = dict(parse_qsl(target.query))
+        params["options"] = (params.get("options", "") + " -c search_path=" + name).strip()
+        # Preserve the three slashes in PostgreSQL Unix-socket DSNs.
+        isolated_url = dsn.partition("?")[0] + "?" + urlencode(params, quote_via=quote)
         def remove_schema():
+            from database import close_pools
+            close_pools(isolated_url)
             with psycopg.connect(dsn) as db:
                 db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
         self.addCleanup(remove_schema)
-        params = dict(parse_qsl(target.query))
-        params["options"] = (params.get("options", "") + " -c search_path=" + name).strip()
-        return urlunsplit(target._replace(query=urlencode(params, quote_via=quote)))
+        return isolated_url
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

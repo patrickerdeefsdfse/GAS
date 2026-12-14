@@ -1,0 +1,33 @@
+/* Match the reading density of the worklists while keeping touch targets large. */
+:root {font-size:112.5%;}
+#shell :is(h1,h2,h3,.panel-title) {line-height:1.42;letter-spacing:normal;text-wrap:pretty;}
+.workspace-header,.workbench-table,.detail-grid,.facts {font-variant-numeric:tabular-nums;}
+.workspace-page-heading p,.panel-title + p {line-height:1.65;}
+.workbench-nav button {letter-spacing:.01em;}
+.workbench-nav button.current {color:#0d4933;}
+.panel > summary.panel-title {padding-block:3px;}
+.search-toolbar {row-gap:.6rem;column-gap:.65rem;align-items:center;}
+.workbench-table .table-value {line-height:1.55;overflow-wrap:anywhere;}
+.workbench-table .filter-heading {gap:.24rem;}
+.workbench-table .sticky-actions button:not(.link):not(.quiet):not(.danger):not(:disabled):hover {filter:brightness(.93);}
+.workbench-table :is(.link,a):focus-visible,.filter-heading button:focus-visible {outline:2px solid #167051;outline-offset:1px;}
+.workbench-table .sticky-actions .link {font-weight:600;text-underline-offset:3px;}
+@media(min-width:769px) {
+  .workbench-table th {padding:10px clamp(9px,.75vw,16px);line-height:1.45;font-weight:650;}
+  .workbench-table td {padding:10px clamp(9px,.75vw,16px);vertical-align:middle;}
+  .workbench-table td.sticky-actions {padding-block:7px;}
+  .workbench-table tbody tr:not(.changed):is(:hover,:focus-within) > td {background:#f1f8f5;}
+  .workbench-table th.sticky-actions {white-space:nowrap;}
+  .scroll[data-overflow-x] .sticky-actions {box-shadow:-1px 0 #d6e3dc,-6px 0 10px -8px #1d41293d;}
+  .workbench-table .filter-heading {white-space:nowrap;}
+  .workbench-table th .filter-heading button.filter-trigger {width:1.6rem;min-height:1.6rem;}
+}
+@media(max-width:768px) {
+  .workbench-table .table-value {line-height:1.55;}
+  .workspace-page-heading h1 {font-size:1.35rem;}
+  .workbench-table .sticky-actions {column-gap:.4rem;row-gap:.3rem;}
+  .search-toolbar input[type=search] {max-width:100%;min-width:0;}
+}
+@media(pointer:coarse) {
+  .workbench-table th .filter-heading button.filter-trigger {min-height:38px;width:36px;}
+}

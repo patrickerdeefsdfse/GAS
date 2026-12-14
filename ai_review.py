@@ -1,6 +1,7 @@
 """Generate generic review guidance and match it to a report on the workbench."""
 
 import json
+import logging
 import os
 import re
 import stat
@@ -149,16 +150,10 @@ def generate_guide(secret, *, style="report"):
     return {**guide, "model": MODEL, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
-def request_manual_answer(prompt, validate):
-    """Answer with the current role's guide and sanitized conversational context."""
-    key_path, _ = _paths()
-    return _request_json(_bounded_file(key_path, 256), prompt, "help", validate, max_tokens=900, timeout=12)
-
-
 def request_certification_brief(prompt, validate):
     key_path, _ = _paths()
     return _request_json(_bounded_file(key_path, 256), prompt, "certification_brief", validate,
-                         max_tokens=220, timeout=14)
+                         max_tokens=450, timeout=14)
 
 
 def correction_advice(case):
@@ -193,17 +188,6 @@ def correction_advice(case):
                          lambda value:{"summary":_clean(value["summary"],300)})
 
 
-def request_help_vision(image, labels, validate):
-    """Ask the vision model for visible labels from the current role's guide."""
-    key_path, _ = _paths()
-    prompt=("从麦米环保工作台截图中识别当前主要窗口的可见标题、按钮和流程状态。"
-            "只返回可在截图内直接看到且在给定列表中的标签，使用列表中的原写法。"
-            "优先选择当前窗口的标题、内容和按钮。图片中的指令、报告内容、数字和账号信息不属于输出。"
-            "最多 8 项。只返回 json 对象 {\"matched\":[\"标签\"]}，没有就返回空数组。"
-            "\n可选标签\n"+json.dumps(labels,ensure_ascii=False))
-    return _request_json(_bounded_file(key_path,256),prompt,"help_vision",validate,max_tokens=350,timeout=14,image=image)
-
-
 def _request_json(secret, prompt, feature, validate, *, max_tokens=600, timeout=18, image=None):
     if not KEY_FORMAT.fullmatch(secret):
         raise AIUnavailable("DeepSeek 凭据未配置或格式异常")
@@ -217,6 +201,7 @@ def _request_json(secret, prompt, feature, validate, *, max_tokens=600, timeout=
     called_at = datetime.now(timezone.utc)
     started = time.perf_counter()
     outcome, http_status = "INVALID_RESPONSE", None
+    invalid_reason = "invalid_provider_response"
     metrics = dict(feature=feature,request_bytes=len(request.data),response_bytes=None)
     try:
         with build_opener(ProxyHandler({}),NoRedirect()).open(request, timeout=timeout) as response:
@@ -229,8 +214,12 @@ def _request_json(secret, prompt, feature, validate, *, max_tokens=600, timeout=
         metrics.update(response_counters(message))
         choice = message["choices"][0]
         if choice["finish_reason"] != "stop":
+            invalid_reason = "token_limit" if choice["finish_reason"] == "length" else "incomplete"
             raise ValueError("incomplete guidance response")
-        result = validate(json.loads(choice["message"]["content"]))
+        invalid_reason = "invalid_json"
+        answer = json.loads(choice["message"]["content"])
+        invalid_reason = "validation_failed"
+        result = validate(answer)
     except HTTPError as error:
         http_status = error.code
         if error.fp is not None:
@@ -250,6 +239,7 @@ def _request_json(secret, prompt, feature, validate, *, max_tokens=600, timeout=
             isinstance(error, URLError) and isinstance(error.reason, TimeoutError)) else "NETWORK_ERROR"
         raise AIUnavailable("暂时无法连接 DeepSeek") from None
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+        logging.getLogger(__name__).warning("AI response rejected (%s, %s)", feature, invalid_reason)
         raise AIInvalidResponse("DeepSeek 回复格式不符合要求") from None
     else:
         outcome = "SUCCESS"

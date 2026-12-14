@@ -1,0 +1,19 @@
+[Unit]
+Description=Synchronize the read-only IAM application account directory
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=envworkbench
+Group=envworkbench
+WorkingDirectory=/opt/env-workbench
+EnvironmentFile=/etc/env-workbench.env
+Environment=ENV_IAM_DIRECTORY_CONFIG_FILE=/etc/env-workbench-secrets/iam-directory.json
+ExecStart=/opt/env-workbench/.venv/bin/python -B /opt/env-workbench/deploy/sync_iam_directory.py --apply
+TimeoutStartSec=20min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077

@@ -150,7 +150,7 @@ class A17MaterialReviewTest(WorkbenchCase):
 
     def test_erp_old_current_becomes_needs_review_and_requires_new_task(self):
         def status():
-            return self.get("/api/erp/v1/certifications",RELATION,"erp").json["sources"][0]["certification_state"]
+            return self.get("/api/erp/v1/certifications",RELATION,"erp").json["DATA"]["sources"][0]["certification_state"]
         self.standard()
         self.evidence({"Cd":21,"Pb":81})
         self.act("approve",{"material":MATERIAL})
@@ -177,7 +177,7 @@ class A17MaterialReviewTest(WorkbenchCase):
             other_source={**RELATION,"mpn":"UNREVIEWED-MPN"}
             self.act("relation",{**other_source,"active":True})
             self.assertEqual(status(),"CURRENT")
-            self.assertNotEqual(self.get("/api/erp/v1/certifications",other_source,"erp").json["sources"][0]["certification_state"],"CURRENT")
+            self.assertNotEqual(self.get("/api/erp/v1/certifications",other_source,"erp").json["DATA"]["sources"][0]["certification_state"],"CURRENT")
             self.assertFalse(self.post("/api/delivery",{**BOM,"customers":["公司"],"preview":True}).json["ready"])
 
     def test_parallel_review_forms_cannot_overwrite_each_other(self):

@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the IAM account directory every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=60
+Persistent=true
+Unit=env-workbench-iam-directory.service
+
+[Install]
+WantedBy=timers.target

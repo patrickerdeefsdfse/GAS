@@ -1,0 +1,138 @@
+"""Employee ERP directories retain full reach without serializing them on the homepage."""
+import json
+import secrets
+from contextlib import closing
+from unittest.mock import patch
+
+from app import account, app_for
+from core import connect
+from test_workflows import DatabaseCase, sign_in_fixture
+
+
+class EmployeeCatalogTest(DatabaseCase):
+    def setUp(self):
+        super().setUp()
+        with patch.dict("os.environ", {"ENV_AUTH_MODE":"local","ENV_HTTPS":"0"}):
+            self.app = app_for(self.database)
+        self.client = self.app.test_client()
+        with closing(connect(self.database)) as db, db:
+            secret = secrets.token_urlsafe(22)
+            for name,role,supplier in (("review","reviewer",""),("vendor","supplier","QA-S"),("machine","integration","")):
+                account(db,name,secret,role,supplier)
+            for i in range(42):
+                db.execute("insert into item(code,description) values (?,?)",
+                           (f"CAT-{i:03}", "报告含 100%_值" if i==41 else "合成物料"))
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('QA-S','测试厂','','ERP','',1)")
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('OLD','停用厂','','ERP','',0)")
+            db.execute("insert into relation values('CAT-041','QA-S','ONE','',1,'')")
+            db.execute("insert into relation values('CAT-041','OLD','TWO','',1,'')")
+            db.execute("insert into relation values('CAT-041','NEW','THREE','',1,'')")
+            for item in ("CAT-041","CAT-040"):
+                db.execute("insert into bom values('PROJECT','BOM',?)",(item,))
+        sign_in_fixture(self.client,self.database,"review")
+
+    def test_page_search_scope_and_eligibility(self):
+        slim=self.client.get("/api/overview?slim=1").get_json()
+        self.assertTrue(slim["catalog_available"]["relations"])
+        self.assertTrue(all(slim[k]==[] for k in ("items","boms","relations","suppliers")))
+        self.assertEqual(len(self.client.get("/api/overview").json["items"]),42)
+        get=lambda kind,**params: self.client.get("/api/catalog/"+kind,query_string=params)
+        self.assertEqual(get("items",page=3).json["rows"][1]["code"],"CAT-041")
+        self.assertEqual(get("items",q="%_").json["total"],1)
+        self.assertEqual(get("items",q="cat-041").json["rows"][0]["code"],"CAT-041")
+        self.assertEqual(get("boms").json,{"rows":[{"project":"PROJECT","bom":"BOM"}],"total":1})
+        self.assertEqual(get("relations",scope="demo").json["total"],1)
+        self.assertEqual(get("relations",scope="formal").json["total"],2)
+        self.assertEqual({r["supplier"] for r in get("relations",item="CAT-041",eligible=1).json["rows"]},{"QA-S","NEW"})
+        self.assertEqual(get("active-supplier-codes").json["codes"],["QA-S"])
+        self.assertEqual(get("suppliers",account="missing",active="1").json["rows"][0]["code"],"QA-S")
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into contact(supplier,name,email,job) values('QA-S','测试联系人','contact@example.invalid','品质')")
+        self.assertEqual(get("suppliers",contact="品质").json["total"],1)
+        self.assertEqual(get("suppliers",contact="品质",directory="1").json["rows"][0]["contact_names"],"测试联系人")
+        self.assertEqual(get("contacts",supplier="QA-S",q="品质").json["total"],1)
+        self.assertEqual(get("contacts",supplier="QA-S",q="另一个人").json["rows"],[])
+        self.assertEqual(self.client.get("/api/overview?slim=1").json["contacts"],[])
+        self.assertTrue(self.client.get("/api/overview").json["contacts"])
+        self.assertEqual(get("suppliers",contact="另一个名字").json["rows"],[])
+        self.assertEqual(get("items",limit=101).status_code,400)
+        self.assertEqual(get("items",page="x").status_code,400)
+
+    def test_survey_selection_matches_visible_code_and_name_only(self):
+        with closing(connect(self.database)) as db, db:
+            for i in range(23):
+                db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values (?,?,?,'ERP','',1)",
+                           (f"X-{i:03}","元件%_厂","测试厂"))
+        url="/api/catalog/active-supplier-codes"
+        for term,expected in (("ERP",0),("测试厂",1),("x-00",10),(" %_ ",23),("停用厂",0)):
+            bulk=self.client.get(url,query_string={"target_q":term}).get_json()
+            records=[]
+            for page in [1,2]:
+                data=self.client.get("/api/catalog/suppliers",query_string={"target_q":term,"active":1,"page":page}).get_json()
+                self.assertEqual(data["total"],expected)
+                records.extend(row["code"] for row in data["rows"])
+            self.assertEqual(bulk,{"codes":sorted(records),"target_q":term,"total":expected})
+        self.assertEqual(self.client.get(url).json["total"],24)
+        for term in (" ", "a"*201):
+            self.assertEqual(self.client.get(url,query_string={"target_q":term}).status_code,400)
+        self.assertEqual(self.client.get(url+"?target_q=X&target_q=Y").status_code,400)
+
+    def test_supplier_and_machine_cannot_read_staff_catalogs(self):
+        for name in ("vendor","machine"):
+            client=self.app.test_client()
+            sign_in_fixture(client,self.database,name)
+            for kind in ("items","suppliers","active-supplier-codes","contacts","role-contacts"):
+                self.assertEqual(client.get("/api/catalog/"+kind).status_code,403)
+            if name=="vendor":
+                result=client.get("/api/overview?slim=1").json
+                self.assertEqual([s["code"] for s in result["suppliers"]],["QA-S"])
+                self.assertNotIn("catalog_available",result)
+
+    def test_employee_supplier_names_are_exact_and_business_rows_are_scoped(self):
+        endpoint="/api/catalog/supplier-names"
+        def lookup(client,codes):
+            return client.post(endpoint,json={"codes":codes},headers={"X-Workbench":"1"})
+        self.assertEqual(lookup(self.client,["OLD","QA-S","QA-S","QA","%","NEW"]).json,
+                         {"names":{"QA-S":"测试厂","OLD":"停用厂"}})
+        self.assertEqual(lookup(self.client,[]).json,{"names":{}})
+        for invalid in (["QA-S"]*101,"QA-S",["QA-S",None],["QA\x00S"]):
+            self.assertEqual(lookup(self.client,invalid).status_code,400)
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into material(id,name,class,model,maker,supplier,state) values('M1','演练','金属','A1','原厂','QA-S','DRAFT')")
+            db.execute("insert into task(item,supplier,kind,reason) values('CAT-041','QA-S','环保调查','合成')")
+        overview=self.client.get("/api/overview?slim=1").json
+        self.assertEqual(overview["suppliers"],[])
+        self.assertEqual(overview["materials"][0]["supplier_name"],"测试厂")
+        self.assertEqual(self.client.get("/api/material?material=M1").json["material"]["supplier_name"],"测试厂")
+        task=overview["tasks"][0]
+        self.assertEqual(task["supplier_name"],"测试厂")
+        self.assertEqual(self.client.get("/api/tasks/"+str(task["id"])).json["task"]["supplier_name"],"测试厂")
+        for name in ("vendor","machine"):
+            client=self.app.test_client()
+            sign_in_fixture(client,self.database,name)
+            self.assertEqual(lookup(client,["OLD"]).status_code,403)
+            if name=="vendor":
+                self.assertNotIn("supplier_name",client.get("/api/material?material=M1").json["material"])
+
+    def test_column_search_matches_before_pagination_and_combines_filters(self):
+        def get(kind,columns,**options):
+            return self.client.get("/api/catalog/"+kind,query_string={"columns":json.dumps(columns),**options})
+        matches=get("items",{"code":"CAT-0","description":"100%_"},limit=1).json
+        self.assertEqual((matches["total"],matches["rows"][0]["code"]),(1,"CAT-041"))
+        self.assertEqual(get("items",{"description":"合成物料"},page=2,limit=1).json["total"],41)
+        for key in ("supplier","supplier_name"):
+            result=get("relations",{key:"测试","mpn":"on"},item="CAT-041",eligible=1).json
+            self.assertEqual([(r["supplier"],r["supplier_name"]) for r in result["rows"]],[("QA-S","测试厂")])
+        self.assertIsNone(get("relations",{"supplier":"NEW"}).json["rows"][0]["supplier_name"])
+        self.assertEqual(get("relations",{"supplier":"OLD"},q="停用",eligible=1,item="CAT-041").json["total"],0)
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into contact(supplier,name,email,job) values('QA-S','李某','staff@example.invalid','品质')")
+            db.execute("insert into supplier_role_contact(supplier,name,role,email,phone) values('OLD','陈某','采购','other@example.invalid','000')")
+            db.execute("update supplier_master set synced_at='2026-12-13T16:25:00+00:00' where code='QA-S'")
+        self.assertEqual(get("contacts",{"supplier":"测试厂","name":"李","email":"@example"}).json["total"],1)
+        self.assertEqual(get("role-contacts",{"supplier":"停用厂","role":"采购"}).json["total"],1)
+        self.assertEqual(get("suppliers",{"contact_names":"陈","active":"0"}).json["rows"][0]["code"],"OLD")
+        self.assertEqual(get("suppliers",{"synced_at":"26-12-14 00:25","active":"1"}).json["total"],1)
+        self.assertEqual(get("suppliers",{"synced_at":"26-12-13"}).json["total"],0)
+        for bad in (["code"],{"code":["CAT"]},{"not_a_column":"x"},{"code":"Z"*201},{"code":"bad\x00val"}):
+            self.assertEqual(get("items",bad).status_code,400)

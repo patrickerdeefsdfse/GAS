@@ -1,4 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {FlexibleTable} from './FlexibleTable';
+import './native-tables.css';
 import {api} from './domain';
 import {uploadPdf} from './MaterialIntake';
 import {exactPercent} from './msdsComponents';
@@ -59,10 +61,10 @@ function ReportPage({url,page,prefix=''}) {
 function DraftTable({kind,rows,pageUrl,components=false,label='原件读数'}) {
   const t=useSupplierText();
   if(!rows.length)return null;
-  return <div className="report-draft-table" role="region" aria-label={t(label)} tabIndex={0}><table><thead>
+  return <div className="report-draft-table" role="region" aria-label={t(label)} tabIndex={0}><FlexibleTable tableId={'report-draft-'+kind}><thead>
     <tr>{(kind==='MSDS'?['成分 / CAS','原文含量','核对事项','原件']:['测试项目','原件结果','样品列','原件']).map(h=><th key={h} scope="col">{t(h)}</th>)}</tr>
   </thead><tbody>{rows.map((r,i)=><tr key={i}>
-    {kind==='MSDS'?<><td>{r.name||t('待核实')}<br/>{r.cas||t('CAS 待核实')}{r.component&&<small>{r.component}</small>}</td>
+    {kind==='MSDS'?<><td>{r.name||t('待核实')} · {r.cas||t('CAS 待核实')}{r.component&&<small>{r.component}</small>}</td>
       <td>{r.content||t('待核实')}</td><td>{components&&!r.component?t('部件归属待核实'):r.issues?.length?r.issues.map(t).join(' · '):r.mass_basis!==true?t('核对是否为重量百分比'):!exactPercent(r.content)?t('按原件保留范围或单位'):t('核对百分比')}</td></>:
       <><td>{r.key}{r.group_label&&r.group_label!==r.key&&<small>{r.group_label}</small>}</td><td>{r.raw}{(r.source_unit||r.unit)&&!String(r.raw).includes(r.source_unit||r.unit)?' '+(r.source_unit||r.unit):''}{r.issue&&<small>{t('核对 ·')} {t(r.issue)}</small>}</td>
         <td>{r.sample||t('原件未标注样品')}</td></>}
@@ -71,7 +73,7 @@ function DraftTable({kind,rows,pageUrl,components=false,label='原件读数'}) {
       {Object.entries(r.field_sources||{}).map(([field,source])=><small key={field}>
         {field==='name'?t('物质名称'):t('原文含量')} · <ReportPage url={pageUrl} page={source.page} prefix="模型补读"/>
       </small>)}</td>
-  </tr>)}</tbody></table></div>;
+  </tr>)}</tbody></FlexibleTable></div>;
 }
 
 function mergeMsds(prior,model,selected,part) {
@@ -272,11 +274,20 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     if(!jobId)return;
     const controller=new AbortController(),url='/api/supplier/report-draft/jobs/'+encodeURIComponent(jobId);
     const signal=controller.signal;
-    let timer,misses=0;
+    let timer,misses=0,inFlight=false,finished=false;
     const repeatFailed=retryFailedJob.current===jobId;
     retryFailedJob.current=null;
     setModel({loading:true,job:view.vision.job});working.current?.(true);
+    function schedule(delay){
+      if(!document.hidden)timer=setTimeout(poll,delay);
+    }
+    function visibilityChanged(){
+      clearTimeout(timer);
+      if(!document.hidden)poll();
+    }
     async function poll(retry=false){
+      if(inFlight||finished||signal.aborted||(!retry&&document.hidden))return;
+      inFlight=true;
       try{
         const job=await api(url+(retry?'/retry':''),retry?{}:undefined,signal);
         if(signal.aborted)return;
@@ -284,10 +295,11 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
         misses=0;
         if(job.state==='queued'||job.state==='running'){
           setModel({loading:true,job});
-          timer=setTimeout(poll,1500);
+          schedule(1500);
           return;
         }
-        const result=job.result;
+        const result=job.result&&view.vision.job.recognition_cached&&!retry
+          ?{...job.result,recognition_cached:true,model_call_count:0}:job.result;
         if(result){
           if(result.source_sha!==view.source_sha)throw Error('原件已更换，请重新读取当前报告。');
           const choice=draftScope(kind,result,confirmedSample.current,view);
@@ -297,20 +309,26 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
           setSupplemented(result);
           checked.current?.(choice.choices.length);
         }
+        finished=true;
         setModel({job,result,error:result?.model_error||job.error||(!result?'未取得本次识别结果。':'')});
         working.current?.(false);
       }catch(e){
         if(signal.aborted)return;
         if(!retry&&(!e.status||e.status>=500||e.status===429)&&++misses<=3){
-          timer=setTimeout(poll,misses*1800);
+          schedule(misses*1800);
         }else{
+          finished=true;
           setModel(previous=>({...previous,loading:false,pollError:e.message}));
           working.current?.(false);
         }
-      }
+      }finally{inFlight=false}
     }
+    document.addEventListener('visibilitychange',visibilityChanged);
     poll(repeatFailed);
-    return ()=>{clearTimeout(timer);controller.abort();working.current?.(false);};
+    return ()=>{
+      document.removeEventListener('visibilitychange',visibilityChanged);
+      clearTimeout(timer);controller.abort();working.current?.(false);
+    };
   },[jobId,sourceIdentity,view?.source_sha,pollAttempt]);
   useEffect(()=>()=>{
     modelRequest.current?.abort();
@@ -452,7 +470,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     {model?.error&&<p className="gap-note" role="alert">{modelStatus==='PARTIAL'?t('部分页面补读未完成'):t('模型补读未完成')}{t('：')}{t(model.error)}{' '}
       {!wholeReport&&<button type="button" className="link" onClick={readAutomatically}>{t('重新补读')}</button>}</p>}
     {model?.result&&Number.isInteger(calls)&&<p className="hint" role="status">
-      {calls===0?t('本次没有向模型发送请求。'):t(`本次已向模型发送 ${calls} 次请求。`)}
+      {model?.result?.recognition_cached?t('已复用同一份报告的识别结果。'):calls===0?t('本次没有向模型发送请求。'):t(`本次已向模型发送 ${calls} 次请求。`)}
       {!wholeReport&&attemptedPages.length>0&&t('补读尝试页码：')+attemptedPages.join(t('、'))+t('。')}</p>}
     {canApplyStaged&&<button type="button" className="quiet" onClick={()=>{
       fields.current?.(prior.fields||{});

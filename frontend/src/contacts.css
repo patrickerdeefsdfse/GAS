@@ -59,3 +59,27 @@
 .learning-articles summary { cursor:pointer; }
 .learning-articles p { white-space:pre-line; }
 @media(max-width: 768px) { .contact-form .admin-inline-fields { display:grid; grid-template-columns:minmax(0,1fr); } .contact-form button { justify-self:start; } }
+.first-contact-guide {
+  padding: clamp(1rem, 2vw, 1.5rem);
+  margin-bottom: 1rem;
+  background: #f4f8f0;
+  border: 1px solid #c8d8bc;
+  border-radius: .7rem;
+  scroll-margin-block: 1rem;
+}
+.first-contact-guide h2, .first-contact-guide h3 { margin: 0 0 .4rem; }
+.first-contact-guide p { margin: .3rem 0 .65rem; }
+.first-contact-guide h3 { margin-top: 1rem; }
+.first-contact-roles {
+  list-style: none; margin: .5rem 0 1rem; padding: 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .55rem;
+}
+.first-contact-roles li {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .2rem .5rem;
+  padding: .6rem .8rem; background: #fff; border: 1px solid var(--line); border-radius: .45rem;
+}
+.first-contact-roles strong { grid-column: 1 / -1; }
+.first-contact-roles span { font-size: .95rem; }
+.first-contact-locked { margin-inline-start: .4em; color: #50614d; font-size: .75em; font-weight: normal; }
+.first-contact-progress { display: inline-block; font-size: .9em; font-variant-numeric: tabular-nums; }
+.first-contact-guide:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

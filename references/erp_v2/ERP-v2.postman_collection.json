@@ -1,0 +1,467 @@
+{
+  "info": {
+    "name": "环保系统 ERP v2",
+    "description": "六个写入示例仅用于双方约定的联调环境。先选择本地环境并设置变量 erp_client_id、erp_client_secret。令牌自动保存至当前环境。 本集合按原生回包示例携带 X-ERP-Response-Format: native。v2 新签发的令牌有效 12 小时（43,200 秒），仅用于 /api/erp/v2/。",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://gpm.megmeet.com"
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{erp_access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "01 获取令牌",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/token",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "token"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "auth": {
+          "type": "noauth"
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"client_id\": \"{{erp_client_id}}\",\n  \"client_secret\": \"{{erp_client_secret}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) { const b=pm.response.json(); const token=b.DATA || b.access_token; pm.test(\"返回令牌字符串\", () => pm.expect(token).to.be.a(\"string\").and.not.empty); if (typeof token===\"string\" && token) pm.environment.set(\"erp_access_token\", token); else pm.environment.unset(\"erp_access_token\"); } else { pm.environment.unset(\"erp_access_token\"); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 供应商",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/suppliers",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "suppliers"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_id\": \"QA-ERP2-suppliers-0001\",\n  \"records\": [\n    {\n      \"code\": \"QA-ERP2-VENDOR\",\n      \"name\": \"合成联调供应商\",\n      \"active\": true,\n      \"source_version\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"各行处理成功\", () => pm.expect(pm.response.json().status).to.equal(\"PROCESSED\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 物料",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/items",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "items"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_id\": \"QA-ERP2-items-0001\",\n  \"records\": [\n    {\n      \"item\": \"QA-ERP2-ITEM\",\n      \"description\": \"合成联调物料\",\n      \"details\": {\n        \"category_code\": \"QA-PART\"\n      }\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"各行处理成功\", () => pm.expect(pm.response.json().status).to.equal(\"PROCESSED\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 制造商与型号",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/manufacturer-models",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "manufacturer-models"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_id\": \"QA-ERP2-manufacturer-models-0001\",\n  \"records\": [\n    {\n      \"item\": \"QA-ERP2-ITEM\",\n      \"manufacturer_code\": \"QA-MAKER\",\n      \"manufacturer_name\": \"合成制造商\",\n      \"model_code\": \"QA-MPN-01\",\n      \"brand\": \"QA-BRAND\",\n      \"active\": true,\n      \"source_version\": 1\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"各行处理成功\", () => pm.expect(pm.response.json().status).to.equal(\"PROCESSED\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 物料供货关系",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/supply-sources",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "supply-sources"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_id\": \"QA-ERP2-supply-sources-0001\",\n  \"records\": [\n    {\n      \"item\": \"QA-ERP2-ITEM\",\n      \"supplier\": \"QA-ERP2-VENDOR\",\n      \"mpn\": \"QA-MPN-01\",\n      \"brand\": \"QA-BRAND\",\n      \"active\": true\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"各行处理成功\", () => pm.expect(pm.response.json().status).to.equal(\"PROCESSED\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 BOM",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/boms",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "boms"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_id\": \"QA-ERP2-boms-0001\",\n  \"records\": [\n    {\n      \"project\": \"QA-ERP2-PROJECT\",\n      \"bom\": \"QA-ERP2-BOM\",\n      \"version\": \"A\",\n      \"source_version\": 1,\n      \"components\": [\n        {\n          \"item\": \"QA-ERP2-ITEM\",\n          \"quantity\": \"2\",\n          \"line_id\": \"0010\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"各行处理成功\", () => pm.expect(pm.response.json().status).to.equal(\"PROCESSED\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 发起认证",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/certification-requests",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "certification-requests"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"batch_id\": \"QA-ERP2-certification-requests-0001\",\n  \"records\": [\n    {\n      \"item\": \"QA-ERP2-ITEM\",\n      \"supplier\": \"QA-ERP2-VENDOR\",\n      \"mpn\": \"QA-MPN-01\",\n      \"brand\": \"QA-BRAND\",\n      \"request_id\": \"QA-ERP2-FLOW-0001\",\n      \"trigger_mode\": \"automatic\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"各行处理成功\", () => pm.expect(pm.response.json().status).to.equal(\"PROCESSED\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 查询本批回执",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/receipts?resource=certification-requests&batch_id=QA-ERP2-certification-requests-0001",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "receipts"
+          ],
+          "query": [
+            {
+              "key": "resource",
+              "value": "certification-requests"
+            },
+            {
+              "key": "batch_id",
+              "value": "QA-ERP2-certification-requests-0001"
+            }
+          ]
+        },
+        "header": [
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"各行处理成功\", () => pm.expect(pm.response.json().status).to.equal(\"PROCESSED\"));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "09 查询实时认证状态",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{base_url}}/api/erp/v2/certifications/query",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "erp",
+            "v2",
+            "certifications",
+            "query"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-ERP-Response-Format",
+            "value": "native"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"records\": [\n    {\n      \"item\": \"QA-ERP2-ITEM\",\n      \"supplier\": \"QA-ERP2-VENDOR\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "if (pm.response.code === 200) pm.test(\"查询行有效\", () => pm.response.json().rows.forEach(x => pm.expect(x.status).to.equal(\"OK\")));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

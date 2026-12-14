@@ -29,7 +29,7 @@ def require(ok, message):
 
 def string(data, key):
     value = data.get(key)
-    require(isinstance(value, str) and 0 < len(value.strip()) <= 1000, "请填写有效的 " + key)
+    require(isinstance(value, str) and "\x00" not in value and 0 < len(value.strip()) <= 1000, "请填写有效的 " + key)
     return value.strip()
 
 
@@ -67,27 +67,58 @@ def audit(db, actor, action, detail):
     db.execute("insert into audit(actor,action,detail) values(?,?,?)", (actor, action, js(detail)))
 
 
+def hide_internal_actors(records, user):
+    visible={user["name"],user["supplier"],"系统自动下发"}
+    for row in records:
+        if row.get("actor") not in visible:
+            row["actor"]=None
+
+
 def business_mail_contacts(db, supplier):
-    return rows(db,"""select coalesce(min(case when enabled=1 then email end),min(email)) email,max(enabled) enabled from (
-        select c.email,coalesce(p.mail_enabled,1) enabled from contact c
-        left join contact_preference p on p.contact_id=c.id where c.supplier=?
+    return business_mail_contacts_for(db, [supplier]).get(supplier, [])
+
+
+def business_mail_contacts_for(db, suppliers):
+    if not suppliers:
+        return {}
+    marks = ",".join("?" for _ in suppliers)
+    contacts = rows(db,f"""select supplier,coalesce(min(case when enabled=1 then email end),min(email)) email,max(enabled) enabled from (
+        select c.supplier,c.email,coalesce(p.mail_enabled,1) enabled from contact c
+        left join contact_preference p on p.contact_id=c.id where c.supplier in ({marks})
         union all
-        select c.email,coalesce(p.mail_enabled,case when c.role='环保负责人' then 1 else 0 end) enabled
+        select c.supplier,c.email,coalesce(p.mail_enabled,case when c.role='环保负责人' then 1 else 0 end) enabled
         from supplier_role_contact c left join supplier_role_contact_preference p on (p.supplier=c.supplier and p.role=c.role)
-        where c.supplier=?) entries where email is not null and trim(email)<>'' group by lower(email)""",supplier,supplier)
+        where c.supplier in ({marks})) entries where email is not null and trim(email)<>''
+        group by supplier,lower(email)""", *suppliers, *suppliers)
+    result = {}
+    for contact in contacts:
+        result.setdefault(contact["supplier"], []).append({"email":contact["email"], "enabled":contact["enabled"]})
+    return result
 
 
 def notify(db, kind, ref, supplier, *, contacts=None):
     contacts=business_mail_contacts(db,supplier) if contacts is None else contacts
     recipients=[c["email"] for c in contacts if c["enabled"]]
     empty_status="已关闭邮件推送" if contacts else "缺联系人"
-    existing={r["recipient"].lower():r["recipient"] for r in rows(db,
-              "select recipient from notice where kind=? and ref=? order by id desc",kind,str(ref))}
+    ref_text=str(ref)
+    existing={r["recipient"].lower():(r["recipient"],r["status"]) for r in rows(db,
+              "select recipient,status from notice where kind=? and ref=? order by id desc",kind,ref_text)}
+    updatable=("已补联系人","联系人已变更","已关闭邮件推送","缺联系人")
     for email in recipients or [""]:
+        target_status="待投递" if email else empty_status
+        found=existing.get(email.lower())
+        if found is not None:
+            stored_recipient,stored_status=found
+            if stored_status==target_status or stored_status not in updatable:
+                continue
+            db.execute("""update notice set status=? where kind=? and ref=? and recipient=?
+                          and status in ('已补联系人','联系人已变更','已关闭邮件推送','缺联系人')""",
+                       (target_status,kind,ref_text,stored_recipient))
+            continue
         db.execute("""insert into notice(kind,ref,recipient,status) values(?,?,?,?)
                       on conflict(kind,ref,recipient) do update set status=excluded.status
                       where notice.status in ('已补联系人','联系人已变更','已关闭邮件推送','缺联系人')""",
-                   (kind, str(ref), existing.get(email.lower(),email), "待投递" if email else empty_status))
+                   (kind, ref_text, email, target_status))
 
 
 def reminder_policy(db, kind):
@@ -107,7 +138,7 @@ def schedule_reminder(db, policy, kind, reference, supplier, today):
                   on conflict(kind,ref) do update set created_on=excluded.created_on""", (kind,reference,today.isoformat()))
 
 
-def active_reports_due(db, today, cutoff, *, supplier=None, report_id=None):
+def active_reports_due(db, today, cutoff, *, supplier=None, report_id=None, report_ids=None):
     """Use the last published revision while the supplier prepares an update."""
     where = ["e.issued <> ''", "e.issued <= ?", "(e.expires is not null or e.kind in ('TEST','MSDS','HALOGEN','REACH'))"]
     params = [today]
@@ -117,6 +148,11 @@ def active_reports_due(db, today, cutoff, *, supplier=None, report_id=None):
     if report_id is not None:
         where.append("e.id=?")
         params.append(report_id)
+    if report_ids is not None:
+        if not report_ids:
+            return []
+        where.append("e.id in (" + ",".join("?" for _ in report_ids) + ")")
+        params.extend(report_ids)
     selected = rows(db, """select e.id,e.material,e.revision,e.kind,e.number,e.issued,e.expires,m.supplier
                         from evidence e join material m on m.id=e.material and e.revision=case
                             when m.state='PUBLISHED' then m.revision
@@ -141,8 +177,11 @@ def generate_reminders(db, today=None):
         cutoff = (today + timedelta(days=task_policy["lead_days"])).isoformat()
         tasks = rows(db, """select t.id,t.supplier,t.kind from task t where t.state='OPEN' and t.due<=?
                          and (t.issued is null or t.issued<?) and not exists(
-                         select 1 from supplier_master s where s.code=t.supplier and s.active=0)""",
-                     cutoff, today.isoformat())
+                         select 1 from supplier_master s where s.code=t.supplier and s.active=0)
+                         and not exists(select 1 from reminder_schedule r where r.ref=cast(t.id as text)
+                            and r.kind=case when t.kind='环保调查' then '调查催办' else '认证催办' end
+                            and r.created_on>?)""",cutoff, today.isoformat(),
+                     (today-timedelta(days=task_policy["interval_days"])).isoformat())
         for task in tasks:
             kind = "调查催办" if task["kind"]=="环保调查" else "认证催办"
             schedule_reminder(db,task_policy,kind,task["id"],task["supplier"],today)
@@ -173,11 +212,22 @@ def task_new(db, item, supplier, kind, reason, d):
     return task_id
 
 
+def production_source_sql(alias):
+    # Only internal SQL aliases are passed here. Other QA-prefixed ERP codes can be genuine.
+    return f"""upper(substr(coalesce({alias}.item,''),1,9)) <> 'QA-PILOT-'
+               and upper(substr(coalesce({alias}.item,''),1,8)) <> 'QA-TEST-'
+               and not exists(select 1 from qa_fixture_source q
+                              where q.item={alias}.item and q.supplier={alias}.supplier)"""
+
+
 def control(db, supplier, action, today=None):
     require(action in ("purchase", "promise"), "未知采购动作")
     today = today or date.today().isoformat()
-    overdue = rows(db, "select id,due from task where supplier=? and state in ('OPEN','REVIEW') and kind<>'环保调查' and due<?", supplier, today)
-    unknown = rows(db,"select id,issued from task where supplier=? and state in ('OPEN','REVIEW') and kind<>'环保调查' and due is null",supplier)
+    # Invitations use real supplier codes. Pilot tasks must never block their actual purchases or commitments.
+    gate_tasks = f""" from task t where supplier=? and state in ('OPEN','REVIEW') and kind<>'环保调查'
+                      and {production_source_sql('t')}"""
+    overdue = rows(db, "select id,due"+gate_tasks+" and nullif(trim(due),'')<?", supplier, today)
+    unknown = rows(db, "select id,issued"+gate_tasks+" and nullif(trim(due),'') is null", supplier)
     frozen = one(db, "select * from gate where supplier=? and frozen=1", supplier)
     grant = one(db, """select * from exception_grant where supplier=? and action=? and until_day>=?
                        order by id desc limit 1""", supplier, action, today)
@@ -283,9 +333,11 @@ def valid_certification_reports(db, basis, checked):
                for link in basis["links"])
 
 
-def reusable_certification(db, source):
-    for certificate,approved in current_certificates(db,source):
-        if approved.get("versions",{}).get(COMPANY) in CONTROLLED_VERSIONS or assess(db,source[0],approved["customer"],supplier=source[1])["verdict"]=="PASS":
+def reusable_certification(db, source, *, checked=None):
+    if checked is None:
+        checked = {}
+    for certificate,approved in current_certificates(db,source,checked=checked):
+        if approved.get("versions",{}).get(COMPANY) in CONTROLLED_VERSIONS or assess(db,source[0],approved["customer"],supplier=source[1],checked=checked)["verdict"]=="PASS":
             return dict(status="REUSED",task=certificate["task_id"],reason="复用同来源仍有效的已审核认证",
                         approved_at=certificate["approved_at"],fingerprint=certificate["fingerprint"],
                         assessment=approved.get("assessment"),versions=approved["versions"])

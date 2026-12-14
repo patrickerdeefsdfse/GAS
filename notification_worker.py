@@ -4,18 +4,21 @@ import logging
 import os
 import smtplib
 import ssl
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.message import EmailMessage
 
-from core import active_reports_due, business_mail_contacts, generate_reminders, notify, one, reminder_policy, rows
+from core import active_reports_due, business_mail_contacts, business_mail_contacts_for, generate_reminders, notify, one, reminder_policy, rows
 from database import connect
+import mineral_mail
 
 
 LOG = logging.getLogger(__name__)
 SHANGHAI = timezone(timedelta(hours=8))
+PLATFORM_NAME = "麦格米特绿色产品GPM管理平台"
+SUPPLIER_PORTAL_URL = "https://gpm.megmeet.com:7443/"
 
 
 class SendFailure(Exception):
@@ -39,6 +42,8 @@ def mailbox(address):
 
 
 class SmtpSender:
+    MESSAGES_PER_CONNECTION = 12
+
     def __init__(self, env):
         self.host = env["ENV_SMTP_HOST"]
         self.origin = mailbox(env["ENV_SMTP_FROM"])
@@ -53,6 +58,59 @@ class SmtpSender:
             raise ValueError("请检查邮件端口与认证配置")
         if self.user and self.security == "plain":
             raise ValueError("邮件认证需要启用 TLS")
+        self._client = None
+        self._batch = False
+        self._sent_on_connection = 0
+
+    def _open_client(self):
+        if self.security == "ssl":
+            client = smtplib.SMTP_SSL(self.host, self.port, timeout=15, context=ssl.create_default_context())
+        else:
+            client = smtplib.SMTP(self.host, self.port, timeout=15)
+        try:
+            if self.security == "starttls":
+                client.starttls(context=ssl.create_default_context())
+            if self.user:
+                client.login(self.user, self.password)
+        except Exception:
+            self._close_client(client)
+            raise
+        return client
+
+    @staticmethod
+    def _close_client(client):
+        if client is not None:
+            with suppress(OSError, smtplib.SMTPException):
+                client.quit()
+            with suppress(OSError, smtplib.SMTPException):
+                client.close()
+
+    @contextmanager
+    def batch_session(self):
+        """Reuse a single authenticated SMTP session across a delivery batch."""
+        self._batch = True
+        try:
+            yield
+        finally:
+            self._batch = False
+            client, self._client = self._client, None
+            self._close_client(client)
+
+    def _delivery_client(self):
+        if not self._batch:
+            return self._open_client()
+        if self._client is not None:
+            if self._sent_on_connection < self.MESSAGES_PER_CONNECTION:
+                try:
+                    if self._client.noop()[0] == 250:
+                        return self._client
+                except (OSError, smtplib.SMTPException):
+                    pass
+            self._close_client(self._client)
+            self._client = None
+        self._client = self._open_client()
+        self._sent_on_connection = 0
+        return self._client
 
     def __call__(self, notice):
         try:
@@ -60,39 +118,47 @@ class SmtpSender:
         except ValueError as e:
             raise SendFailure(str(e), permanent=True) from e
         msg = EmailMessage()
-        msg["From"], msg["To"] = self.origin, recipient
-        msg["Subject"] = "环保工作台 · " + notice["kind"]
+        msg["From"] = Address(display_name=PLATFORM_NAME, addr_spec=self.origin)
+        msg["To"] = recipient
+        subject = notice.get("subject") or f"【{PLATFORM_NAME}】{notice['kind']}"
+        if any(ch in subject for ch in "\r\n"):
+            raise SendFailure("邮件主题含无效换行", permanent=True)
+        msg["Subject"] = subject
         key = "\x00".join((self.origin, recipient, notice["kind"], notice["ref"]))
         msg["Message-ID"] = "<" + hashlib.sha256(key.encode()).hexdigest() + "@" + self.origin.rsplit("@", 1)[1] + ">"
         msg.set_content(notice["body"])
+        for document in notice.get("attachments", ()):
+            msg.add_attachment(document["data"], maintype="application", subtype=document["subtype"],
+                               filename=document["filename"])
         client = None
         sending = False
         try:
-            if self.security == "ssl":
-                client = smtplib.SMTP_SSL(self.host, self.port, timeout=15, context=ssl.create_default_context())
-            else:
-                client = smtplib.SMTP(self.host, self.port, timeout=15)
-                if self.security == "starttls":
-                    client.starttls(context=ssl.create_default_context())
-            if self.user:
-                client.login(self.user, self.password)
+            client = self._delivery_client()
             sending = True
             client.send_message(msg, from_addr=self.origin, to_addrs=[recipient])
         except smtplib.SMTPRecipientsRefused as e:
+            if self._batch:
+                self._client = None
+            self._close_client(client)
             code = next(iter(e.recipients.values()))[0]
             raise SendFailure(f"SMTP 收件地址拒收 {code}", permanent=code >= 500) from e
         except smtplib.SMTPResponseException as e:
+            if self._batch:
+                self._client = None
+            self._close_client(client)
             # A negative SMTP response has a known outcome; auth/relay settings can be fixed.
             raise SendFailure(f"SMTP {type(e).__name__} {e.smtp_code}",
                               permanent=sending and e.smtp_code >= 500, transport=not sending) from e
         except (OSError, smtplib.SMTPException) as e:
+            if self._batch:
+                self._client = None
+            self._close_client(client)
             raise SendFailure(f"SMTP {type(e).__name__}", uncertain=sending, transport=not sending) from e
-        finally:
-            if client is not None:
-                with suppress(OSError, smtplib.SMTPException):
-                    client.quit()
-                with suppress(OSError, smtplib.SMTPException):
-                    client.close()
+        else:
+            if self._batch:
+                self._sent_on_connection += 1
+            else:
+                self._close_client(client)
 
     def check(self):
         options={"timeout":6}
@@ -111,9 +177,16 @@ class SmtpSender:
 
 def notice_owners(db,notices):
     """Resolve only the displayed batch. Report and task ids use different namespaces."""
-    groups={"task":{},"evidence":{}}
+    groups={"task":{},"evidence":{},"mineral_task":{}}
     for notice in notices:
-        key=notice["ref"].partition("@")[0]
+        key,_,supplier=notice["ref"].partition("@")
+        if notice["kind"] in mineral_mail.KINDS:
+            groups["mineral_task"].setdefault(key,[]).append(notice)
+            continue
+        if notice["kind"]=="新公告":
+            if notice_ref_id(key) is not None and supplier:
+                notice["supplier"]=supplier
+            continue
         if key.isdecimal() and len(key)<=18:
             records=groups["evidence" if notice["kind"]=="报告更新" else "task"]
             records.setdefault(int(key),[]).append(notice)
@@ -121,54 +194,85 @@ def notice_owners(db,notices):
         if not targets:
             continue
         marks=",".join("?" for _ in targets)
-        sql="select id,supplier from task where id in" if table=="task" else (
-            "select e.id,m.supplier from evidence e join material m on m.id=e.material where e.id in")
+        sql=("select e.id,m.supplier from evidence e join material m on m.id=e.material where e.id in"
+             if table=="evidence" else f"select id,supplier from {table} where id in")
         for found in rows(db,sql+" ("+marks+")",*targets):
             for notice in targets[found["id"]]:
                 notice["supplier"]=found["supplier"]
 
 
-def source(db, notice, today):
+OPEN_TASK_SQL = """select t.*,b.title as survey_title from task t left join survey_task s on s.task_id=t.id
+                   left join survey_batch b on b.id=s.batch_id where t.state='OPEN'
+                   and not exists(select 1 from supplier_master m where m.code=t.supplier and m.active=0)"""
+
+
+def notice_ref_id(ref):
+    if ref.isdecimal() and len(ref)<=19:
+        number = int(ref)
+        if number <= 2**63 - 1:
+            return number
+    return None
+
+
+def source(db, notice, today, *, tasks=None, reports=None, task_policy=None, mineral_tasks=None):
     """Only send reminders still actionable for the supplier at delivery time."""
     kind = notice["kind"]
+    if kind in mineral_mail.KINDS:
+        return mineral_mail.source(db,notice,today,mineral_tasks)
     ref, _, dated = notice["ref"].partition("@")
-    if not ref.isdecimal() or (kind not in ("任务下发","任务退回") and dated != today.isoformat()
+    key = notice_ref_id(ref)
+    if kind=="新公告":
+        if key is None or not dated:
+            return None
+        from communications import announcement_deadline, announcement_months
+        note=one(db,"""select n.title,n.published_at from announcement n
+            join supplier_master s on s.code=? and s.active=1
+            where n.id=? and n.published_at is not null and exists(
+              select 1 from account a where a.supplier=s.code and a.role='supplier' and a.enabled=1)
+            and not exists(select 1 from announcement_receipt r join account a on a.name=r.account_name
+              where r.announcement_id=n.id and a.supplier=s.code and a.role='supplier'
+              and r.revision=n.updated_at)""",dated,key)
+        if note and announcement_deadline(note["published_at"],announcement_months(db))>datetime.now(timezone.utc):
+            return dated, f"新公告《{note['title']}》已发布，请登录平台查看。"
+        return None
+    if key is None or (kind not in ("任务下发","任务退回") and dated != today.isoformat()
                                and notice["status"]!="待重试"):
         return None
     if kind in ("任务下发", "任务退回", "认证催办", "调查催办"):
-        task = one(db, """select t.*,b.title as survey_title from task t left join survey_task s on s.task_id=t.id
-                          left join survey_batch b on b.id=s.batch_id where t.id=? and t.state='OPEN'
-                          and not exists(select 1 from supplier_master m where m.code=t.supplier and m.active=0)""", int(ref))
+        task = tasks.get(key) if tasks is not None else one(db, OPEN_TASK_SQL+" and t.id=?", key)
         if not task:
             return None
         if kind == "任务下发":
             if task["received"]:
                 return None
-            action = "请登录环保工作台签收任务。"
+            action = "请登录平台签收任务。"
         elif kind == "任务退回":
             if one(db, """select 1 from notice where kind='任务退回'
                           and ref like ? and ref>? limit 1""", ref+"@%", notice["ref"]):
                 return None
-            action = "审核已退回，请登录环保工作台查看原因并补充反馈。"
+            action = "审核已退回，请登录平台查看原因并补充反馈。"
         else:
-            policy = reminder_policy(db,"task")
+            policy = task_policy if task_policy is not None else reminder_policy(db,"task")
             cutoff = (today + timedelta(days=policy["lead_days"])).isoformat()
             if not policy["enabled"] or not task["due"] or task["due"] > cutoff or (task["issued"] and task["issued"] >= today.isoformat()):
                 return None
-            action = f"截止日期 {task['due']}。请在环保工作台办理任务。"
+            action = f"截止日期 {task['due']}。请在平台办理任务。"
         subject = f"环保调查《{task['survey_title']}》" if task["survey_title"] else f"料号 {task['item']} 的{task['kind']}"
         return task["supplier"], f"{task['supplier']}，{subject}任务 #{ref}。{action}"
     if kind == "报告更新":
-        policy = reminder_policy(db,"report")
-        if not policy["enabled"]:
-            return None
-        cutoff = (today + timedelta(days=policy["lead_days"])).isoformat()
-        reports = active_reports_due(db, today.isoformat(), cutoff, report_id=int(ref))
-        if reports:
-            report = reports[0]
+        if reports is None:
+            policy = reminder_policy(db,"report")
+            if not policy["enabled"]:
+                return None
+            cutoff = (today + timedelta(days=policy["lead_days"])).isoformat()
+            found = active_reports_due(db, today.isoformat(), cutoff, report_id=key)
+            report = found[0] if found else None
+        else:
+            report = reports.get(key)
+        if report:
             kind_name = "RoHS" if report["kind"] == "TEST" else report["kind"]
             body = (f"{report['supplier']}，材料 {report['material']} 的 {kind_name} 报告 "
-                    f"{report['number']} 失效日期：{report['expires']}。请在环保工作台更新报告。")
+                    f"{report['number']} 失效日期：{report['expires']}。请在平台更新报告。")
             return report["supplier"], body
     return None
 
@@ -183,6 +287,21 @@ def demo_contact_pairs(value):
     return contacts
 
 
+def fixture_notice(db, kind, ref, supplier):
+    if kind in mineral_mail.KINDS:
+        return supplier=="QA-GPCM-SUPPLIER"
+    ident = notice_ref_id(ref.partition("@")[0])
+    if kind == "报告更新":
+        # Keep ordinary and shared reports on their existing delivery policy.
+        return one(db,"""select 1 from evidence e join material m on m.id=e.material
+            where e.id=? and m.supplier=? and exists(select 1 from link l
+              join qa_fixture_source q on q.item=l.item and q.supplier=m.supplier where l.material=m.id)
+              and not exists(select 1 from link l where l.material=m.id and not exists(
+                select 1 from qa_fixture_source q where q.item=l.item and q.supplier=m.supplier))""",ident,supplier)
+    return one(db,"""select 1 from task t join qa_fixture_source q on q.item=t.item and q.supplier=t.supplier
+        where t.id=? and t.supplier=? and t.kind<>'环保调查'""",ident,supplier)
+
+
 def prepare(db, notice, today, demo_contacts=()):
     current = source(db, notice, today)
     if not current:
@@ -190,12 +309,16 @@ def prepare(db, notice, today, demo_contacts=()):
     else:
         supplier, body = current
         contacts=business_mail_contacts(db,supplier)
-        notify(db, notice["kind"], notice["ref"], supplier,contacts=contacts)
+        if notice["kind"]!="新公告" and contacts and fixture_notice(db, notice["kind"], notice["ref"], supplier):
+            db.execute("update notice set status='仅站内演练' where id=?", (notice["id"],))
+            return None
+        if notice["kind"]!="新公告":
+            notify(db, notice["kind"], notice["ref"], supplier,contacts=contacts)
         recipient = (notice["recipient"] or "").strip().casefold()
         if (supplier, recipient) in demo_contacts:
             status = "仅站内演练"
         elif any(c["enabled"] and c["email"].casefold()==recipient for c in contacts):
-            return {**notice, "body": body}
+            return {**notice, "supplier": supplier, "body": body}
         elif notice["recipient"]:
             status = "联系人已变更"
         elif any(c["enabled"] for c in contacts):
@@ -210,6 +333,162 @@ def stamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+def reconcile_missing_notices(db, today):
+    """Find changed placeholders in bounded read snapshots. Recheck those rows under the writer lock."""
+    with db:
+        ceiling = one(db,"select max(id) as id from notice")["id"] or 0
+    cursor = 0
+    waiting = "recipient='' and status in ('缺联系人','已关闭邮件推送')"
+    while cursor < ceiling:
+        with db:
+            db.execute("begin")
+            page = rows(db, f"select * from notice where {waiting} and id>? and id<=? order by id limit 200",cursor,ceiling)
+            if not page:
+                break
+            cursor = page[-1]["id"]
+            task_ids, report_ids, mineral_ids = set(), set(), set()
+            for n in page:
+                if n["kind"] in mineral_mail.KINDS:
+                    mineral_ids.add(n["ref"].partition("@")[0])
+                    continue
+                key = notice_ref_id(n["ref"].partition("@")[0])
+                if key is not None:
+                    (report_ids if n["kind"]=="报告更新" else task_ids).add(key)
+            marks = ",".join("?" for _ in task_ids)
+            tasks = {r["id"]:r for r in rows(db, OPEN_TASK_SQL+f" and t.id in ({marks})",*task_ids)} if task_ids else {}
+            report_policy = reminder_policy(db,"report")
+            cutoff = (today + timedelta(days=report_policy["lead_days"])).isoformat()
+            reports = {r["id"]:r for r in active_reports_due(db,today.isoformat(),cutoff,report_ids=report_ids)} if report_policy["enabled"] else {}
+            policy = reminder_policy(db,"task")
+            mineral_tasks = mineral_mail.live_tasks(db,mineral_ids)
+            contacts = business_mail_contacts_for(db,{r["supplier"] for r in (*tasks.values(),*reports.values(),*mineral_tasks.values())})
+            changed = []
+            for n in page:
+                current = source(db,n,today,tasks=tasks,reports=reports,task_policy=policy,mineral_tasks=mineral_tasks)
+                emails = contacts.get(current[0],[]) if current else []
+                expected = "已关闭邮件推送" if emails else "缺联系人"
+                if not current or any(e["enabled"] for e in emails) or expected!=n["status"]:
+                    changed.append(n["id"])
+        if changed:
+            with db:
+                db.execute("begin immediate")
+                marks = ",".join("?" for _ in changed)
+                for n in rows(db, f"select * from notice where {waiting} and id in ({marks}) order by id",*changed):
+                    prepare(db,n,today)
+
+
+DUE_NOTICE = "n.status='待投递' or (n.status='待重试' and d.retry_at<=?)"
+
+
+def delivery_groups(db, cutoff, batch):
+    # Limit distinct mailboxes per run so a large supplier's digest never straddles a page.
+    with db:
+        db.execute("begin")
+        notices = rows(db, f"""with ready as (
+            select n.id,n.kind,n.ref,n.recipient,lower(trim(n.recipient)) as mailbox
+            from notice n left join notice_delivery d on n.id=d.notice_id where {DUE_NOTICE}
+        ), selected as (select mailbox from ready group by mailbox order by min(id) limit ?)
+        select r.* from ready r join selected s on s.mailbox=r.mailbox order by r.id""", cutoff, batch)
+        for start in range(0,len(notices),400):
+            notice_owners(db,notices[start:start+400])
+    groups = {}
+    for notice in notices:
+        groups.setdefault((notice.get("supplier"), notice["recipient"].strip().casefold()), []).append(notice["id"])
+    return groups
+
+
+def digest_message(owner, notices):
+    items = {}
+    for n in notices:
+        namespace = n["kind"] if n["kind"] in ("报告更新","新公告") else "任务"
+        if n["kind"] in mineral_mail.KINDS:
+            namespace = "矿产调查"
+        key = (namespace, n["ref"].partition("@")[0])
+        items.setdefault(key, []).append(n)
+    lines = []
+    for number, same_item in enumerate(items.values(), 1):
+        labels = "、".join(dict.fromkeys(n["kind"] for n in same_item))
+        descriptions = []
+        for n in same_item:
+            description = n["body"].removeprefix(owner + "，")
+            if descriptions and description.partition("。")[0] == descriptions[0].partition("。")[0]:
+                description = description.partition("。")[2]
+            if description and description not in descriptions:
+                descriptions.append(description)
+        lines.append(f"{number}. 【{labels}】" + "".join(descriptions))
+    body = f"{owner}，{PLATFORM_NAME}本次共有 {len(items)} 项通知。\n\n" + "\n\n".join(lines)
+    body += f"\n\n供应商平台入口\n{SUPPLIER_PORTAL_URL}"
+    if len(notices) == 1:
+        return {**notices[0], "body":body}
+    ids = ",".join(str(n["id"]) for n in notices)
+    return {"kind":f"待办与提醒（{len(items)} 项）","ref":hashlib.sha256(ids.encode()).hexdigest(),
+            "recipient":notices[0]["recipient"],"body":body,
+            "attachments":[a for n in notices for a in n.get("attachments",())]}
+
+
+def restore_unsent(db, claimed):
+    # Connection failed before submission to the relay. Preserve each original retry budget.
+    with db:
+        db.execute("begin immediate")
+        for n in claimed:
+            restored = db.execute("update notice set status=? where id=? and status='投递中'",
+                                  (n["status"],n["id"])).rowcount
+            if restored and n["attempts"] is None:
+                db.execute("delete from notice_delivery where notice_id=?",(n["id"],))
+            elif restored:
+                db.execute("""update notice_delivery set attempts=?,claimed_at=?,retry_at=?,last_error=?
+                              where notice_id=?""",(n["attempts"],n["claimed_at"],n["retry_at"],n["last_error"],n["id"]))
+
+
+def claim_notices(db, owner, notice_ids, now, clock, demo_contacts, *, preview=False):
+    claimed = []
+    with db:
+        db.execute("begin immediate")
+        for pos in range(0, len(notice_ids), 400):
+            ids = notice_ids[pos:pos+400]
+            marks = ",".join("?" for _ in ids)
+            candidates = rows(db, f"""select n.*,d.attempts,d.claimed_at,d.retry_at,d.last_error
+                from notice n left join notice_delivery d on n.id=d.notice_id
+                where n.id in ({marks}) and ({DUE_NOTICE}) order by n.id""", *ids, stamp(now))
+            for notice in candidates:
+                message = prepare(db, notice, clock().astimezone(SHANGHAI).date(), demo_contacts)
+                if not message or message["supplier"] != owner:
+                    continue
+                if not preview and notice["kind"]==mineral_mail.CORRECTION:
+                    detail=mineral_mail.correction_attachment(db,notice["ref"].partition("@")[0])
+                    if detail:
+                        message["attachments"]=[detail]
+                claimed.append(message)
+                if preview:
+                    continue
+                db.execute("update notice set status='投递中' where id=?", (notice["id"],))
+                db.execute("""insert into notice_delivery(notice_id,attempts,claimed_at) values(?,?,?)
+                    on conflict(notice_id) do update set attempts=excluded.attempts,
+                    claimed_at=excluded.claimed_at,retry_at=null,last_error=null""",
+                    (notice["id"], (notice["attempts"] or 0)+1, stamp(clock())))
+    return claimed
+
+
+def defer_group(db, notice_ids, now):
+    """Preparation rolled back before SMTP. Back off only notices still due."""
+    with db:
+        db.execute("begin immediate")
+        for pos in range(0,len(notice_ids),400):
+            ids=notice_ids[pos:pos+400]
+            marks=",".join("?" for _ in ids)
+            pending=rows(db,f"""select n.id,coalesce(d.attempts,0)+1 attempts from notice n
+                left join notice_delivery d on d.notice_id=n.id where n.id in ({marks}) and ({DUE_NOTICE})""",
+                *ids,stamp(now))
+            for notice in pending:
+                attempts=notice["attempts"]
+                retry=stamp(now+timedelta(minutes=15*2**(attempts-1))) if attempts<8 else None
+                db.execute("update notice set status=? where id=?",("待重试" if retry else "投递失败",notice["id"]))
+                db.execute("""insert into notice_delivery(notice_id,attempts,retry_at,last_error)
+                    values(?,?,?,'邮件内容准备失败') on conflict(notice_id) do update set
+                    attempts=excluded.attempts,retry_at=excluded.retry_at,last_error=excluded.last_error""",
+                    (notice["id"],attempts,retry))
+
+
 def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
     from communications import expire_announcements
     clock = clock or (lambda: datetime.now(timezone.utc))
@@ -219,6 +498,7 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
         db.execute("begin immediate")
         expire_announcements(db, now)
         generate_reminders(db, today)
+        mineral_mail.generate(db,today)
         # A crash after acceptance by the relay leaves the final outcome unknown.
         db.execute("""update notice set status='待核实' where status='投递中' and id in
                       (select notice_id from notice_delivery where claimed_at<?)""",
@@ -226,82 +506,92 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
         db.execute("""update notice set status='已失效' where kind in ('认证催办','调查催办','报告更新')
                       and status in ('缺联系人','已关闭邮件推送','待投递') and substr(ref,length(ref)-9,10)<>?""",
                    (today.isoformat(),))
-        for missing in rows(db, "select * from notice where status in ('缺联系人','已关闭邮件推送') and recipient=''"):
-            prepare(db, missing, today)
-        candidates = rows(db, """select n.* from notice n left join notice_delivery d on n.id=d.notice_id
-                              where n.status='待投递' or (n.status='待重试' and d.retry_at<=?)
-                              order by n.id limit ?""", stamp(now), batch) if sender or demo_contacts else []
-        if isinstance(sender,SmtpSender) or demo_contacts:
-            # Screen out expired tasks and in-site demo notices before checking the relay.
-            candidates = [n for n in candidates if prepare(db,n,today,demo_contacts)]
+    reconcile_missing_notices(db,today)
     totals = {"sent": 0, "failed": 0}
-    if not sender or not candidates:
+    if not sender and not demo_contacts:
         return totals
-    if isinstance(sender,SmtpSender):
-        try:
-            sender.check()
-        except (OSError,smtplib.SMTPException,ValueError) as exc:
-            LOG.warning("邮件通道自检失败 %s，队列将在下轮继续",type(exc).__name__)
-            return {**totals,"channel_unavailable":True}
-    for candidate in candidates:
-        notice_id = candidate["id"]
-        with db:
-            db.execute("begin immediate")
-            notice = one(db, """select n.*,d.attempts,d.claimed_at,d.retry_at,d.last_error from notice n
-                             left join notice_delivery d on n.id=d.notice_id
-                             where n.id=? and (n.status='待投递' or (n.status='待重试' and d.retry_at<=?))""",
-                         notice_id, stamp(clock()))
-            if not notice:
+    groups = delivery_groups(db, stamp(now), batch)
+    needs_check = isinstance(sender, SmtpSender)
+    with (sender.batch_session() if needs_check else nullcontext()):
+        for (owner, _), notice_ids in groups.items():
+            try:
+                if needs_check:
+                    if not claim_notices(db,owner,notice_ids,now,clock,demo_contacts,preview=True):
+                        continue
+                    try:
+                        sender.check()
+                    except (OSError,smtplib.SMTPException,ValueError) as exc:
+                        LOG.warning("邮件通道暂不可用 %s，队列将在下轮继续",type(exc).__name__)
+                        return {**totals,"channel_unavailable":True}
+                    needs_check=False
+                claimed = claim_notices(db,owner,notice_ids,now,clock,demo_contacts,preview=not sender)
+            except Exception as exc:
+                LOG.warning("一组供应商通知准备失败 %s，涉及 %d 条",type(exc).__name__,len(notice_ids))
+                if sender:
+                    defer_group(db,notice_ids,now)
+                totals["failed"] += 1
                 continue
-            message = prepare(db, notice, today, demo_contacts)
-            if not message:
+            if not sender or not claimed:
                 continue
-            attempts = (notice["attempts"] or 0) + 1
-            db.execute("update notice set status='投递中' where id=?", (notice_id,))
-            db.execute("""insert into notice_delivery(notice_id,attempts,claimed_at) values(?,?,?)
-                          on conflict(notice_id) do update set attempts=excluded.attempts,
-                          claimed_at=excluded.claimed_at,retry_at=null,last_error=null""",
-                       (notice_id, attempts, stamp(clock())))
-        try:
-            sender(message)
-        except SendFailure as e:
-            if e.transport:
-                # The relay disconnected before the message was submitted. Restore
-                # the claim and keep the original recipient attempt budget and schedule.
-                with db:
-                    db.execute("begin immediate")
-                    restored = db.execute("update notice set status=? where id=? and status='投递中'",
-                                          (notice["status"],notice_id)).rowcount
-                    if restored and notice["attempts"] is None:
-                        db.execute("delete from notice_delivery where notice_id=?",(notice_id,))
-                    elif restored:
-                        db.execute("""update notice_delivery set attempts=?,claimed_at=?,retry_at=?,last_error=?
-                                     where notice_id=?""",(notice["attempts"],notice["claimed_at"],notice["retry_at"],
-                                                         notice["last_error"],notice_id))
-                LOG.warning("邮件通道中断 %s，队列将在下轮继续",e)
-                return {**totals,"channel_unavailable":True}
-            if e.uncertain:
-                status = "待核实"
-            elif e.permanent or attempts >= 8:
-                status = "投递失败"
+            submitting = False
+            try:
+                message = digest_message(owner, claimed)
+                submitting = True
+                sender(message)
+            except SendFailure as error:
+                if error.transport:
+                    restore_unsent(db, claimed)
+                    LOG.warning("邮件通道暂不可用 %s，队列将在下轮继续", error)
+                    return {**totals, "channel_unavailable": True}
+                outcome = error
+            except Exception as exc:
+                # A sender may have submitted DATA before raising. Never replay that group automatically.
+                outcome = SendFailure(f"邮件处理异常 {type(exc).__name__}", uncertain=submitting)
             else:
-                status = "待重试"
-            error = str(e)
-        else:
-            status, error = "已投递", None
-        completed = clock()
-        retry = stamp(completed + timedelta(minutes=15 * 2 ** (attempts - 1))) if status == "待重试" else None
-        with db:
-            db.execute("begin immediate")
-            db.execute("update notice set status=? where id=?", (status, notice_id))
-            db.execute("update notice_delivery set retry_at=?,sent_at=?,last_error=? where notice_id=?",
-                       (retry, stamp(completed) if status == "已投递" else None, error, notice_id))
-        if error:
-            totals["failed"] += 1
-            LOG.warning("通知 %s %s %s", notice_id, status, error)
-        else:
-            totals["sent"] += 1
+                outcome = None
+            completed = clock()
+            with db:
+                db.execute("begin immediate")
+                for notice in claimed:
+                    attempts = (notice["attempts"] or 0)+1
+                    if outcome is None:
+                        status = "已投递"
+                    elif outcome.uncertain:
+                        status = "待核实"
+                    elif outcome.permanent or attempts >= 8:
+                        status = "投递失败"
+                    else:
+                        status = "待重试"
+                    retry = stamp(completed + timedelta(minutes=15 * 2 ** (attempts - 1))) if status == "待重试" else None
+                    db.execute("update notice set status=? where id=? and status='投递中'", (status, notice["id"]))
+                    db.execute("update notice_delivery set retry_at=?,sent_at=?,last_error=? where notice_id=?",
+                               (retry, stamp(completed) if not outcome else None, str(outcome) if outcome else None, notice["id"]))
+            totals["failed" if outcome else "sent"] += 1
+            if outcome:
+                LOG.warning("供应商通知合并投递异常，涉及 %d 条通知：%s", len(claimed), outcome)
     return totals
+
+
+def prune_request_log(db, now=None, *, retention_days=None, batch=5000):
+    """Bound operational request_log growth without long locks or deleting recent diagnostics."""
+    if retention_days is None:
+        raw = os.environ.get("ENV_REQUEST_LOG_RETENTION_DAYS", "180").strip()
+        try:
+            retention_days = int(raw)
+        except ValueError:
+            retention_days = 180
+    if retention_days <= 0:
+        return 0
+    now = now or datetime.now(timezone.utc)
+    cutoff = int((now - timedelta(days=retention_days)).timestamp())
+    if not one(db, "select id from request_log where occurred_epoch<? limit 1", cutoff):
+        return 0
+    with db:
+        deleted = db.execute(
+            "delete from request_log where id in (select id from request_log where occurred_epoch<? order by occurred_epoch,id limit ?)",
+            (cutoff, max(1, int(batch))),
+        ).rowcount
+    return max(0, deleted)
 
 
 def configured_sender(env):
@@ -323,7 +613,16 @@ def main():
         LOG.error("邮件配置无效 %s", e)
         sender, config_error = None, True
     with closing(connect(os.environ["ENV_DATABASE_URL"])) as db:
-        counts = run_once(db, sender, demo_contacts=demo_contacts)
+        batch = int(os.environ.get("ENV_MAIL_BATCH_SIZE","100"))
+        if not 1 <= batch <= 1000:
+            raise ValueError("ENV_MAIL_BATCH_SIZE 应为 1 至 1000 之间的整数")
+        counts = run_once(db, sender, batch=batch, demo_contacts=demo_contacts)
+        try:
+            pruned = prune_request_log(db)
+            if pruned:
+                LOG.info("已清理 %s 条过期请求日志", pruned)
+        except Exception as exc:
+            LOG.warning("请求日志清理跳过 %s", type(exc).__name__)
     if not sender:
         LOG.info("提醒已生成，待投递通知保留在工作台内")
     else:

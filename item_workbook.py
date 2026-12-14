@@ -14,7 +14,7 @@ from reports import test_key
 
 
 _TEST_COLUMNS = ("Pb", "Cd", "Hg", "Cr6+", "PBB", "PBDE", "DEHP", "BBP", "DBP", "DIBP")
-_LEADING_HEADERS = ("物料编码", "物料名称", "均质材料名称", "均质材料型号", "材料类别")
+_LEADING_HEADERS = ("物料编码", "物料名称", "物料重量（g）", "均质材料名称", "均质材料型号", "材料类别", "均质材料重量（g）")
 _TRAILING_HEADERS = ("报告编号", "报告日期", "物质名称", "CAS No.", "物质含量%")
 _HEADER_EDGE = Side(style="thin", color="343434")
 _HEADER_BORDER = Border(left=_HEADER_EDGE, right=_HEADER_EDGE, top=_HEADER_EDGE, bottom=_HEADER_EDGE)
@@ -36,15 +36,17 @@ def _header(sheet, row, column, text):
 
 
 def _main_header(sheet):
-    for start, labels in ((1, _LEADING_HEADERS), (16, _TRAILING_HEADERS)):
+    first_test = len(_LEADING_HEADERS) + 1
+    last_test = first_test + len(_TEST_COLUMNS) - 1
+    for start, labels in ((1, _LEADING_HEADERS), (last_test + 1, _TRAILING_HEADERS)):
         for column, label in enumerate(labels, start):
             _header(sheet, 1, column, label)
             sheet.merge_cells(start_row=1, start_column=column, end_row=2, end_column=column)
-    _header(sheet, 1, 6, "测试结果Test Result（PPM）")
-    sheet.merge_cells("F1:O1")
-    for column, analyte in enumerate(_TEST_COLUMNS, 6):
+    _header(sheet, 1, first_test, "测试结果Test Result（PPM）")
+    sheet.merge_cells(start_row=1, start_column=first_test, end_row=1, end_column=last_test)
+    for column, analyte in enumerate(_TEST_COLUMNS, first_test):
         _header(sheet, 2, column, analyte)
-    _column_widths(sheet, (23, 32, 24, 24, 16, 11, 11, 11, 20, 11, 11, 11, 11, 11, 11, 28, 16, 38, 17, 17))
+    _column_widths(sheet, (23, 32, 17, 24, 24, 16, 19, 11, 11, 11, 20, 11, 11, 11, 11, 11, 11, 28, 16, 38, 17, 17))
     sheet.row_dimensions[1].height = 23
     sheet.row_dimensions[2].height = 22
     sheet.freeze_panes = "C3"
@@ -117,7 +119,8 @@ def item_workbook(item, materials, issues):
     row = 3
     for material in materials:
         report = material["reports"].get("TEST") or {}
-        identity = [item["code"], item["description"], material["name"], material["model"], material["class"]]
+        identity = [item["code"], item["description"], material["item_weight_g"], material["name"],
+                    material["model"], material["class"], material["material_weight_g"]]
         common = identity + _report_values(report, material["class"], issues) + [report.get("number"), _date_value(report.get("issued"))]
         first_row = row
         if not material["components"]:
@@ -126,8 +129,8 @@ def item_workbook(item, materials, issues):
             ppm = component.get("ppm")
             substance = component.get("other_name") or component.get("name_zh") or component.get("name_en") or component.get("name")
             _add_row(sheet, row, [*common, substance, component.get("cas"), ppm / 1_000_000 if ppm is not None else None])
-            sheet.cell(row, 17).number_format = "yyyy-mm-dd"
-            sheet.cell(row, 20).number_format = "0.00####%"
+            sheet.cell(row, 19).number_format = "yyyy-mm-dd"
+            sheet.cell(row, 22).number_format = "0.00####%"
             row += 1
         attachments = material.get("attachment_names", {})
         index_rows.append([str(first_row) if row == first_row + 1 else f"{first_row}–{row-1}",

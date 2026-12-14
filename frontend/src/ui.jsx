@@ -1,6 +1,12 @@
-import React,{createContext,useContext,useEffect,useId,useRef,useState} from 'react';
+import React,{createContext,useContext,useDeferredValue,useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {can,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,pathLabel,tableDateValue} from './domain';
 import {SupplierLanguage,supplierText,useSupplierText} from './SupplierLanguage';
+import {ColumnButton,ColumnDialog,ActiveColumns,matchColumns,searchText,supplierKeys,useNamedRows} from './ColumnSearch';
+import {FlexibleTable} from './FlexibleTable';
+export function SupplierIdentity({code,name}) {
+  return <span className="supplier-identity"><span>{code||EMPTY_DISPLAY}</span>
+    {name&&name!==code&&<span className="supplier-full-name">{name}</span>}</span>;
+}
 export const Context=createContext(null);
 export const useApp=()=>useContext(Context);
 export function Btn({children,onClick,quiet=false,link=false,disabled=false,...attributes}) {
@@ -52,10 +58,29 @@ function cell(key,value,t) {
   if(key==='active'||typeof value==='boolean') return t(value?'是':'否');
   return fmt(value);
 }
-export function Table({rows=[],cols,actions,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty='暂无数据',label,renderCell}) {
+function useLanguageChange(english,clear) {
+  const previous=useRef(english);
+  useLayoutEffect(()=>{
+    if(previous.current===english)return;
+    previous.current=english;
+    clear();
+  },[english,clear]);
+}
+
+export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFiltersChange,filterColumns,headerFilters=true,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty='暂无数据',label,renderCell,onScopeChange}) {
   const t=useSupplierText();
   const title=useContext(PanelContext),surface=useRef(null),body=useRef(null);
-  const account=useContext(Context)?.data?.user?.name||'guest';
+  const user=useContext(Context)?.data?.user,account=user?.name||'guest';
+  const employee=['reviewer','reader'].includes(user?.role);
+  const named=employee&&cols.some(c=>supplierKeys.includes(c))&&!(cols.includes('supplier_code')&&cols.includes('name'));
+  const english=useContext(SupplierLanguage)==='en';
+  const [own,setOwn]=useState({}),[editing,edit]=useState(null);
+  useLanguageChange(english,()=>{edit(null);setOwn({});});
+  const criteria=columnFilters??own, setCriteria=onColumnFiltersChange??setOwn;
+  const namedRows=useNamedRows(inputRows,named&&columnFilters===undefined,user?.help_history_scope);
+  const rows=columnFilters===undefined?matchColumns(namedRows,own,english):namedRows;
+  function closeFilter(){const trigger=editing?.button;edit(null);requestAnimationFrame(()=>{if(trigger?.isConnected)trigger.focus({preventScroll:true})})}
+  const filterable=headerFilters?(filterColumns??cols).filter(c=>c!=='select'&&c!=='certification_analysis'&&cols.includes(c)):[];
   const adapt=Boolean(compactColumns);
   const [layout,setLayout]=useState(()=>window.innerWidth<=768?'phone':adapt&&window.innerWidth<=1440?'compact':'wide');
   useEffect(()=>{
@@ -88,6 +113,7 @@ export function Table({rows=[],cols,actions,columnLabels={},mobileColumns,compac
   const hidden=cols.filter(c=>!visible.includes(c));
   function choose(next){
     if(!next.length)return;
+    if(visible.includes('select')&&!next.includes('select'))onScopeChange?.();
     updated({...changed,[pref]:next});
     try{localStorage.setItem(pref,JSON.stringify(next));}catch{/* keep selection for this visit */}
   }
@@ -107,8 +133,13 @@ export function Table({rows=[],cols,actions,columnLabels={},mobileColumns,compac
     observer.observe(node);observer.observe(table);check();
     return ()=>observer.disconnect();
   },[hasRows]);
-  if(!hasRows)return <div className="empty" role="status">{t(empty)}</div>;
+  const applied=<ActiveColumns filters={criteria} setFilters={setCriteria} header={header}/>;
+  if(!hasRows)return <>{applied}<div className="empty" role="status">{t(Object.keys(criteria).length?'没有符合搜索条件的记录。':empty)}</div></>;
   return <>
+    {applied}
+    {editing&&<ColumnDialog current={editing} header={header} filters={criteria} apply={setCriteria} close={closeFilter}/>}
+    {narrow&&filterable.length>0&&<button type="button" className="quiet mobile-column-filter"
+      onClick={e=>edit({button:e.currentTarget,key:filterable[0],choices:filterable})}>{english?'Filter by column':'按列筛选'}</button>}
     {cols.length>2&&(adapt||narrow||typeof title==='string'&&title.includes('均质材料'))&&<details className="column-options"><summary>{t('列设置')}</summary>
       {cols.map(c=><label key={c} className="check"><input type="checkbox" checked={visible.includes(c)}
         disabled={visible.length===1&&visible[0]===c} onChange={e=>choose(e.target.checked?[...visible,c]:visible.filter(k=>k!==c))}/>{header(c)}</label>)}
@@ -118,52 +149,69 @@ export function Table({rows=[],cols,actions,columnLabels={},mobileColumns,compac
       data-overflow-x={overflow.x||undefined} tabIndex={overflow.x||overflow.y?0:undefined}
       role={overflow.x||overflow.y?'region':undefined} aria-label={overflow.x||overflow.y?caption:undefined}
       aria-describedby={overflow.x?hint:undefined}>
-      <table ref={body} className="workbench-table" role="table" aria-label={caption}>
-        <thead role="rowgroup"><tr role="row">{visible.map(c=><th key={c} scope="col" role="columnheader">{header(c)}</th>)}
+      <FlexibleTable ref={body} tableId={pref} className="workbench-table" role="table" aria-label={caption}>
+        <thead role="rowgroup"><tr role="row">{visible.map(c=><th key={c} data-field={c} data-keep={c==='select'||undefined} scope="col" role="columnheader">{filterable.includes(c)?
+          <span className="filter-heading"><span className="heading-label">{header(c)}</span><ColumnButton label={header(c)} active={!!criteria[c]} open={button=>edit({key:c,button})}/></span>:header(c)}</th>)}
           {(actions||!!hidden.length)&&<th scope="col" role="columnheader" className="sticky-actions">{t('操作')}</th>}</tr></thead>
         <tbody role="rowgroup">{rows.map((row,i)=><tr role="row" key={i} className={row.delta&&row.delta!=='相同'?'changed':''}>
           {visible.map(c=><td role="cell" key={c}>
             <span className="mobile-cell-label" aria-hidden="true">{header(c)}</span>
-            <span className="table-value">{renderCell?.(c,row)??cell(c,row[c],t)}</span></td>)}
+            <span className="table-value">{renderCell?.(c,row)??(named&&supplierKeys.includes(c)&&row[c]?
+              <SupplierIdentity code={row[c]} name={row.supplier_name}/>:cell(c,row[c],t))}</span></td>)}
           {(actions||!!hidden.length)&&<td role="cell" className="sticky-actions">{actions?.(row)}
             {!!hidden.length&&<details className="row-more"><summary>{t('更多')}</summary><dl>{hidden.map(c=><React.Fragment key={c}>
-              <dt>{header(c)}</dt><dd>{renderCell?.(c,row)??cell(c,row[c],t)}</dd></React.Fragment>)}</dl></details>}</td>}
+              <dt>{header(c)}</dt><dd>{renderCell?.(c,row)??(named&&supplierKeys.includes(c)&&row[c]?
+              <SupplierIdentity code={row[c]} name={row.supplier_name}/>:cell(c,row[c],t))}</dd></React.Fragment>)}</dl></details>}</td>}
         </tr>)}</tbody>
-      </table>
+      </FlexibleTable>
     </div>
   </>;
 }
-export function SearchTable({rows=[],cols,actions,filters={},selectedFilters,onFiltersChange,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty,searchLabel,searchPlaceholder='搜索编码、名称或状态',searchColumns=cols,paginate=true,pageSizes=[10,20,40],initialPageSize,toolbarActions,renderCell,resultTable:ResultTable=Table}) {
+export function SearchTable({rows:inputRows=[],cols,actions,headerFilters=true,filterColumns,filters={},selectedFilters,onFiltersChange,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty,searchLabel,searchPlaceholder='搜索编码、名称或状态',searchColumns=cols,paginate=true,pageSizes=[10,20,40],initialPageSize,toolbarActions,renderCell,resultTable:ResultTable=Table,onScopeChange}) {
   const panel=useContext(PanelContext);
   const english=useContext(SupplierLanguage)==='en';
   const t=useSupplierText();
+  const user=useContext(Context)?.data?.user;
+  const [columnFilters,updateColumns]=useState({});
+  const enriched=useNamedRows(inputRows,['reviewer','reader'].includes(user?.role)&&cols.some(c=>supplierKeys.includes(c)),user?.help_history_scope);
+  const rows=matchColumns(enriched,columnFilters,english);
   const [q,query]=useState(''),[localFilters,setLocalFilters]=useState({}),[page,setPage]=useState(0);
   const chosen=selectedFilters??localFilters,filter=onFiltersChange??setLocalFilters;
   const [pageSize,setPageSize]=useState(()=>initialPageSize??(window.matchMedia('(max-width: 640px)').matches?pageSizes[0]:pageSizes[1]??pageSizes[0]));
   const top=useRef(null);
+  // Free-text filters refer to the labels in the previous language. Keep structured selections.
+  useLanguageChange(english,()=>{query('');updateColumns({});setPage(0);onScopeChange?.();});
   const choices=(options,selection=chosen)=>typeof options==='function'?options(selection):options;
   function changeFilter(key,value){
     const next={...chosen,[key]:value};
     for(const [column,options] of Object.entries(filters)){
       if(next[column]&&!choices(options,next).includes(next[column]))delete next[column];
     }
-    filter(next);setPage(0);
+    onScopeChange?.();filter(next);setPage(0);
   }
-  const term=q.trim().toLowerCase();
-  const result=rows.filter(r=>searchColumns.some(k=>{
-    const value=fmt(r[k]);
-    return value.toLowerCase().includes(term)||String(tableDateValue(k,value)).toLowerCase().includes(term)
-      ||(english&&t(value).toLowerCase().includes(term));
-  })&&Object.entries(chosen).every(([k,v])=>!v||[].concat(r[k]||[]).includes(v)));
+  const rawTerm=q.trim().toLowerCase(),deferredTerm=useDeferredValue(rawTerm);
+  const term=onScopeChange?rawTerm:deferredTerm;
+  const result=useMemo(()=>{
+    const active=Object.entries(chosen).filter(([,v])=>v);
+    if(!term&&!active.length)return rows;
+    return rows.filter(r=>active.every(([k,v])=>[].concat(r[k]||[]).includes(v))&&(!term||searchColumns.some(k=>{
+      if(supplierKeys.includes(k)&&searchText(r,k,english).includes(term))return true;
+      const value=fmt(r[k]);
+      return value.toLowerCase().includes(term)||String(tableDateValue(k,value)).toLowerCase().includes(term)
+        ||(english&&supplierText('en',value).toLowerCase().includes(term));
+    })));
+  },[rows,chosen,term,searchColumns,english]);
   const filtered=Boolean(term||Object.values(chosen).some(Boolean));
   const pages=paginate?Math.max(1,Math.ceil(result.length/pageSize)):1;
   const shownPage=Math.min(page,pages-1);
   const start=shownPage*pageSize;
   const end=Math.min(start+pageSize,result.length);
+  const pageRows=paginate?result.slice(start,start+pageSize):result;
   const count=english
     ? (pages>1?`${start+1}–${end} of ${result.length} records`:`${result.length} ${result.length===1?'record':'records'}`)
     : `${pages>1?`第 ${start+1}–${end} 条，共 `:'共 '}${result.length} 条`;
   function move(next,returnToTop=false) {
+    onScopeChange?.();
     setPage(next);
     if(returnToTop) requestAnimationFrame(()=>{
       top.current?.scrollIntoView({block:'start'});
@@ -177,21 +225,22 @@ export function SearchTable({rows=[],cols,actions,filters={},selectedFilters,onF
       <button type="button" className="quiet" disabled={shownPage+1>=pages} aria-label={t('下一页记录')} onClick={()=>move(shownPage+1,returnToTop)}>{t('下一页')}</button>
     </div>;
   }
-  return <><div ref={top} tabIndex={-1} className="toolbar search-toolbar"><input type="search" aria-label={t(searchLabel)||(english?`Search ${t(panel||'记录')}`:`搜索${panel||'记录'}`)} placeholder={t(searchPlaceholder)} value={q} onChange={e=>{query(e.target.value);setPage(0)}}/>
+  return <><div ref={top} tabIndex={-1} className="toolbar search-toolbar"><input type="search" aria-label={t(searchLabel)||(english?`Search ${t(panel||'记录')}`:`搜索${panel||'记录'}`)} placeholder={t(searchPlaceholder)} value={q} onChange={e=>{onScopeChange?.();query(e.target.value);setPage(0)}}/>
     {Object.entries(filters).map(([k,options])=>{
       const field=columnLabels[k]||labels[k]||k;
       return <select key={k} aria-label={t(field)} value={chosen[k]||''} onChange={e=>changeFilter(k,e.target.value)}>
         <option value="">{english?`All ${t(field)}`:`全部${field}`}</option>{choices(options).map(v=><option key={v} value={v}>{t(fmt(tableDateValue(k,v)))}</option>)}</select>;
     })}
-      {filtered&&<Btn quiet onClick={()=>{query('');filter({});setPage(0);}}>{t('清除筛选')}</Btn>}
-      {toolbarActions?.(result)}
+      {filtered&&<Btn quiet onClick={()=>{onScopeChange?.();query('');filter({});updateColumns({});setPage(0);}}>{t('清除筛选')}</Btn>}
+      {toolbarActions?.(result,pageRows)}
       <small className="table-count" role="status">{count}</small></div>
     {paginate&&result.length>pageSizes[0]&&<div className="table-paging">
-      <label>{t('每页')}<select value={pageSize} onChange={e=>{setPageSize(Number(e.target.value));setPage(0)}}>
+      <label>{t('每页')}<select value={pageSize} onChange={e=>{onScopeChange?.();setPageSize(Number(e.target.value));setPage(0)}}>
         {pageSizes.map(n=><option key={n} value={n}>{english?n:`${n} 条`}</option>)}</select></label>
       {pages>1&&controls()}
     </div>}
-    <ResultTable key={shownPage} rows={paginate?result.slice(start,start+pageSize):result} cols={cols} actions={actions} columnLabels={columnLabels}
+    <ResultTable key={shownPage} headerFilters={headerFilters} columnFilters={columnFilters} filterColumns={filterColumns}
+      onColumnFiltersChange={values=>{onScopeChange?.();updateColumns(values);setPage(0)}} onScopeChange={onScopeChange} rows={pageRows} cols={cols} actions={actions} columnLabels={columnLabels}
       mobileColumns={mobileColumns} compactColumns={compactColumns} defaultColumns={defaultColumns} empty={filtered?'没有符合搜索条件的记录。':empty} renderCell={renderCell} />
     {pages>1&&mobileColumns&&<div className="mobile-table-paging">{controls(true)}</div>}</>;
 }

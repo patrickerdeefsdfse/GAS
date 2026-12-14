@@ -1,5 +1,6 @@
 import SupplierFilePicker from './SupplierFilePicker';
 import React, {useEffect, useRef, useState} from 'react';
+const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import {Rectification} from './FlowReview';
 import {api, associationUsage, decode, fmt, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, terms} from './domain';
 import {Actions, Btn, Chip, ErrorText, Panel, SearchTable, Table, useApp} from './ui';
@@ -15,7 +16,6 @@ import {AccountSecurity} from './SupplierAccess';
 import SupplierContacts from './SupplierContacts';
 import {useSupplierText} from './SupplierLanguage';
 
-export const supplierNavigation = ['工作台', terms.taskList, '创建均质', terms.materialLibrary, '账户信息', terms.history,'培训与知识库'];
 
 function reportNeedsUpdate(row,today) {
   if(row.report_updates_due?.length||['EXPIRED','PENDING_UPDATE'].includes(row.library_status))return true;
@@ -182,7 +182,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         ?<p className="supplier-rejection-reason"><strong>{t('驳回原因')}</strong>　{record.review_note}</p>
         :!history&&<p className="supplier-note-text">{t(terms.flowNote)}　{record.review_note}</p>)}
       <Rectification detail={detail?.rectification} record={{task_id:id}}/>
-      {record.state==='REVIEW'&&detail&&(detail.review_stage?.reviewer
+      {record.state==='REVIEW'&&detail&&(detail.review_stage?.under_review
         ?<p className="hint">{t('审核员已开始办理，请联系审核员处理。')}</p>
         :<Btn quiet disabled={Boolean(working)} onClick={()=>{
           if(window.confirm(t('撤回本次送审并回到可编辑状态？')))complete('withdraw',()=>api('/api/reviews/withdraw',
@@ -263,7 +263,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
 
 function SupplierLibrary({materials}) {
   const {data,open,refresh}=useApp(),t=useSupplierText();
-  const [selected,setSelected]=useState([]),[busy,setBusy]=useState(false);
+  const [selected,setSelected]=useState(()=>new Map()),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[notice,setNotice]=useState(null);
   const rows=materials.map(row=>{
     return {...row,flow_status:statusName(row),report_status:reportLibraryStatus(row,data.today),
@@ -271,7 +271,8 @@ function SupplierLibrary({materials}) {
       'MSDS 失效日期':expiryText(row,'msds',t),
       到期提醒:row.report_updates_due?.length?row.report_updates_due.join('、'):'暂无到期提醒'};
   });
-  const selectedRows=rows.filter(row=>row.can_delete&&selected.includes(row.id));
+  const isSelected=row=>row.can_delete&&selected.has(row.id)&&selected.get(row.id)===row.revision;
+  function clearSelection(){if(selected.size)setSelected(new Map());}
   async function deleteDrafts(drafts) {
     if(busy||!drafts.length||!window.confirm(t('确认删除所选草稿？已发布版本和原件会保留。')+'\n'+drafts.map(row=>row.id+' · '+row.name).join('\n')))return;
     setBusy(true);setError('');setNotice(null);
@@ -283,7 +284,11 @@ function SupplierLibrary({materials}) {
           done.push(row.id);
         }catch(e){errors.push(row.id+' · '+e.message);}
       }
-      setSelected(previous=>previous.filter(id=>!done.includes(id)));
+      setSelected(previous=>{
+        const next=new Map(previous);
+        for(const id of done)next.delete(id);
+        return next;
+      });
       if(done.length)setNotice({label:'已删除草稿',value:done.length});
       await refresh();
     }catch(e){errors.push(e.message);}
@@ -312,13 +317,24 @@ function SupplierLibrary({materials}) {
         mobileColumns={['select','id','name','report_status','flow_status','到期提醒']}
         empty="尚未建档。请从材料填报进入创建均质材料。"
         filters={{report_status:reportLibraryStatuses,flow_status:['草稿','待审核','驳回','通过']}}
-        toolbarActions={()=>rows.some(row=>row.can_delete)&&<Btn quiet disabled={busy||!selectedRows.length}
-          onClick={()=>deleteDrafts(selectedRows)}>{t('删除所选草稿')}{selectedRows.length>0&&' ('+selectedRows.length+')'}</Btn>}
+        onScopeChange={clearSelection}
+        toolbarActions={(_,pageRows)=>{
+          const drafts=pageRows.filter(isSelected);
+          return rows.some(row=>row.can_delete)&&<>
+            <Btn quiet disabled={busy||!drafts.length}
+              onClick={()=>deleteDrafts(drafts)}>{t('删除所选草稿')}{drafts.length>0&&' ('+drafts.length+')'}</Btn>
+            {drafts.length>0&&<small role="status">{t('仅删除本页勾选的草稿。更改筛选或翻页会取消勾选。')}</small>}
+          </>;
+        }}
         renderCell={(column,row)=>{
           if(column==='select')return row.can_delete?<input className="material-draft-checkbox" type="checkbox" disabled={busy}
-            aria-label={t('选择草稿')+' '+row.id} checked={selected.includes(row.id)} onChange={e=>{
+            aria-label={t('选择草稿')+' '+row.id} checked={isSelected(row)} onChange={e=>{
               const checked=e.target.checked;
-              setSelected(previous=>checked?[...previous,row.id]:previous.filter(id=>id!==row.id));
+              setSelected(previous=>{
+                const next=new Map(previous);
+                if(checked)next.set(row.id,row.revision);else next.delete(row.id);
+                return next;
+              });
             }}/>:null;
           if((column==='class'||column==='color')&&row[column])return t(row[column]);
           if(column==='flow_status'&&row.returned&&row.review_note)return <><Chip value={row.flow_status}/>
@@ -338,9 +354,11 @@ function SupplierLibrary({materials}) {
   </>;
 }
 
-function SupplierAccount({supplier, contacts}) {
+function SupplierAccount({supplier, contacts,onboarding}) {
   const {data}=useApp(),t=useSupplierText();
+  const contactList=<SupplierContacts contacts={contacts} confirmation={data.contact_confirmation||{}} onboarding={onboarding}/>;
   return <>
+    {onboarding&&contactList}
     <Panel title="供应商资料">
       <dl className="supplier-facts">
         <div><dt>{t('厂商代码')}</dt><dd>{data.user.supplier}</dd></div>
@@ -348,12 +366,12 @@ function SupplierAccount({supplier, contacts}) {
         <div><dt>{t('地址')}</dt><dd>{fmt(supplier?.address)}</dd></div>
       </dl>
     </Panel>
-    <SupplierContacts contacts={contacts} confirmation={data.contact_confirmation||{}}/>
+    {!onboarding&&contactList}
     <AccountSecurity/>
   </>;
 }
 
-export default function SupplierPortal({page, navigate}) {
+export default function SupplierPortal({page, navigate, contactPrompt, closeContactPrompt, finishContactSetup,completedFirstContacts}) {
   const t=useSupplierText();
   const {data} = useApp();
   const code = data.user.supplier;
@@ -367,10 +385,11 @@ export default function SupplierPortal({page, navigate}) {
   const supplier = (data.suppliers || []).find(company => company.code === code);
   let content;
   if(data.contact_confirmation?.first_required) return <div className="supplier-portal">
-    <p role="status">{t('首次使用请保存并确认三组负责人资料，再进入业务流程。')}</p>
-    <SupplierAccount supplier={supplier} contacts={contacts}/></div>;
+    <SupplierAccount supplier={supplier} contacts={contacts}
+      onboarding={{prompt:contactPrompt,closePrompt:closeContactPrompt,complete:finishContactSetup}}/></div>;
   switch (page) {
-    case '待办任务': content = <SupplierTasks key={page} tasks={tasks}/>; break;
+    case '待办任务': content = <><div className="actions"><Btn quiet onClick={()=>navigate('冲突矿产调查')}>冲突矿产调查</Btn></div><SupplierTasks key={page} tasks={tasks}/></>; break;
+    case '冲突矿产调查': content = <MineralInvestigations/>; break;
     case '创建均质': content = <Panel title="填写均质材料"><MaterialPacket/></Panel>; break;
     case '均质库': content = <><SupplierLibrary materials={materials}/><ChangeNotices/></>; break;
     case '账户信息': content = <SupplierAccount supplier={supplier} contacts={contacts}/>; break;
@@ -378,6 +397,6 @@ export default function SupplierPortal({page, navigate}) {
     case '流程查询': content = <SupplierTasks key={page} tasks={tasks} history/>; break;
     default: content = <SupplierHome tasks={tasks} materials={materials} navigate={navigate}/>;
   }
-  return <div className="supplier-portal">{content}<SupplierGuide navigate={navigate} home={page==='工作台'}/></div>;
+  return <div className="supplier-portal">{content}<SupplierGuide navigate={navigate} home={page==='工作台'} popup={!completedFirstContacts}/></div>;
 }
 import ChangeNotices from './ChangeNotices';

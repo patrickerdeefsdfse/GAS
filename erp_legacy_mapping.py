@@ -7,6 +7,7 @@ keeps the complete legacy row, including fields we do not understand yet.
 from core import one, require
 from erp import item_record, supplier_record
 from erp_reference import clean_text, manufacturer_record, reference_record
+from erp_legacy_source import project_flow, project_source
 
 
 REMARKS = {field: field.lower() for field in ("REMARK", "REMARK1", "REMARK2", "REMARK3")}
@@ -16,9 +17,6 @@ ITEM_DETAILS = {
     "STATUS": "status_code", "REV": "revision", **REMARKS,
 }
 PENDING = {
-    "syncpartsupplierrel": "已保留供货关系原文；没有明确的品牌和型号映射，不生成交易来源。",
-    "syncbom": "已保留 BOM 父子件、数量和替代料；待确定关联项目和生效版本。",
-    "syncflow": "已保留旧认证触发信息；缺少可核实的采购订单行，不自动创建采购认证任务。",
     "syncpartcategory": "已保留分类主数据；待确定新系统分类映射。",
     "syncuser": "已保留旧人员资料，不创建或修改环保系统账户。",
     "process": "已保留旧认证查询条件，不把查询参数写成供货关系。",
@@ -51,6 +49,8 @@ def _supplier(db, row, user):
     active = _enabled(row, "STATUS")
     details["status_code"] = str(int(active))
     code = _text(row, "CODE", True)
+    if user.get("bulk_replay") and one(db, "select 1 from supplier_master where code=?", code):
+        return {"status":"PENDING","reason":"供应商档案已存在，请核对变更顺序后单批重试。"}
     existing = one(db, "select address from supplier_master where code=?", code) if "ADDRESS" not in row else None
     return supplier_record(db, {
         "code": code, "name": _text(row, "NAME", True),
@@ -63,9 +63,13 @@ def _item(db, row, user):
     key = _text(row, "CODE", True)
     details = _fields(row, ITEM_DETAILS)
     existing = reference_record(db, "items", {"item": key})
+    if user.get("bulk_replay") and (existing or one(db, "select 1 from item where code=?", key)):
+        return {"status":"PENDING","reason":"物料档案已存在，请核对变更顺序后单批重试。"}
     previous_organization = existing["record"].get("details", {}).get("organization") if existing else None
     if previous_organization and details.get("organization") and previous_organization != details["organization"]:
         return {"status": "PENDING", "reason": "同料号已记录不同所属组织，已保留原文等待映射。"}
+    if previous_organization and not details.get("organization"):
+        details.pop("organization", None)
     # ITEM.STATUS has its own domain, including "2"; native items have no
     # corresponding lifecycle flag. Store it as source metadata.
     return item_record(db, {"item": key, "description": _text(row, "NAME", True), "details": details}, user)
@@ -88,21 +92,41 @@ def _manufacturer(db, row, user):
         "COMPANY": "organization", "UPDATE_TIME": "updated_at",
     })
     existing = reference_record(db, "manufacturers", identity)
+    if user.get("bulk_replay") and existing:
+        return {"status":"PENDING","reason":"制造商型号已存在，请核对变更顺序后单批重试。"}
     previous = existing["record"] if existing else {}
     if any(previous.get(key) and fields.get(key) and
            previous[key] != fields[key] for key in ("organization", "model_id", "manufacturer_id")):
         return {"status": "PENDING", "reason": "同参考键有不同的组织、厂家或型号 ID，已保留原文等待映射。"}
+    for key in ("organization", "model_id", "manufacturer_id"):
+        if previous.get(key) and not fields.get(key):
+            fields.pop(key, None)
     return manufacturer_record(db, {
         **identity, **fields, "manufacturer_name": _text(row, "MPN_NAME", True),
         "active": _enabled(row, "MPN_ENABLE"), "remarks": {**previous.get("remarks", {}), **_fields(row, REMARKS)},
     }, user)
 
 
-MAPPERS = {"syncsupplier": _supplier, "syncpart": _item, "syncpartmpnrel": _manufacturer}
+def _bom(db,row,user,sequence=None):
+    from erp_legacy_bom import project_bom
+    return project_bom(db,row,user,sequence=sequence)
 
 
-def project_row(db, kind, row, user):
+MAPPERS = {"syncsupplier": _supplier, "syncpart": _item, "syncpartmpnrel": _manufacturer,
+           "syncpartsupplierrel": project_source, "syncflow": project_flow, "syncbom": _bom}
+
+
+def project_row(db, kind, row, user, *, sequence=None):
     require(isinstance(row, dict), "请求行须为 JSON 对象")
+    if kind=="syncbom":
+        return _bom(db,row,user,sequence=sequence)
+    # Technical ERP IDs, status and revision can be sent as JSON integers.
+    # Business codes stay strings, including significant leading zeros.
+    numeric = {key: str(value) for key, value in row.items()
+               if key in ("ID","PART_ID","MPN_ID","MPN_MODEL_ID","REV","STATUS")
+               and type(value) is int and value >= 0}
+    if numeric:
+        row = {**row, **numeric}
     handler = MAPPERS.get(kind)
     if handler:
         return handler(db, row, user)

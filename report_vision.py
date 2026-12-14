@@ -21,7 +21,8 @@ KINDS = ("MSDS","TEST","HALOGEN","REACH")
 MAX_PAGES = 60
 MAX_AUTO_PAGES = 3
 MAX_IMAGE_BYTES = 4*1024*1024
-_slot = BoundedSemaphore(1)
+_slot = BoundedSemaphore(2)
+_render_slot = BoundedSemaphore(1)
 
 # The isolated renderer only returns document-independent status codes on failure.
 _RENDER_ERRORS = {
@@ -209,7 +210,7 @@ def _column_role(header):
     return None
 
 
-def _table_rows(tables,page,*,groups_only=False):
+def _table_rows(tables,page,*,groups_only=False,declared_samples=None):
     """Read exact intersections; never use a limit or detection limit as the sample value."""
     if not isinstance(tables,list):
         return
@@ -259,6 +260,9 @@ def _table_rows(tables,page,*,groups_only=False):
             key=printed_group_key(label) if groups_only else table_reading_key(label.rstrip("▼").strip())
             if not key:
                 continue
+            if declared_samples is not None:
+                # A printed sample column still exists when every cell in it is blank.
+                declared_samples.update(sample for _,sample in samples if sample)
             for index,sample in samples:
                 raw=cells[index].strip()
                 if raw in ("","-","–","—"):
@@ -342,7 +346,7 @@ def _msds(row,page):
     return dict(name=name,cas=cas,content=content,component=component,mass_basis=mass_basis,issues=issues,page=page)
 
 
-def validate_rows(result,kind,page, *, whole_report=False):
+def validate_rows(result,kind,page, *, whole_report=False,declared_samples=None):
     rows=result.get("rows") if isinstance(result,dict) else None
     if kind=="TEST" and rows is None and isinstance(result,dict) and (
             isinstance(result.get("fields"),dict) or isinstance(result.get("group_tables"),list) or isinstance(result.get("test_tables"),list)):
@@ -354,9 +358,9 @@ def validate_rows(result,kind,page, *, whole_report=False):
             raise ValueError("报告补读返回格式无效")
         records=[_msds(row,page) for row in rows]
         return [row for row in records if row["name"] or row["cas"] or row["content"]]
-    records=list(_table_rows(result.get("test_tables"),page))
+    records=list(_table_rows(result.get("test_tables"),page,declared_samples=declared_samples))
     attested_samples={r["sample"] for r in records}
-    records.extend(_table_rows(result.get("group_tables"),page,groups_only=True))
+    records.extend(_table_rows(result.get("group_tables"),page,groups_only=True,declared_samples=declared_samples))
     for row in rows:
         if not isinstance(row,dict):
             continue
@@ -406,10 +410,10 @@ def _assay_rows(result,kind,page):
     return assess_rows(records,result.get("sample_scope")!="single")
 
 
-def validated_response(result, kind, page, *, whole_report=False):
+def validated_response(result, kind, page, *, whole_report=False,declared_samples=None):
     from supplier_draft import report_conclusion, report_fields
 
-    records = validate_rows(result,kind,page,whole_report=whole_report) if kind in ("MSDS","TEST") else _assay_rows(result,kind,page) if isinstance(result,dict) else []
+    records = validate_rows(result,kind,page,whole_report=whole_report,declared_samples=declared_samples) if kind in ("MSDS","TEST") else _assay_rows(result,kind,page) if isinstance(result,dict) else []
     if not isinstance(result,dict):
         raise ValueError("报告补读返回格式无效")
     supplied = result.get("fields",{})
@@ -454,10 +458,17 @@ def extract_vision(original,kind,page, *, automatic=False, legacy=False):
     # A queued RoHS page can wait behind an interactive report request. An
     # immediate refusal would otherwise mark every following page busy too.
     queued_rohs=automatic and kind=="TEST" and not legacy
-    if not _slot.acquire(timeout=30 if queued_rohs else 0):
+    if not _slot.acquire(timeout=30 if queued_rohs else 1):
         raise AIUnavailable("模型补读正忙，请稍后重试")
     try:
-        image=_render_image(original,page,kind=kind,timeout=4 if automatic and not queued_rohs else 12)
+        if not _render_slot.acquire(timeout=15 if queued_rohs else 1):
+            raise AIUnavailable("报告页面正在准备中，请稍后重试")
+        try:
+            image=_render_image(original,page,kind=kind,timeout=4 if automatic and not queued_rohs else 12,skip_blank=queued_rohs)
+        finally:
+            _render_slot.release()
+        if image is None:
+            return dict(records=[],fields={},samples=[],observations=[],blank_page=True)
         prompt=_PROMPTS[kind]
         if kind!="MSDS":
             prompt=supplier_report_guidance(kind)+"\n\n"+_SUPPLIER_PAGE_CONTRACT+"\n"+prompt
@@ -471,13 +482,15 @@ def extract_vision(original,kind,page, *, automatic=False, legacy=False):
         if kind=="MSDS":
             prompt += ('fields.issued 仅填明确签发或生效日期，fields.issued_label 照抄对应的原文标签'
                        '（例如 Issue Date、生效日期），未见则两项均填 null。修订日期、印制日期一律不可作为生效日期。')
+        declared_samples=set()
         def validate(value):
-            records,fields=validated_response(value,kind,page,whole_report=queued_rohs)
+            declared_samples.clear()
+            records,fields=validated_response(value,kind,page,whole_report=queued_rohs,declared_samples=declared_samples)
             from supplier_interpretation import observations
             return records,fields,kind in ASSAYS and value.get("sample_scope")=="multiple",observations(value.get("observations"),page) if kind!="MSDS" else []
 
         records,fields,multiple,observed=_request_json(_credential(),prompt,"report_vision",validate,
-                                     image=image,max_tokens=2100,timeout=9 if automatic and not queued_rohs else 25)
+                                     image=image,max_tokens=2100,timeout=15 if automatic and not queued_rohs else 25)
     finally:
         _slot.release()
     if not automatic and kind=="TEST" and any(r["key"] in ("PBB","PBDE") and r["value"] is not None for r in records):
@@ -492,7 +505,7 @@ def extract_vision(original,kind,page, *, automatic=False, legacy=False):
     return dict(read_source="vision",read_status="EXTRACTED" if records else "METADATA_ONLY" if fields else "MANUAL_REVIEW",
                 source_sha=hashlib.sha256(original).hexdigest(),records=records,fields=fields,observations=observed,
                 **({"supplemental_ambiguous":multiple} if kind in ASSAYS else {}),
-                samples=sorted({r["sample"] for r in records if r.get("sample")}),
+                samples=sorted({r["sample"] for r in records if r.get("sample")} | declared_samples),
                 warning="" if records or fields else "该页没有找到可确认的项目，请对照原件填写。")
 
 
@@ -789,6 +802,9 @@ def _merge_drafts(local, supplements, kind, *, whole_report=False):
         records,changed=_merge_rohs_records(records,model_rows,samples,unchecked_groups=reason,whole_report=whole_report)
         changed=changed or fields.get("issuer")!=source
         found_samples={row["sample"] for row in records if row.get("sample")}
+        if whole_report:
+            for supplement in supplements:
+                found_samples.update(supplement.get("samples",[]))
         samples=sorted(set(samples)|found_samples) if whole_report else samples or sorted(found_samples)
         if whole_report and samples:
             records=[{**row,"value":None,"issue":"同份报告含具名样品，此读数的样品归属待核对。"}
@@ -827,6 +843,7 @@ def summarize_rohs_pages(local, results, errors, *, attempted=None, unrendered=(
     if len(failed)>1:
         description+=f"（共 {len(failed)} 页未完成）"
     return {**local,**merged,"model_status":status,"model_pages":visited,"model_completed_pages":completed,
+            "blank_pages":[p for p in completed if results[p].get("blank_page")],
             "model_failed_pages":failed,"model_page_errors":{p:errors[p] for p in failed},
             "model_unrendered_pages":sorted(set(unrendered)&set(failed)),"model_error":description,
             "read_source":"combined" if changed else "local",
@@ -888,11 +905,14 @@ def extract_automatically(original,kind,local, *, legacy=False):
             "read_status":"EXTRACTED" if merged.get("records") else "METADATA_ONLY" if merged.get("fields") else local["read_status"]}
 
 
-def _render_image(original,page,*,kind="MSDS",timeout=12):
+def _render_image(original,page,*,kind="MSDS",timeout=12,skip_blank=False):
     if not report_pdf_signature(original) or not 1<=len(original)<=MAX_REPORT_BYTES:
         raise RenderError("请选择可读取的 PDF 原件")
     try:
-        result=subprocess.run([sys.executable,str(Path(__file__).resolve()),str(page),kind],input=original,
+        command=[sys.executable,str(Path(__file__).resolve()),str(page),kind]
+        if skip_blank:
+            command.append("--skip-blank")
+        result=subprocess.run(command,input=original,
                               stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False,timeout=timeout)
     except subprocess.TimeoutExpired:
         raise PageRenderError("页面生成预览超时。") from None
@@ -902,6 +922,8 @@ def _render_image(original,page,*,kind="MSDS",timeout=12):
         raise PageRenderError(_RENDER_ERRORS[24])
     if result.returncode:
         raise RenderError(_RENDER_ERRORS.get(result.returncode, "读取原件时出现异常，请重新取得 PDF 或稍后重试。"))
+    if skip_blank and result.stdout==b"EMPTY_PAGE":
+        return None
     if not result.stdout.startswith(b"\x89PNG\r\n\x1a\n") or len(result.stdout)>MAX_IMAGE_BYTES:
         raise PageRenderError(_RENDER_ERRORS[24])
     return "data:image/png;base64,"+base64.b64encode(result.stdout).decode("ascii")
@@ -913,7 +935,7 @@ class _WorkerRefusal(ValueError):
         self.status=status
 
 
-def _render(page_number, original, kind="MSDS"):
+def _render(page_number, original, kind="MSDS", *, skip_blank=False):
     from io import BytesIO
 
     import pymupdf
@@ -944,6 +966,12 @@ def _render(page_number, original, kind="MSDS"):
                 if ref is None or ref.idnum!=document.page_xref(index):
                     raise _WorkerRefusal(23)
         page=document[page_number-1]
+        # No content streams in either decoder and no annotation/form objects.
+        # Scanned pages, a faint test result or a cover with only an issuer still go to the model.
+        obj=pdf.pages[page_number-1]
+        if (skip_blank and "/Contents" not in obj and "/Annots" not in obj
+                and not page.get_contents() and page.first_annot is None and page.first_widget is None):
+            return b"EMPTY_PAGE"
         edge=max(page.rect.width,page.rect.height)
         if not 0<edge<=14_400:
             raise _WorkerRefusal(24)
@@ -959,7 +987,7 @@ def _render(page_number, original, kind="MSDS"):
         raise _WorkerRefusal(24)
 
 
-if __name__=="__main__" and len(sys.argv)==3 and sys.argv[2] in KINDS:
+if __name__=="__main__" and len(sys.argv) in (3,4) and sys.argv[2] in KINDS:
     if sys.platform!="win32":
         import resource
         resource.setrlimit(resource.RLIMIT_AS,(512*1024**2,512*1024**2))
@@ -968,6 +996,6 @@ if __name__=="__main__" and len(sys.argv)==3 and sys.argv[2] in KINDS:
     if len(original)>MAX_REPORT_BYTES:
         raise SystemExit(2)
     try:
-        sys.stdout.buffer.write(_render(int(sys.argv[1]),original,sys.argv[2]))
+        sys.stdout.buffer.write(_render(int(sys.argv[1]),original,sys.argv[2],skip_blank=sys.argv[3:]==["--skip-blank"]))
     except _WorkerRefusal as refused:
         raise SystemExit(refused.status) from None

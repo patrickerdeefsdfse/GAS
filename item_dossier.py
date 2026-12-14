@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import zipfile
 
-from core import latest, one, rows
+from core import _weight_total, catalog_links, latest, one, rows
 from files import evidence_bytes, report_pdf_signature, stored_file_bytes
 from substances import material_components
 
@@ -27,19 +27,21 @@ def dossier_sources(db, item):
 
 
 def published_materials(db, item, supplier, issues):
-    links = rows(db, """select distinct m.id,m.name,m.model,m.class,m.supplier,m.state,m.revision,l.valid_revision
-                        from link l join material m on m.id=l.material
-                        where l.item=? and m.supplier=? and m.state<>'DELETED'
-                        order by m.id,l.valid_revision""", item, supplier)
-    selected = {}
-    for link in links:
-        mid, valid = link["id"], link["valid_revision"]
-        revision = abs(valid) if valid else link["revision"]
-        if (mid, revision) in selected:
+    catalog = catalog_links(db, item, supplier)
+    if catalog["total_g"] is None:
+        issues.append("此供应商的物料拆分重量不完整，物料重量已留空。")
+    positions = {}
+    for link in catalog["links"]:
+        if link["state"] == "DELETED":
             continue
+        revision = abs(link["valid_revision"]) or link["revision"]
+        positions.setdefault((link["material"], revision), []).append(link)
+    selected = []
+    for (mid, revision), links in sorted(positions.items()):
+        link = links[0]
         if link["state"] == "PUBLISHED" and link["revision"] == revision:
-            material = link.copy()
-            if valid <= 0:
+            material = {"id": mid, **{k: link[k] for k in ("name", "model", "class", "supplier", "state", "revision")}}
+            if any(position["valid_revision"] <= 0 for position in links):
                 issues.append(f"{mid} 的料号关联待复核，本表列出已发布的第 {revision} 版资料。")
         else:
             archived = one(db, "select snapshot from material_revision where material=? and revision=?", mid, revision)
@@ -48,11 +50,15 @@ def published_materials(db, item, supplier, issues):
                 issues.append(f"{mid} 没有可用于此关联的已发布版本，未纳入明细。")
                 continue
             issues.append(f"{mid} 的关联正在变更，本次导出该关联原已发布的第 {revision} 版资料。")
+        material["item_weight_g"] = catalog["total_g"]
+        material["material_weight_g"] = _weight_total([position["grams"] for position in links])
+        if material["material_weight_g"] is None:
+            issues.append(f"{mid} 第 {revision} 版的使用位置重量不完整，均质材料重量已留空。")
         material["components"] = material_components(db, mid, revision)
         material["reports"] = latest(db, mid, revision)
         material["attachment_names"] = {}
-        selected[mid, revision] = material
-    return list(selected.values())
+        selected.append(material)
+    return selected
 
 
 def attachment_refs(db, material, kind, issues):

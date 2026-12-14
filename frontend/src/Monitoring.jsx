@@ -133,6 +133,7 @@ export default function Monitoring() {
   const [draft,setDraft]=useState(initial);
   const [query,setQuery]=useState({filters:initial,cursors:[null],page:0,refresh:0});
   const [result,setResult]=useState(null),[error,setError]=useState(null),[busy,setBusy]=useState(false);
+  const [summary,setSummary]=useState(null);
   const [detail,setDetail]=useState(null);
   const activeRequest=useRef(null);
   const detailPanel=useRef(null),detailTrigger=useRef(null);
@@ -161,7 +162,7 @@ export default function Monitoring() {
     if(cursor) params.set('before_id',String(cursor));
     setBusy(true);setError(null);setResult(null);setDetail(null);
     api('/api/monitoring?'+params,undefined,controller.signal).then(next=>{
-      if(!controller.signal.aborted) setResult(next);
+      if(!controller.signal.aborted){setResult(next);if(next.summary)setSummary(next.summary);}
     }).catch(err=>{if(!controller.signal.aborted)setError(err)}).finally(()=>{
       if(!controller.signal.aborted)setBusy(false);
     });
@@ -180,7 +181,7 @@ export default function Monitoring() {
         [...previous.cursors.slice(0,previous.page+1),result.next_before]:previous.cursors});
   }
   return <>
-    {result?.summary&&<MonitorSummary summary={result.summary}/>}
+    {summary&&<MonitorSummary summary={summary}/>}
     <Panel title="请求与业务操作记录">
       <form className="toolbar monitor-filters" onSubmit={search}>
         <Field label="日志类型" value={draft.kind} options={[["requests","访问请求"],["audit","业务操作"]]}

@@ -1,9 +1,13 @@
+import {useCatalog,CatalogControls,CatalogTable} from './Catalog';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, can, decode, localMinute as dateTime,navigationPages,reportLibraryStatus,reportLibraryStatuses,terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Group, Panel, SearchTable, Table, useApp} from './ui';
 import Monitoring from './Monitoring';
+const LegacyReports = React.lazy(()=>import('./LegacyReports'));
+const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import AuditRegister from './AuditRegister';
 import ChangeNotices from './ChangeNotices';
+import MesPcnRecords from './MesPcnRecords';
 import TaskCenter, {expiryText,statusName} from './TaskCenter';
 import ErpConsole from './ErpConsole';
 import McpPlatform from './McpPlatform';
@@ -245,10 +249,12 @@ function CasPage() {
 
 function ChangesPage() {
   const {data, open} = useApp();
+  const [internal,selectInternal]=useState(null);
   const records = eventRows(data.change_events || data.events).filter(r => r.result.diff)
     .map(r => ({...r, type:r.type || (r.eventKind === 'revision' ? 'material' : 'item')}));
   return <>
-    <ChangeNotices/>
+    {['reader','reviewer'].includes(data.user.role)&&<MesPcnRecords onOpenInternal={id=>selectInternal({id})}/>}
+    <ChangeNotices requested={internal}/>
     <Panel title="最近物料、材料与 BOM 变更"><SearchTable rows={records}
       cols={['occurred_at','id','type','item','material','bom','reason']}
       actions={r => <Btn link onClick={() => open('result',{title:'变更明细',result:r.result})}>查看前后差异</Btn>}/></Panel>
@@ -286,11 +292,15 @@ function BomSources({selected,onChange,disabled,onBusy}) {
   const pending = useRef(false);
   const request = useRef(null);
   const url = '/api/bom/sources?'+new URLSearchParams(selected);
-  async function load(signal) {
+  async function load(signal,savedItem) {
     const next = await api(url,undefined,signal);
     if (signal?.aborted) return;
     setResult(next);
-    setChoices(Object.fromEntries(next.items.map(item=>[item.item,item.supplier||''])));
+    const previous=new Map((result?.items||[]).map(row=>[row.item,row.supplier||'']));
+    setChoices(draft=>Object.fromEntries(next.items.map(row=>{
+      const edited=savedItem&&row.item!==savedItem&&Object.hasOwn(draft,row.item)&&draft[row.item]!==previous.get(row.item);
+      return [row.item,edited?draft[row.item]:row.supplier||''];
+    })));
   }
   useEffect(() => {
     const controller = new AbortController();
@@ -304,7 +314,7 @@ function BomSources({selected,onChange,disabled,onBusy}) {
     try {
       await api('/api/action/bom_source',{...selected,item,supplier:choices[item]},request.current?.signal);
       onChange();
-      await load(request.current?.signal);
+      await load(request.current?.signal,item);
     } catch (err) {
       if (!request.current?.signal.aborted) setError(err);
     } finally {pending.current=false;setSaving('');onBusy(false)}
@@ -363,7 +373,7 @@ function DeliveryAdvice({selected,customers}) {
       <p className="hint">{list.mode==='model'?'DeepSeek 提供通用办理建议，工作台按本次预检归集。':'本次使用系统内置办理建议。'}</p>
       {list.groups.map(group=><details key={group.owner}>
         <summary>{group.owner}（{group.count} 项）</summary>
-        <p>{group.action}</p>
+        <p>{group.focus && <><strong>首先核对</strong> {group.focus}。 </>}{group.action}</p>
         <ul>{group.examples.map((x,i)=><li key={i}>{[x.customer,x.item,x.material,x.issue].filter(Boolean).join(' · ')}</li>)}</ul>
         {group.count>group.examples.length&&<p className="hint">其余问题见预检明细。</p>}
       </details>)}
@@ -451,8 +461,16 @@ function DeliveryPage() {
   const [bomSelection,setBom] = useState(null);
   const [sourceVersion,setSourceVersion] = useState(0);
   const [busy,setBusy] = useState(false);
-  const selected = bomSelection===null?data.boms[0]:data.boms.find(b=>bomKey(b)===bomSelection);
-  const selectionKey=selected?bomKey(selected):'';
+  const [bomQuery,setBomQuery]=useState('');
+  const catalog=useCatalog('boms',{q:bomQuery});
+  useEffect(()=>{
+    if(bomSelection===null&&!bomQuery&&catalog.page===1&&catalog.rows.length)setBom(bomKey(catalog.rows[0]));
+  },[bomSelection,bomQuery,catalog.page,catalog.rows]);
+  const selectionKey=bomSelection||'';
+  const keys=selectionKey?JSON.parse(selectionKey):null;
+  const selected=keys?{project:keys[0],bom:keys[1]}:null;
+  const choices=catalog.rows.map(b=>[bomKey(b),b.project+' / '+b.bom]);
+  if(selected&&!choices.some(([key])=>key===selectionKey))choices.unshift([selectionKey,selected.project+' / '+selected.bom]);
   const sourcesRef=useRef(null);
   async function evidence(id) {
     const result = await api('/api/assessment/'+id);
@@ -463,8 +481,12 @@ function DeliveryPage() {
     <ManualIssue/>
     <Actions names={['evaluate','template']}/>
     <div ref={sourcesRef} tabIndex={-1} className="workspace-detail" aria-label="项目与供货来源"><Panel title="项目与供货来源">
-      <div className="toolbar"><Field id="delivery-project" label="项目 / BOM" value={selectionKey} disabled={busy||!data.boms.length}
-        options={[['','请选择项目 / BOM'],...data.boms.map(b => [bomKey(b),b.project+' / '+b.bom])]} onChange={setBom}/></div>
+      <div className="toolbar">
+        <Field label="搜索项目或 BOM" type="search" value={bomQuery} onChange={setBomQuery}/>
+        <Field id="delivery-project" label="项目 / BOM" value={selectionKey} disabled={busy||!choices.length}
+          options={[['','请选择项目 / BOM'],...choices]} onChange={setBom}/>
+      </div>
+      <CatalogControls catalog={catalog}/>
       {selected ? <BomSources key={selectionKey} selected={selected} disabled={busy} onBusy={setBusy}
         onChange={()=>setSourceVersion(version=>version+1)}/>:<p className="hint">请先接入项目 BOM，再选择供货来源与交付资料。</p>}
     </Panel></div>
@@ -478,11 +500,11 @@ function DeliveryPage() {
 
 function SuppliersPage() {
   const {data, open} = useApp();
-  const suppliers = data.suppliers.map(s => ({...s, supplier_code:s.code, synced_at:dateTime(s.synced_at)}));
+  const suppliers = rows=>rows.map(s => ({...s, supplier_code:s.code, synced_at:dateTime(s.synced_at)}));
   return <>
     <Actions names={['supplier_sync','contact']}/>
-    <Panel title="供应商主数据"><SearchTable rows={suppliers} cols={['supplier_code','name','address','source','synced_at']}/></Panel>
-    <Panel title="环保联系人"><SearchTable rows={data.contacts} cols={['supplier','name','job','email','phone']}
+    <Panel title="供应商主数据"><CatalogTable kind="suppliers" prepare={suppliers} cols={['supplier_code','name','address','source','synced_at']}/></Panel>
+    <Panel title="环保联系人"><CatalogTable kind="contacts" cols={['supplier','name','job','email','phone']}
       actions={can(data,'contact') ? r => <>
         <Btn link onClick={() => open('action',{...r,action:'contact'})}>编辑</Btn>
         <Btn link onClick={() => open('action',{...r,action:'remove_contact'})}>移除</Btn>
@@ -514,7 +536,7 @@ function SettingsPage() {
       actions={r=>r.supplier&&r.status==='缺联系人'&&can(data,'contact')?<Btn link onClick={()=>open('action',{action:'contact',supplier:r.supplier})}>补录联系人</Btn>:r.attempts?<Btn link onClick={()=>open('result',{title:'通知投递记录',result:{
         '投递次数':r.attempts,'下次重试':dateTime(r.retry_at),'成功时间':dateTime(r.sent_at),'异常信息':r.last_error
       }})}>查看详情</Btn>:null}/></Panel>
-    <Panel title="物料供应与交易关系"><SearchTable rows={data.relations} cols={['item','supplier','mpn','brand','active','exempt']}/></Panel>
+    <Panel title="物料供应与交易关系"><CatalogTable kind="relations" cols={['item','supplier','mpn','brand','active','exempt']}/></Panel>
     <AuditRegister/>
   </>;
 }
@@ -528,7 +550,10 @@ const managedPages=['工作台','系统管理','系统设置','供应商管理',
 
 export default function Pages({page}) {
   const {data} = useApp();
+  if(data.user.role==='integration'&&!Array.isArray(data.materials))return <p>当前账号用于系统接口对接。查看员工工作台请使用员工账号登录。</p>;
   if (!navigationPages(data.user.role,data.user.mcp_platform).includes(page)) return <TaskPage/>;
+  if (page==='历史报告') return <LegacyReports/>;
+  if (page==='冲突矿产调查') return <MineralInvestigations/>;
   if (page==='流程查询') return <TaskPage history/>;
   if (managedPages.includes(page)) return <AdminPortal page={page}>{page==='系统设置'&&<SettingsPage/>}</AdminPortal>;
   const Page = sections[page] || TaskPage;

@@ -169,7 +169,7 @@ class BomSourceTest(WorkbenchCase):
 
         response=self.post("/api/erp/v1/batches/bom",{"batch_id":"VERSIONED-BOM-MEMBERS","records":[
             {**BOM,"items":[ITEM,added],"version":"02","source_version":2},
-        ]},"erp").get_json()
+        ]},"erp").get_json()["DATA"]
         self.assertEqual(response["status"],"PROCESSED")
         with closing(connect(self.database)) as db:
             self.assertEqual(one(db,"select * from bom_source where item=?",ITEM),saved)

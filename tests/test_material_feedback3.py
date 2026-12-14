@@ -29,7 +29,7 @@ class MaterialFeedbackTests(WorkbenchCase):
         self.act("material_packet", {**packet, "components": [{"cas": "/", "percent": 100}]}, "vendor", 400)
         self.assertEqual(self.get("/api/overview", user="vendor").get_json()["materials"], [])
         first = self.act("material_packet", packet, "vendor")
-        self.assertRegex(first["material"], r"^MAT-[A-F0-9]{20}$")
+        self.assertRegex(first["material"], r"^MAT-[0-9]{8}0001$")
         self.assertEqual(first, self.act("material_packet", packet, "vendor"))
         query = {"material": first["material"]}
         details = self.get("/api/material", query, "vendor").get_json()

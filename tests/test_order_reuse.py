@@ -80,7 +80,7 @@ class OrderReuseTest(WorkbenchCase):
         revision = self.act("revise",{"material":MATERIAL,"revision":1,"reason":"新报告"},"vendor")
         task = revision["tasks"][0]
         def status():
-            return self.get("/api/erp/v1/certifications",RELATION,"erp").json["sources"][0]
+            return self.get("/api/erp/v1/certifications",RELATION,"erp").json["DATA"]["sources"][0]
         current = status()
         self.assertEqual((current["task_id"],current["workflow_state"]),(task,"AWAITING_RECEIPT"))
         manual = self.post("/api/admin/manual_issue",{**RELATION,"reason":"人工检查遗漏下发"}).json

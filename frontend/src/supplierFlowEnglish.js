@@ -112,6 +112,7 @@ export const flowEnglish = {
   "正在读取第": "Reading page",
   "页，结果需要对照原件核对。": ". Check the results against the source.",
   "本次没有向模型发送请求。": "No model requests were sent.",
+  "已复用同一份报告的识别结果。": "Reused the extraction results for this exact report.",
   "页 · 模型补读结果": " · AI extraction results",
   "核对原件部件": "Review source component",
   "查看所有部件": "View all components",

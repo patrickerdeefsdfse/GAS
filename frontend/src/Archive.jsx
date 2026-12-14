@@ -3,7 +3,7 @@ import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import SupplementalResults from './SupplementalResults';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,associationUsage,can,decode,fmt,linkState,localMinute,percentFromPpm,terms} from './domain';
-import {Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
+import {SupplierIdentity,Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 import {EvidenceAuthenticity,useEvidenceCheck} from './EvidenceAuthenticity';
 import {compareMsdsContent} from './msdsConcentration';
 import {statusName} from './TaskCenter';
@@ -464,7 +464,7 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
     <ErrorText error={actionError}/>
     {compact&&<section className="review-brief" aria-label={t('本次均质材料审核')}>
       <h3>{m.name||mid} {t('· 均质材料审核')}</h3>
-      <p>{m.supplier} · {m.model} · {t('第 '+m.revision+' 版')}</p>
+      <p><SupplierIdentity code={m.supplier} name={m.supplier_name}/> · {m.model} · {t('第 '+m.revision+' 版')}</p>
       <p>{t('对照 MSDS 核对成分和含量，对照 RoHS 报告核对样品与十项读数。')}{!readOnly&&available&&role==='reviewer'&&t('资料一致可点「同意」，需要供应商修改可点「驳回」并写明要改的项目。')}</p>
       {gaps.length>0&&<p className="gap-note">{t('资料待补：')}{gaps.map(t).join(t('；'))}{t('。')}</p>}
       {reading?.kind==='TEST'&&<p role="status">{t('正在对照 RoHS 原件…')}</p>}
@@ -580,8 +580,9 @@ export function ItemDetail({detail:r}) {
   if(unpublished.size) gaps.push(unpublished.size+' 项材料待发布，可打开档案补报告并送审');
   if(!data.rules.some(s=>s.customer==='公司'&&s.active)) gaps.push('请内部人员在「麦米环保标准」发布正式公司标准');
   return <><p>{terms.itemWeight} {r.weight_gap|| (r.total_g==null?'待补重量':r.total_g+' g')}</p>{gaps.length>0&&<p className="gap-note">下一步：{gaps.map(t).join(t('；'))}{t('。')}</p>}
-    <Table rows={linked} label={terms.linkSection} cols={['material','name','supplier','path','quantity','weight','unit','grams','percent','flow_status']}
-      columnLabels={{...materialColumns,...usageColumns}} actions={l=><Btn link onClick={()=>open('material',{material:l.material})}>查看</Btn>}/>
+    <Table rows={linked} label={terms.linkSection} cols={['material','name','supplier','path','weight','unit','grams','percent','flow_status']}
+      columnLabels={{...materialColumns,...usageColumns}} renderCell={(key,row)=>key==='path'&&row.path!=null?t(associationUsage(row).subpart):undefined}
+      actions={l=><Btn link onClick={()=>open('material',{material:l.material})}>查看</Btn>}/>
     {r.weight_gap&&r.by_supplier&&<Panel title="各供应商拆分重量"><Table rows={Object.entries(r.by_supplier).map(([supplier,grams])=>({supplier,grams}))} cols={['supplier','grams']}/></Panel>}
     <Panel title="子部件重量汇总"><Table rows={Object.entries(r.groups).map(([name,grams])=>({name,grams}))} cols={['name','grams']} columnLabels={{name:terms.subpart}}/></Panel></>;
 }

@@ -6,13 +6,13 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
-from core import COMPANY, js, _link_usage, _weight_total, active_reports_due, audit, catalog_links, control, day, notify, one, other_component_lines, pending_source_task, require, rows, string, task_new
+from core import COMPANY, js, _link_usage, _weight_total, active_reports_due, audit, catalog_links, control, day, hide_internal_actors, notify, one, other_component_lines, pending_source_task, require, rows, string, task_new
 from history import audit_timestamp, capture_link, read_object, utc_now
 from reports import effective_expiry
 import flow_review
 
 
-TASK_QUERY = """select t.*,i.description as item_name,
+TASK_QUERY = """select t.*,i.description as item_name,v.name as supplier_name,
                        case when t.kind='环保调查' then coalesce(nullif(trim(b.title),''),nullif(trim(t.reason),'')) end as survey_title,
                        b.prompt as survey_prompt,
                        case when t.kind='环保调查' then coalesce(s.survey_response,reply.response) end as survey_response,
@@ -21,10 +21,9 @@ TASK_QUERY = """select t.*,i.description as item_name,
                        case when t.kind='环保调查' then
                            case when t.state<>'OPEN' or nullif(s.review_note,'') is not null then reply.submitted_at end
                            else nullif(sub.submitted_at,'') end as submitted_at,
-                       st.reviewer as current_reviewer,person.display_name as reviewer_name,st.round_token,
-                       (st.reviewer is not null and owner.name is null) as can_reassign,
+                       st.round_token,{review_fields},
                        coalesce(cert.approved_at,final.closed_at) as structure_approved_at
-                from task t left join item i on i.code=t.item left join survey_task s on s.task_id=t.id
+                from task t left join supplier_master v on v.code=t.supplier left join item i on i.code=t.item left join survey_task s on s.task_id=t.id
                 left join survey_batch b on b.id=s.batch_id
                 left join survey_reply_submission reply on reply.task_id=s.task_id and reply.round_number=(
                     select max(rs.round_number) from survey_reply_submission rs where rs.task_id=s.task_id)
@@ -32,8 +31,17 @@ TASK_QUERY = """select t.*,i.description as item_name,
                 left join task_certification cert on cert.task_id=t.id and t.state='CLOSED'
                 left join task_final_material_checks final on final.task_id=t.id and t.state='CLOSED'
                 left join flow_review_stage st on st.subject='task' and st.ref=cast(t.id as text)
-                left join account owner on owner.name=st.reviewer and owner.enabled=1 and owner.role='reviewer'
-                left join employee_display person on person.account_name=st.reviewer"""
+                {review_joins}"""
+
+
+def task_query(supplier_view):
+    if supplier_view:
+        return TASK_QUERY.format(review_fields="(st.reviewer is not null) as under_review",review_joins="")
+    return TASK_QUERY.format(
+        review_fields="""st.reviewer as current_reviewer,person.display_name as reviewer_name,
+                         (st.reviewer is not null and owner.name is null) as can_reassign""",
+        review_joins="""left join account owner on owner.name=st.reviewer and owner.enabled=1 and owner.role='reviewer'
+                        left join employee_display person on person.account_name=st.reviewer""")
 
 
 def iam_admins():
@@ -57,17 +65,22 @@ def local_minute(value):
 
 def task_list(db, supplier=None):
     args=(supplier,) if supplier is not None else ()
-    tasks=rows(db,TASK_QUERY+(" where t.supplier=?" if args else "")+" order by t.id desc",*args)
+    tasks=rows(db,task_query(supplier is not None)+(" where t.supplier=?" if args else "")+" order by t.id desc",*args)
     for task in tasks:
         task["submitted_at_local"]=local_minute(task.get("submitted_at"))
+        if args:
+            task["under_review"]=bool(task["under_review"])
     return tasks
 
 
 def task_for(db, task_id, user):
     if user["role"] == "supplier":
-        return one(db, TASK_QUERY + " where t.id=? and t.supplier=?", task_id, user["supplier"])
+        task=one(db, task_query(True) + " where t.id=? and t.supplier=?", task_id, user["supplier"])
+        if task:
+            task["under_review"]=bool(task["under_review"])
+        return task
     require(user["role"] in ("reader", "reviewer"), "仅业务账号可查看任务")
-    return one(db, TASK_QUERY + " where t.id=?", task_id)
+    return one(db, task_query(False) + " where t.id=?", task_id)
 
 
 def record_activity(db, task, action, user):
@@ -135,23 +148,34 @@ def material_flow_context(db, materials, supplier=None):
         entry = by_id.get(row["material"])
         if entry is not None:
             entry.setdefault("linked_items",[]).append({"code":row["item"],"description":row["description"]})
-    archived = rows(db,"""select r.material,r.revision,r.snapshot from material_revision r join material m
+    if isinstance(db,sqlite3.Connection):
+        history_fields = """json_extract(r.snapshot,'$.material.name') as name,
+            json_extract(r.snapshot,'$.material.model') as model,
+            (select json_group_array(json_extract(value,'$.item')) from json_each(r.snapshot,'$.links')) as items"""
+    else:
+        history_fields = """r.snapshot::jsonb #>> '{material,name}' as name,
+            r.snapshot::jsonb #>> '{material,model}' as model,
+            jsonb_path_query_array(r.snapshot::jsonb,'$.links[*].item')::text as items"""
+    archived = rows(db,f"""select r.material,r.revision,{history_fields} from material_revision r join material m
                         on m.id=r.material and r.revision<m.revision""" + scope + " order by r.revision desc",*args)
     for old in archived:
         entry = by_id.get(old["material"])
         if entry is None:
             continue
-        snapshot = json.loads(old["snapshot"])
-        historic = snapshot.get("material",{})
         entry.setdefault("published_flows",[]).append({
-            "revision":old["revision"], "name":historic.get("name"), "model":historic.get("model"),
-            "items":sorted({link["item"] for link in snapshot.get("links",[]) if link.get("item")})})
+            "revision":old["revision"], "name":old["name"], "model":old["model"],
+            "items":sorted({item for item in json.loads(old["items"]) if item})})
     material_return_context(db, materials)
     waiting={flow_review.subject(m)[1]:m for m in materials if m["state"]=="REVIEW"}
     references=list(waiting)
     for start in range(0,len(references),400):
         group=references[start:start+400]
         placeholders=",".join("?" for _ in group)
+        if supplier is not None:
+            for stage in rows(db,f"""select ref, round_token, (reviewer is not null) as under_review
+                                     from flow_review_stage where subject='material' and ref in ({placeholders})""",*group):
+                waiting[stage["ref"]].update(review_round=stage["round_token"],under_review=bool(stage["under_review"]))
+            continue
         for stage in rows(db,f"""select s.ref,s.round_token,s.reviewer,d.display_name,(a.name is null) as can_reassign
                                   from flow_review_stage s
                                   left join account a on a.name=s.reviewer and a.enabled=1 and a.role='reviewer'
@@ -457,6 +481,8 @@ def task_detail(db, task, user):
                                 "overdue":len(gate["overdue"]),"unknown_due":len(gate["unknown_due"]),
                                 "exception_until":gate["exception"]["until_day"] if gate["exception"] else None}
     nodes = task_flow_events(db,task)
+    if user["role"]=="supplier":
+        hide_internal_actors(nodes,user)
     flow_records = [{key:entry[key] for key in ("occurred_at","node","result","actor","note")}
                     for entry in nodes if entry["result"]]
     for shown, source in zip(flow_records,(entry for entry in nodes if entry["result"])):
@@ -488,7 +514,7 @@ def task_detail(db, task, user):
     return dict(task=task, description=info["description"] if info else "", **evidence,
                 training_required=bool(task["kind"]!="环保调查" and task["state"]=="OPEN" and user["role"]=="supplier"
                                        and first_order_training_required(db,user)),
-                rectification=flow_review.case_info(db,task,internal=user["role"]!="supplier"),review_stage=flow_review.stage(db,task),
+                rectification=flow_review.case_info(db,task,internal=user["role"]!="supplier"),review_stage=flow_review.stage(db,task,internal=user["role"]!="supplier"),
                 survey_attachments=attachments,survey_reply_attachments=reply_files,survey_reply_rounds=reply_rounds,
                 nodes=nodes, flow_records=flow_records, controls=controls, can_unlink=can_unlink(db,task,user),
                 activity=rows(db, """select action,actor,occurred_at from task_activity
@@ -510,6 +536,7 @@ def active_announcements(db, all_status=False, supplier_account=None):
             continue
         note["expires_at"] = deadline.isoformat() if deadline else None
         if supplier_account:
+            note.pop("author",None)
             note["unread"] = receipts.get(note["id"]) != note["updated_at"]
         result.append(note)
     attachment_metadata(db, result)
@@ -681,13 +708,14 @@ def detach_task_material(db, data, user):
     return {"removed": True}
 
 
-def workspace(db, manage, manage_users):
+def workspace(db, manage, manage_users, section=None, *, paged=False):
     from communications import announcement_months
+    require(section in (None,"home","settings","notices","suppliers","surveys"), "管理栏目无效")
     result = dict(
         can_manage=manage, can_manage_users=manage_users,
-        announcements=active_announcements(db, all_status=manage),
-        announcement_retention_months=announcement_months(db),
-        reminder_policies=rows(db, "select * from reminder_policy order by kind"),
+        announcements=active_announcements(db, all_status=manage and section!="home") if section in (None,"home","notices") else [],
+        announcement_retention_months=announcement_months(db) if section in (None,"settings") else None,
+        reminder_policies=rows(db, "select * from reminder_policy order by kind") if section in (None,"settings") else [],
         survey_batches=rows(db, """select b.id,b.title,b.prompt,b.due,b.created_at,
                   count(t.id) as task_count,
                   sum(case when t.state='OPEN' then 1 else 0 end) as open_count,
@@ -695,20 +723,21 @@ def workspace(db, manage, manage_users):
                   sum(case when t.state='CLOSED' then 1 else 0 end) as closed_count
                   from survey_batch b left join survey_task s on s.batch_id=b.id
                   left join task t on t.id=s.task_id
-                  group by b.id,b.title,b.prompt,b.due,b.created_at order by b.id desc"""),
+                  group by b.id,b.title,b.prompt,b.due,b.created_at order by b.id desc""") if section in (None,"surveys") else [],
         users=rows(db, """select a.name,a.role,a.enabled,n.display_name,n.name_source from account a
                           left join employee_display n on n.account_name=a.name
-                          where a.name like 'iam:%' and a.role in ('reader','reviewer') and a.supplier='' order by a.name""") if manage_users else [],
+                          where a.name like 'iam:%' and a.role in ('reader','reviewer') and a.supplier='' order by a.name""") if manage_users and section in (None,"settings") else [],
         supplier_accounts=rows(db, """select a.name,a.supplier,a.enabled,r.email as recovery_email from account a
                                      left join supplier_recovery_mailbox r on r.supplier=a.supplier
-                                     where a.role='supplier' and a.name=a.supplier order by a.name""") if manage else [],
-        supplier_confirmations=rows(db, "select supplier,confirmed_on from supplier_contact_check") if manage else [],
+                                     where a.role='supplier' and a.name=a.supplier order by a.name""") if manage and not paged and section in (None,"suppliers") else [],
+        supplier_confirmations=rows(db, "select supplier,confirmed_on from supplier_contact_check") if manage and not paged and section in (None,"suppliers") else [],
     )
     return result
 
 
 def create_survey(db, data, actor):
     from communications import attachment_uploads
+    from core import business_mail_contacts_for
 
     title = text_field(data, "title", 150)
     prompt = text_field(data, "prompt", 12000)
@@ -728,11 +757,20 @@ def create_survey(db, data, actor):
         db.execute("""insert into survey_attachment(batch_id,sha,filename,byte_size,content)
                       values(?,?,?,?,?) on conflict(batch_id,sha,filename) do nothing""",
                    (batch_id,sha,filename,len(content),content))
-    for code in suppliers:
-        task_id = db.execute("""insert into task(supplier,kind,reason,issued,due)
-                               values(?,'环保调查',?,?,?)""", (code, title, today, due)).lastrowid
-        db.execute("insert into survey_task(task_id,batch_id) values(?,?)", (task_id, batch_id))
-        notify(db, "任务下发", task_id, code)
+    for start in range(0,len(suppliers),200):
+        group=suppliers[start:start+200]
+        values=",".join(["(?,'环保调查',?,?,?)"]*len(group))
+        tasks=rows(db,"insert into task(supplier,kind,reason,issued,due) values "+values+" returning id,supplier",
+                   *(value for code in group for value in (code,title,today,due)))
+        db.executemany("insert into survey_task(task_id,batch_id) values(?,?)",[(t["id"],batch_id) for t in tasks])
+        contacts=business_mail_contacts_for(db,group)
+        notices=[]
+        for task in tasks:
+            entries=contacts.get(task["supplier"],[])
+            recipients=[c["email"] for c in entries if c["enabled"]]
+            status="待投递" if recipients else "已关闭邮件推送" if entries else "缺联系人"
+            notices.extend((str(task["id"]),email,status) for email in recipients or [""])
+        db.executemany("insert into notice(kind,ref,recipient,status) values('任务下发',?,?,?)",notices)
     audit(db, actor, "下发环保调查", {"batch_id": batch_id, "suppliers": suppliers})
     return {"id": batch_id, "task_count": len(suppliers)}
 
@@ -768,17 +806,27 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         title, content = text_field(data, "title", 150), text_field(data, "content", 12000)
         published = data.get("published")
         require(type(published) is bool, "请选择公告发布状态")
+        email_requested=data.get("email_suppliers",False)
+        require(type(email_requested) is bool and (published or not email_requested), "邮件提醒仅可在发布时选择")
+        was_published=False
         stamp = utc_now()
         if data.get("id"):
             ident = int(data["id"])
+            previous=one(db,"select published_at from announcement where id=?",ident)
+            was_published=bool(previous and previous["published_at"])
             require(db.execute("""update announcement set title=?,content=?,author=?,updated_at=?,
                                published_at=case when ?=1 then coalesce(published_at,?) else null end where id=?""",
                                (title, content, actor, stamp, int(published), stamp, ident)).rowcount, "公告不存在")
         else:
             ident = db.execute("""insert into announcement(title,content,author,updated_at,published_at)
                                   values(?,?,?,?,?)""", (title, content, actor, stamp, stamp if published else None)).lastrowid
-        from communications import update_attachments
+        from communications import queue_new_announcement, update_attachments
         update_attachments(db,ident,data)
+        if published and email_requested and not was_published:
+            queue_new_announcement(db,ident)
+        if was_published and not published:
+            db.execute("""update notice set status='已失效' where kind='新公告'
+                       and ref like ? and status in ('待投递','待重试')""",(str(ident)+"@%",))
         audit(db, actor, "更新系统公告", {"id": ident, "published": published})
         return {"id": ident}
     if action == "reminder_policy":
@@ -813,6 +861,8 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         elif bool(account["enabled"]) != enabled:
             db.execute("update account set enabled=?,credential_version=credential_version+1 where name=?",
                        (int(enabled), supplier))
+        if not enabled:
+            db.execute("delete from auth_session where name in (select name from account where supplier=? and role='supplier')",(supplier,))
         audit(db, actor, "管理供应商账号", {"supplier": supplier, "enabled": enabled})
         return {"saved": True, "supplier": supplier}
     if action == "user_display":

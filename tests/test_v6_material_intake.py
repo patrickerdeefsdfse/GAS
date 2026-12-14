@@ -1,8 +1,10 @@
 import base64
 import json
+import os
 from contextlib import closing
 from datetime import date,timedelta
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 
 from openpyxl import load_workbook
@@ -18,6 +20,22 @@ class MaterialIntakeTest(WorkbenchCase):
     def stage(self, user, name):
         return self.post("/api/material-intake/pdf",{"filename":name+".pdf",
             "data":base64.b64encode(pdf_fixture(name)).decode()},user).get_json()
+
+    def test_packet_reuses_validated_staged_files_and_rejects_changed_bytes(self):
+        packet=test_packet.PacketTests.packet(self)
+        for doc in packet["reports"]:
+            staged=self.stage("vendor",doc["number"])
+            del doc["data"]
+            doc["staged_pdf"]=staged
+        original=Path(os.environ["ENV_ATTACHMENT_DIR"])/staged["sha"][:2]/(staged["sha"]+".pdf")
+        data=original.read_bytes()
+        with (patch("workflow.decode_report_pdf",side_effect=AssertionError("unexpected decode")),
+              patch("workflow.validate_pdf",side_effect=AssertionError("unexpected validation")),
+              patch("workflow.store_file",side_effect=AssertionError("unexpected rewrite"))):
+            original.write_bytes(data[:-1]+bytes([data[-1]^1]))
+            self.act("material_packet",packet,"vendor",400)
+            original.write_bytes(data)
+            self.assertEqual(self.act("material_packet",packet,"vendor")["state"],"REVIEW")
 
     def test_staff_can_decline_without_customer_evidence_then_correct_with_valid_basis(self):
         packet=test_packet.PacketTests.packet(self)

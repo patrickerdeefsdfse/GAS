@@ -5,7 +5,7 @@ import math
 import re
 from collections import Counter
 
-from core import Problem, audit, event, js, one, pending_source_task, require, reusable_certification, rows, string, update_bom_members
+from core import Problem, audit, event, js, one, pending_source_task, production_source_sql, require, reusable_certification, rows, string, update_bom_members
 from erp_record_details import normalize_bom_components, normalize_record_details, store_bom_details, store_record_details
 from erp_reference import manufacturer_record, process_record, reference_record
 from history import utc_now
@@ -179,34 +179,41 @@ ACTIONS = {"items":item_record,"suppliers":supplier_record,"sources":source_reco
            "manufacturers":manufacturer_record,"processes":process_record}
 
 
-def receive_batch(db,kind,payload,user):
-    require(kind in ACTIONS,"未支持此类 ERP 批次")
-    identifier = batch_key(string(payload,"batch_id"))
-    records = payload.get("records")
-    require(isinstance(records,list) and 0<len(records)<=1000,"每批请提供 1 至 1000 行 records")
-    # Fingerprint the full envelope, including rejected rows, while retaining prior hashes for valid batches.
-    # The row validator prevents non-finite numbers and invalid text from reaching persisted business records.
+def records_digest(records):
+    """Include rejected rows and preserve the original batch hash format."""
     fingerprint = json.dumps(records, ensure_ascii=False, allow_nan=True, sort_keys=True)
-    digest = hashlib.sha256(fingerprint.encode("utf-8",errors="surrogatepass")).hexdigest()
-    previous = one(db,"select payload_sha,result from erp_batch where kind=? and batch_id=?",kind,identifier)
-    if previous:
-        require(previous["payload_sha"]==digest,"同批次编号对应不同内容，请使用新的 batch_id")
-        return json.loads(previous["result"])
+    return hashlib.sha256(fingerprint.encode("utf-8",errors="surrogatepass")).hexdigest()
+
+
+def process_batch_rows(db,records,user,handler):
     detail = []
     for index, record in enumerate(records,1):
         db.execute("savepoint erp_row")
         try:
             require(isinstance(record,dict),"请求行须为对象")
             validate_record_fields(record)
-            result = ACTIONS[kind](db,record,user)
+            result = handler(db,record,user)
         except Problem as error:
             db.execute("rollback to savepoint erp_row")
             result = {"status":"ERROR","reason":str(error)}
         db.execute("release savepoint erp_row")
         detail.append({"row":index,**result})
     failed = sum(record["status"]=="ERROR" for record in detail)
-    result = {"batch_id":identifier,"kind":kind,"rows":detail,
-              "status":"ERROR" if failed==len(detail) else "PARTIAL" if failed else "PROCESSED"}
+    return detail, "ERROR" if failed==len(detail) else "PARTIAL" if failed else "PROCESSED"
+
+
+def receive_batch(db,kind,payload,user):
+    require(kind in ACTIONS,"未支持此类 ERP 批次")
+    identifier = batch_key(string(payload,"batch_id"))
+    records = payload.get("records")
+    require(isinstance(records,list) and 0<len(records)<=1000,"每批请提供 1 至 1000 行 records")
+    digest = records_digest(records)
+    previous = one(db,"select payload_sha,result from erp_batch where kind=? and batch_id=?",kind,identifier)
+    if previous:
+        require(previous["payload_sha"]==digest,"同批次编号对应不同内容，请使用新的 batch_id")
+        return json.loads(previous["result"])
+    detail,status = process_batch_rows(db,records,user,ACTIONS[kind])
+    result = {"batch_id":identifier,"kind":kind,"rows":detail,"status":status}
     db.execute("""insert into erp_batch(kind,batch_id,payload_sha,result,received_at)
                   values(?,?,?,?,?)""",(kind,identifier,digest,js(result),utc_now()))
     audit(db,user["name"],"ERP 批次处理",{"kind":kind,"event_id":identifier,"status":result["status"],"count":len(detail)})
@@ -250,11 +257,20 @@ def workflow_state(task):
     return {"REVIEW":"UNDER_REVIEW","CLOSED":"COMPLETED","CANCELED":"CANCELED"}.get(task["state"],"UNKNOWN")
 
 
-def certification_status(db, data):
+def exact_pending_certification(db,source):
+    return one(db,"""select id,state,issued,received,due from task where item=? and supplier=? and mpn=? and brand=?
+                     and kind<>'环保调查' and state in ('OPEN','REVIEW') order by id desc limit 1""",*source)
+
+
+def certification_status(db, data, *, exact_source=False, checked=None, for_erp=False):
+    if checked is None:
+        checked = {}
     item,supplier = (string(data,key) for key in ("item","supplier"))
     sql = """select r.mpn,r.brand,r.active,s.active as supplier_active from relation r
              left join supplier_master s on s.code=r.supplier where r.item=? and r.supplier=?"""
     params = [item,supplier]
+    if for_erp:
+        sql += " and " + production_source_sql("r")
     for field in ("mpn","brand"):
         if field in data:
             sql += f" and r.{field}=?"
@@ -262,11 +278,12 @@ def certification_status(db, data):
     status = []
     for relation in rows(db,sql+" order by r.brand,r.mpn",*params):
         key=(item,supplier,relation["mpn"],relation["brand"])
-        task=pending_source_task(db,key)
+        task=exact_pending_certification(db,key) if exact_source else pending_source_task(db,key)
         if not task:
             # Older item-level recertifications identify the exact source in
             # the immutable approval snapshot once the reviewer closes them.
             task=one(db,"""select id,state,issued,received,due from task t where t.item=? and t.supplier=?
+                           and t.kind<>'环保调查'
                            and ((t.mpn=? and t.brand=?) or exists(
                                select 1 from task_certification c where c.task_id=t.id
                                and c.item=t.item and c.supplier=t.supplier and c.mpn=? and c.brand=?))
@@ -274,7 +291,7 @@ def certification_status(db, data):
         history=one(db,"""select task_id,approved_at,snapshot from task_certification where item=? and supplier=? and mpn=? and brand=?
                           order by approved_at desc,task_id desc limit 1""",*key)
         active=bool(relation["active"] and relation["supplier_active"]!=0)
-        current=active and task and task["state"]=="CLOSED" and reusable_certification(db,key)
+        current=active and task and task["state"]=="CLOSED" and reusable_certification(db,key,checked=checked)
         if current and history and current["task"] != history["task_id"]:
             history=one(db,"select task_id,approved_at,snapshot from task_certification where task_id=?",current["task"])
         snapshot=json.loads(history["snapshot"]) if history else {}

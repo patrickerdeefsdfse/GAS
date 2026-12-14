@@ -105,10 +105,13 @@ class SupplierAccountTest(DatabaseCase):
                 "supplier_access.SmtpSender",return_value=mail.append),patch("notification_worker.SmtpSender.check") as check:
             self.assertEqual(send(admin,"/api/admin/mail-check",{}),{"ok":True})
             check.assert_called_once()
-            self.assertEqual(send(admin,"/api/admin/supplier-invite",{"supplier":code}),{"sent":True})
-        link=parse_qs(urlsplit(mail[0]["body"].split("https://")[-1]).fragment)
+            self.assertEqual(send(admin,"/api/admin/supplier-invite",{"supplier":code}),
+                             {"sent":True,"purpose":"activate","expires_in":86400})
+        url=urlsplit(next(line for line in mail[0]["body"].splitlines() if line.startswith("https://") and "/#" in line))
+        self.assertEqual((url.scheme,url.netloc,url.path,url.query),("https","gpm.megmeet.com:7443","/",""))
+        link=parse_qs(url.fragment)
         fresh=secrets.token_urlsafe(24)
-        verify={"name":code,"challenge":link["challenge"][0],"code":link["code"][0],"password":fresh}
+        verify={"name":code,"challenge":link["challenge"][0],"link_token":link["link_token"][0],"password":fresh}
         send(vendor,"/api/supplier-access/verify",verify)
         send(vendor,"/api/supplier-access/verify",verify,400)
         login={"name":code,"password":fresh,"entry":"supplier"}

@@ -21,11 +21,12 @@ from threading import Timer
 from flask import Flask, Response, g, jsonify, request, send_file, session
 from werkzeug.exceptions import HTTPException
 from auth_sessions import LIFETIME_SECONDS, new_session, revoke_session, session_is_active
-from core import (ROOT, COMPANY, Problem, assess, audit, bom_sources, catalog_links, connect, initialize, js, one, require, rows, string)
+from core import (ROOT, COMPANY, Problem, assess, audit, bom_sources, catalog_links, connect, hide_internal_actors, initialize, js, one, require, rows, string)
 from workflow import apply, get_material
 from delivery import impact, package, spreadsheet
 from database import postgres
 from erp_token import TOKEN_ACTOR, TOKEN_PATH, issue_response, load_config as load_erp_token_config, reject_authorization
+from erp_response import HTTP_MESSAGES, LEGACY, VERSIONED, format_erp_response, matches_path
 from files import evidence_bytes, retention_metadata
 from reports import PDFValidationUnavailable
 from history import material_history, recent_events
@@ -131,6 +132,9 @@ def app_for(path, ticket=None):
     initialize(path)
     from iam_auth import register_iam
     register_iam(app, path)
+    from erp_v2_http import register_erp_v2
+    v2_file = os.environ.get("ENV_ERP_V2_TOKEN_CONFIG_FILE", erp_token_file)
+    register_erp_v2(app, path, erp_token_config if v2_file == erp_token_file else load_erp_token_config(v2_file))
     from communications import register_communications
     register_communications(app)
     from supplier_access import protect, register_supplier_access, record_device, verification_mail_configured
@@ -139,14 +143,21 @@ def app_for(path, ticket=None):
     register_learning(app,lambda: employee())
     register_mcp(app,path)
     from help_center import guide_role, register_help
-    register_help(app,path)
+    register_help(app)
     tickets={ticket:time.monotonic()+180} if ticket else {}
 
     def authorize_direct_erp(*, legacy):
         actor = "erp-legacy-direct" if legacy else "erp-direct"
         authorization = request.headers.get("Authorization")
-        if erp_token_file and authorization is not None:
-            status = erp_token_config.authorization_status(authorization) if erp_token_config else "invalid"
+        if erp_token_file or app.config["AUTH_MODE"] == "iam_supplier":
+            if erp_token_config is None:
+                if not legacy:
+                    return jsonify(error="ERP 令牌服务尚未启用"),503
+                from erp_legacy import wrapper
+                return jsonify(wrapper(None,503,"ERP 令牌服务尚未启用")),503
+            if authorization is None:
+                return reject_authorization("invalid", legacy=legacy)
+            status = erp_token_config.authorization_status(authorization)
             if status != "accepted":
                 return reject_authorization(status, legacy=legacy)
             actor = TOKEN_ACTOR["name"] if legacy else "erp-token"
@@ -155,6 +166,8 @@ def app_for(path, ticket=None):
     @app.before_request
     def before():
         start_request()
+        if request.blueprint == "erp_v2" or (request.endpoint is None and request.path.startswith("/api/erp/v2/")):
+            return  # v2 validates its own service token, independent of browser sessions and v1 mode.
         if request.endpoint in ("legacy_sync", "erp_get_token"):
             if erp_auth != "direct":
                 return jsonify(error="旧 ERP 直连接入尚未启用"),404
@@ -169,7 +182,8 @@ def app_for(path, ticket=None):
             return
         erp_direct = erp_auth == "direct" and request.path.startswith("/api/erp/v1/")
         multipart_report=(request.mimetype=="multipart/form-data" and
-                          request.endpoint in ("stage_material_pdf","preview_supplier_report"))
+                          request.endpoint in ("stage_material_pdf","preview_supplier_report","mineral_upload","mineral_resource_upload",
+                                               "mineral_unavailable","mineral_dispute","mineral_import_suppliers","mineral_suppliers_preview"))
         if erp_direct:
             if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
                 return jsonify(error="ERP 接口仅接受服务端调用", request_id=request_id()),403
@@ -188,12 +202,14 @@ def app_for(path, ticket=None):
         if request.method == "POST" and not multipart_report:
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
-        writable = (request.method=="POST" and request.endpoint not in ("deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "help_ask")
-                    or request.method=="GET" and request.path.startswith("/api/tasks/")
-                    and request.endpoint not in ("pending_certification_reviews","certification_review_detail"))
+        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "import_components", "stage_material_pdf")
+                    or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
             return
+        return authorize_account()
+
+    def authorize_account():
         user=one(g.db,"""select name,role,supplier from account where name=? and enabled=1 and credential_version=?""",
                  session.get("name"),session.get("credential_version",1))
         if not user:
@@ -218,7 +234,7 @@ def app_for(path, ticket=None):
                     return jsonify(error="请重新登录并更新已满 90 天的密码。"),401
                 if policy["first_contacts"] and request.method=="POST" and request.endpoint not in (
                         "supplier_role_contact","supplier_contact_preference","confirm_contact","supplier_change_password",
-                        "supplier_login_devices","help_ask") and not (request.endpoint=="action" and
+                        "supplier_login_devices",) and not (request.endpoint=="action" and
                         request.view_args.get("action") in ("contact","remove_contact")):
                     return jsonify(error="首次使用请先在账户信息保存并确认三组负责人资料。"),403
         if user["role"]=="reviewer" and production:
@@ -243,6 +259,7 @@ def app_for(path, ticket=None):
 
     @app.after_request
     def finish(response):
+        response = format_erp_response(response)
         if hasattr(g,"db"):
             if response.status_code<400:
                 g.db.commit()
@@ -272,6 +289,19 @@ def app_for(path, ticket=None):
         if hasattr(g,"db"):
             g.db.close()
 
+    def log_failure(exc, level):
+        # Capture only application code locations. Messages, SQL values and request data may be sensitive.
+        locations = []
+        tb = exc.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            source = Path(code.co_filename)
+            if source.parent == ROOT:
+                locations.append(f"{source.name}:{tb.tb_lineno} {code.co_name}")
+            tb = tb.tb_next
+        level("Request failed (%s), request_id=%s, frames=%s",type(exc).__name__,request_id(),
+              " > ".join(locations[-6:]) or "external")
+
     @app.errorhandler(PDFValidationUnavailable)
     def pdf_validation_busy(exc):
         return jsonify(error=str(exc)),503,{"Retry-After":"5"}
@@ -282,6 +312,8 @@ def app_for(path, ticket=None):
     @app.errorhandler(KeyError)
     @app.errorhandler(sqlite3.IntegrityError)
     def invalid(exc):
+        if isinstance(exc,(KeyError,TypeError)) or isinstance(exc,ValueError) and not isinstance(exc,Problem):
+            log_failure(exc,app.logger.warning)
         msg=str(exc) if isinstance(exc,Problem) else "字段格式、主数据引用或唯一性校验失败"
         if request.mimetype=="multipart/form-data" and request.endpoint in ("stage_material_pdf","preview_supplier_report"):
             return jsonify(error=msg,request_id=request_id()),400
@@ -290,11 +322,16 @@ def app_for(path, ticket=None):
     @app.errorhandler(Exception)
     def unexpected(exc):
         if isinstance(exc, HTTPException):
+            if matches_path(request.path, LEGACY + VERSIONED):
+                response = exc.get_response()
+                response.set_data(app.json.dumps({"error": HTTP_MESSAGES.get(exc.code, "接口请求未能完成"),
+                                                  "request_id": request_id()}))
+                response.mimetype = "application/json"
+                return response
             if request.path.startswith("/api/"):
                 return jsonify(error="接口请求未能完成",request_id=request_id()),exc.code
             return exc
-        # Exception messages can contain credentials or SQL parameters.
-        app.logger.error("Request failed (%s), request_id=%s",type(exc).__name__,request_id())
+        log_failure(exc,app.logger.error)
         return jsonify(error="服务暂时无法处理请求，请联系管理员",request_id=request_id()),500
 
     if postgres(path):
@@ -310,6 +347,10 @@ def app_for(path, ticket=None):
     @app.get("/")
     def index():
         return app.send_static_file("index.html")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return app.send_static_file("favicon.ico")
 
     @app.get("/api/auth/options")
     def auth_options():
@@ -345,7 +386,7 @@ def app_for(path, ticket=None):
             require(row,"本机试用账号不可用")
         else:
             name, password = d.get("name",""), d.get("password","")
-            require(isinstance(name,str) and isinstance(password,str) and 0<len(name)<=200,
+            require(isinstance(name,str) and "\x00" not in name and isinstance(password,str) and 0<len(name)<=200,
                     "登录信息格式无效")
             peer = request.remote_addr or "unknown"
             now = int(time.time())
@@ -354,16 +395,14 @@ def app_for(path, ticket=None):
             if attempts>=12:
                 return jsonify(error="当前网络一分钟内已尝试 12 次，请等待一分钟后再登录，或使用忘记密码。"),429
             attempt=secrets.token_hex(16)
+            owner=protect("account:"+name)
+            g.db.execute("delete from supplier_password_attempt where at_epoch<=?",(now-900,))
+            count=one(g.db,"select count(*) as n from supplier_password_attempt where owner=?",owner)["n"]
+            if count>=5:
+                return jsonify(error="该账号 15 分钟内已连续尝试 5 次。请稍后再登录，或使用忘记密码重置。"),429
+            g.db.execute("insert into supplier_password_attempt(token,owner,at_epoch) values(?,?,?)",(attempt,owner,now))
+            failure_tip=f"账号或密码错误。15 分钟内还可尝试 {4-count} 次，累计 5 次后暂时限制登录。"
             row=one(g.db,"select * from account where name=?",name)
-            failure_tip=f"账号或密码错误。当前网络一分钟内还可尝试 {max(0,11-attempts)} 次。"
-            if d.get("entry")=="supplier" or not row or row["role"]=="supplier":
-                owner=protect("account:"+name)
-                g.db.execute("delete from supplier_password_attempt where at_epoch<=?",(now-900,))
-                count=one(g.db,"select count(*) as n from supplier_password_attempt where owner=?",owner)["n"]
-                if count>=5:
-                    return jsonify(error="该厂商代码 15 分钟内已连续尝试 5 次。请稍后再登录，或使用忘记密码重置。"),429
-                g.db.execute("insert into supplier_password_attempt(token,owner,at_epoch) values(?,?,?)",(attempt,owner,now))
-                failure_tip=f"账号或密码错误。15 分钟内还可尝试 {4-count} 次，累计 5 次后暂时限制登录。"
             g.db.execute("insert into login_attempt(token,peer,at_epoch) values(?,?,?)",(attempt,peer,now))
             # Reserve the attempt across workers; release the writer lock while hashing.
             g.db.commit()
@@ -376,13 +415,13 @@ def app_for(path, ticket=None):
                 supplier_entry=row["role"]=="supplier" and row["name"]==row["supplier"]
                 service_entry=row["role"] in ("reader","integration") and d.get("entry")!="supplier"
                 if name.startswith("iam:") or not (supplier_entry or service_entry):
-                    return jsonify(error="供应商账号或密码错误，公司员工请通过 IAM 登录"),401
+                    return jsonify(error=failure_tip),401
             g.db.execute("begin immediate")
             current=one(g.db,"select credential_version from account where name=? and enabled=1",name)
             if not current or current["credential_version"]!=row["credential_version"]:
                 return jsonify(error="账号状态已更新，请重新登录"),401
             if not supplier_access(g.db,row,app.config["AUTH_MODE"]=="iam_supplier"):
-                return jsonify(error="账号或密码错误"),401
+                return jsonify(error=failure_tip),401
             if row["role"]=="supplier":
                 from supplier_access import updated_supplier_password
                 policy=one(g.db,"select changed_at from supplier_password_policy where name=?",name)
@@ -403,8 +442,7 @@ def app_for(path, ticket=None):
                     row["credential_version"]+=1
                     audit(g.db,name,"供应商到期修改密码",{"supplier":name})
             g.db.execute("delete from login_attempt where token=?",(attempt,))
-            if row["role"]=="supplier":
-                g.db.execute("delete from supplier_password_attempt where owner=?",(protect("account:"+name),))
+            g.db.execute("delete from supplier_password_attempt where owner=?",(owner,))
         token = new_session(g.db, name, session.get("sid"))
         session.clear()
         session["name"]=name
@@ -433,12 +471,42 @@ def app_for(path, ticket=None):
     def supplier_context():
         return jsonify(error="厂商代码账号已绑定供应商"),403
 
+    @app.get("/api/catalog/<kind>")
+    def read_catalog(kind):
+        if not employee() or g.erp_scope:
+            return jsonify(error="仅员工可查看 ERP 目录"),403
+        if kind=="active-supplier-codes" and g.user["role"]=="reviewer":
+            from erp_catalog import active_supplier_codes
+            return jsonify(active_supplier_codes(g.db,request.args))
+        if "activity" in request.args and g.user["role"]!="reviewer":
+            return jsonify(error="需要供应商账号管理权限"),403
+        from erp_catalog import page
+        return jsonify(page(g.db,kind,request.args,manage=g.user["role"]=="reviewer"))
+
+    @app.post("/api/catalog/supplier-names")
+    def lookup_supplier_names():
+        if not employee() or g.erp_scope:
+            return jsonify(error="仅员工可查询供应商名称"),403
+        data=request.get_json()
+        require(isinstance(data,dict) and set(data)=={"codes"},"请提供厂商代码列表")
+        from erp_catalog import supplier_names
+        return jsonify(names=supplier_names(g.db,data["codes"]))
+
+    @app.get("/api/admin/supplier-activity")
+    def supplier_activity_detail():
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="需要供应商账号管理权限"),403
+        from supplier_activity import detail
+        result=detail(g.db,string(request.args,"supplier"))
+        return jsonify(result) if result else (jsonify(error="未找到该供应商"),404)
+
     @app.get("/api/overview")
     def overview():
         if g.erp_scope or app.config["AUTH_MODE"]=="iam_supplier" and session.get("auth_method")=="service":
             return jsonify(user=g.user,today=date.today().isoformat())
         db=g.db
         scoped=g.user["role"]=="supplier"
+        slim=employee() and request.args.get("slim")=="1"
         suffix=" where supplier=?" if scoped else ""
         args=[g.user["supplier"]] if scoped else []
         tasks=portal.task_list(db,g.user["supplier"] if scoped else None)
@@ -446,6 +514,10 @@ def app_for(path, ticket=None):
             from history import draft_deletion_options
             material=rows(db,"select * from material where state<>'DELETED' and supplier=? order by id",*args)
             deletion=draft_deletion_options(db,material)
+        elif employee():
+            material=rows(db,"""select m.*,s.name as supplier_name from material m
+                            left join supplier_master s on s.code=m.supplier
+                            where m.state<>'DELETED' order by m.id""")
         else:
             material=rows(db,"select * from material where state<>'DELETED' order by id")
         from reports import add_library_status
@@ -474,22 +546,28 @@ def app_for(path, ticket=None):
         contact_scope=g.user["supplier"] if scoped else None
         out=dict(user={**g.user,"mcp_platform":iam_employee(g.user),"help_enabled":help_enabled,
                        "help_history_scope":help_scope},
-             tasks=tasks,materials=material,contacts=contacts_with_preferences(db,contact_scope),
+             tasks=tasks,materials=material,contacts=[] if slim else contacts_with_preferences(db,contact_scope),
              surveys=[r["name"] for r in rows(db,"select name from survey_type order by name")],
-             suppliers=rows(db,"select * from supplier_master" + (" where code=?" if scoped else ""),*args),
+             suppliers=[] if slim else rows(db,"select * from supplier_master" + (" where code=?" if scoped else ""),*args),
              chemicals=chemicals,can_add_chemical=employee(),today=date.today().isoformat(),
              announcements=portal.active_announcements(db, supplier_account=g.user["name"] if scoped else None))
         if scoped or employee():
             directory=rows(db,"select id,name,email,phone from company_contact_directory order by id")
             out["company_contacts"]=directory
             out["company_contact"]={key:directory[0][key] for key in ("name","email","phone")} if directory else None
-            out["role_contacts"]=contacts_with_preferences(db,contact_scope,role_contacts=True)
+            out["role_contacts"]=[] if slim else contacts_with_preferences(db,contact_scope,role_contacts=True)
         if scoped:
             out["contact_confirmation"]=portal.contact_confirmation(db,g.user["supplier"],account_name=g.user["name"])
         if not scoped:
             from customer_templates import published_templates
-            out.update(items=rows(db,"select * from item"),boms=rows(db,"select distinct project,bom from bom"),
-                relations=rows(db,"select * from relation"),events=recent_events(db),
+            if employee():
+                from mes_pcn_sync import pending_environmental
+                out["mes_pending_environmental"]=pending_environmental(db)
+            if slim:
+                from erp_catalog import catalog_availability
+                out["catalog_available"]=catalog_availability(db)
+            out.update(items=[] if slim else rows(db,"select * from item"),boms=[] if slim else rows(db,"select distinct project,bom from bom"),
+                relations=[] if slim else rows(db,"select * from relation"),events=recent_events(db),
                 order_events=recent_events(db,("order",)),change_events=recent_events(db,("change","revision")),
                 rules=rows(db,"select customer,version,anchor,active,rules from standard order by active desc,customer,version"),sla=rows(db,"select * from sla"),
                 templates=published_templates(db),
@@ -572,12 +650,21 @@ def app_for(path, ticket=None):
         return employee() and (g.user["role"]=="reviewer" if app.config["AUTH_MODE"]=="local"
                                else g.user["name"] in portal.iam_admins())
 
+    from iam_directory import register_iam_directory
+    register_iam_directory(app,role_admin)
+    from erp_pending_review import register_pending_review
+    register_pending_review(app, employee)
+
     from pcn import register_pcn
     from customer_templates import register_templates
     from audit_register import register_audits
-    register_pcn(app,employee)
+    register_pcn(app,employee,path)
     register_templates(app,employee)
     register_audits(app,employee)
+    from mineral_survey import register_minerals
+    register_minerals(app,employee,authorize_account)
+    import legacy_reports
+    legacy_reports.register(app)
 
     def review_record(data):
         if data.get("material"):
@@ -628,7 +715,7 @@ def app_for(path, ticket=None):
     from material_policy import register_rohs
     register_rohs(app,employee)
     from material_intake import register_intake
-    register_intake(app,employee)
+    register_intake(app,employee,authorize_account)
 
     @app.post("/api/chemical-labels")
     def update_chemical_labels():
@@ -641,7 +728,15 @@ def app_for(path, ticket=None):
     def read_admin():
         if not employee():
             return jsonify(error="仅公司员工可查看管理工作台"),403
-        return jsonify(portal.workspace(g.db,g.user["role"]=="reviewer",role_admin()))
+        return jsonify(portal.workspace(g.db,g.user["role"]=="reviewer",role_admin(),request.args.get("section"),
+                                        paged=request.args.get("paged")=="1"))
+
+    @app.post("/api/admin/suppliers.xlsx")
+    def download_supplier_directory():
+        if not employee() or g.erp_scope or g.user["role"]!="reviewer":
+            return jsonify(error="需要供应商账号管理权限"),403
+        from supplier_export import export_supplier_directory
+        return export_supplier_directory(g.db,request.get_json())
 
     @app.post("/api/admin/<operation>")
     def update_admin(operation):
@@ -972,7 +1067,8 @@ def app_for(path, ticket=None):
                     if mode=="vision_auto":
                         local=extract_draft(raw,kind)
                         require(local.get("vision_auto_allowed"), "该原件无法用于自动补读，请核对 PDF 权限或文件格式")
-                        draft=report_vision.extract_automatically(raw,kind,local,legacy=kind=="TEST")
+                        from rohs_jobs import read_automatically
+                        draft=read_automatically(path,recognition_owner(),raw,kind,local)
                     else:
                         draft=report_vision.extract_vision(raw,kind,page)
                 except (AIUnavailable,ValueError) as exc:
@@ -982,6 +1078,8 @@ def app_for(path, ticket=None):
                     response=jsonify(error=str(exc),model_call_count=count)
                     return (response,503,{"Retry-After":"5"}) if isinstance(exc,AIUnavailable) else (response,400)
                 draft["model_call_count"]=activity["calls"]
+                if draft.get("recognition_cached"):
+                    record_local_ai(path,"report_vision","cache")
                 if not activity["calls"] and draft.get("model_error"):
                     record_local_ai(path,"report_vision","not_sent")
         else:
@@ -1211,7 +1309,7 @@ def app_for(path, ticket=None):
     def legacy_sync(verb):
         from erp_legacy import ACTIONS, MAX_REQUEST_BYTES, payload_from, receipt, receive, wrapper
         kind=verb.lower()
-        if kind not in ACTIONS and kind!="getsyncresult":
+        if kind not in ACTIONS and kind not in ("getsyncresult","returnflow"):
             return jsonify(wrapper(None,404,"未支持的旧接口")),404
         try:
             if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
@@ -1220,14 +1318,18 @@ def app_for(path, ticket=None):
             if len(raw)>MAX_REQUEST_BYTES:
                 return jsonify(wrapper(None,413,"报文超过服务上传大小")),413
             g.db=connect(path)
-            g.db.execute("begin" if kind=="getsyncresult" else "begin immediate")
+            g.db.execute("begin" if kind in ("getsyncresult","returnflow") else "begin immediate")
+            if kind=="returnflow":
+                from erp_legacy_returnflow import return_flow
+                _, data, _ = payload_from(raw)
+                return jsonify(return_flow(g.db,data))
             if kind=="getsyncresult":
                 _, data, _ = payload_from(raw)
                 result=receipt(g.db,data)
-                return jsonify(result) if result is not None else (jsonify(wrapper(None,404,"未收到该消息")),404)
+                return jsonify(result) if result is not None else (jsonify(wrapper(None,500,"未收到该消息")),500)
             return jsonify(receive(g.db,kind,raw,request.headers.get("MESSAGE_HEADER"),g.user))
         except Problem as exc:
-            return jsonify(wrapper(None,400,str(exc))),400
+            return jsonify(wrapper(None,500,str(exc))),500
 
     @app.get("/api/erp-console/legacy")
     def erp_legacy_console():
@@ -1251,10 +1353,13 @@ def app_for(path, ticket=None):
         if (erp_auth=="direct" and kind=="suppliers" and "REQUESTS" in data
                 and "batch_id" not in data and "records" not in data):
             from erp_legacy import receive, wrapper
+            denied = authorize_direct_erp(legacy=True)
+            if denied is not None:
+                return denied
             try:
                 return jsonify(receive(g.db,"syncsupplier",request.get_data(),request.headers.get("MESSAGE_HEADER"),g.user))
             except Problem as exc:
-                return jsonify(wrapper(None,400,str(exc))),400
+                return jsonify(wrapper(None,500,str(exc))),500
         if not scoped_batch(g.erp_scope,kind,data):
             return jsonify(error=SCOPE_ERROR),403
         return jsonify(receive_batch(g.db,kind,data,g.user))
@@ -1289,7 +1394,7 @@ def app_for(path, ticket=None):
         from erp import SCOPE_ERROR, certification_status, scoped_keys
         if not scoped_keys(g.erp_scope,request.args.get("item"),request.args.get("supplier")):
             return jsonify(error=SCOPE_ERROR),403
-        return jsonify(certification_status(g.db,request.args))
+        return jsonify(certification_status(g.db,request.args,for_erp=True))
 
     def internal():
         require(g.user["role"]!="supplier","需内部账号")
@@ -1422,18 +1527,25 @@ def app_for(path, ticket=None):
         if draft is not None and not employee():
             draft.pop("claim_details",None)
         review_events=retained(events)
+        material_records=material_history(g.db,mid)
+        if g.user["role"]=="supplier":
+            for records in (review_events,material_records["revisions"],material_records["link_history"]):
+                hide_internal_actors(records,g.user)
         m["returned"]=portal.material_returned(m,review_events)
+        if employee():
+            owner=one(g.db,"select name from supplier_master where code=?",m["supplier"])
+            m["supplier_name"]=owner["name"] if owner else None
         from core import legacy_a17_reviews
         import flow_review
         return jsonify(material=m,items=items,reports=files,additional_files=retained(attachments),retention=retention_metadata(),
-                       review_token=review_token,review_stage=flow_review.stage(g.db,m),rectification=flow_review.case_info(g.db,m,internal=employee()),
+                       review_token=review_token,review_stage=flow_review.stage(g.db,m,internal=g.user["role"]!="supplier"),rectification=flow_review.case_info(g.db,m,internal=employee()),
                        draft_fields=draft,draft_files=draft_files if g.user["role"]=="supplier" else {},
                        draft_token=draft_token(g.db,m) if m["state"]=="DRAFT" and g.user["role"] in ("supplier","reviewer") else None,
                        surveys=retained(rows(g.db,"select revision,name from survey where material=? order by revision,name",mid)),
                        links=rows(g.db,"select * from link where material=? order by id",mid),
                        composition=retained(material_components(g.db,mid)),review_events=review_events,
                        **({"legacy_a17_reviews":retained(legacy_a17_reviews(g.db,m))} if employee() else {}),
-                       **archived,**material_history(g.db,mid))
+                       **archived,**material_records)
 
     @app.get("/api/assessment/<int:id>")
     def read_assessment(id):

@@ -11,7 +11,59 @@ from datetime import datetime, timezone
 from flask import current_app, g, jsonify, request, session
 
 from core import audit, one, require, rows
-from notification_worker import SmtpSender, configured_sender, mailbox
+from notification_worker import PLATFORM_NAME, SUPPLIER_PORTAL_URL, SendFailure, SmtpSender, configured_sender, mailbox
+
+CODE_SECONDS = 600
+FIRST_INVITE_SECONDS = 24 * 60 * 60
+PUBLIC_REQUESTS_PER_HOUR = 16
+STAFF_INVITES_PER_HOUR = 120
+
+
+def mail_line(value):
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(value or "")).split())
+
+
+def access_notice(db, target, name, purpose, code, key, link_token):
+    title = "供应商账号验证码"
+    operation = "激活账号" if purpose == "activate" else "重置密码"
+    tag = "【"+PLATFORM_NAME+"】"
+    message_ref = hashlib.sha256(key.encode("ascii")).hexdigest()
+    if link_token is None:
+        body = f"本次{operation}验证码为 {code}，10 分钟内有效。如非本人操作请忽略。\n{SUPPLIER_PORTAL_URL}"
+        return {"kind":title,"subject":tag+title,"recipient":target["email"],"body":body,"ref":message_ref}
+    vendor = mail_line(target["company"])
+    identifier = mail_line(name)
+    has_company = bool(vendor and vendor.casefold() != identifier.casefold())
+    title_vendor = f"{vendor} / {identifier}" if has_company else identifier
+    addressee = f"{vendor} 负责人" if has_company else "供应商环保负责人"
+    fallback = "如需核实，请联系日常对接的麦格米特采购或环保专员。"
+    contacts = rows(db,"select name,email,phone from company_contact_directory order by id limit 3")
+    help_lines = ["　".join(mail_line(c[field]) for field in ("name","email","phone") if c[field]) for c in contacts]
+    help_text = "麦格米特环保联系人\n"+"\n".join(help_lines) if any(help_lines) else fallback
+    fragment = urlencode({"account":name,"challenge":key,"link_token":link_token,"purpose":purpose})
+    if purpose == "activate":
+        title = f"新系统启用及供应商账号激活邀请（{title_vendor}）"
+        origin = mail_line(mailbox(os.environ["ENV_SMTP_FROM"]))
+        intro = (f"【新系统上线与邮箱切换说明】\n深圳麦格米特电气股份有限公司已正式启用「{PLATFORM_NAME}」，"
+                 "逐步替代旧环保系统。现邀请贵司作为首批供应商启用新账号。\n"
+                 f"后续系统通知、认证任务和报告到期提醒统一由 {origin} 发出，原系统发件邮箱停止用于这些通知。"
+                 "建议将新邮箱加入白名单，避免漏收。\n\n"
+                 "【账号信息】\n登录账号沿用上述厂商代码。原系统密码无法直接用于新平台，请自行设置至少 12 位的新密码。")
+        validity = "24 小时"
+        after = "首次登录请确认环保负责人的邮箱及联系方式。进入「材料填报 → 创建均质材料」上传 RoHS、MSDS，可用 AI 识别报告并核对填报结果。\n"
+    else:
+        title = f"供应商账号密码重置链接（{identifier}）"
+        intro = "深圳麦格米特电气股份有限公司已为贵司发送密码重置链接。请由账号负责人设置新密码。"
+        validity = "10 分钟"
+        after = ""
+    body = (f"{addressee}，您好！\n\n厂商代码 {identifier}\n请认准 megmeet.com 域名，供应商平台入口如下\n{SUPPLIER_PORTAL_URL}\n\n{intro}\n\n"
+            f"方式一　点开以下一次性链接，设置至少 12 位的新密码。链接在 {validity}内有效。\n"
+            f"{SUPPLIER_PORTAL_URL}#{fragment}\n\n"
+            f"方式二　如不便点击链接或链接已过期，请在浏览器输入上述平台网址，进入「供应商 → {'首次激活' if purpose=='activate' else '忘记密码'}」，填写厂商代码并获取验证码，"
+            f"使用最新邮件中的六位验证码设置新密码。本次{operation}验证码为 {code}，10 分钟内有效。\n\n"
+            f"{after}\n【核实与联系】\n{help_text}\n\n本邮件由{PLATFORM_NAME}自动发送，请勿直接回复。如您并非负责人，请告知贵司环保负责人从官方入口办理。\n"
+            "深圳麦格米特电气股份有限公司 · 环保合规团队")
+    return {"kind":title,"subject":tag+title,"recipient":target["email"],"body":body,"ref":message_ref}
 
 
 def verification_mail_configured():
@@ -30,7 +82,7 @@ def protect(value):
 
 
 def recovery_destination(db, name):
-    account = one(db, """select a.credential_version as version, s.email from account a
+    account = one(db, """select a.credential_version as version, s.email,m.name as company from account a
                           join supplier_master m on m.code=a.supplier and m.active=1
                           left join supplier_recovery_mailbox s on s.supplier=m.code
                           where a.name=? and a.supplier=a.name and a.role='supplier' and a.enabled=1""", name)
@@ -85,70 +137,99 @@ def register_supplier_access(app, password_hash, manager):
             return jsonify(error="需要供应商账号管理权限"),403
         name=request.get_json().get("supplier")
         require(isinstance(name,str) and recovery_destination(g.db,name),"请先启用账号并登记收件邮箱")
-        return issue_code(name,"activate" if activation_available(g.db,name) else "recover",True)
+        purpose="activate" if activation_available(g.db,name) else "recover"
+        requested=request.get_json().get("purpose")
+        require(requested is None or requested==purpose,"账号状态已更新，请刷新后再发送")
+        return issue_code(name,purpose,True)
 
     def issue_code(name,purpose,invitation=False):
         require(isinstance(name,str) and 0<len(name)<=200 and purpose in ("activate","recover"),"请填写厂商代码并选择用途")
         if not verification_mail_configured():
             return jsonify(error="验证码邮件服务暂未配置，请联系对接的麦米采购或环保专员办理。"),503
         now=int(time.time())
-        peer=protect("ip:"+str(request.remote_addr))
+        if invitation:
+            peer=protect("invite-employee:"+g.user["name"])
+            peer_limit=STAFF_INVITES_PER_HOUR
+        else:
+            peer=protect("ip:"+str(request.remote_addr))
+            peer_limit=PUBLIC_REQUESTS_PER_HOUR
         owner=protect("account:"+name)
         db=g.db
-        db.execute("delete from supplier_access_challenge where created_at<=?",(now-3600,))
-        if (one(db,"select count(*) as n from supplier_access_challenge where peer=?",peer)["n"]>=16 or
-                one(db,"select count(*) as n from supplier_access_challenge where owner=?",owner)["n"]>=5 or
+        db.execute("delete from supplier_access_challenge where created_at<=? and coalesce(expires_at,created_at+600)<=?",(now-3600,now))
+        if (one(db,"select count(*) as n from supplier_access_challenge where peer=? and created_at>?",peer,now-3600)["n"]>=peer_limit or
+                one(db,"select count(*) as n from supplier_access_challenge where owner=? and created_at>?",owner,now-3600)["n"]>=5 or
                 one(db,"select 1 from supplier_access_challenge where owner=? and created_at>?",owner,now-60)):
             return jsonify(error="验证码请求过于频繁，请稍后再试。"),429
         # Reserve the request before mail delivery, without holding the application write lock.
         key=secrets.token_urlsafe(24)
         code=f"{secrets.randbelow(1_000_000):06d}"
+        link_token=secrets.token_urlsafe(32) if invitation else None
+        lifetime=FIRST_INVITE_SECONDS if invitation and purpose=="activate" else CODE_SECONDS
         target=recovery_destination(db,name)
         if target and purpose=="activate" and not activation_available(db,name):
             target=None
         dest=protect(target["email"]) if target else ""
         db.execute("""insert into supplier_access_challenge
-            (id,owner,purpose,peer,created_at,code_hash,recipient_hash,version,delivered,attempts)
-            values(?,?,?,?,?,?,?,?,0,0)""",
-            (key,owner,purpose,peer,now,protect(key+":"+code),dest,target["version"] if target else 0))
+            (id,owner,purpose,peer,created_at,code_hash,recipient_hash,version,delivered,attempts,expires_at,link_hash)
+            values(?,?,?,?,?,?,?,?,0,0,?,?)""",
+            (key,owner,purpose,peer,now,protect(key+":"+code),dest,target["version"] if target else 0,
+             now+lifetime,protect(key+":link:"+link_token) if invitation else None))
         db.commit()
         if target:
+            submitting=False
             try:
-                body=f"本次{'激活账号' if purpose=='activate' else '重置密码'}验证码为 {code}，10 分钟内有效。如非本人操作请忽略。"
-                if invitation:
-                    fragment=urlencode({"account":name,"challenge":key,"code":code,"purpose":purpose})
-                    body+="\n请打开一次性链接设置密码：https://gas.megmeet.com/#"+fragment
-                SmtpSender(os.environ)({"recipient":target["email"],"kind":"供应商账号验证码","ref":key,
-                    "body":body})
+                notice=access_notice(db,target,name,purpose,code,key,link_token)
+                db.commit()
+                sender=SmtpSender(os.environ)
+                submitting=True
+                sender(notice)
             except Exception as exc:
                 # Return the same public response for every mailbox. Only operational metadata is logged.
                 current_app.logger.warning("Supplier verification mail delivery failed (%s)",type(exc).__name__)
                 if invitation:
+                    if submitting and (not isinstance(exc,SendFailure) or exc.uncertain):
+                        return jsonify(error="邮件发送结果暂未确认，请先核实投递记录，再决定是否重发。"),503
+                    db.rollback()
+                    db.execute("begin immediate")
+                    db.execute("delete from supplier_access_challenge where id=? and delivered=0",(key,))
+                    db.commit()
                     return jsonify(error="邮件通道未成功投递，请核对通道和登记邮箱后重试。"),503
             else:
                 db.execute("begin immediate")
-                db.execute("update supplier_access_challenge set delivered=1 where id=?",(key,))
+                db.execute("""update supplier_access_challenge set delivered=1 where id=? and not exists
+                    (select 1 from supplier_access_challenge where owner=? and created_at>? and delivered=1)""",
+                    (key,owner,now))
                 db.execute("update supplier_access_challenge set delivered=0 where owner=? and id<>? and created_at<=?",
                            (owner,key,now))
                 if invitation:
                     audit(db,g.user["name"],"发送供应商密码设置链接",{"supplier":name,"purpose":purpose})
-                    return jsonify(sent=True)
+                    return jsonify(sent=True,purpose=purpose,expires_in=lifetime)
         return jsonify(challenge=key,message="如厂商代码已启用且有登记邮箱，验证码会发至该邮箱，10 分钟内有效。")
 
     @app.post("/api/supplier-access/verify")
     def supplier_verify_code():
         data=request.get_json()
         name,key,code=data.get("name"),data.get("challenge"),data.get("code")
+        link_token=data.get("link_token")
         require(isinstance(name,str) and 0<len(name)<=200 and isinstance(key,str) and len(key)<=100
-                and isinstance(code,str) and re.fullmatch(r"[0-9]{6}",code),"请填写厂商代码及六位验证码")
+                and ((isinstance(code,str) and re.fullmatch(r"[0-9]{6}",code) and link_token is None)
+                     or (isinstance(link_token,str) and re.fullmatch(r"[A-Za-z0-9_-]{43}",link_token) and not code)),
+                "请输入厂商代码和六位验证码，或重新打开邮件中的完整链接")
         db=g.db
         challenge=one(db,"select * from supplier_access_challenge where id=?",key)
         target=recovery_destination(db,name)
         valid=(challenge and challenge["delivered"] and challenge["attempts"]<5 and
-               challenge["created_at"]+600>time.time() and challenge["owner"]==protect("account:"+name) and
+               challenge["owner"]==protect("account:"+name) and
                target and challenge["version"]==target["version"] and challenge["recipient_hash"]==protect(target["email"])
                and (challenge["purpose"]!="activate" or activation_available(db,name)))
-        if not valid or not hmac.compare_digest(challenge["code_hash"],protect(key+":"+code)):
+        if valid:
+            if link_token:
+                valid=(challenge["link_hash"] and challenge["expires_at"] and challenge["expires_at"]>time.time()
+                       and hmac.compare_digest(challenge["link_hash"],protect(key+":link:"+link_token)))
+            else:
+                valid=(challenge["created_at"]+CODE_SECONDS>time.time()
+                       and hmac.compare_digest(challenge["code_hash"],protect(key+":"+code)))
+        if not valid:
             if challenge:
                 db.execute("update supplier_access_challenge set attempts=attempts+1 where id=?",(key,))
                 db.commit()

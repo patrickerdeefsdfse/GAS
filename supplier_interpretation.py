@@ -242,7 +242,8 @@ def _remark(hits, en=False):
 
 
 def _summary(draft,kind,sample,version):
-    records=[{k:r.get(k) for k in ("key","raw","value","unit","source_unit","page","sample","issue","cas","limit_raw","mdl_raw")}
+    records=[{**{k:r.get(k) for k in ("key","raw","value","unit","source_unit","page","sample","issue","cas","limit_raw","mdl_raw")},
+              **({"read_source":"MODEL"} if kind=="TEST" and r.get("read_source")=="MODEL" else {})}
              for r in draft.get("records",[]) if r.get("sample","")==sample]
     observations=draft.get("observations",[])
     extras=[r for r in observations if r["type"]=="assay" and r.get("sample","")==sample]
@@ -348,7 +349,11 @@ def save(db,evidence,note,envelope,verifier,*,sample="",submitted=False):
                 (summary["kind"]!="TEST" or summary.get("sample","")==sample),"报告原件或样品已变更，请重新识别")
         if submitted:
             check_source_expiry(evidence,summary)
+        # Bind trustworthy model rows to this evidence. Copied revisions retain
+        # their original evidence ID and won't inflate submission statistics.
         raw=envelope["data"]
+        if summary["kind"]=="TEST" and any(row.get("read_source")=="MODEL" for row in summary.get("readings",[])):
+            raw=json.dumps({**summary,"origin_evidence_id":evidence["id"]},ensure_ascii=False)
     elif current:
         raw=json.dumps({k:v for k,v in current.items() if k!="supplier_note"},ensure_ascii=False)
     elif note:

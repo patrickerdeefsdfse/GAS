@@ -11,7 +11,7 @@ from monitoring import capture_ai_calls
 from prompt_templates import ENGINEER_VERSION, engineer_report_guidance
 
 
-_model_slot = BoundedSemaphore(1)
+_model_slot = BoundedSemaphore(2)
 LABELS = {"hold": "建议暂缓通过", "check": "建议查看异常", "pass": "建议通过"}
 
 

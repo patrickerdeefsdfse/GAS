@@ -1,10 +1,55 @@
 """Small DB-API boundary shared by PostgreSQL deployment and local SQLite fixtures."""
+import atexit
+from collections import OrderedDict, deque
+import os
 import re
 import sqlite3
+import threading
+import time
 from pathlib import Path
 
-SEQUENCES = {"task", "contact", "exception_grant", "evidence", "link", "assessment", "notice", "audit", "request_log",
-             "announcement", "survey_batch", "company_contact_directory", "ai_provider_call"}
+SEQUENCES = {"task", "contact", "exception_grant", "evidence", "link", "link_history", "assessment", "notice", "audit",
+             "request_log", "announcement", "survey_batch", "company_contact_directory", "ai_provider_call",
+             "erp_legacy_message"}
+
+_POOLS_LOCK = threading.Lock()
+_POOLS = OrderedDict()
+_MAX_POOLED_URLS = 4
+_POOL_IDLE_SECONDS = 300.0
+_POOL_PING_SECONDS = 30.0
+
+
+def _pool_limit():
+    raw = os.environ.get("ENV_DB_POOL_SIZE", "8").strip()
+    try:
+        return max(0, min(32, int(raw)))
+    except ValueError:
+        return 8
+
+
+def _discard_connection(connection):
+    try:
+        if not connection.closed:
+            connection.close()
+    except Exception:
+        pass
+
+
+def close_pools(url=None):
+    """Close idle pooled PostgreSQL connections belonging to the current process."""
+    pid = os.getpid()
+    to_close = []
+    with _POOLS_LOCK:
+        keys = [(pid, str(url))] if url is not None else [k for k in _POOLS if k[0] == pid]
+        for key in keys:
+            bucket = _POOLS.pop(key, None)
+            if bucket:
+                to_close.extend(conn for conn, _ in bucket)
+    for conn in to_close:
+        _discard_connection(conn)
+
+
+atexit.register(close_pools)
 
 
 class Record(dict):
@@ -20,29 +65,81 @@ class Result:
         self.rowcount = cursor.rowcount
         row = cursor.fetchone() if inserted else None
         self.lastrowid = row[0] if row else None
+        if inserted or cursor.description is None:
+            cursor.close()
 
     def fetchone(self):
+        if self.cursor.closed:
+            return None
         row = self.cursor.fetchone()
         if row is None:
+            self.cursor.close()
             return None
         return Record(zip([c.name for c in self.cursor.description], row))
 
     def __iter__(self):
-        while (row := self.fetchone()) is not None:
-            yield row
+        try:
+            while (row := self.fetchone()) is not None:
+                yield row
+        finally:
+            if not self.cursor.closed:
+                self.cursor.close()
 
 
 class Postgres:
     def __init__(self, url, timeout=None):
+        self.url = url
+        self._pooled = _pool_limit() > 0
+        self.connection = self._checkout(url, timeout)
+
+    @staticmethod
+    def _checkout(url, timeout):
         import psycopg
-        self.connection = psycopg.connect(url, **({"connect_timeout": max(1, int(timeout))} if timeout is not None else {}))
+        from psycopg.pq import TransactionStatus
+
+        limit = _pool_limit()
+        if limit > 0:
+            key = (os.getpid(), url)
+            now = time.monotonic()
+            while True:
+                with _POOLS_LOCK:
+                    bucket = _POOLS.get(key)
+                    if bucket:
+                        _POOLS.move_to_end(key)
+                        conn, returned_at = bucket.pop()
+                    else:
+                        conn = returned_at = None
+                if conn is None:
+                    break
+                if conn.closed or conn.broken or now - returned_at > _POOL_IDLE_SECONDS:
+                    _discard_connection(conn)
+                    continue
+                try:
+                    if conn.info.transaction_status != TransactionStatus.IDLE:
+                        conn.rollback()
+                    if now - returned_at > _POOL_PING_SECONDS:
+                        conn.execute("SELECT 1")
+                        conn.rollback()
+                    return conn
+                except Exception:
+                    _discard_connection(conn)
+        conn = psycopg.connect(url, autocommit=True,
+                               **({"connect_timeout": max(1, int(timeout))} if timeout is not None else {}))
+        try:
+            # The task list's joins trigger costly LLVM compilation even for a single row.
+            conn.execute("SET jit = off").close()
+            conn.autocommit = False
+            return conn
+        except Exception:
+            conn.close()
+            raise
 
     def execute(self, sql, parameters=()):
         if sql.strip().lower() == "begin immediate":
-            self.connection.execute("BEGIN")
             sql = "SELECT pg_advisory_xact_lock(27621117)"
         elif sql.strip().lower() == "begin":
-            sql = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            # psycopg opens the transaction before sending its first statement.
+            sql = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
         # Application SQL uses positional parameters and never contains literal question marks.
         sql = sql.replace("?", "%s")
         match = re.match(r"\s*insert\s+into\s+(\w+)", sql, re.I)
@@ -64,7 +161,43 @@ class Postgres:
         self.connection.rollback()
 
     def close(self):
-        self.connection.close()
+        conn = self.connection
+        if conn is None:
+            return
+        self.connection = None
+        limit = _pool_limit() if self._pooled else 0
+        if limit <= 0 or conn.closed or conn.broken:
+            _discard_connection(conn)
+            return
+        from psycopg.pq import TransactionStatus
+        try:
+            if conn.info.transaction_status != TransactionStatus.IDLE:
+                conn.rollback()
+            if conn.closed or conn.broken or conn.info.transaction_status != TransactionStatus.IDLE:
+                _discard_connection(conn)
+                return
+        except Exception:
+            _discard_connection(conn)
+            return
+        key = (os.getpid(), self.url)
+        evicted = []
+        with _POOLS_LOCK:
+            bucket = _POOLS.get(key)
+            if bucket is None:
+                bucket = deque()
+                _POOLS[key] = bucket
+            else:
+                _POOLS.move_to_end(key)
+            if len(bucket) < limit:
+                bucket.append((conn, time.monotonic()))
+                conn = None
+            while len(_POOLS) > _MAX_POOLED_URLS:
+                _, stale = _POOLS.popitem(last=False)
+                evicted.extend(item for item, _ in stale)
+        if conn is not None:
+            _discard_connection(conn)
+        for stale_conn in evicted:
+            _discard_connection(stale_conn)
 
     def __enter__(self):
         return self
@@ -138,6 +271,9 @@ def migrate(db, is_postgres):
         db.execute("""update account set enabled=0,credential_version=credential_version+1
                       where role='supplier_portal' and enabled=1""")
         db.execute("insert into workbench_migration(name) values('portal_feedback_v1')")
+    if "supplier_invitation_link_v1" not in applied:
+        add_columns(db, is_postgres, {"supplier_access_challenge":{"expires_at":"BIGINT","link_hash":"TEXT"}})
+        db.execute("insert into workbench_migration(name) values('supplier_invitation_link_v1')")
     if "company_contact_directory_v1" not in applied:
         previous = db.execute("select name,email,phone from company_environment_contact where id=1").fetchone()
         if previous:
@@ -157,6 +293,7 @@ def initialize(path):
                 if statement.strip():
                     db.execute(statement)
             migrate(db, True)
+            db.execute("create index if not exists supplier_master_active on supplier_master(active,code)")
             db.commit()
         finally:
             db.close()
@@ -167,4 +304,5 @@ def initialize(path):
         db.executescript((root / "schema.sql").read_text(encoding="utf-8"))
         db.execute("begin immediate")
         migrate(db, False)
+        db.execute("create index if not exists supplier_master_active on supplier_master(active,code)")
     db.close()

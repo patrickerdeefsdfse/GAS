@@ -56,6 +56,38 @@ class NotificationTests(DatabaseCase):
     def sender(self):
         return configured_sender({"ENV_SMTP_HOST": "example.invalid", "ENV_SMTP_FROM": "env@example.invalid"})
 
+    def test_registered_fixture_stays_in_site_when_contacts_added(self):
+        with self.db:
+            self.db.execute("insert into qa_fixture_source values('P1','S1')")
+        key=self.task()
+        self.assertEqual(self.notices()[0]["status"],"缺联系人")
+        self.contact()
+        self.worker(lambda _: self.fail("fixture notification must stay in site"))
+        self.assertEqual([(n["recipient"],n["status"]) for n in self.notices()],[("","仅站内演练")])
+        with self.db:
+            survey=self.db.execute("insert into task(item,supplier,kind) values('P1','S1','环保调查')").lastrowid
+            from core import notify
+            notify(self.db,"任务下发",survey,"S1")
+            self.db.execute("insert into item values('P2','其他')")
+            other=task_new(self.db,"P2","S1","首次认证","",{})
+        sent=[]
+        self.worker(sent.append)
+        self.assertEqual(len(sent), 1)
+        for task in (other, survey):
+            self.assertIn(f"#{task}。", sent[0]["body"])
+        self.assertNotIn(f"#{key}。", sent[0]["body"])
+
+    def test_fixture_report_reminder_only_for_exclusively_linked_material(self):
+        from notification_worker import fixture_notice
+        report=self.report("R","2026-03-01","2026-11-16")
+        with self.db:
+            self.db.execute("insert into qa_fixture_source values('P1','S1')")
+            self.db.execute("insert into link(item,material,valid_revision) values('P1','M1',1)")
+            self.assertTrue(fixture_notice(self.db,"报告更新",str(report)+"@2026-11-16","S1"))
+            self.db.execute("insert into item values('P2','另一料号')")
+            self.db.execute("insert into link(item,material,valid_revision) values('P2','M1',1)")
+            self.assertFalse(fixture_notice(self.db,"报告更新",str(report)+"@2026-11-16","S1"))
+
     def test_unconfigured_generates_only_current_due_reminders_and_deduplicates(self):
         self.contact()
         near = self.task("2026-12-01")
@@ -119,7 +151,13 @@ class NotificationTests(DatabaseCase):
             relay.send_message.assert_called_once()
             message = relay.send_message.call_args.args[0]
             self.assertEqual(str(message["To"]), "supplier@example.invalid")
+            origin, = message["From"].addresses
+            self.assertEqual(origin.display_name, "麦格米特绿色产品GPM管理平台")
+            self.assertEqual(origin.addr_spec, "env@example.invalid")
+            self.assertEqual(relay.send_message.call_args.kwargs["from_addr"], origin.addr_spec)
+            self.assertTrue(str(message["Subject"]).startswith("【麦格米特绿色产品GPM管理平台】"))
             self.assertIn("P1", message.get_content())
+            self.assertEqual(message.get_content().splitlines().count("https://gpm.megmeet.com:7443/"), 1)
             self.assertIn("签收", message.get_content())
             self.assertTrue(message["Message-ID"])
         blank, sent = self.notices()
@@ -127,10 +165,125 @@ class NotificationTests(DatabaseCase):
         self.assertEqual((sent["status"], sent["attempts"]), ("已投递", 1))
         self.assertIsNotNone(sent["sent_at"])
 
+    def test_custom_subject_and_invalid_newline(self):
+        sender = self.sender()
+        notice = dict(kind="首次激活", recipient="user@example.invalid", ref="unit1",
+                      body="邀请正文", subject="自定义邀请标题")
+        with patch("notification_worker.smtplib.SMTP") as smtp:
+            sender(notice)
+            relay = smtp.return_value
+            self.assertEqual(str(relay.send_message.call_args.args[0]["Subject"]), notice["subject"])
+            with self.assertRaises(SendFailure):
+                sender(dict(notice, subject="标题\r\n额外邮件头"))
+            relay.send_message.assert_called_once()
+
+    def test_reused_relay_is_probed_and_rotated_before_submission(self):
+        sender=self.sender()
+        notice=dict(kind="测试",ref="one",body="test",recipient="relay@example.invalid")
+        first,second,third=Mock(),Mock(),Mock()
+        first.noop.side_effect=smtplib.SMTPServerDisconnected("expired while idle")
+        second.noop.return_value=(250,b"OK")
+        with patch.object(sender,"_open_client",side_effect=[first,second,third]) as reconnect:
+            with sender.batch_session():
+                for i in range(sender.MESSAGES_PER_CONNECTION+2):
+                    sender(dict(notice,ref=str(i)))
+        self.assertEqual(reconnect.call_count,3)
+        self.assertEqual([c.send_message.call_count for c in (first,second,third)],
+                         [1,sender.MESSAGES_PER_CONNECTION,1])
+        self.assertEqual(second.noop.call_count,sender.MESSAGES_PER_CONNECTION-1)
+        for c in (first,second,third):
+            c.quit.assert_called_once()
+
+    def test_group_preparation_and_unknown_sender_errors_are_isolated(self):
+        from notification_worker import prepare
+        for address in ("a@example.invalid","b@example.invalid","c@example.invalid"):
+            self.contact(address)
+        self.task()
+        def content(db,notice,*args):
+            if notice["recipient"]=="a@example.invalid":
+                raise ValueError("PRIVATE-DETAIL")
+            return prepare(db,notice,*args)
+        relay=Mock(side_effect=[RuntimeError("PRIVATE-DETAIL"),None])
+        with patch("notification_worker.prepare",side_effect=content):
+            self.assertEqual(self.worker(relay),{"sent":1,"failed":2})
+        entries=self.notices()
+        self.assertEqual([n["status"] for n in entries],["待重试","待核实","已投递"])
+        self.assertNotIn("PRIVATE-DETAIL",str([n["last_error"] for n in entries]))
+        self.now+=timedelta(minutes=16)
+        retry=Mock()
+        self.assertEqual(self.worker(retry)["sent"],1)
+        self.assertEqual(retry.call_args.args[0]["recipient"],"a@example.invalid")
+
+    def test_empty_contact_backlog_skips_unchanged_tasks_and_finds_last_page(self):
+        from notification_worker import prepare
+        with self.db:
+            self.db.executemany("""insert into task(item,supplier,kind,due) values('P1',?,'首次认证','2027-12-01')""",
+                                [('empty',)] * 401 + [('updated',),('closed',)])
+            self.db.execute("""insert into notice(kind,ref,recipient,status)
+                               select '任务下发',cast(id as text),'','缺联系人' from task""")
+        with patch("notification_worker.prepare",wraps=prepare) as check:
+            self.worker()
+            self.assertEqual(check.call_count,0)
+            with self.db:
+                self.db.execute("insert into contact(supplier,email) values('updated','ready@example.invalid')")
+                self.db.execute("update task set received='2026-11-16' where supplier='closed'")
+            self.worker()
+            self.assertEqual(check.call_count,2)
+        with self.db:
+            counts = {r["status"]:r["n"] for r in rows(self.db,"select status,count(*) n from notice group by status")}
+        self.assertEqual(counts,{"缺联系人":401,"待投递":1,"已补联系人":1,"已失效":1})
+
+    def test_one_digest_contains_only_unfinished_tasks_and_current_report(self):
+        self.contact()
+        tasks = [self.task("2026-11-20") for _ in range(5)]
+        with self.db:
+            self.db.execute("update task set state='CLOSED' where id=?", (tasks[0],))
+            self.db.execute("update task set state='REVIEW' where id=?", (tasks[1],))
+        fresh = self.task()
+        self.report("QA-REPORT-EXAMPLE", "2026-01-01", "2026-11-18")
+        sent = []
+        result = run_once(self.db, sent.append, self.clock, batch=1)
+        self.assertEqual(result["sent"], 1)
+        body = sent[0]["body"]
+        for task in tasks[:2]:
+            self.assertNotIn(f"#{task}。", body)
+        for task in tasks[2:]+[fresh]:
+            self.assertEqual(body.count(f"#{task}。"), 1)
+        self.assertIn("5. ", body)
+        self.assertIn("QA-REPORT-EXAMPLE", body)
+        self.assertEqual(run_once(self.db, sent.append, self.clock, batch=1)["sent"], 0)
+        later = self.task()
+        self.assertEqual(self.worker(sent.append)["sent"], 1)
+        self.assertIn(f"#{later}。", sent[-1]["body"])
+        self.assertNotIn(f"#{fresh}。", sent[-1]["body"])
+
+    def test_shared_mailbox_keeps_suppliers_separate_and_rechecks_before_retry(self):
+        self.contact()
+        first, second = self.task(), self.task()
+        with self.db:
+            self.db.execute("insert into contact(supplier,email) values('S2','SUPPLIER@example.invalid')")
+            other = task_new(self.db, "P1", "S2", "首次认证", "", {})
+            self.db.execute("update task set due='2027-01-01' where id=?", (other,))
+        attempts = []
+        def relay(message):
+            attempts.append(message)
+            if len(attempts)==1:
+                raise SendFailure("temporarily busy")
+        self.worker(relay)
+        self.assertEqual(len(attempts), 2)
+        self.assertNotIn(f"#{other}。", attempts[0]["body"])
+        self.assertNotIn(f"#{first}。", attempts[1]["body"])
+        with self.db:
+            self.db.execute("update task set state='CLOSED' where id=?", (first,))
+        self.now += timedelta(minutes=16)
+        self.assertEqual(self.worker(relay)["sent"], 1)
+        self.assertIn(f"#{second}。", attempts[-1]["body"])
+        self.assertNotIn(f"#{first}。", attempts[-1]["body"])
+
     def test_rejected_or_ambiguous_messages_are_not_resent(self):
         self.contact()
-        self.task()
-        self.task()
+        self.contact("second@example.invalid")
+        self.contact("third@example.invalid")
         self.task()
         sender = self.sender()
         with patch("notification_worker.smtplib.SMTP") as factory:

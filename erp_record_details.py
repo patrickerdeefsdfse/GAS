@@ -68,7 +68,8 @@ def reference_key(key):
 def store_reference(db, kind, key, payload):
     db.execute("""insert into erp_reference(kind,record_key,payload,updated_at) values(?,?,?,?)
                   on conflict(kind,record_key) do update
-                  set payload=excluded.payload,updated_at=excluded.updated_at""",
+                  set payload=excluded.payload,updated_at=excluded.updated_at
+                  where erp_reference.payload<>excluded.payload""",
                (kind, reference_key(key), js(payload), utc_now()))
 
 

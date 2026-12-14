@@ -1,0 +1,73 @@
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+
+(async()=>{
+  const browser=await chromium.launch({headless:true,executablePath:process.env.GPM_BROWSER_EXECUTABLE});
+  const base=process.env.TEST_URL;
+  const errors=[];
+  const expected={};
+  try{
+    for(const role of ['REVIEWER','READER']){
+      const ctx=await browser.newContext({viewport:{width:1640,height:930},acceptDownloads:true});
+      await ctx.addCookies([{name:'session',value:process.env[role],url:base}]);
+      const page=await ctx.newPage();
+      page.setDefaultTimeout(8000);
+      page.on('pageerror',err=>errors.push(err.message));
+      await page.goto(base+'?page='+encodeURIComponent('供应商管理'));
+      const panel=page.locator('section.panel').filter({hasText:'供应商账号与主数据'}).first();
+      const table=panel.locator('table.workbench-table').first();
+      const button=panel.getByRole('button',{name:'导出筛选结果（Excel）'});
+      await table.getByText('=2+2',{exact:true}).first().waitFor();
+      if(role==='READER'){
+        assert.equal(await button.count(),0);
+        const status=await page.evaluate(async()=>(await fetch('/api/admin/suppliers.xlsx',{
+          method:'POST',body:'{}',headers:{'Content-Type':'application/json','X-Workbench':'1'}
+        })).status);
+        assert.equal(status,403);
+        await ctx.close();
+        continue;
+      }
+      const columns=async()=>table.locator('thead th:not(.sticky-actions)').evaluateAll(ths=>ths.map(th=>th.innerText.trim()));
+      const rows=async()=>table.locator('tbody tr').evaluateAll(trs=>trs.map(tr=>
+        [...tr.querySelectorAll('td:not(.sticky-actions) .table-value')].map(td=>td.innerText.trim())));
+      const save=async(name,total)=>{
+        const pending=page.waitForEvent('download');
+        await button.click();
+        const file=await pending;
+        assert.equal(file.suggestedFilename(),'供应商管理.xlsx');
+        await file.saveAs(name+'.xlsx');
+        await panel.getByText('已导出 '+total+' 家供应商。',{exact:true}).waitFor();
+      };
+      await panel.getByText('导出全部匹配的 41 家供应商，包含其他页。').waitFor();
+      expected.all=[await columns(),...await rows()];
+      assert.equal(expected.all.length,21);
+      for(const code of ['000020','000040']){
+        await panel.getByRole('button',{name:'下一页'}).click();
+        await table.getByText(code,{exact:true}).waitFor();
+        expected.all.push(...await rows());
+      }
+      await save('all',41);
+      await panel.getByLabel('按联系人筛选供应商').fill('小李');
+      await panel.getByLabel('搜索厂商代码、账号或名称').fill('体验电子');
+      await panel.getByLabel('供应商状态').selectOption('1');
+      await panel.getByLabel('账号状态').selectOption('enabled');
+      await panel.getByLabel('账号活跃度').selectOption('pending_activation');
+      await panel.getByText('导出全部匹配的 16 家供应商，包含其他页。').waitFor();
+      await table.locator('th .filter-trigger').first().click();
+      const input=page.locator('.column-search-popup[open] input');
+      await input.fill('00001');
+      await input.press('Enter');
+      await panel.getByText('导出全部匹配的 5 家供应商，包含其他页。').waitFor();
+      expected.filtered=[await columns(),...await rows()];
+      assert.deepEqual(expected.filtered.slice(1).map(r=>r[0]),['000010','000012','000014','000016','000018']);
+      await save('filtered',5);
+      await panel.getByLabel('搜索厂商代码、账号或名称').fill('不存在的供应商');
+      await panel.getByText('导出全部匹配的 0 家供应商，包含其他页。').waitFor();
+      assert(await button.isDisabled());
+      await ctx.close();
+    }
+    assert.deepEqual(errors,[]);
+    fs.writeFileSync('expected.json',JSON.stringify(expected));
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});

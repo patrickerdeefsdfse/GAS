@@ -117,3 +117,4 @@ class DeliveryAdviceTests(WorkbenchCase):
         result=delivery_actions({"gaps":gaps})
         self.assertEqual(len(result),1)
         self.assertEqual((result[0]["count"],len(result[0]["examples"])),(9,5))
+        self.assertEqual(result[0]["focus"],"A · T：缺调查 HF")

@@ -24,6 +24,22 @@ COMPARISON = {"records":[{"substance":"铅 (Pb)","comparison":"有差异","repor
 
 
 class CompanyGatewayRequestTest(unittest.TestCase):
+    def test_invalid_diagnostics_separate_token_limit_from_invalid_data_without_logging_the_reply(self):
+        def validate(_):
+            raise ValueError("private fixture content")
+
+        for finish, content, reason in [("length", "private fixture content", "token_limit"),
+                                        ("stop", "private fixture content", "invalid_json"),
+                                        ("stop", '"private fixture content"', "validation_failed")]:
+            payload={"choices":[{"finish_reason":finish,"message":{"content":content}}]}
+            with (self.subTest(reason=reason), patch.object(ai_review,"build_opener") as opener,
+                  self.assertLogs("ai_review",level="WARNING") as messages):
+                opener.return_value.open.return_value=nullcontext(BytesIO(json.dumps(payload).encode()))
+                with self.assertRaises(ai_review.AIInvalidResponse):
+                    ai_review._request_json("tk-fixture-placeholder","fixed","certification_brief",validate)
+            self.assertIn(reason,messages.output[0])
+            self.assertNotIn("private fixture content",messages.output[0])
+
     def test_guide_uses_only_fixed_public_prompt(self):
         body = json.dumps({"choices":[{"finish_reason":"stop","message":{"content":json.dumps(GUIDE)}}]}).encode()
         with patch.object(ai_review,"build_opener") as opener:

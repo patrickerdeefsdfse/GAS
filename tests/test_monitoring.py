@@ -89,9 +89,12 @@ class MonitoringTest(WorkbenchCase):
             db.execute("insert into item values(?,?)", ("ROLLBACK-ONLY", "synthetic"))
             raise RuntimeError(marker)
 
-        with patch("app.apply", side_effect=crash):
+        with patch("app.apply", side_effect=crash), self.assertLogs(self.app.logger,level="ERROR") as logged:
             response = self.post("/api/action/item", {"item": "unused"}, status=500)
         result = response.get_json()
+        self.assertIn("app.py:",logged.output[0])
+        self.assertIn(result["request_id"],logged.output[0])
+        self.assertNotIn(marker,logged.output[0])
         self.assertNotIn(marker, json.dumps(result))
         record = self.logs()[0]
         self.assertEqual(record["status"], 500)

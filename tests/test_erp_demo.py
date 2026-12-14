@@ -31,11 +31,11 @@ class ErpDemoTest(DatabaseCase):
             route = f"/api/erp/v1/batches/{kind}"
             sent = erp.post(route, json=request, headers=HEADERS)
             self.assertEqual(sent.status_code, 200, sent.get_json())
-            receipt = sent.get_json()
+            receipt = sent.get_json()["DATA"]
             self.assertEqual(receipt["status"], "PROCESSED", receipt)
             recalled = erp.get(route, query_string={"batch_id": request["batch_id"]})
-            self.assertEqual(recalled.get_json(), receipt)
-            self.assertEqual(erp.post(route, json=request, headers=HEADERS).get_json(), receipt)
+            self.assertEqual(recalled.get_json()["DATA"], receipt)
+            self.assertEqual(erp.post(route, json=request, headers=HEADERS).get_json()["DATA"], receipt)
 
         self.assertEqual([row["status"] for row in receipt["rows"]], ["OPEN", "OPEN", "SKIPPED", "SKIPPED", "OPEN"])
         self.assertEqual(receipt["rows"][0]["task"], receipt["rows"][-1]["task"])
@@ -47,7 +47,7 @@ class ErpDemoTest(DatabaseCase):
 
         order = batches["orders"]["records"][0]
         query = {key: order[key] for key in ("item", "supplier", "mpn", "brand")}
-        status = erp.get("/api/erp/v1/certifications", query_string=query).get_json()["sources"][0]
+        status = erp.get("/api/erp/v1/certifications", query_string=query).get_json()["DATA"]["sources"][0]
         self.assertEqual(status["workflow_state"], "AWAITING_RECEIPT")
         self.assertEqual(date.fromisoformat(status["due_on"]) - date.fromisoformat(status["issued_on"]), timedelta(days=15))
 

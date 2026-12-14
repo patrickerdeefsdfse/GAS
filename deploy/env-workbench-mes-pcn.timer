@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh MES product change notices each morning
+
+[Timer]
+OnCalendar=*-*-* 06:00:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

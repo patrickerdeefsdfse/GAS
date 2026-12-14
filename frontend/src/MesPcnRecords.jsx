@@ -1,0 +1,125 @@
+import React,{useEffect,useState} from 'react';
+import {AnnouncementDialog} from './Communications';
+import {api,EMPTY_DISPLAY,localMinute} from './domain';
+import {Btn,ErrorText,Field,Panel,Table,useApp} from './ui';
+
+const headings={code:'PCN 编码',item:'物料编码',supplier_name:'供应商名称',model:'厂家型号',
+  impact:'潜在影响',applied_at:'申请时间',erp_status:'ERP 料号',supply_status:'ERP 供应商',bom_status:'关联项目 / BOM',internal_status:'内部评估'};
+const columns=Object.keys(headings);
+const fullDescriptions=['变更申请描述(详述变更前差别)','变更申请描述(详述变更后差别)'];
+
+function PcnDetail({record,onClose,onShowItems,onOpenInternal,canEdit}) {
+  const details=record.details||{};
+  const [editing,setEditing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [kind,setKind]=useState(''),[effective,setEffective]=useState(''),[supplier,setSupplier]=useState(''),[plan,setPlan]=useState('');
+  const [reason,setReason]=useState(fullDescriptions.map((key,i)=>details[key]&&((i?'变更后':'变更前')+'：'+details[key])).filter(Boolean).join('\n').slice(0,1000));
+  const matches=record.supplier_matches.filter(s=>s.supplies_item);
+  async function convert(event){
+    event.preventDefault();if(busy)return;
+    setBusy(true);setError('');
+    try{
+      const result=await api('/api/pcn/create',{source_mes_code:record.code,source_changed_at:record.changed_at,item:record.item,kind,effective,
+        reason,customer_plan:plan,supplier:supplier==='all'?'':supplier.slice(5)});
+      onOpenInternal(result.id);
+    }catch(e){setError(e.message)}finally{setBusy(false)}
+  }
+  const facts=[['物料编码',record.item],['供应商名称',record.supplier_name],['厂家型号',record.model],
+    ['分类代码',record.category],['申请时间',localMinute(record.applied_at,{alreadyLocal:true})]];
+  return <AnnouncementDialog title={'MES 变更详情 · '+record.code} onClose={onClose}
+    footer={<Btn quiet onClick={()=>onShowItems(record.code)}>查看此 PCN 的全部物料</Btn>}>
+    <dl className="contact-details">{facts.map(([label,value])=>
+      <div key={label}><dt>{label}</dt><dd>{value||EMPTY_DISPLAY}</dd></div>)}</dl>
+    <div className="announcement-content">
+      {[['变更前',details[fullDescriptions[0]]],['变更后',details[fullDescriptions[1]]],['潜在影响',record.impact]].map(
+        ([label,value])=><section key={label}><h3>{label}</h3><p>{value||EMPTY_DISPLAY}</p></section>)}
+      {details['变更相关佐证资料']&&<p className="hint">MES 已登记变更佐证资料，可在原变更单中核对。</p>}
+    </div>
+    <p>供应商匹配　{record.supplier_matches.map(s=>s.code+(s.supplies_item?'（有效供货）':'（仅档案匹配）')).join('、')||'暂无匹配'}</p>
+    {record.internal_id?<Btn onClick={()=>onOpenInternal(record.internal_id)}>查看 {record.internal_id} · {record.internal_state}</Btn>
+      :!record.in_erp_item?<p className="gap-note">该料号尚未由 ERP 同步入库，待 ERP 推入后即可转入评估。</p>
+      :canEdit&&!editing?<Btn onClick={()=>setEditing(true)}>转入内部 PCN 评估</Btn>:null}
+    {editing&&<form className="admin-form" onSubmit={convert}>
+      <div className="grid">
+        <Field required label="变更类型" value={kind} options={['','人员变更','设备变更','原材料变更','工艺变更','其他变更']} onChange={setKind}/>
+        <Field required label="计划生效日" type="date" value={effective} onChange={setEffective}/>
+        <Field required label="评估的供货范围" value={supplier} onChange={setSupplier} options={[
+          ['','请选择'],...matches.map(s=>['code:'+s.code,s.code]),['all','此料号的全部有效供货来源']]}/>
+        <Field required label="客户通知要求或计划" maxLength={1000} value={plan} onChange={setPlan}/>
+      </div>
+      <label>变更内容及原因<textarea required maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <ErrorText error={error}/><button disabled={busy}>确认建立待评估单</button>
+    </form>}
+  </AnnouncementDialog>;
+}
+
+export default function MesPcnRecords({onOpenInternal}) {
+  const {data:overview,refresh:refreshOverview}=useApp();
+  const canEdit=overview.user.role==='reviewer',pending=new URLSearchParams(location.search).get('mes')==='pending';
+  const [query,setQuery]=useState(''),[code,setCode]=useState(''),[page,setPage]=useState(1);
+  const [environmental,setEnv]=useState(pending?'yes':''),[erp,setErp]=useState(''),[linked,setLinked]=useState(pending?'no':'');
+  const [syncing,setSyncing]=useState(false),[syncMessage,setSyncMessage]=useState('');
+  const [result,setResult]=useState(null),[version,refresh]=useState(0),[selected,select]=useState(null);
+  const url='/api/mes/pcn?'+new URLSearchParams({query:query.trim(),code,page,environmental,erp,linked});
+  useEffect(()=>{
+    const request=new AbortController();
+    const timer=setTimeout(()=>{
+      api(url,undefined,request.signal).then(data=>{
+        if(!request.signal.aborted)setResult({url,version,data});
+      }).catch(error=>{if(!request.signal.aborted)setResult(prev=>({url,version,error,data:prev?.url===url?prev.data:null}));});
+    },180);
+    return ()=>{clearTimeout(timer);request.abort();};
+  },[url,version]);
+  function showItems(pcnCode) {
+    select(null);setCode(pcnCode);setQuery('');setPage(1);setEnv('');setErp('');setLinked('');
+  }
+  const ready=result?.url===url&&result.version===version;
+  const data=result?.url===url?result.data:null,last=data?.last_run;
+  useEffect(()=>{
+    if(last?.status!=='running')return;
+    const id=setTimeout(()=>refresh(v=>v+1),3000);return ()=>clearTimeout(id);
+  },[last?.status,version]);
+  async function syncNow(){
+    setSyncing(true);setSyncMessage('');
+    try{const r=await api('/api/mes/pcn/sync',{});
+      setSyncMessage(r.status==='running'?'已在后台同步。':r.status==='failed'?r.message:'五分钟内已发起过同步，可查看最近结果。');
+      refresh(v=>v+1);
+    }catch(e){setSyncMessage(e.message)}finally{setSyncing(false)}
+  }
+  function openInternal(id){select(null);refresh(v=>v+1);onOpenInternal(id);refreshOverview().catch(()=>{});}
+  const filters=[['影响描述关键词',environmental,setEnv,'包含“环保”','不含“环保”'],['ERP 料号',erp,setErp,'已同步','待同步'],
+    ['内部评估',linked,setLinked,'已转入','未转入']];
+  return <Panel title="MES 供应商变更记录">
+    <div className="toolbar">
+      <Field label="查询 MES 变更" type="search" placeholder="PCN 编码、物料编码、供应商或厂家型号"
+        value={query} maxLength={256} onChange={value=>{setQuery(value);setPage(1);}}/>
+      {code&&<><span>当前 PCN　{code}</span><Btn quiet onClick={()=>showItems('')}>查看全部 PCN</Btn></>}
+      {filters.map(([label,value,set,yes,no])=><Field key={label} label={label} value={value} options={[['','全部'],['yes',yes],['no',no]]} onChange={v=>{set(v);setPage(1);}}/>)}
+      <Btn quiet onClick={()=>refresh(v=>v+1)}>刷新列表</Btn>
+      {canEdit&&<Btn quiet disabled={syncing||last?.status==='running'} onClick={syncNow}>立即同步 MES</Btn>}
+    </div>
+    {syncMessage&&<p role="status">{syncMessage}</p>}
+    {ready&&<ErrorText error={result.error}/>}
+    {!ready&&!data&&<p role="status">正在读取 MES 变更记录…</p>}
+    {data&&<>
+      <p className="hint" role="status">共 {data.pcn_count} 份 PCN，{data.total} 条物料明细
+        {data.last_success&&' · 最近成功同步 '+localMinute(data.last_success.finished_at)}</p>
+      {last?.status==='failed'&&<p className="gap-note" role="status">最近一次同步失败。{last.message}</p>}
+      {last?.status==='running'&&<p className="hint" role="status">正在从 MES 同步。</p>}
+      <Table rows={data.records} cols={columns} columnLabels={headings}
+        compactColumns={['code','item','impact','erp_status','internal_status']} mobileColumns={['code','item','internal_status']}
+        empty={query||code?'没有匹配的 MES 变更记录。':'暂无已同步的 MES 变更记录。'}
+        renderCell={(key,row)=>({
+          applied_at:localMinute(row.applied_at,{alreadyLocal:true}),erp_status:row.in_erp_item?'已同步':'待同步',
+          bom_status:row.project_count+' / '+row.bom_count,supply_status:row.supplier_matches.map(x=>x.code).join('、')||'暂无匹配',
+          internal_status:row.internal_id?row.internal_id+' · '+row.internal_state:'未转入'
+        })[key]}
+        actions={row=><Btn link onClick={()=>select(row)}>查看变更详情</Btn>}/>
+      {data.total>data.page_size&&<div className="actions">
+        <Btn quiet disabled={data.page<=1} onClick={()=>setPage(data.page-1)}>上一页</Btn>
+        <span>第 {data.page} / {Math.ceil(data.total/data.page_size)} 页</span>
+        <Btn quiet disabled={data.page*data.page_size>=data.total} onClick={()=>setPage(data.page+1)}>下一页</Btn>
+      </div>}
+    </>}
+    {selected&&<PcnDetail record={selected} onClose={()=>select(null)} onShowItems={showItems} onOpenInternal={openInternal} canEdit={canEdit}/>}
+  </Panel>;
+}

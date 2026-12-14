@@ -11,7 +11,7 @@ EnvironmentFile=/etc/env-workbench.env
 Environment=PYTHONUNBUFFERED=1
 Environment=TZ=Asia/Shanghai
 Environment=ENV_TRUST_PROXY=1
-ExecStart=/opt/env-workbench/.venv/bin/gunicorn --bind 127.0.0.1:8765 --workers 2 --threads 4 --timeout 120 wsgi:application
+ExecStart=/opt/env-workbench/.venv/bin/gunicorn --bind 127.0.0.1:8765 --workers 4 --threads 4 --timeout 120 wsgi:application
 Restart=on-failure
 RestartSec=5
 UMask=0027

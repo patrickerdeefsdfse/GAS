@@ -23,6 +23,8 @@ install -d -m 755 /opt/env-workbench
 if [ "$source_dir" != /opt/env-workbench ]; then
     rsync -a --chown=root:root --chmod=D755,F644 --exclude=.venv --exclude=data --exclude=__pycache__ --exclude=tests --exclude=node_modules --exclude=.git "$source_dir/" /opt/env-workbench/
 fi
+# Lazy-loaded pages and tabs open during an upgrade still request their original hashed assets.
+# Build artifacts are cleaned in staging. Keep deployed generations available for those clients.
 (
     # These are public runtime packages. The unprivileged website user must read them.
     umask 022
@@ -52,6 +54,7 @@ if ! grep -q '^ENV_EXPORT_DIR=' /etc/env-workbench.env; then
 fi
 install -m 644 deploy/env-workbench.service deploy/env-workbench-notifications.service deploy/env-workbench-notifications.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-backup.service deploy/env-workbench-backup.timer /etc/systemd/system/
+install -m 644 deploy/env-workbench-mes-pcn.service deploy/env-workbench-mes-pcn.timer /etc/systemd/system/
 site_config="${ENV_NGINX_CONFIG:-deploy/nginx.conf}"
 if [ -z "${ENV_NGINX_CONFIG:-}" ] && [ -f /etc/nginx/sites-available/env-workbench ]; then
     site_config=/etc/nginx/sites-available/env-workbench
@@ -64,12 +67,23 @@ if ! cmp -s "$site_config" /etc/nginx/sites-available/env-workbench; then
     install -m 644 "$site_config" /etc/nginx/sites-available/env-workbench
 fi
 ln -sfn /etc/nginx/sites-available/env-workbench /etc/nginx/sites-enabled/env-workbench
+rm -f /etc/nginx/sites-enabled/default
+if [ -f /etc/nginx/nginx.conf ]; then
+    sed -i -E 's/^[[:space:]]*server_tokens[[:space:]]+[^;]+;/\tserver_tokens off;/' /etc/nginx/nginx.conf
+    sed -i -E 's/^[[:space:]]*worker_connections[[:space:]]+768;/\tworker_connections 2048;/' /etc/nginx/nginx.conf
+fi
+if [ -f deploy/nginx_tuning.conf ]; then
+    install -m 644 deploy/nginx_tuning.conf /etc/nginx/conf.d/env-workbench-tuning.conf
+fi
 nginx -t
 systemctl daemon-reload
 systemctl enable env-workbench.service
 systemctl restart env-workbench.service
 systemctl enable --now env-workbench-notifications.timer
 systemctl enable --now env-workbench-backup.timer
+if grep -q '^ENV_MES_PCN_USER_CODE=.' /etc/env-workbench.env; then
+    systemctl enable --now env-workbench-mes-pcn.timer
+fi
 systemctl start nginx
 systemctl reload nginx
 python3 - <<'PY'

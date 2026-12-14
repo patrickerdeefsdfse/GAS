@@ -1,6 +1,8 @@
+import {CatalogTable} from './Catalog';
+import ErpPendingReview from './ErpPendingReview';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,decode,terms} from './domain';
-import {Btn,ErrorText,Field,Panel,SearchTable,useApp} from './ui';
+import {Btn,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 
 const coreKinds={suppliers:'供应商',items:'物料',sources:'供货关系',bom:'BOM',orders:'订单事件'};
 const kinds={...coreKinds,manufacturers:'制造商及型号',processes:'供货工艺关系'};
@@ -62,6 +64,42 @@ function legacyRow(row) {
     legacy_kind:legacyActions[String(row.kind||row.api_name).toLowerCase()]||row.kind,
     outcome:legacyStatus[row.total_status]||statuses[row.total_status]||'待核对',
     result_counts:`已处理 ${row.applied??0} · 待处理 ${row.pending??0} · 失败 ${row.failed??0}`};
+}
+
+const inboxDefaults={method:'',status:'',q:'',from:'',to:''};
+function LegacyInbox({version,select}) {
+  const [filters,setFilters]=useState(inboxDefaults),[query,setQuery]=useState(inboxDefaults),[page,setPage]=useState(1);
+  const [attempt,retry]=useState(0);
+  const result=useErpRead('/api/erp-console/legacy?'+new URLSearchParams({...query,page}),version+':'+attempt);
+  const field=(key,value)=>setFilters(current=>({...current,[key]:value}));
+  const pages=Math.max(1,Math.ceil((result.data?.total||0)/50));
+  return <>
+    <form className="toolbar monitor-filters" onSubmit={event=>{event.preventDefault();select(null);setPage(1);setQuery({...filters});retry(attempt+1);}}>
+      <Field label="接口" value={filters.method} onChange={value=>field('method',value)}
+        options={[[ '', '全部接口'],...Object.entries(legacyActions)]}/>
+      <Field label="处理状态" value={filters.status} onChange={value=>field('status',value)}
+        options={[[ '', '全部状态'],['APPLIED','全部处理完成'],['PENDING','含待处理行'],['ERROR','含失败行']]}/>
+      <Field label="消息编号或接口名" type="search" value={filters.q} onChange={value=>field('q',value)} maxLength={240}/>
+      <Field label="接收日期从" type="date" value={filters.from} max={filters.to||undefined} onChange={value=>field('from',value)}/>
+      <Field label="至" type="date" value={filters.to} min={filters.from||undefined} onChange={value=>field('to',value)}/>
+      <button type="submit">查询</button>
+    </form>
+    {result.loading&&<p role="status">正在读取 ERP 收件记录…</p>}
+    <ErrorText error={result.error}/>
+    {result.data&&<>
+      <details><summary>全部接口收件汇总</summary>
+        <Table rows={result.data.summary.map(row=>({...row,kind:legacyActions[row.kind]||row.kind}))}
+          cols={['kind','batches','pending_batches','last_success_at']} columnLabels={{kind:'接口',batches:'已收批次',
+            pending_batches:'含待处理行的批次',last_success_at:'最近一批全部处理成功的收件时间'}}/>
+      </details>
+      <Table rows={result.data.messages.map(legacyRow)} cols={legacyColumns} mobileColumns={legacyColumns}
+        columnLabels={legacyLabels} actions={row=><Btn link onClick={()=>select(row)}>查看逐行回执</Btn>}
+        empty="没有符合条件的 ERP 收件记录。"/>
+      <div className="actions"><Btn quiet disabled={page<=1} onClick={()=>{select(null);setPage(page-1);}}>上一页</Btn>
+        <span role="status">第 {page} / {pages} 页 · 共 {result.data.total} 批</span>
+        <Btn quiet disabled={page>=pages} onClick={()=>{select(null);setPage(page+1);}}>下一页</Btn></div>
+    </>}
+  </>;
 }
 
 function LegacyPreview({detailUrl,kind,version}) {
@@ -190,7 +228,6 @@ export default function ErpConsole() {
   const [version,setVersion]=useState(0),[refreshing,setRefreshing]=useState(false),[refreshError,setRefreshError]=useState(null);
   const detailRef=useRef(null);
   const batches=useErpRead(view==='batches'?'/api/erp-console':null,version);
-  const legacy=useErpRead(view==='legacy'?'/api/erp-console/legacy':null,version);
   const detailUrl=selection&& (view==='batches'
     ? '/api/erp-console?'+new URLSearchParams({kind:selection.kind,batch_id:selection.batch_id})
     : view==='legacy'?legacyUrl(selection):'/api/bom/sources?'+new URLSearchParams({project:selection.project,bom:selection.bom}));
@@ -218,10 +255,8 @@ export default function ErpConsole() {
     setReferenceUrl(`/api/erp-console/reference/${kind}?${query}`);
   }
   const inScope=row=>scope==='all'||row.demo===(scope==='demo');
-  const rows=view==='legacy'?(legacy.data?.messages||[]).map(legacyRow):
-    (view==='batches'?(batches.data?.batches||[]).map(batchRow):overviewRows(data,view)).filter(inScope);
-  const listFilters=view==='legacy'?{legacy_kind:[...new Set(rows.map(row=>row.legacy_kind).filter(Boolean))],
-    outcome:[...new Set(rows.map(row=>row.outcome))]}:view==='batches'?
+  const rows=(view==='batches'?(batches.data?.batches||[]).map(batchRow):overviewRows(data,view)).filter(inScope);
+  const listFilters=view==='batches'?
     {batch_kind:[...new Set(rows.map(row=>row.batch_kind))],outcome:[...new Set(rows.map(row=>row.outcome))]}:
     view==='orders'?{outcome:[...new Set(rows.map(row=>row.outcome).filter(Boolean))]}:{};
   const taskIds=new Map((data.tasks||[]).map(task=>[String(task.id),task.id]));
@@ -239,7 +274,8 @@ export default function ErpConsole() {
   const mobileColumns=view==='legacy'?legacyColumns:[...(view==='batches'?batchColumns:mobileOverview[view]),'data_scope'];
   const selectionLabel=selection&&(view==='batches'?`批次 ${selection.batch_id}`:
     view==='legacy'?`消息 ${selection.message_id}`:`BOM ${selection.bom}`);
-  const listState=view==='batches'?batches:view==='legacy'?legacy:{};
+  const masterCatalog={items:'items',bom:'boms',suppliers:'suppliers',sources:'relations'}[view];
+  const listState=view==='batches'?batches:{};
 
   return <>
     {view!=='legacy'&&<p className="gap-note"><strong>联调演示</strong> · QA- 开头的主数据和订单仅用于验证接口及测试认证流程。</p>}
@@ -250,6 +286,7 @@ export default function ErpConsole() {
       <Btn quiet disabled={refreshing} onClick={reload}>{refreshing?'正在刷新…':'刷新 ERP 数据'}</Btn>
     </div>
     <ErrorText error={refreshError}/>
+    {data.user?.role==='reviewer'&&<ErpPendingReview/>}
     <div className="workbench-tabs" role="group" aria-label="ERP 联调数据类别">
       {Object.entries(views).map(([key,label])=><button key={key} type="button" aria-pressed={view===key}
         onClick={()=>changeView(key)}>{label}</button>)}
@@ -272,9 +309,11 @@ export default function ErpConsole() {
       {view==='batches'&&<p className="hint">显示最近 100 个接收批次。逐行回执可核对失败原因与触发的任务。</p>}
       {view==='legacy'&&<p className="hint">查看旧接口的来件、逐行处理情况及原始报文。接收成功只表示报文已保存，待处理的行尚未进入业务流程。</p>}
       {view==='orders'&&<p className="hint">订单事件记录接收时的处理结果。点击「查看流程」可核对当前流程状态。</p>}
-      {listState.loading?<p className="hint" role="status">正在读取 ERP 记录…</p>:
+      {view==='legacy'?<LegacyInbox version={version} select={select}/>:listState.loading?<p className="hint" role="status">正在读取 ERP 记录…</p>:
         listState.error?<><ErrorText error={listState.error}/><Btn quiet onClick={()=>setVersion(value=>value+1)}>重试读取</Btn></>:
-          <SearchTable key={view+':'+scope} rows={rows} cols={columns} mobileColumns={mobileColumns}
+          masterCatalog?<CatalogTable key={view+':'+scope} kind={masterCatalog} filters={{scope}}
+            prepare={records=>overviewRows({[masterCatalog]:records},view)} cols={columns} mobileColumns={mobileColumns}
+            columnLabels={columnLabels} actions={rowAction}/>:<SearchTable key={view+':'+scope} rows={rows} cols={columns} mobileColumns={mobileColumns}
             columnLabels={view==='legacy'?legacyLabels:columnLabels} filters={listFilters} actions={rowAction}
             empty={view==='legacy'?'暂未收到 ERP 通过旧接口推送的报文。':
               scope==='demo'?`暂无联调演示${views[view]}。相关推送完成后会在这里显示。`:`当前范围暂无${views[view]}。`}/>}

@@ -1,0 +1,20 @@
+.filter-heading{display:inline-flex;gap:.18rem;align-items:center;line-height:1.4;vertical-align:middle}
+th .filter-heading button.filter-trigger{display:inline-grid;place-items:center;width:1.48rem;min-height:1.48rem;padding:0;margin:0;color:#527568;border:none;background:transparent;box-shadow:none;border-radius:6px}
+th .filter-heading button.filter-trigger:hover,th .filter-heading button.filter-trigger:focus-visible{background:#cee8dd;color:#10583c}
+th .filter-heading button.filter-trigger.has-filter{background:var(--primary);color:#fff}
+dialog.column-search-popup{position:fixed;inset:auto;max-width:calc(100vw - 16px);width:17.6rem;max-height:calc(100dvh - 16px);height:auto;margin:0;padding:0;color:var(--ink);background:white;border:1px solid #c2d7ce;border-radius:12px;box-shadow:0 12px 34px #142d2633;white-space:normal;overflow:auto}
+dialog.column-search-popup::backdrop{background:#12362a0a}
+dialog.column-search-popup>div{padding:14px 16px 16px;display:grid;gap:12px}
+.column-search-popup .column-search-title,.column-search-popup .column-search-actions{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.column-search-popup .column-search-actions button{flex:1}
+.column-search-popup .column-search-title button{padding:0;width:32px;min-height:32px;line-height:1;background:var(--wash);color:#355145;font-size:1.35rem}
+.column-search-popup input[type=search],.column-search-popup select{margin:0;width:100%;min-width:0;min-height:44px;max-width:none;padding:8px 10px;box-sizing:border-box;font-size:var(--font-ui)}
+.active-columns{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:4px 0 10px}
+.active-columns button{margin:0;display:inline-flex;align-items:center;gap:8px;max-width:100%;font-weight:550;font-size:var(--font-meta);background:#e4f4eb;border:1px solid #b3d8c6;color:#125c40;border-radius:8px;min-height:34px;padding:5px 10px}
+.active-columns button span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.active-columns button.reset-columns{background:transparent;border-color:transparent;color:#41675b;text-decoration:underline;text-underline-offset:3px}
+.supplier-identity{display:inline-flex;flex-direction:column;align-items:flex-start;vertical-align:middle;white-space:normal;overflow-wrap:anywhere;gap:2px;max-width:100%;line-height:1.45}
+.supplier-full-name{color:var(--muted);font-size:var(--font-meta);font-weight:500}
+td:has(.supplier-full-name){min-width:10.5rem}
+.mobile-column-filter{margin-bottom:9px}
+@media(max-width:768px){td:has(.supplier-full-name){min-width:0}}

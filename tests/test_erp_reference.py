@@ -24,13 +24,13 @@ class ErpReferenceTest(DatabaseCase):
     def push(self, kind, batch, record):
         response = self.direct.post(f"{BASE}/batches/{kind}", json={"batch_id": batch, "records": [record]})
         self.assertEqual(response.status_code, 200, response.json)
-        return response.json["rows"][0]["status"]
+        return response.json["DATA"]["rows"][0]["status"]
 
     def reference(self, kind, query):
         response = self.direct.get(f"{BASE}/reference/{kind}", query_string=query)
         self.assertEqual(response.status_code, 200, response.json)
         self.assertNotIn("Set-Cookie", response.headers)
-        return response.json
+        return response.json["DATA"]
 
     def test_process_does_not_invent_a_source_and_resolves_model_after_catalog_arrives(self):
         missing_model = {**IDENTITY, "is_default": True}

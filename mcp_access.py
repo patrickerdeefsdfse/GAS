@@ -1,6 +1,7 @@
 """Employee-issued, revocable access to the workbench's DSH workflow tools."""
 import hashlib
 import json
+import os
 import re
 import secrets
 import time
@@ -13,18 +14,29 @@ from core import audit, connect, one
 from mcp_platform import SUPPORTED_VERSIONS, TOOLS, catalogue, dispatch
 from monitoring import MCP_AUDIT_ACTION, request_id
 
-ENDPOINT = "https://gas.megmeet.com/mcp"
-PATCH = """- insert:
+ORIGIN = "https://gpm.megmeet.com"
+ENDPOINT = ORIGIN + "/mcp"
+TTL = 30 * 24 * 3600
+
+
+def _public_origin():
+    return os.environ.get("ENV_IAM_PUBLIC_ORIGIN", "").strip().rstrip("/") or ORIGIN
+
+
+def _dsh_patch(endpoint):
+    return f"""- insert:
     - id: mcp-gas
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         serverName: gas
         transport: streamable-http
-        url: https://gas.megmeet.com/mcp
+        url: {endpoint}
         headers:
           Authorization: 'Bearer YOUR_MCP_TOKEN'
 """
-TTL = 30 * 24 * 3600
+
+
+PATCH = _dsh_patch(ENDPOINT)
 
 
 def iam_employee(user):
@@ -46,7 +58,8 @@ def register_mcp(app, database):
     def mcp_catalog():
         if not iam_employee(g.user):
             return jsonify(error="请以公司 IAM 员工身份访问插件平台"),403
-        return jsonify(endpoint=ENDPOINT,dsh_config=PATCH,tools=catalogue(g.user),
+        endpoint = _public_origin() + "/mcp"
+        return jsonify(endpoint=endpoint,dsh_config=_dsh_patch(endpoint),tools=catalogue(g.user),
                        credential=credential_info(g.db,g.user["name"]))
 
     @app.post("/api/mcp/credential")
@@ -73,7 +86,7 @@ def register_mcp(app, database):
 
     @app.route("/mcp",methods=["GET","POST"],provide_automatic_options=False)
     def mcp_rpc():
-        if "Origin" in request.headers and request.headers["Origin"] != "https://gas.megmeet.com":
+        if "Origin" in request.headers and request.headers["Origin"] != _public_origin():
             return jsonify(error="来源无效"),403
         if request.query_string:
             return jsonify(error="MCP 凭据和参数须通过请求头和消息体传入"),400
