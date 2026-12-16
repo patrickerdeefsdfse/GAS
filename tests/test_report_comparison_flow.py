@@ -135,8 +135,8 @@ class ReportComparisonFlowTests(WorkbenchCase):
         correct = self.compare_payload(sha, raw)
         reader = self.app.test_client()
         with closing(connect(self.database)) as db, db:
-            account(db, "iam:qa-report-reader", secrets.token_urlsafe(18), "reader")
-        sign_in_fixture(reader, self.database, "iam:qa-report-reader")
+            account(db, "qa-report-reader", secrets.token_urlsafe(18), "reader")
+        sign_in_fixture(reader, self.database, "qa-report-reader","service")
         self.clients["reader"] = reader
         for user in ("vendor", "reader", "erp"):
             self.get(path, user=user, status=403)

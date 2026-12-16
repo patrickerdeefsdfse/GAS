@@ -34,12 +34,32 @@ dialog.gpm-manual[open]{display:flex;flex-direction:column}
 .gpm-manual nav button>span:first-child{font-size:.84em;font-variant-numeric:tabular-nums;color:#627a70}
 .gpm-manual nav button[aria-current],.gpm-manual nav button:hover,.gpm-manual .manual-x:hover{background:#dcefe5;color:#14563d}
 .gpm-manual nav button[aria-current]{font-weight:650}
-.manual-page{display:flex;min-height:0;flex-direction:column}
-.gpm-manual article{padding:clamp(24px,3.5vw,52px) clamp(26px,4.1vw,64px);overflow-y:auto;overflow-wrap:anywhere;overscroll-behavior:contain;flex:1;outline-offset:-3px}
+.manual-page{display:flex;min-height:0;min-width:0;flex-direction:column}
+.gpm-manual article{padding:clamp(20px,2.3vw,34px) clamp(24px,3.4vw,48px);overflow-y:auto;overflow-wrap:anywhere;overscroll-behavior:contain;flex:1;outline-offset:-3px;scroll-padding-block:2rem}
 .manual-kicker{color:var(--accent);letter-spacing:.06em;font-size:.92rem;font-weight:600}
-.gpm-manual article h3{margin:10px 0 24px;font-size:clamp(22px,1.9vw,29px);line-height:1.45;color:var(--ink);text-wrap:balance}
-.gpm-manual article p{font-size:1.05rem;color:#293e37;margin:0 0 1em;line-height:1.94;white-space:pre-line}
-.gpm-manual mark{background:#f9e8a5;color:inherit;border-radius:2px}
+.gpm-manual article h3{margin:6px 0 20px;font-size:clamp(22px,1.9vw,29px);line-height:1.4;color:var(--ink);text-wrap:balance}
+.manual-copy{color:#2d423c;font-size:1rem;line-height:1.82;overflow-wrap:anywhere;letter-spacing:.006em}
+.learning-articles .manual-copy{margin:16px 0 8px;max-width:48rem}
+.manual-copy :is(p,ul,ol){margin:0 0 .88em;line-height:inherit;font-size:inherit;color:inherit}
+.manual-copy h4{font-size:1.08em;line-height:1.52;font-weight:700;margin:1.3em 0 .55em;color:#163e32}
+.manual-copy h4:first-child{margin-top:0}
+.manual-copy strong{color:#124e3c;font-weight:650}
+.manual-copy code{font:500 .9em/1.5 Consolas,monospace;background:#f1f5f3;border-radius:4px;padding:.08em .28em}
+.manual-copy .manual-action{box-decoration-break:clone;-webkit-box-decoration-break:clone;padding:.04em .22em;color:#11563e;background:#eaf4ee;border-radius:4px}
+.manual-copy .manual-action:not(.manual-route *){display:inline-block;max-width:100%;line-height:1.44}
+.manual-route{display:flex;align-items:baseline;gap:12px;margin:0 0 1.1em;padding:10px 15px;background:#eff7f3;border-radius:8px;font-size:.94em;line-height:1.65;font-weight:600;color:#124e3c}
+.manual-route>span{color:#496959;font-weight:500;font-size:.9em;padding-right:12px;border-right:1px solid #c4dbcf;flex-shrink:0}
+.manual-route .manual-action{background:none;padding:0}
+.manual-copy p.manual-note{margin:1.1em 0;padding:10px 15px;border-left:3px solid #d4a04d;color:#664b24;background:#fff9ed;font-size:.94em;line-height:1.74;border-radius:0 7px 7px 0}
+.manual-copy ul{padding-left:1.3em}
+.manual-copy ul li+li{margin-top:.35em}
+.manual-copy ul li::marker{color:#418369}
+.manual-copy .manual-steps{list-style:none;padding:0}
+.manual-steps>li{display:flex;align-items:flex-start;gap:.78em;line-height:1.78}
+.manual-steps>li+li{margin-top:.78em}
+.manual-steps>li>span{display:grid;place-items:center;flex:none;margin-top:.18em;min-width:1.75em;height:1.75em;padding:0 .2em;border-radius:2em;font-size:.84em;font-weight:650;line-height:1;color:#fff;background:#237057;font-variant-numeric:tabular-nums}
+.manual-steps>li>div,.manual-route>div{min-width:0}
+.gpm-manual mark,.manual-copy mark{background:#fae29a;color:#503911;border-radius:2px}
 .manual-pages{justify-content:space-between;padding:12px 24px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums;color:#567064;font-size:.9rem}
 .gpm-manual .manual-pages button{border:1px solid #d0e2d9;background:#f3faf6;color:var(--accent);min-height:40px;box-shadow:none;padding:7px 15px}
 .gpm-manual .manual-pages button:hover:not(:disabled){background:#e0f2e7}
@@ -52,7 +72,10 @@ dialog.gpm-manual[open]{display:flex;flex-direction:column}
   .manual-index{padding:10px 14px;gap:8px;border-bottom:1px solid var(--line);border-right:0}
   .gpm-manual .manual-index input,.gpm-manual .manual-index select{display:block;margin:0;width:100%;max-width:100%;min-width:0}
   .gpm-manual article{padding:20px}
-  .gpm-manual article p{font-size:1rem;line-height:1.8}
+  .manual-copy{font-size:.94rem;line-height:1.78}
+  .manual-route{padding:9px 11px;gap:9px}
+  .manual-route>span{padding-right:9px}
+  .manual-steps>li{gap:.56em}
   .manual-pages{padding:10px 14px max(10px,env(safe-area-inset-bottom))}
 }
 @media(max-width:460px){

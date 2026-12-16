@@ -49,6 +49,35 @@ class MineralNotificationTests(DatabaseCase):
     def work(self):
         return run_once(self.db,self.sent.append,clock=lambda:self.now)
 
+    def test_plan_schedule_at_nine_and_stop_on_compliance(self):
+        self.contact()
+        from mineral_survey import _plan_scope
+        key=self.task(due="2027-01-31")
+        with self.db:
+            self.db.execute("update mineral_task set state='COMPLETE' where id=?",(key,))
+            self.db.execute("insert into mineral_blob(sha,data) values('plan',?)",(b'plan',))
+            self.db.execute("""insert into mineral_file(id,task,factory,kind,version,filename,sha,created,active,submitted,
+              submitted_plan,submitted_due,plan_scope,evaluated) values('file',?,'Fab','CMRT','1','plan.xlsx','plan',?,1,1,
+              'plan','2026-12-04',?,?)""",(key,self.now.isoformat(),_plan_scope([{'verdict':'unlisted'}]),json.dumps([{"verdict":"unlisted"}])))
+        self.now=self.now.replace(hour=0,minute=59)
+        self.work()
+        self.assertEqual(self.sent,[])
+        self.now+=timedelta(minutes=1)
+        self.work()
+        self.work()
+        self.assertEqual(len(self.sent),1)
+        self.assertIn("2026-12-04",self.sent[0]["body"])
+        self.now+=timedelta(days=10)
+        self.work()
+        self.work()
+        self.assertEqual(len(self.sent),2)
+        self.assertIn("已逾期",self.sent[-1]["body"])
+        with self.db:
+            self.db.execute("update mineral_file set evaluated=? where id='file'",(json.dumps([{"verdict":"compliant"}]),))
+        self.now+=timedelta(days=7)
+        self.work()
+        self.assertEqual(len(self.sent),2)
+
     def test_scheduled_digest_only_for_actionable_tasks(self):
         self.contact()
         first=self.task(title="调查甲")
@@ -70,7 +99,7 @@ class MineralNotificationTests(DatabaseCase):
         self.assertEqual(len(self.sent),2)
         self.assertIn("调查乙",self.sent[-1]["body"])
         self.assertNotIn("调查甲",self.sent[-1]["body"])
-        self.assertIn(mineral_mail.OVERDUE,self.sent[-1]["body"])
+        self.assertIn("催办",self.sent[-1]["subject"])
         self.now+=timedelta(days=7)
         self.work()
         self.assertEqual(len(self.sent),3)
@@ -93,9 +122,12 @@ class MineralNotificationTests(DatabaseCase):
             self.db.execute("insert into mineral_blob(sha,data) values('sample',?)",(b"synthetic",))
             data=[{"cid":"CID111111","name":"测试冶炼厂","status":"Non-Conformant","verdict":"noncompliant","list_version":"2026.12"},
                   {"cid":"CID222222","name":"其他记录","verdict":"compliant"}]
-            self.db.execute("""insert into mineral_file(id,task,factory,kind,version,filename,sha,created,active,evaluated)
-                              values(?,?,'测试原厂','CMRT','1','test.xlsx','sample',?,1,?)""",
-                            (uuid4().hex,task,self.now.isoformat(),json.dumps(data)))
+            for kind,submitted in (("CMRT",1),("EMRT",1),("CMRT",0)):
+                filename=kind+".xlsx" if submitted else "private-draft.xlsx"
+                self.db.execute("""insert into mineral_file(id,task,factory,kind,version,filename,sha,created,active,submitted,evaluated)
+                                  values(?,?,'测试原厂',?,'1',?,'sample',?,?,?,?)""",
+                                (uuid4().hex,task,kind,filename,self.now.isoformat(),
+                                 0 if submitted and kind=="CMRT" else 1,submitted,json.dumps(data)))
         self.event(task,correction=True)
         self.work()
         message=self.sent[-1]
@@ -104,8 +136,13 @@ class MineralNotificationTests(DatabaseCase):
         with closing(book):
             cells=list(book.active.values)
         self.assertEqual(len(cells),2)
-        self.assertIn("CID111111",cells[1])
-        self.assertNotIn("CID222222",cells[1])
+        self.assertIn("报告类型",cells[0])
+        self.assertEqual({r[cells[0].index("报告类型")] for r in cells[1:]},{"CMRT"})
+        for row in cells[1:]:
+            self.assertEqual(row[:2],(self.code,"合成调查厂商"))
+            self.assertIn("CID111111",row)
+            self.assertNotIn("CID222222",row)
+            self.assertNotIn("private-draft.xlsx",row)
         sender=configured_sender({"ENV_SMTP_HOST":"example.invalid","ENV_SMTP_FROM":"test@example.invalid"})
         with patch("notification_worker.smtplib.SMTP") as smtp:
             sender(message)

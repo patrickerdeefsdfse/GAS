@@ -7,6 +7,7 @@ import time
 import unicodedata
 
 from core import one, require, rows
+from paging import log_page
 from reports import ROHS_KEYS, rohs_not_detected
 
 
@@ -67,14 +68,14 @@ def record_rohs_submission(db,material,revision,report):
                       matched=ai_rohs_submission_stat.matched+excluded.matched""",(epoch,issuer_group,key,matched))
 
 
-def usage_dashboard(db, period, before=None):
+def usage_dashboard(db, period, before=None, page=None, through=None):
     days={"24h":1,"7d":7,"30d":30}
     require(period in days,"请选择近 24 小时、7 天或 30 天")
     require(before is None or before.isascii() and before.isdigit() and len(before)<=19 and
             0<int(before)<2**63,"调用记录翻页位置无效")
     since=int(time.time())-days[period]*86400
-    base=""" from ai_provider_call c left join ai_call_usage u on u.call_id=c.id
-             where c.occurred_epoch>=?"""
+    source="ai_provider_call c left join ai_call_usage u on u.call_id=c.id"
+    base=" from "+source+" where c.occurred_epoch>=?"
     totals=("count(*) as calls, count(u.total_tokens) as with_usage, count(u.request_bytes) as with_request_bytes, "
             "count(u.response_bytes) as with_response_bytes, "
             "count(case when c.outcome='SUCCESS' then 1 end) as successes, "
@@ -101,12 +102,12 @@ def usage_dashboard(db, period, before=None):
     columns="""c.id,c.occurred_at,c.model,c.outcome,c.http_status,c.duration_ms,c.request_id,u.feature,u.served_model,
         (select r.actor from request_log r where r.request_id=c.request_id) as actor,"""+",".join("u."+k for k in COUNTERS)
     params=[since]
-    recent_sql="select "+columns+base
+    clauses=["c.occurred_epoch>=?"]
     if before is not None:
-        recent_sql+=" and c.id<?"
+        clauses.append("c.id<?")
         params.append(int(before))
-    recent=rows(db,recent_sql+" order by c.id desc limit 21",*params)
+    recent,paging=log_page(db,columns,source,"c.id",clauses,params,20,page,through,before)
     agreement=rows(db,"""select issuer_group,substance,sum(compared) compared,sum(matched) matched from ai_rohs_submission_stat
                          where occurred_epoch>=? group by issuer_group,substance order by issuer_group,substance""",since)
     return dict(period=period,totals=overview,features=features,daily=daily,local=local,recent=recent[:20],
-                rohs_agreement=agreement,next_before=recent[19]["id"] if len(recent)>20 else None)
+                rohs_agreement=agreement,next_before=recent[19]["id"] if len(recent)>20 else None,**paging)

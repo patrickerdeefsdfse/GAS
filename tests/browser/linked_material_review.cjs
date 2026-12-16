@@ -77,12 +77,15 @@ const errors=[],posts=[];
     review_stage=stage;
     await btn(actions,'通过').click();await btn(dlg,'确认通过').waitFor();await page.keyboard.press('Escape');
     assert.deepEqual(posts,[]);
+    // An automatic assignment is not an explicit start. On retry reuse the first successful claim.
+    review_stage={...stage,reviewer:'QA-reviewer',started_at:null};
     canApprove=false;
     await btn(actions,'通过').click();await btn(dlg,'确认通过').click();await dlg.getByText(/请先核实豁免条款/).waitFor();
     canApprove=true;
     await btn(dlg,'确认通过').click();await page.getByText(/第 2 版已通过/).waitFor();
     await page.getByRole('cell',{name:'通过',exact:true}).waitFor();
     await load();
+    review_stage=stage;
     await btn(actions,'驳回').click();await btn(dlg,'确认驳回').waitFor();
     await dlg.locator('textarea').fill('   ');assert.ok(await btn(dlg,'确认驳回').isDisabled());
     await dlg.locator('textarea').fill('请补充清晰报告');await btn(dlg,'确认驳回').click();

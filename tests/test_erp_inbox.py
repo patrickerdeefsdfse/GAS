@@ -81,3 +81,92 @@ class ErpInboxTests(DatabaseCase):
         self.assertEqual((result["pending_rows"],result["applied_rows"]),(1,0))
         with self.db:
             self.assertEqual(one(self.db,"select active from relation")["active"],0)
+
+    def test_erp_retransmit_cannot_reenable_newer_disabled_source_or_issue_task(self):
+        original=self.send("syncpartsupplierrel","older",SOURCE)
+        for kind,record in (("syncsupplier",SUP),("syncpart",ITEM),("syncpartmpnrel",MF)):
+            self.send(kind,"seed",record)
+        self.send("syncpartsupplierrel","disable",{**SOURCE,"SUPPLIER_STATUS":"0"})
+        for _ in range(2):
+            self.assertEqual(self.send("syncpartsupplierrel","older",SOURCE),original)
+        self.send("syncflow","after-replay",FLOW)
+        with self.db:
+            self.assertEqual(one(self.db,"select active from relation")["active"],0)
+            old=json.loads(one(self.db,"select result from erp_legacy_message where id=?",original)["result"])
+            self.assertEqual(old["pending"],1)
+            self.assertIn("保留现状",old["rows"][0]["reason"])
+            for table in ("task","notice"):
+                self.assertEqual(one(self.db,f"select count(*) n from {table}")["n"],0)
+        self.send("syncpartsupplierrel","real-update",SOURCE)
+        with self.db:
+            self.assertEqual(one(self.db,"select active from relation")["active"],1)
+
+    def test_single_archive_replay_preserves_newer_enable_and_accepts_missing_model(self):
+        second={**SOURCE,"MPN_MODEL_ID":"099","MPN_MODEL":"M2"}
+        original=self.send("syncpartsupplierrel","older",{**SOURCE,"SUPPLIER_STATUS":"0"},second)
+        for kind,record in (("syncsupplier",SUP),("syncpart",ITEM),("syncpartmpnrel",MF)):
+            self.send(kind,"seed",record)
+        self.send("syncpartsupplierrel","newer",SOURCE)
+        with self.db:
+            self.db.execute("begin immediate")
+            before=one(self.db,"select raw_payload,digest from erp_legacy_message where id=?",original)
+            outcome=retry(self.db,original,"tester")
+            self.assertEqual((outcome["pending"],outcome["newly_applied"]),(1,1))
+            self.assertEqual(retry(self.db,original,"tester")["newly_applied"],0)
+            self.assertEqual(one(self.db,"select count(*) n from relation where active=1")["n"],2)
+            self.assertEqual(one(self.db,"select raw_payload,digest from erp_legacy_message where id=?",original),before)
+
+    def test_pending_newer_change_can_replace_older_status_once_dependency_arrives(self):
+        self.send("syncsupplier","seed",SUP)
+        self.send("syncpart","seed",ITEM)
+        self.send("syncpartmpnrel","disabled",{**MF,"MPN_ENABLE":"0"})
+        self.send("syncpartsupplierrel","initial",{**SOURCE,"SUPPLIER_STATUS":"0"})
+        with patch("erp_legacy.utc_now",return_value="2099-10-01T12:00:00.000000+00:00"):
+            enable=self.send("syncpartsupplierrel","enable",SOURCE)
+        self.send("syncpartmpnrel","enabled",MF)
+        with self.db:
+            self.db.execute("begin immediate")
+            self.assertEqual(retry(self.db,enable,"tester")["newly_applied"],1)
+            self.assertEqual(one(self.db,"select active from relation")["active"],1)
+
+    def test_repeated_unchanged_disable_still_supersedes_pending_enable(self):
+        self.send("syncsupplier","seed",SUP)
+        self.send("syncpart","seed",ITEM)
+        self.send("syncpartmpnrel","disabled",{**MF,"MPN_ENABLE":"0"})
+        disabled={**SOURCE,"SUPPLIER_STATUS":"0"}
+        self.send("syncpartsupplierrel","initial",disabled)
+        self.send("syncpartsupplierrel","enable",SOURCE)
+        self.send("syncpartsupplierrel","still-disabled",disabled)
+        self.send("syncpartmpnrel","enabled",MF)
+        self.send("syncpartsupplierrel","enable",SOURCE)
+        with self.db:
+            self.assertEqual(one(self.db,"select active from relation")["active"],0)
+
+    def test_previously_pending_source_rows_follow_their_original_batch_order(self):
+        disabled={**SOURCE,"SUPPLIER_STATUS":"0"}
+        mid=self.send("syncpartsupplierrel","multiple",SOURCE,disabled)
+        self.send("syncsupplier","seed",SUP)
+        self.send("syncpart","seed",ITEM)
+        self.send("syncpartsupplierrel","multiple",SOURCE,disabled)
+        with self.db:
+            self.assertEqual(one(self.db,"select active from relation")["active"],0)
+            self.assertEqual(json.loads(one(self.db,"select result from erp_legacy_message where id=?",mid)["result"])["pending"],0)
+
+    def test_replaying_old_unmapped_masters_cannot_replace_more_recent_data(self):
+        # Earlier mapping versions could retain unmapped master rows as pending.
+        for kind,record,update in (("syncsupplier",SUP,{"STATUS":"0"}),("syncpart",ITEM,{"NAME":"新名称"}),
+                                   ("syncpartmpnrel",MF,{"MPN_ENABLE":"0"})):
+            original=self.send(kind,"original",record)
+            with self.db:
+                pending={"applied":0,"pending":1,"failed":0,"rows":[{"row":1,"status":"PENDING","reason":"未映射"}]}
+                self.db.execute("update erp_legacy_message set result=? where id=?",(json.dumps(pending),original))
+            self.send(kind,"latest",{**record,**update})
+            self.send(kind,"original",record)
+            with self.db:
+                current=json.loads(one(self.db,"select result from erp_legacy_message where id=?",original)["result"])
+                self.assertEqual(current["pending"],1)
+        with self.db:
+            self.assertEqual(one(self.db,"select active from supplier_master where code=?",SUP["CODE"])["active"],0)
+            self.assertEqual(one(self.db,"select description from item where code=?",ITEM["CODE"])["description"],"新名称")
+            maker=one(self.db,"select payload from erp_reference where kind='manufacturers'")
+            self.assertFalse(json.loads(maker["payload"])["active"])

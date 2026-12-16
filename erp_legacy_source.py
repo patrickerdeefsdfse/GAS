@@ -5,6 +5,7 @@ import sqlite3
 
 from core import js,one,require,rows
 from erp import source_record
+from erp_legacy import predates_retry
 from erp_record_details import reference_key,store_reference
 from erp_reference import clean_text,reference_record,stored_reference
 from erp_v2 import certification_request
@@ -184,15 +185,35 @@ def project_source(db,row,user):
         require(len(flags)<=1,"默认供应商标记互不一致。")
         if flags:
             details["is_default"]=next(iter(flags))
-        previous=(_identity(db,native) or {}).get("record",{})
+        key=tuple(native[k] for k in ("item","supplier","mpn","brand"))
+        identity=_identity(db,native)
+        previous=identity["record"] if identity else {}
+        replayed=user.get("erp_replayed_sources")
+        if replayed is not None and key not in replayed:
+            source=reference_record(db,"sources",native)
+            if rel or source or identity:
+                # Native writes may have no legacy sequence, and a manual edit
+                # can even leave the old ERP reference unchanged. Preserve both.
+                saved=source["record"] if source else {}
+                need(rel and source and saved.get("active")==bool(rel["active"])
+                     and saved.get("exempt")==rel["exempt"]
+                     and predates_retry(user,source["updated_at"])
+                     and (not identity or (previous.get("archive_id",0)<user["erp_legacy_archive_id"]
+                                            and predates_retry(user,identity["updated_at"]))),
+                     "供货关系已有更新或变更顺序不明，已保留现状，请核对后由 ERP 推送最新状态。")
         result=source_record(db,{**native,"active":active,"exempt":rel["exempt"] if rel else "",
                                  "details":details},user)
-        store_reference(db,LEGACY_IDENTITIES,tuple(native[k] for k in ("item","supplier","mpn","brand")),
+        # An unchanged status from a newer receipt is still newer. Retain the
+        # archive order privately, without exposing it in the native ERP payload.
+        store_reference(db,LEGACY_IDENTITIES,key,
                         {**native,"manufacturer_code":details["manufacturer_code"],
+                         "archive_id":user.get("erp_legacy_archive_id",0),
                          "model_id":details.get("model_id") or previous.get("model_id",""),
                          "model_name":details.get("model_name") or previous.get("model_name",""),
                          "brand_identity":"manufacturer_code" if native["brand"].startswith(MANUFACTURER_LABEL) else "commercial_brand",
                          "mpn_identity":"legacy_model_id" if native["mpn"].startswith(MODEL_LABEL) else "model"})
+        if replayed is not None:
+            replayed.add(key)
         return result
     except MissingMapping as exc:
         return {"status":"PENDING","reason":str(exc)}

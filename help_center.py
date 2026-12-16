@@ -13,6 +13,7 @@ class Section:
     anchor: str
     title: str
     text: str
+    keywords: tuple[str, ...] = ()
 
 
 def manual_path(role, language="zh"):
@@ -26,8 +27,15 @@ def manual_sections(role, language="zh"):
     sections = []
     for number, part in enumerate(re.split(r"(?m)^## ", text)[1:], 1):
         heading, _, content = part.partition("\n")
-        lines = [line for line in content.splitlines() if not line.startswith(("关键词：", "关键词:", "Keywords:"))]
-        sections.append(Section(f"s{number}", heading.strip(), "\n".join(lines).strip()))
+        lines, keywords = [], []
+        for line in content.splitlines():
+            meta = re.match(r"^(?:关键词|Keywords)[:：]\s*(.*)", line)
+            if meta:
+                keywords.extend(word.strip() for word in re.split(r"[、,，;；]",meta[1]) if word.strip())
+            else:
+                lines.append(line)
+        sections.append(Section(f"s{number}", heading.strip(), "\n".join(lines).strip(),
+                                tuple(dict.fromkeys(keywords))))
     if not sections:
         raise RuntimeError("操作手册缺少章节")
     return tuple(sections)

@@ -385,7 +385,7 @@ def supplier_revision(db, m, d, actor):
     return result
 
 
-def save_link(db, d, user, *, expiry_cache=None):
+def save_link(db, d, user, *, expiry_cache=None, pending_reviews=None):
     material = get_material(db,string(d,"material"),user)
     from reports import add_library_status
     if expiry_cache is None:
@@ -454,6 +454,11 @@ def save_link(db, d, user, *, expiry_cache=None):
             link_id=db.execute("""insert into link(item,material,path,quantity,weight,unit,valid_revision)
                                   values(?,?,?,?,?,?,?)""", values).lastrowid
         capture_link(db,link_id,None,user["name"],"建立材料关联")
+        if material["state"]=="REVIEW":
+            if pending_reviews is None:
+                flow_review.sync_linked_reviewers(db,[material])
+            else:
+                pending_reviews[material["id"]]=material
     return dict(saved=True,link_id=link_id,valid_revision=approval)
 
 
@@ -499,14 +504,16 @@ def batch_link(db, data, user):
             "请选择均质材料或已有结构，单次最多生成 500 条使用位置")
     count=0
     expiry_cache={}
+    pending_reviews={}
     for task in tasks:
         for entry in entries:
             require(isinstance(entry,dict) and all(k in entry for k in ("material","path","weight","unit")),
                     "请填写均质材料、使用位置和重量")
             values={k:entry[k] for k in ("material","path","weight","unit")}
             save_link(db,{**values,"quantity":entry.get("quantity",1),"item":task["item"],"task":task["id"],
-                          "batch_create":True},user,expiry_cache=expiry_cache)
+                          "batch_create":True},user,expiry_cache=expiry_cache,pending_reviews=pending_reviews)
             count+=1
+    flow_review.sync_linked_reviewers(db,pending_reviews.values())
     return {"saved":True,"positions":count,"tasks":targets}
 
 
@@ -681,6 +688,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
             db.execute("insert into task_final_material_checks(task_id,result,structure,closed_at) values(?,?,?,?)",
                        (t["id"],js({**checks,"snapshot":True,"round_token":None}),js(structure),
                         datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        flow_review.capture(db,t,"approve",actor,assessment=a,reusable=a["reusable"])
         flow_review.clear_stage(db,t)
         db.execute("update task set state='CLOSED' where id=?",(t["id"],))
         result = a
@@ -854,11 +862,14 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                         from ai_usage import record_rohs_submission
                         record_rohs_submission(db,mid,rev,reports["TEST"])
                 db.execute("update material set state=? where id=?",("REVIEW" if action=="submit" else "PUBLISHED",mid))
+                if action=="submit":
+                    flow_review.capture(db,m,"submit",actor,note=d.get("correction_note"))
                 if action=="approve":
                     flow_review.check_round(db,m,d,actor)
                     standard=one(db,"select version from standard where customer=? and active=1",COMPANY)
                     if (not standard or standard["version"] not in a18_policy.CONTROLLED_VERSIONS) and "expected_versions" in d:
                         result["approval_versions"]=flow_review.approval_versions(db,d)
+                    flow_review.capture(db,m,"approve",actor)
                     flow_review.clear_stage(db,m)
                     capture_material(db,mid,actor,"审核发布")
     elif action in ("composition","evidence","surveys"):

@@ -9,11 +9,25 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
   import {Context} from './ui';
   import {SupplierLanguage} from './SupplierLanguage';
   import MineralInvestigations from './MineralInvestigations';
+  import SupplierPortal from './SupplierPortal';
+  import {Navigation,supplierSections} from './WorkspaceNavigation';
   import './style.css';
   const root=createRoot(document.getElementById('root'));
   let serial=0;
+  function Portal({lang}){
+    const [page,navigate]=React.useState('工作台'),[pending,setPending]=React.useState(3);
+    const data={today:'2026-12-14',user:{role:'supplier',name:'offline',supplier:'S1'},
+      mineral_pending_count:pending,tasks:[],materials:[],contacts:[]};
+    return <Context.Provider value={{data,refresh:async()=>setPending(n=>n-1),navigate}}>
+      <SupplierLanguage.Provider value={lang}>
+        <Navigation sections={supplierSections} allowed={supplierSections.flatMap(([,items])=>items)} current={page} navigate={navigate} supplier/>
+        <React.Suspense fallback="loading"><SupplierPortal page={page} navigate={navigate} completedFirstContacts/></React.Suspense>
+      </SupplierLanguage.Provider>
+    </Context.Provider>;
+  }
+  window.portal=lang=>root.render(<Portal key={++serial} lang={lang}/>);
   window.show=([role,lang='zh'])=>root.render(
-    <Context.Provider key={++serial} value={{data:{today:'2026-12-14',user:{role,name:'offline'}}}}>
+    <Context.Provider key={++serial} value={{data:{today:'2026-12-14',user:{role,name:'offline'},mineral_review_count:role==='reviewer'?2:0}}}>
       <SupplierLanguage.Provider value={lang}><MineralInvestigations/></SupplierLanguage.Provider>
     </Context.Provider>);
 `},bundle:true,write:false,outfile:'mineral.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
@@ -25,7 +39,9 @@ const tasks=['Alpha','Beta','Gamma'].map((name,index)=>({
   state:'OPEN',factories:[name],can_submit:index<2,
 }));
 const file={name:'模板 A.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('synthetic-workbook')};
+const uploadError='公司文件仍处于加密状态，请联系 IT 核对本站网关权限。';
 const requests=[];
+let detail,filter,dismissNext=false;
 let releaseReplacement;
 let replacementStarted;
 const replacementReady=new Promise(resolve=>{replacementStarted=resolve;});
@@ -37,7 +53,23 @@ function reply(route){
   const routePath=url.pathname.replace(/^\/api\/minerals/,'');
   const ok=json=>route.fulfill({json});
   if(req.method()==='GET'){
-    if(routePath==='/tasks')return ok({items:tasks,total:3,page:1});
+    if(routePath==='/api/supplier/guide')return ok({seen:true});
+    if(routePath==='/statistics'){
+      const params=url.searchParams,kind=params.get('kind'),page=Number(params.get('page'));
+      const counts={CMRT:2,EMRT:1,corrections:1},correct=kind==='corrections';
+      const row={supplier:'S1',supplier_name:'Synthetic Co',factory:page===1?'Alpha':'Beta',classification:'电容类',
+        kind:correct?'CMRT':kind,cid:'CID001234',metal:kind==='EMRT'?'Copper':'Tin',name:'Smelter '+page,
+        year:2026,...(kind==='EMRT'?{}:{verdict:correct?'noncompliant':'compliant',status:correct?'Non-Conformant':'Conformant',list_version:'Q4'})};
+      return ok({items:[row],page,page_size:1,total:counts[kind],years:[2026],version:'Q4',counts});
+    }
+    if(routePath==='/boms'){
+      assert.equal(url.searchParams.get('q'),'QA 产品');
+      return ok({items:[{project:'QA 产品 & A',bom:'QA-BOM#7',item_count:2}]});
+    }
+    if(routePath==='/tasks'){
+      filter=url.searchParams.get('state');
+      return ok({items:tasks,total:3,page:1});
+    }
     if(routePath==='/suppliers'){
       assert.equal(url.searchParams.get('by'),'factory');
       return ok({items:[supplier,next]});
@@ -45,31 +77,73 @@ function reply(route){
     if(routePath==='/resources')return ok({items:[
       {id:'current',kind:'RMAP',version:'new',active:1,filename:'current.xlsx'},
       {id:'old',kind:'RMAP',version:'old',active:0,filename:'old.xlsx'},
+      {id:'template',kind:'EMRT',version:'current',active:1,filename:'emrt.xlsx'},
     ]});
+    if(detail&&routePath==='/tasks/'+detail.id)return ok(detail);
     if(routePath==='/tasks/'+tasks[0].id)return ok({...tasks[0],factories:[{name:'Alpha',reports:[
-      {kind:'CMRT',id:'old-cmrt',filename:'CMRT.xlsx',rows:[]},
-      {kind:'EMRT',id:'old-emrt',filename:'EMRT.xlsx',rows:[]},
+      {kind:'CMRT',id:'old-cmrt',filename:'CMRT.xlsx',unlisted_cids:[]},
+      {kind:'EMRT',id:'old-emrt',filename:'EMRT.xlsx'},
     ]}]});
     if(routePath==='/tasks/'+tasks[2].id)return ok({...tasks[2],factories:[{name:'Gamma',reports:[]}],remaining:1});
   }
   if(req.method()==='POST'){
     const multipart=req.headers()['content-type'].startsWith('multipart/form-data');
     if(multipart){
-      assert.equal(url.searchParams.get('filename'),file.name);
-      assert.equal(url.searchParams.get('size'),String(file.buffer.length));
+      assert.deepEqual(url.searchParams.getAll('filename'),[file.name]);
+      assert.deepEqual(url.searchParams.getAll('size'),[String(file.buffer.length)]);
+      assert.match(req.headers()['content-type'],/boundary=/);
       assert.ok(req.postDataBuffer().includes(file.buffer));
+      if(routePath==='/resources'||routePath==='/suppliers/preview'){
+        const parts=[...req.postDataBuffer().toString().matchAll(/Content-Disposition: form-data; name="([^"]+)"/gi)];
+        assert.deepEqual(parts.map(part=>part[1]),['file']);
+      }
     }
     requests.push({path:routePath,body:multipart?req.postDataBuffer().toString():req.postDataJSON()});
     if(routePath==='/suppliers/preview')return ok({items:[supplier],issues:[{row:3,code:'X',reason:'无匹配记录'}],total_rows:3,duplicate_count:1,invalid_count:1,valid_count:1});
+    if(routePath==='/resources'&&url.searchParams.get('version')==='encrypted'){
+      assert.equal(url.searchParams.get('kind'),'CMRT');
+      return route.fulfill({status:422,json:{error:uploadError,code:'company_encrypted_upload',upload_format:'tsd'}});
+    }
     if(routePath==='/tasks')return ok({count:6});
-    if(routePath==='/resources/old/retire'||routePath==='/resources')return ok({ok:true});
+    if(routePath==='/resources/old/retire'||routePath==='/resources/template/retire'||routePath==='/resources')return ok({ok:true});
     if(routePath==='/tasks/batch-submit')return ok({count:2});
     if(routePath==='/tasks/'+tasks[0].id+'/decision')return ok({ok:true});
+    if(detail&&routePath==='/tasks/'+detail.id+'/removal-plan'){
+      const {file_id,plan,plan_due,unlisted_scope}=requests.at(-1).body;
+      const reports=detail.factories[0].reports;
+      const report=reports.find(r=>r.id===file_id);
+      assert.ok(report);
+      assert.equal(unlisted_scope,report.unlisted_scope);
+      assert.ok(plan_due>=detail.server_today);
+      if(plan.includes('invalid'))return route.fulfill({status:400,json:{error:'请核对移除计划'}});
+      Object.assign(report,{needs_plan:false,removal_plan:plan,plan_due});
+      detail.needs_plan=reports.some(r=>r.needs_plan);
+      detail.can_submit=!detail.needs_plan;
+      return ok({ok:true});
+    }
+    if(detail&&routePath==='/tasks/'+detail.id+'/remove-report'){
+      const files=detail.factories[0].reports;
+      const draft=files.find(r=>r.id===requests.at(-1).body.file_id);
+      assert.ok(draft?.draft);
+      files.splice(files.indexOf(draft),1);
+      if(draft.can_restore)files.push({id:'prior',kind:'EMRT',filename:'restored.xlsx'});
+      return ok({ok:true});
+    }
+    if(detail?.upload&&routePath==='/tasks/'+detail.id+'/upload'){
+      const report=detail.upload;
+      detail.factories[0].reports.push(report);
+      detail.needs_plan=true;detail.can_submit=false;
+      delete detail.upload;
+      return ok({id:report.id,needs_plan:true});
+    }
     if(routePath==='/tasks/'+tasks[0].id+'/upload'){
       replacementStarted();
       return replacementResponse.then(()=>ok({ok:true}));
     }
-    if(routePath==='/tasks/'+tasks[2].id+'/upload')return route.fulfill({status:400,json:{error:'文件仍为密文'}});
+    if(routePath==='/tasks/'+tasks[2].id+'/upload'){
+      const wrongKind=requests.at(-1).body.includes('EMRT');
+      return route.fulfill({status:wrongKind?400:422,json:{error:wrongKind?'工作簿声明的报告类型与当前 CMRT / EMRT 上传栏不一致':uploadError}});
+    }
   }
   throw Error(routePath);
 }
@@ -88,10 +162,21 @@ async function replaceWhileReady(page){
   }finally{releaseReplacement();}
   await page.getByText('Reports uploaded and parsed.').waitFor();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.innerText==='Submit for review'&&!b.disabled));
+  const emrt=page.locator('.min-slot').filter({has:page.getByRole('heading',{name:'EMRT',exact:true})});
+  await emrt.locator('article input[type=file]').setInputFiles(file);
+  await emrt.getByText('Reports uploaded and parsed.').waitFor();
+  assert.match(requests.at(-1).body,/name="kind"\s+EMRT/);
+  assert.match(requests.at(-1).body,/name="replace_id"\s+old-emrt/);
+  assert.equal(await page.locator('.min-plan-dialog,.min-slot table').count(),0);
 }
 
 async function employee(page){
   await page.evaluate(()=>window.show(['reviewer']));
+  await page.getByText('待人工审核 2 项').waitFor();
+  const pending=page.waitForResponse(r=>new URL(r.url()).searchParams.get('state')==='REVIEW');
+  await button(page,'查看待审核调查').click();
+  await pending;
+  assert.equal(filter,'REVIEW');
   await button(page,'发起调查').click();
   await page.locator('[name=title]').fill('Test survey');
   assert.equal(await page.getByText('下载供应商编码模板').getAttribute('href'),'/api/minerals/supplier-template.xlsx');
@@ -114,14 +199,145 @@ async function employee(page){
     {code:'S1',factories:supplier.factories},{code:'S2',factories:['Alpha']},
   ]);
   await button(page,'模板与合规清单').click();
+  await button(page.locator('tr').filter({hasText:'emrt.xlsx'}),'删除当前版').waitFor();
+  assert.equal(await button(page,'删除当前版').count(),1);
+  await button(page,'删除当前版').click();
+  await page.getByText('已删除当前版本',{exact:false}).waitFor();
+  assert.equal(requests.at(-1).path,'/resources/template/retire');
   await button(page,'删除旧版').click();
   await page.getByText('已删除历史版本',{exact:false}).waitFor();
   assert.equal(requests.at(-1).path,'/resources/old/retire');
-  await page.locator('[name=version]').fill('test');
+  await page.locator('[name=version]').fill('encrypted');
   await page.locator('input[type=file]').setInputFiles(file);
+  const priorUploads=requests.length;
+  await button(page,'发布版本').click();
+  await page.getByRole('alert').filter({hasText:uploadError}).waitFor();
+  assert.equal(requests.length,priorUploads+1);
+  await page.locator('[name=version]').fill('test');
   await button(page,'发布版本').click();
   await page.getByText('已保存。',{exact:true}).waitFor();
   assert.equal(requests.at(-1).path,'/resources');
+  await page.locator('[name=kind]').selectOption('RMAP');
+  await page.locator('[name=version]').fill('Q4');
+  await page.locator('input[type=file]').setInputFiles(file);
+  await page.getByText(/清单需含 CID.*整改邮件/).waitFor();
+  const before=requests.length;
+  dismissNext=true;
+  await button(page,'更新合规清单').click();
+  assert.equal(requests.length,before);
+  assert.equal(await page.locator('[name=version]').inputValue(),'Q4');
+  const warn=page.waitForEvent('dialog'),update=page.waitForResponse(r=>r.url().includes('/resources?')&&r.request().method()==='POST');
+  await button(page,'更新合规清单').click();
+  const message=(await warn).message();
+  assert.match(message,/仅重新比对.*CMRT.*整改邮件/);
+  assert.doesNotMatch(message,/EMRT/);
+  assert.equal(await page.getByText('判定规则',{exact:true}).count(),0);
+  await update;
+  assert.equal(requests.at(-1).path,'/resources');
+}
+
+async function pendingSurveys(page,en){
+  await page.evaluate(lang=>window.portal(lang),en?'en':'zh');
+  const nav=page.locator('.workbench-nav');
+  await nav.locator('.mineral-nav-count').filter({hasText:'3'}).waitFor();
+  const metric=page.locator('.supplier-metric').filter({hasText:en?'Pending mineral surveys':'冲突矿产调查待办'});
+  assert.equal(await metric.locator('strong').innerText(),'3');
+  await button(nav,en?'Pending Tasks':'待办任务').click();
+  const banner=page.locator('.supplier-mineral-pending.has-tasks');
+  await banner.getByText('3').waitFor();
+  if(en)assert.doesNotMatch(await banner.innerText(),/[\u3400-\u9fff]/);
+  await button(banner,en?'Respond to surveys':'去办理调查').click();
+  await page.locator('.min-surveys').waitFor();
+  assert.equal(filter,'PENDING');
+  assert.equal(await button(page,'冶炼厂统计').count(),0);
+  await button(page,en?'Submit':'提交').first().click();
+  await nav.locator('.mineral-nav-count').filter({hasText:'2'}).waitFor();
+  await button(page,en?'View all statuses':'查看全部状态').click();
+  await page.locator('.min-surveys').waitFor();
+  assert.equal(filter,null);
+}
+
+async function statistics(page){
+  await page.evaluate(()=>window.show(['reviewer']));
+  await button(page,'冶炼厂统计').click();
+  await page.getByRole('cell',{name:'Tin',exact:true}).waitFor();
+  await button(page,'下一页').click();
+  await page.getByRole('cell',{name:'Smelter 2',exact:true}).waitFor();
+  await button(page,/^EMRT /).click();
+  await page.getByRole('cell',{name:'Copper',exact:true}).waitFor();
+  assert.equal(await page.locator('.min-stat-table').getByRole('columnheader',{name:/RMAP 状态|判定|清单版本/}).count(),0);
+  assert.equal(await page.getByRole('cell',{name:'Synthetic Co',exact:true}).count(),1);
+  await page.locator('.min-stat-filters select').selectOption('2026');
+  await page.locator('.min-stat-filters input').fill('Alpha & Beta');
+  await button(page,'查询统计').click();
+  const links=page.locator('.min-stat-links a');
+  await links.first().waitFor();
+  const query='?year=2026&q=Alpha+%26+Beta';
+  assert.equal(await links.first().getAttribute('href'),'/api/minerals/statistics.xlsx'+query);
+  assert.equal(await links.last().getAttribute('href'),'/api/minerals/corrections.xlsx'+query);
+  await button(page,/^整改清单 /).click();
+  await page.getByRole('cell',{name:'不合规',exact:true}).waitFor();
+  await page.locator('.min-product-export summary').click();
+  await page.locator('.min-product-export input').fill('QA 产品');
+  await button(page,'查找 BOM').click();
+  const file=page.getByRole('link',{name:'导出产品清单'});
+  const product=new URL(await file.getAttribute('href'),'http://localhost');
+  assert.equal(product.pathname,'/api/minerals/product.xlsx');
+  assert.deepEqual(Object.fromEntries(product.searchParams),{project:'QA 产品 & A',bom:'QA-BOM#7'});
+  await page.locator('.min-product-export input').fill('changed');
+  assert.equal(await file.count(),0);
+}
+
+async function drafts(page,en){
+  detail={...tasks[0],state:'REMEDIATION',factories:[{name:'Alpha',reports:[
+    {kind:'CMRT',id:'cmrt',filename:'draft.xlsx',unlisted_cids:[],draft:true,can_remove:true},
+    {kind:'EMRT',id:'emrt',filename:'wrong.xlsx',draft:true,can_remove:true,can_restore:true},
+  ]}]};
+  try{
+    await page.evaluate(lang=>window.show(['supplier',lang]),en?'en':'zh');
+    await button(page.locator('tr').filter({hasText:'Alpha'}),en?'Respond':'办理').click();
+    await button(page,en?'Undo replacement':'撤销替换').click();
+    await page.getByRole('link',{name:/restored.xlsx/}).waitFor();
+    assert.deepEqual(requests.at(-1),{path:'/tasks/'+detail.id+'/remove-report',body:{file_id:'emrt'}});
+    assert.equal(await page.getByText(/wrong.xlsx|Cannot obtain|无法获取原厂报告/).count(),0);
+    assert.equal(await button(page,en?'Delete draft':'删除草稿').count(),1);
+    await button(page,en?'Delete draft':'删除草稿').click();
+    await page.getByText(en?'Unsubmitted report deleted.':'已删除未提交的报告。').waitFor();
+    await page.getByRole('link',{name:/draft.xlsx/}).waitFor({state:'detached'});
+    assert.deepEqual(requests.at(-1).body,{file_id:'cmrt'});
+    assert.equal(await button(page,en?'Delete draft':'删除草稿').count(),0);
+    if(en)assert.doesNotMatch(await page.locator('.min-factory').innerText(),/[\u3400-\u9fff]/);
+  }finally{detail=null;}
+}
+
+async function employeeReports(page){
+  const factories=[{name:'Alpha',archive:[{filename:'retired.xlsx'}],reports:[
+    {kind:'CMRT',id:'c',filename:'CMRT.xlsx',rows:[{metal:'Gold',cid:'CID001234',name:'Smelter C',verdict:'compliant'}]},
+    {kind:'EMRT',id:'e',filename:'EMRT.xlsx',rows:[{metal:'Cobalt',cid:'CID004321',name:'Smelter E'}]},
+    {kind:'EMRT',id:'d',filename:'private-draft.xlsx',draft:true,rows:[]},
+  ]}];
+  try{
+    for(const state of ['OPEN','SUBMITTED','REMEDIATION']){
+      detail={...tasks[0],state,factories};
+      await page.evaluate(()=>window.show(['reviewer']));
+      await button(page.locator('tr').filter({hasText:'Alpha'}),'查看').click();
+      await page.locator('.min-factory').waitFor();
+      assert.equal(await page.getByText(/历史报告版本|retired.xlsx|private-draft.xlsx/).count(),0);
+      if(state==='OPEN'){
+        assert.equal(await page.locator('.min-slot a').count(),0);
+        assert.equal(await page.getByText('导出本次比对明细').count(),0);
+        continue;
+      }
+      for(const [kind,name] of [['CMRT','Smelter C'],['EMRT','Smelter E']]){
+        const slot=page.locator('.min-slot').filter({has:page.getByRole('heading',{name:kind,exact:true})});
+        assert.equal(await slot.getByRole('link').getAttribute('href'),'/api/minerals/files/'+kind[0].toLowerCase());
+        await slot.locator('summary').click();
+        await slot.getByText(name).waitFor();
+        if(kind==='EMRT')assert.equal(await slot.getByRole('columnheader',{name:/RMAP 状态|判定|清单版本/}).count(),0);
+        else await slot.getByText('合规',{exact:true}).waitFor();
+      }
+    }
+  }finally{detail=null;}
 }
 
 async function respond(page,en){
@@ -139,11 +355,18 @@ async function respond(page,en){
   await page.locator('.supplier-success').filter({hasText:'2'}).waitFor();
   assert.deepEqual(requests.at(-1),{path:'/tasks/batch-submit',body:{ids:[tasks[0].id,tasks[1].id]}});
   await button(table.locator('tr').filter({hasText:'Gamma'}),en?'Respond':'办理').click();
+  const pack=page.getByRole('link',{name:en?'Download templates, guide and smelter list':'下载模板、填写指南与合规清单'});
+  assert.equal(await pack.getAttribute('href'),'/api/minerals/tasks/'+tasks[2].id+'/resources.zip');
+  assert.ok(await pack.evaluate(a=>a.hasAttribute('download')));
   await page.locator('.min-slot input[type=file]').first().setInputFiles(file);
   await page.getByRole('alert').filter({hasText:en?'still encrypted':'仍处于加密状态'}).waitFor();
   assert.equal(requests.at(-1).path,'/tasks/'+tasks[2].id+'/upload');
   assert.match(requests.at(-1).body,/name="factory"\s+Gamma/);
   assert.match(requests.at(-1).body,/name="kind"\s+CMRT/);
+  const emrt=page.locator('.min-slot').filter({has:page.getByRole('heading',{name:'EMRT',exact:true})});
+  await emrt.locator('input[type=file]').setInputFiles(file);
+  await emrt.getByRole('alert').filter({hasText:en?'does not match':'上传栏不一致'}).waitFor();
+  assert.match(requests.at(-1).body,/name="kind"\s+EMRT/);
 }
 
 async function correctiveNotes(page,en){
@@ -169,6 +392,81 @@ async function correctiveNotes(page,en){
   }finally{
     Object.assign(tasks[0],{state:'OPEN',can_submit:true,can_submit_with_note:false,needs_correction_note:false});
   }
+}
+
+async function removalPlans(page,en){
+  const rows=Array.from({length:26},(_,i)=>({metal:'Tin',cid:'CID0000'+String(i).padStart(2,'0'),verdict:i?'compliant':'unlisted'}));
+  rows.push({metal:'Gold',cid:'CID000000',verdict:'unlisted'},{name:'Missing ID',cid:'',verdict:'unlisted'});
+  if(!en)rows.push({metal:'Tin',cid:'CID900001',verdict:'noncompliant'});
+  const report={kind:'CMRT',id:'needs-plan',filename:'Report-2.xlsx',unlisted_cids:['CID000000','CID000000',''],
+    unlisted_scope:'snapshot-id',needs_plan:true,draft:true};
+  const reports=[{kind:'CMRT',id:'other',filename:'Report-1.xlsx',unlisted_cids:[]},{kind:'EMRT',id:'emrt',filename:'EMRT.xlsx'}];
+  const open=()=>button(page.locator('tr').filter({hasText:'Alpha'}),en?'Respond':'办理').click();
+  const lang=en?'en':'zh',dialog=page.locator('.min-plan-dialog');
+  detail={...tasks[0],server_today:'2026-12-15',upload:report,factories:[{name:'Alpha',reports}]};
+  const plan=en?'Our purchasing team will replace all listed smelters within 30 days.':'采购部将在 30 天内移除所有未收录冶炼厂并更新报告。';
+  try{
+    await page.evaluate(lang=>window.show(['supplier',lang]),lang);
+    await open();
+    await page.locator('.min-slot>.min-file input').first().setInputFiles(file);
+    await dialog.waitFor();
+    assert.equal(await dialog.locator('li').count(),3);
+    assert.equal(await dialog.getByText('CID000000',{exact:true}).count(),2);
+    await dialog.getByText(en?'Missing CID':'缺少 CID',{exact:true}).waitFor();
+    if(en)assert.doesNotMatch(await dialog.innerText(),/[\u3400-\u9fff]/);
+    assert.equal(await dialog.getByText('CID900001').count(),0);
+    const chooser=page.waitForEvent('filechooser');
+    await button(dialog,en?'Upload a replacement':'重新上传').click();
+    const picker=await chooser;
+    assert.equal(await picker.element().getAttribute('id'),'min-replace-needs-plan');
+    await picker.setFiles([]);
+    const submit=button(page,en?'Submit for review':'提交审核');
+    assert.ok(await submit.isDisabled());
+    await button(page,en?/^Review and resolve/:/^查看并处理/).click();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    assert.ok(await page.locator('.min-slot>.min-file input').last().isEnabled());
+    const article=page.locator('.min-slot article').filter({hasText:'Report-2.xlsx'});
+    assert.equal(await page.locator('.min-slot table,.min-slot summary').count(),0);
+    await button(article,en?'Resolve unlisted entries':'处理未收录项').click();
+    await button(dialog,en?'Provide a smelter removal plan':'提供不合规冶炼厂移除计划').click();
+    const save=button(dialog,en?'Save removal plan':'保存移除计划');
+    assert.ok(await save.isDisabled());
+    await dialog.locator('textarea').fill('invalid invalid');
+    assert.ok(await save.isDisabled());
+    const due=dialog.locator('input[type=date]');
+    assert.equal(await due.getAttribute('min'),detail.server_today);
+    await due.fill('2026-12-14');
+    assert.ok(await save.isDisabled());
+    await due.fill(detail.server_today);
+    assert.ok(await save.isEnabled());
+    await due.fill('2027-01-05');
+    await save.click();
+    await dialog.getByRole('alert').waitFor();
+    await dialog.locator('textarea').fill(plan);
+    await save.click();
+    await dialog.waitFor({state:'hidden'});
+    await article.getByText(plan).waitFor();
+    assert.deepEqual(requests.at(-1).body,{file_id:report.id,plan,plan_due:'2027-01-05',unlisted_scope:'snapshot-id'});
+    await article.getByText(/2027-01-05/).waitFor();
+    assert.ok(await submit.isEnabled());
+    tasks[0].needs_plan=true;
+    await page.evaluate(lang=>window.show(['supplier',lang]),lang);
+    const row=page.locator('.min-surveys tr').filter({hasText:'Alpha'});
+    await row.getByText(en?'Unlisted smelters to address':'待处理未收录冶炼厂').waitFor();
+    assert.ok(await row.getByRole('checkbox').isDisabled());
+    delete tasks[0].needs_plan;
+    detail.state='SUBMITTED';report.draft=false;report.rows=rows;
+    await page.evaluate(()=>window.show(['reviewer']));
+    await button(page.locator('tr').filter({hasText:'Alpha'}),'查看').click();
+    await article.getByText(plan).waitFor();
+    await article.getByText(/2027-01-05/).waitFor();
+    await article.locator('summary').click();
+    await article.locator('tr.min-overdue').first().waitFor();
+    await button(article,'第 2 页').click();
+    assert.equal(await article.locator('tr.min-overdue').count(),en?2:3);
+    assert.equal(await dialog.count(),0);
+  }finally{detail=null;delete tasks[0].needs_plan;}
 }
 
 async function resizeSurveyTable(page){
@@ -210,17 +508,25 @@ async function resizeSurveyTable(page){
     const errors=[];
     page.setDefaultTimeout(4500);
     page.on('pageerror',err=>{errors.push(err.message);console.error(err);});
-    page.on('dialog',dialog=>dialog.accept());
+    page.on('dialog',dialog=>{if(dismissNext){dismissNext=false;return dialog.dismiss();}return dialog.accept();});
     await page.route('**/*',route=>{try{return reply(route);}catch(err){errors.push(err.message);console.error(err);return route.abort();}});
     await page.goto('http://127.0.0.1/');
     await page.addStyleTag({content:assets.find(file=>file.path.endsWith('.css')).text});
     await page.addScriptTag({content:assets.find(file=>file.path.endsWith('.js')).text});
     await employee(page);
+    await employeeReports(page);
+    await statistics(page);
+    await pendingSurveys(page,false);
+    await pendingSurveys(page,true);
+    await drafts(page,false);
+    await drafts(page,true);
     await respond(page,false);
     await respond(page,true);
     await replaceWhileReady(page);
     await correctiveNotes(page,false);
     await correctiveNotes(page,true);
+    await removalPlans(page,false);
+    await removalPlans(page,true);
     await resizeSurveyTable(page);
     assert.deepEqual(errors,[]);
     console.log('Mineral survey browser checks passed');

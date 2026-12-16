@@ -1,8 +1,11 @@
 """Review ownership, controlled decisions and comparable correction evidence."""
 import json
+from flask import current_app, has_app_context
 
 from core import COMPANY, audit, js, latest, one, other_component_lines, require, rows, standards_for
 from history import utc_now
+from iam_auth import active_employee, active_employees
+from flow_review_archive import capture
 
 
 TARGETS = ("基础资料", "成分与 MSDS", "检测报告", "物料关联与用量", "调查反馈", "其他资料")
@@ -15,24 +18,105 @@ def subject(record):
     return "material", js([record["id"], record["revision"]])
 
 
+def _local():
+    return not has_app_context() or current_app.config.get("AUTH_MODE") == "local"
+
+
+def fill_reviewers(db, records):
+    """Resolve active reviewers in bulk with the same IAM rules as a single claim."""
+    assigned = [entry for entry in records if entry.get("current_reviewer")]
+    if not assigned:
+        return
+    if len(assigned)==1:
+        person = active_employee(db,assigned[0]["current_reviewer"],local=_local())
+        employees = {person["name"]:person["display_name"]} if person else {}
+    else:
+        employees = active_employees(db,local=_local())
+    configured = None
+    for entry in assigned:
+        owner = entry["current_reviewer"]
+        entry["can_reassign"] = owner not in employees
+        label = employees.get(owner) or entry.get("reviewer_name")
+        if not label and owner.startswith("iam:"):
+            if configured is None:
+                configured = {r["employee"]:r["display_name"] for r in db.execute("select employee,display_name from rd_owner")}
+            label = configured.get(owner[4:])
+        entry["reviewer_name"] = label
+
+
 def stage(db, record, *, internal=True):
     if not internal:
-        public=one(db,"""select round_token,(reviewer is not null) as under_review from flow_review_stage
+        public=one(db,"""select round_token,(started_at is not null) as under_review from flow_review_stage
                          where subject=? and ref=?""",*subject(record))
         if public:
             public["under_review"]=bool(public["under_review"])
         return public
-    return one(db, """select s.round_token,s.reviewer,s.started_at,
-                        (s.reviewer is not null and a.name is null) as can_reassign
-                      from flow_review_stage s left join account a
-                        on a.name=s.reviewer and a.enabled=1 and a.role='reviewer'
-                      where s.subject=? and s.ref=?""", *subject(record))
+    current = one(db, """select round_token,reviewer,started_at from flow_review_stage
+                        where subject=? and ref=?""", *subject(record))
+    if current:
+        reviewer = current["reviewer"]
+        owner = {"current_reviewer":reviewer}
+        fill_reviewers(db,[owner])
+        current["can_reassign"] = owner.get("can_reassign",False)
+        current["reviewer_name"] = owner.get("reviewer_name")
+    return current
 
 
-def set_submitted(db, record):
-    db.execute("""insert into flow_review_stage(subject,ref,round_token) values(?,?,?)
-                  on conflict(subject,ref) do update set round_token=excluded.round_token,reviewer=null,started_at=null""",
-               (*subject(record), utc_now()))
+def _linked_reviewers(db, materials):
+    """A shared material only has an owner if every linked part points to the same person."""
+    from rd_config import reviewers_for_items
+    marks = ",".join("?" for _ in materials)
+    links = rows(db, f"select distinct material,item from link where material in ({marks})", *materials)
+    items = sorted({row["item"] for row in links if row["item"]})
+    assignments = reviewers_for_items(db, items) if items else {}
+    groups = {mid:set() for mid in materials}
+    for row in links:
+        groups[row["material"]].add(assignments.get(row["item"]))
+    return {mid:owners.pop() if len(owners)==1 else None for mid,owners in groups.items()}
+
+
+def _route_audit(db, record, reviewer, previous=None):
+    detail = ({"task_id":record["id"], "item":record["item"]} if "kind" in record else
+              {"material":record["id"], "revision":record["revision"]})
+    audit(db, "系统自动下发", "研发配置自动分派", dict(detail, reviewer=reviewer, previous_reviewer=previous))
+
+
+def sync_linked_reviewers(db, materials):
+    # A supplier may submit a material before linking it. Never transfer a claimed review.
+    waiting = {subject(m)[1]:m for m in materials if m["state"]=="REVIEW"}
+    if not waiting:
+        return
+    marks = ",".join("?" for _ in waiting)
+    stages = rows(db, f"""select ref,reviewer,round_token from flow_review_stage where subject='material'
+                        and started_at is null and ref in ({marks})""",*waiting)
+    if not stages:
+        return
+    assigned = _linked_reviewers(db,[waiting[s["ref"]]["id"] for s in stages])
+    for active in stages:
+        material = waiting[active["ref"]]
+        reviewer = assigned[material["id"]]
+        if active["reviewer"] == reviewer:
+            continue
+        result = db.execute("""update flow_review_stage set reviewer=?
+                               where subject='material' and ref=? and round_token=? and started_at is null""",
+                            (reviewer,active["ref"],active["round_token"]))
+        if result.rowcount:
+            _route_audit(db, material, reviewer, active["reviewer"])
+
+
+def set_submitted(db, record, *, route=False):
+    reviewer = None
+    if route:
+        if "kind" not in record:
+            reviewer = _linked_reviewers(db,[record["id"]])[record["id"]]
+        elif record.get("item") and record["kind"] != "环保调查":
+            from rd_config import reviewer_for_item
+            reviewer = reviewer_for_item(db,record["item"])
+    db.execute("""insert into flow_review_stage(subject,ref,round_token,reviewer) values(?,?,?,?)
+                  on conflict(subject,ref) do update set round_token=excluded.round_token,
+                  reviewer=excluded.reviewer,started_at=null""", (*subject(record), utc_now(), reviewer))
+    if reviewer:
+        _route_audit(db, record, reviewer)
 
 
 def clear_stage(db, record):
@@ -55,11 +139,11 @@ def start_review(db, record, data, user):
     require(not reviewer or reviewer == user["name"] or active.get("can_reassign"), "已有其他员工开始审核")
     if not active:
         set_submitted(db, record)
-    if reviewer != user["name"]:
+    if reviewer != user["name"] or not active.get("started_at"):
         db.execute("update flow_review_stage set reviewer=?,started_at=? where subject=? and ref=?",
                    (user["name"], utc_now(), *subject(record)))
         detail = {subject(record)[0]:record["id"]}
-        if reviewer:
+        if reviewer and reviewer != user["name"]:
             detail["previous_reviewer"] = reviewer
         audit(db,user["name"],"开始审核",detail)
     return stage(db, record)
@@ -144,6 +228,7 @@ def return_case(db, record, data, user):
     case = data.get("rectification")
     # Earlier local integration clients did not supply a structured return.
     if case is None and not data.get("material_return_note_only") and not user.get("require_review_token"):
+        capture(db,record,"reject",user["name"],note=data.get("reason"))
         clear_stage(db,record)
         return
     if subject(record)[0]=="material" and data.get("material_return_note_only") is True:
@@ -160,6 +245,7 @@ def return_case(db, record, data, user):
     db.execute("""insert into flow_rectification(subject,ref,cycle,returned_at,actor,target,category,checklist,baseline)
                   values(?,?,?,?,?,?,?,?,?)""", (*subject(record),(prev["cycle"] or 0)+1,utc_now(),user["name"],
                                                 case["target"],case["category"],js([i.strip() for i in items]),js(snapshot(db,record))))
+    capture(db,record,"reject",user["name"],note=data.get("reason"),rectification=case)
     clear_stage(db,record)
 
 
@@ -186,7 +272,7 @@ def resubmit(db, record, data, *, legacy_return=False):
                     if before.get(k) != after.get(k)]
             db.execute("""update flow_rectification set correction_note=?,differences=? where subject=? and ref=? and cycle=?""",
                        (note.strip(), js(diff), *subject(record),old["cycle"]))
-    set_submitted(db,record)
+    set_submitted(db,record,route=True)
 
 
 def withdraw(db, record, data, user):
@@ -196,13 +282,13 @@ def withdraw(db, record, data, user):
     kind, _ = subject(record)
     if kind=="material":
         # Older callers could withdraw only before an employee claimed the submission.
-        if active.get("reviewer"):
+        if active.get("started_at"):
             require("expected_round" in data, "请刷新后确认要撤回的送审批次")
         db.execute("update material set state='DRAFT' where id=?",(record["id"],))
         audit(db,user["name"],"撤回材料审核",{"material":record["id"],"revision":record["revision"],
              "round_token":active.get("round_token"),"reviewer":active.get("reviewer")})
     else:
-        require(not active.get("reviewer"), "审核员已开始办理，请联系审核员处理")
+        require(not active.get("started_at"), "审核员已开始办理，请联系审核员处理")
         db.execute("update task set state='OPEN' where id=?",(record["id"],))
         if record["kind"]!="环保调查":
             db.execute("update task_submission set submitted_at='',review_note='' where task_id=?",(record["id"],))
@@ -210,5 +296,6 @@ def withdraw(db, record, data, user):
             db.execute("update survey_task set review_note='' where task_id=?",(record["id"],))
         action="撤回调查审核" if record["kind"]=="环保调查" else "撤回认证审核"
         audit(db,user["name"],action,{"task_id":record["id"],"reason":"供应商撤回本次送审"})
+    capture(db,record,"withdraw",user["name"])
     clear_stage(db,record)
     return {"state":"DRAFT" if kind=="material" else "OPEN"}

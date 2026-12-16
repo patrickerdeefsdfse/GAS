@@ -17,6 +17,7 @@ from flask import g, has_request_context, request
 
 from core import require, rows
 from database import connect, postgres
+from paging import log_page
 from files import attachment_root, retention_metadata
 
 
@@ -286,6 +287,12 @@ def backup_status():
             status = "stale"
         message = {"complete": "备份完成并通过校验", "failed": "最近一次备份失败，请联系管理员",
                    "stale": "超过 36 小时没有新的成功备份，请检查备份任务"}
+        mirror=record.get("mirror")
+        if status=="complete" and mirror=="complete":
+            message["complete"]="数据盘备份和系统盘副本均已通过校验"
+        elif status=="complete" and mirror=="failed":
+            status="degraded"
+            message["degraded"]="数据盘备份已完成，但系统盘副本失败，请检查备份任务和系统盘剩余空间"
         return dict(status=status, finished_at=stamp.isoformat().replace("+00:00", "Z"), backup_id=name,
                     age_hours=round(max(0,age_hours),1), message=message[status])
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -384,7 +391,7 @@ def read_monitoring(db, params):
         args.extend([needle] * len(fields))
     columns = REQUEST_COLUMNS if kind == "requests" else "id,created as occurred_at,actor,action,detail"
     table = "request_log" if kind == "requests" else "audit"
-    found = rows(db, "select " + columns + " from " + table + (" where " + " and ".join(clauses) if clauses else "") + " order by id desc limit ?", *args, int(limit_raw) + 1)
+    found,paging=log_page(db,columns,table,"id",clauses,args,int(limit_raw),params.get("page"),params.get("through"),before_raw)
     more = len(found) > int(limit_raw)
     records = found[:int(limit_raw)]
     if kind == "audit":
@@ -404,4 +411,4 @@ def read_monitoring(db, params):
                 record["detail"] = audit_detail(record["action"], value)
             except (ValueError, TypeError, RecursionError):
                 record["detail"] = {"notice": "详细内容无法解析"}
-    return dict(kind=kind, records=records, next_before=records[-1]["id"] if more else None, summary=summary(db))
+    return dict(kind=kind, records=records, next_before=records[-1]["id"] if more else None, summary=summary(db), **paging)

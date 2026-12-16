@@ -131,7 +131,8 @@ def register_intake(app, employee, authorize_account):
         from template_preview import component_rows
         from substances import readable_labels
         can_edit()
-        d=request.get_json()
+        from upload_gateway import upload_payload
+        d=upload_payload()
         entered=component_rows(d) if "data" in d else d.get("rows")
         require(isinstance(entered,list) and 0<len(entered)<=2000,"请导入 1 至 2000 行成分")
         for row in entered:

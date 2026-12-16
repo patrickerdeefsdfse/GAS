@@ -18,19 +18,6 @@ function validPdfHeader(buffer) {
   return false;
 }
 
-export async function encodeReport(file) {
-  if(file.size>20*1024*1024) throw Error('单份 PDF 原件最大 20 MB。');
-  let bytes;
-  try {bytes=new Uint8Array(await file.arrayBuffer());}
-  catch {throw Error('读取 PDF 失败，请重新选择原件。');}
-  if(!bytes.length)throw Error('PDF 文件为空，请重新选择原件。');
-  if(!validPdfHeader(bytes.subarray(0,1024)))throw Error('文件内容不是可识别的 PDF，请打开并另存为 PDF 后重新上传。');
-  if(typeof bytes.toBase64==='function')return bytes.toBase64();
-  const chunks=[];
-  for(let offset=0;offset<bytes.length;offset+=8190)chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset,offset+8190))));
-  return chunks.join('');
-}
-
 function componentNames(records) {
   return [...new Set(records.map(row=>row.component).filter(Boolean))];
 }

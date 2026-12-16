@@ -1,3 +1,4 @@
+import Pager from './Pager';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,localMinute,tableDateValue} from './domain';
 import {Btn,ErrorText,Field,Panel,Table,useApp} from './ui';
@@ -94,8 +95,8 @@ export function MonitorSummary({summary}) {
         {' '}开放认证任务 {tasks.open??'—'} 项，其中逾期 {tasks.overdue??'—'} 项。</p>
       {disk.warning&&<p className="gap-note">附件存储盘可用空间偏低，请联系管理员扩容并核查备份。</p>}
       {files.available===false&&<p className="gap-note">档案目录暂时无法完整读取，请核查附件存储。</p>}
-      {backup&&<p className={backup.status==='failed'?'error-msg':backup.status==='stale'?'gap-note':'hint'}>
-        最近备份：{({complete:'已完成',failed:'失败',stale:'超出预期更新时间',unknown:'结果尚未确认'})[backup.status]||'结果尚未确认'}
+      {backup&&<p className={['failed','degraded'].includes(backup.status)?'error-msg':backup.status==='stale'?'gap-note':'hint'}>
+        最近备份：{({complete:'已完成',failed:'失败',degraded:'副本异常',stale:'超出预期更新时间',unknown:'结果尚未确认'})[backup.status]||'结果尚未确认'}
         {backup.finished_at?' · '+formatTime(backup.finished_at):''}
         {backup.backup_id?' · 备份编号 '+backup.backup_id:''}
         {backup.message?'。'+backup.message:''}
@@ -131,7 +132,7 @@ export default function Monitoring() {
   const permitted=['reviewer','reader'].includes(data.user.role);
   const initial={kind:'requests',status:'all',search:'',limit:'50'};
   const [draft,setDraft]=useState(initial);
-  const [query,setQuery]=useState({filters:initial,cursors:[null],page:0,refresh:0});
+  const [query,setQuery]=useState({filters:initial,page:1,refresh:0});
   const [result,setResult]=useState(null),[error,setError]=useState(null),[busy,setBusy]=useState(false);
   const [summary,setSummary]=useState(null);
   const [detail,setDetail]=useState(null);
@@ -157,9 +158,8 @@ export default function Monitoring() {
     activeRequest.current?.abort();
     const controller=new AbortController();
     activeRequest.current=controller;
-    const params=new URLSearchParams(query.filters);
-    const cursor=query.cursors[query.page];
-    if(cursor) params.set('before_id',String(cursor));
+    const params=new URLSearchParams({...query.filters,page:query.page});
+    if(query.through) params.set('through',query.through);
     setBusy(true);setError(null);setResult(null);setDetail(null);
     api('/api/monitoring?'+params,undefined,controller.signal).then(next=>{
       if(!controller.signal.aborted){setResult(next);if(next.summary)setSummary(next.summary);}
@@ -173,12 +173,7 @@ export default function Monitoring() {
   function search(event) {
     event.preventDefault();
     const filters={...draft,search:draft.search.trim(),status:draft.kind==='audit'?'all':draft.status};
-    setQuery(previous=>({filters,cursors:[null],page:0,refresh:previous.refresh+1}));
-  }
-  function page(delta) {
-    setQuery(previous=>previous.page!==query.page||previous.filters!==query.filters?previous:
-      {...previous,page:previous.page+delta,cursors:delta>0?
-        [...previous.cursors.slice(0,previous.page+1),result.next_before]:previous.cursors});
+    setQuery(previous=>({filters,page:1,refresh:previous.refresh+1}));
   }
   return <>
     {summary&&<MonitorSummary summary={summary}/>}
@@ -204,10 +199,10 @@ export default function Monitoring() {
         {!result.records.length?<p className="hint" role="status">当前条件下没有记录，可调整关键词或日志类型后重新查询。</p>:
           <LogTable records={result.records} kind={kind} onDetail={openDetail}/>}
         <div className="actions">
-          <Btn quiet disabled={busy||query.page===0} onClick={()=>page(-1)}>上一页</Btn>
-          <span aria-live="polite">第 {query.page+1} 页 · 本页 {result.records.length} 条</span>
-          <Btn quiet disabled={busy||!result.next_before} onClick={()=>page(1)}>下一页</Btn>
-          <Btn quiet disabled={busy} onClick={()=>setQuery(previous=>({...previous,cursors:[null],page:0,refresh:previous.refresh+1}))}>刷新最新记录</Btn>
+          <Pager label="监控日志" page={result.page} pages={Math.ceil(result.total/result.page_size)}
+            disabled={busy} count={'共 '+result.total+' 条'}
+            onChange={page=>setQuery({...query,page,through:result.through})}/>
+          <Btn quiet disabled={busy} onClick={()=>setQuery(previous=>({filters:previous.filters,page:1,refresh:previous.refresh+1}))}>刷新最新记录</Btn>
         </div>
       </>}
     </Panel>

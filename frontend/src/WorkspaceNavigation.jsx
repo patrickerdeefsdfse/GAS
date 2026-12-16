@@ -1,12 +1,13 @@
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {useSupplierText} from './SupplierLanguage';
 import {pageTitle,terms} from './domain';
+import {useApp} from './ui';
 
 export const employeeSections=[
   ['认证流程',[terms.taskList,terms.history,'环保调查','冲突矿产调查','变更']],
   ['材料与产品',[terms.materialLibrary,'产品管理','历史报告','物质库','麦米环保标准']],
   ['供应与接入',['供应商管理','ERP 联调','MCP 插件平台']],
-  ['系统运维',['培训与知识库','系统管理','系统设置','监控日志']],
+  ['系统运维',['培训与知识库','系统管理','研发配置表','系统设置','监控日志']],
 ];
 export const supplierSections=[
   ['认证流程',[terms.taskList,terms.history,'冲突矿产调查']],
@@ -28,6 +29,8 @@ export function Brand({heading=false}) {
 
 function GroupMenu({name,items,index,current,navigate,compact,firstContacts}) {
   const t=useSupplierText();
+  const data=useApp()?.data;
+  const mineralPending=data?.user?.role==='supplier'&&!firstContacts&&data.mineral_pending_count;
   const [expanded,setExpanded]=useState(!compact||items.includes(current));
   const active=items.includes(current);
   const id=useId();
@@ -40,6 +43,7 @@ function GroupMenu({name,items,index,current,navigate,compact,firstContacts}) {
     <div className="section-children" id={id} hidden={!expanded}>
       {items.map(item=><button key={item} type="button" aria-current={item===current?'page':undefined}
         className={'page-link'+(item===current?' current':'')} onClick={()=>navigate(item)}>{t(pageTitle(item))}
+        {item==='冲突矿产调查'&&mineralPending>0&&<small className="mineral-nav-count">{mineralPending}</small>}
         {firstContacts&&item!=='账户信息'&&<small className="first-contact-locked">{t('待解锁')}</small>}</button>)}
     </div>
   </section>;

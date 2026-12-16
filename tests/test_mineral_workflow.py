@@ -2,6 +2,7 @@
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import io
+import json
 from threading import Barrier
 from unittest.mock import patch
 from openpyxl import load_workbook
@@ -53,6 +54,9 @@ class MineralWorkflowTests(DatabaseCase):
         return self.post(path+"/upload",{"kind":kind,"factory":factory,"file":(io.BytesIO(data),name)},
                          actor="T-MIN-A",form=True)
 
+    def pair(self,path,factory):
+        return [self.report(path,kind,kind.encode(),kind+".xlsx",factory)["id"] for kind in ("CMRT","EMRT")]
+
     def reference(self,version,status):
         return self.post("/resources",{"kind":"RMAP","version":version,"file":(io.BytesIO(status.encode()),"list.xlsx")},form=True)
 
@@ -65,6 +69,12 @@ class MineralWorkflowTests(DatabaseCase):
             db.execute("delete from mineral_issue_member where task=?",(ident,))
             db.execute("insert into mineral_factory(task,name) values(?,?)",(ident,"N"))
         return "/tasks/"+ident
+
+    def legacy_review(self,path):
+        # Seed a pre-upgrade manual review after exercising the new automatic submission.
+        self.assertEqual(self.get(path).json["state"],"COMPLETE")
+        with closing(connect(self.database)) as db,db:
+            db.execute("update mineral_task set state='SUBMITTED' where id=?",(path.split("/")[-1],))
 
     def test_manufacturer_rows_and_atomic_bulk_submission(self):
         def issue(code,names):
@@ -80,11 +90,10 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertEqual(self.get("/suppliers?by=factory&q=%25").get_json()["items"],[])
         self.get("/suppliers?by=factory&q=Factory",actor="T-MIN-A",code=403)
         foreign=issue("T-MIN-B",["Other"])["ids"][0]
-        def unavailable(ident,name):
-            self.post("/tasks/"+ident+"/unavailable",{"factory":name,"reason":"联系不上"},actor="T-MIN-A",form=True)
+        self.reference("Q1","Conformant")
         def submit(ids,code=200):
             return self.post("/tasks/batch-submit",{"ids":ids},actor="T-MIN-A",code=code)
-        unavailable(a,"Factory A")
+        self.pair("/tasks/"+a,"Factory A")
         mine=self.get("/tasks",actor="T-MIN-A").get_json()["items"]
         self.assertEqual({r["id"]:r["can_submit"] for r in mine},{a:True,b:False})
         submit([a,b],400)
@@ -92,10 +101,226 @@ class MineralWorkflowTests(DatabaseCase):
         submit([a,a],400)
         self.assertEqual(self.get("/tasks/"+a).get_json()["state"],"OPEN")
         c=issue("T-MIN-A",["Factory C"])["ids"][0]
-        unavailable(c,"Factory C")
+        self.pair("/tasks/"+c,"Factory C")
+        self.assertEqual(self.get("/tasks/"+a+"/submission-history").json["total"],0)
         self.assertEqual(submit([a,c])["count"],2)
         submit([a,c],400)
+        for ident in (a,c):
+            archive=self.get("/tasks/"+ident+"/submission-history").json
+            self.assertEqual(archive["total"],2)
+            self.assertEqual([r["auto_passed"] for r in archive["rows"]],[1,1])
+        self.assertEqual([r["id"] for r in self.get("/tasks?state=PENDING",actor="T-MIN-A").json["items"]],[b])
+        self.assertEqual(len(self.get("/tasks/"+a).json["factories"][0]["reports"]),2)
         self.assertEqual(self.get("/tasks/"+b).get_json()["state"],"OPEN")
+
+    def unlisted_report(self,path,kind="CMRT",data=b"unknown",mixed=False):
+        rows=[{"cid":"CID000002","name":"Outside","status":"","metal":"Gold","country":"CN"}]
+        if mixed:
+            rows.append(dict(rows[0],cid="CID000001",name="Listed"))
+        with patch("mineral_survey.parse_report",return_value=rows):
+            return self.report(path,kind,data)["id"]
+
+    def save_plan(self,path,file_id,plan,actor="T-MIN-A",code=200):
+        scope=next((r.get("unlisted_scope") for f in self.get(path,actor="T-MIN-A").json["factories"]
+                    for r in f["reports"] if r["id"]==file_id),None)
+        result=self.post(path+"/removal-plan",{"file_id":file_id,"plan":plan,"unlisted_scope":scope,"plan_due":"2099-01-01"},actor=actor,code=code)
+        if code==200:
+            self.assertTrue(result["ok"])
+
+    def test_snapshot_rounds_preserve_plan_original_and_evaluation_without_drafts(self):
+        self.reference("Q1","Conformant")
+        supplier="T-MIN-A"
+        task=self.post("/tasks",{"title":"留存","suppliers":[{"code":supplier,"factories":["M"]}]})["ids"][0]
+        path="/tasks/"+task
+        archive=path+"/submission-history"
+        original=self.unlisted_report(path)
+        self.report(path,"EMRT")
+        plan="供应链团队将在三月底前更换该冶炼厂，完成替代原料验证并回传新版报告。"
+        revised="经原厂确认，已提前至二月底停止使用该冶炼厂，届时重新提交合规文件。"
+        decide=lambda:self.post(path+"/decision",{"action":"submit"},actor=supplier)
+        correct=lambda:self.post(path+"/decision",{"action":"return","note":"请核对计划"})
+        self.save_plan(path,original,plan)
+        self.assertEqual(self.get(archive).json["total"],0)
+        self.assertFalse(decide()["approved"])
+        first=next(r for r in self.get(archive).json["rows"] if r["file_id"]==original)
+        detail=archive+"/"+first["event_id"]+"/"+original
+        self.assertNotIn("evaluated",first)
+        self.assertNotIn("submitted_plan",first)
+        self.assertEqual(first["auto_passed"],0)
+        self.assertEqual(self.get(detail).json["submitted_due"],"2099-01-01")
+        for actor in (supplier,"T-MIN-B","min-read"):
+            for url in (archive,detail,detail+"/original"):
+                self.get(url,actor,403)
+        self.get(archive+"?page=-1",code=400)
+        self.get(detail.replace(task,"unknown"),code=404)
+        correct()
+        self.save_plan(path,original,revised)
+        self.assertFalse(decide()["approved"])
+        self.assertEqual(self.get(archive).json["total"],4)
+        current=next(r for r in self.get(archive).json["rows"] if r["file_id"]==original and r["event_id"]!=first["event_id"])
+        self.assertEqual(self.get(archive+"/"+current["event_id"]+"/"+original).json["submitted_plan"],revised)
+        self.assertEqual(self.get(detail).json["submitted_plan"],plan)
+        correct()
+        draft=self.report(path,"CMRT",b"revision")["id"]
+        self.post(path+"/remove-report",{"file_id":draft},actor=supplier)
+        self.post(path+"/remove-report",{"file_id":original},actor=supplier,code=400)
+        self.report(path,"CMRT",b"replaced")
+        self.assertTrue(decide()["approved"])
+        self.assertEqual(self.get(archive).json["total"],6)
+        self.reference("Q2","Non-Conformant")
+        self.assertEqual(self.get(detail).json["rows"][0]["verdict"],"unlisted")
+        self.assertEqual(self.get(detail).json["list_version"],"Q1")
+        self.assertEqual(self.get(detail+"/original").data,b"unknown")
+        self.assertEqual(self.get(archive+"?page=2").json["rows"],[])
+        self.assertEqual(sum(r["auto_passed"] for r in self.get(archive).json["rows"]),2)
+
+    def test_unlisted_plan_per_report_is_private_and_gates_atomic_batch(self):
+        supplier="T-MIN-A"
+        self.reference("Q1","Conformant")
+        ids=self.post("/tasks",{"title":"原厂调查","suppliers":[{"code":supplier,"factories":["M","N"]}]})["ids"]
+        path,other=("/tasks/"+i for i in ids)
+        self.pair(other,"N")
+        cmrt=self.unlisted_report(path)
+        emrt=self.unlisted_report(path,"EMRT")
+        plan="采购部将于六月底前停止采购该厂金料，完成替代供应商验证后更新报告。"
+        second="采购部门将在七月底前更换钴供应来源，核实原厂名录后重新填报。"
+        for invalid in ("   ","稍后处理","!"*30,"1"*30,"好"*30,plan*200):
+            self.save_plan(path,cmrt,invalid,code=400)
+        self.save_plan(path,cmrt,plan,actor="T-MIN-B",code=404)
+        self.save_plan(path,cmrt,plan,actor="min-review",code=403)
+        self.save_plan(other,cmrt,plan,code=400)
+        detail=self.get(path,actor=supplier).json
+        reports={r["id"]:r for r in detail["factories"][0]["reports"]}
+        self.assertTrue(reports[cmrt]["needs_plan"])
+        self.assertNotIn("rows",reports[cmrt])
+        self.assertEqual(reports[cmrt]["unlisted_cids"],["CID000002"])
+        self.assertNotIn("unlisted_cids",reports[emrt])
+        self.assertFalse(reports[emrt]["needs_plan"])
+        self.assertEqual(reports[emrt]["removal_plan"],"")
+        self.assertTrue(detail["needs_plan"])
+        self.assertFalse(detail["can_submit"])
+        self.assertNotIn(plan,str(self.get(path).json))
+        listed={r["id"]:r for r in self.get("/tasks",actor=supplier).json["items"]}
+        self.assertTrue(listed[ids[0]]["needs_plan"])
+        self.assertFalse(listed[ids[0]]["can_submit"])
+        self.assertTrue(listed[ids[1]]["can_submit"])
+        err=self.post(path+"/decision",{"action":"submit","note":second},actor=supplier,code=400)
+        self.assertIn("移除计划",err["error"])
+        self.post("/tasks/batch-submit",{"ids":ids,"note":second},actor=supplier,code=400)
+        self.assertEqual(self.get(other).json["state"],"OPEN")
+        self.save_plan(path,emrt,second,code=400)
+        for invalid in ("","2026-02-30","2001-01-01","2098-01-03T00:00"):
+            self.post(path+"/removal-plan",{"file_id":cmrt,"plan":plan,"plan_due":invalid,
+                       "unlisted_scope":reports[cmrt]["unlisted_scope"]},actor=supplier,code=400)
+        self.save_plan(path,cmrt,plan)
+        self.assertNotIn(plan,str(self.get(path).json))
+        self.assertTrue(self.get(path,actor=supplier).json["can_submit"])
+        self.assertEqual(self.post("/tasks/batch-submit",{"ids":ids},actor=supplier)["count"],2)
+        submitted=self.get(path).json["factories"][0]["reports"]
+        self.assertEqual({r["id"]:r["removal_plan"] for r in submitted},{cmrt:plan,emrt:""})
+        self.assertEqual(self.get(path).json["state"],"SUBMITTED")
+        self.assertEqual(self.get(other).json["state"],"COMPLETE")
+        self.assertEqual(self.get("/tasks?state=REVIEW").json["total"],1)
+        self.assertEqual(self.get(path,actor=supplier).json["notices"],[])
+        self.assertTrue(self.get(path).json["notices"])
+        self.assertTrue(self.get(path,actor=supplier).json["can_resume_plan"])
+        self.save_plan(path,cmrt,second,code=400)
+
+    def test_plan_followup_and_resolved_report(self):
+        self.reference("Q1","Conformant")
+        supplier="T-MIN-A"
+        path="/tasks/"+self.post("/tasks",{"title":"整改","suppliers":[{"code":supplier,"factories":["M"]}]})["ids"][0]
+        self.report(path,"EMRT")
+        fid=self.unlisted_report(path)
+        self.save_plan(path,fid,"已通知采购团队更换冶炼厂并在完成后提交新版报告。")
+        self.post(path+"/decision",{"action":"submit"},actor=supplier)
+        self.post(path+"/decision",{"action":"approve"})
+        self.post(path+"/resume-plan",{},actor="T-MIN-B",code=404)
+        self.post(path+"/resume-plan",{},actor=supplier)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update mineral_file set plan_due='2020-01-01' where id=?",(fid,))
+        self.assertTrue(self.get(path,actor=supplier).json["needs_plan"])
+        self.assertFalse(self.get("/tasks",actor=supplier).json["items"][0]["can_submit"])
+        self.report(path,"CMRT",b"new")
+        self.assertTrue(self.post(path+"/decision",{"action":"submit"},actor=supplier)["approved"])
+        self.assertFalse(self.get(path,actor=supplier).json.get("can_resume_plan"))
+        self.assertEqual(self.get(path).json["state"],"COMPLETE")
+
+    def test_unlisted_correction_keeps_published_plan_until_resubmitted(self):
+        supplier="T-MIN-A"
+        self.reference("Q1","Conformant")
+        path=self.issue()
+        self.pair(path,"N")
+        self.report(path,"EMRT")
+        first=self.unlisted_report(path)
+        plan="供应链团队将在三月底前更换该冶炼厂，完成替代原料验证并回传新版报告。"
+        revised="经原厂确认，已提前至二月底停止使用该冶炼厂，届时重新提交合规文件。"
+        submit={"action":"submit"}
+        correction={"action":"return","note":"请核对原厂移除时间"}
+        self.save_plan(path,first,plan)
+        self.post(path+"/decision",submit,actor=supplier)
+        self.post(path+"/decision",correction)
+        self.save_plan(path,first,plan)
+        self.assertTrue(self.get(path,actor=supplier).json["needs_correction_note"])
+        self.save_plan(path,first,revised)
+        self.assertIn(plan,str(self.get(path).json))
+        self.assertNotIn(revised,str(self.get(path).json))
+        self.assertTrue(self.get(path,actor=supplier).json["can_submit"])
+        self.post(path+"/decision",submit,actor=supplier)
+        self.assertIn(revised,str(self.get(path).json))
+        self.post(path+"/decision",correction)
+        current=self.unlisted_report(path,data=b"new revision")
+        self.assertTrue(self.get(path,actor=supplier).json["needs_plan"])
+        self.save_plan(path,first,plan,code=400)
+        self.post(path+"/decision",dict(submit,note=revised),actor=supplier,code=400)
+        self.report(path,"CMRT",b"verified source")
+        self.save_plan(path,current,plan,code=400)
+        self.assertFalse(self.get(path,actor=supplier).json["needs_plan"])
+        self.post(path+"/decision",submit,actor=supplier)
+        self.assertEqual(self.get(path).json["state"],"COMPLETE")
+
+    def test_changed_unlisted_smelters_invalidate_only_the_relevant_plan(self):
+        supplier="T-MIN-A"
+        self.reference("Q1","Conformant")
+        path="/tasks/"+self.post("/tasks",{"title":"季度复核","suppliers":[{"code":supplier,"factories":["M"]}]})["ids"][0]
+        cmrt=self.unlisted_report(path,mixed=True)
+        previous=self.get(path,actor=supplier).json["factories"][0]["reports"][0]["unlisted_scope"]
+        err=self.post(path+"/upload",{"kind":"CMRT","factory":"M","mode":"append",
+                    "file":(io.BytesIO(b"changed"),"sheet.xlsx")},actor=supplier,form=True,code=400)
+        self.assertIn("同名",err["error"])
+        emrt=self.report(path,"EMRT")["id"]
+        plan="采购部将于下月底停止采购清单外金料，切换到已核验的合规供应商。"
+        self.save_plan(path,emrt,plan,code=400)
+        self.save_plan(path,cmrt,plan)
+        self.assertTrue(self.get(path,actor=supplier).json["can_submit"])
+        # The number of unlisted rows in CMRT is unchanged, but the specific CID has changed.
+        with patch("mineral_survey.parse_reference",return_value=[{"cid":"CID000002","status":"Conformant"}]):
+            self.reference("Q2","updated")
+        err=self.post(path+"/removal-plan",{"file_id":cmrt,"plan":plan,"unlisted_scope":previous},actor=supplier,code=400)
+        self.assertIn("清单已变化",err["error"])
+        reports={r["id"]:r for r in self.get(path,actor=supplier).json["factories"][0]["reports"]}
+        self.assertTrue(reports[cmrt]["needs_plan"])
+        self.assertEqual(reports[cmrt]["removal_plan"],"")
+        self.assertFalse(reports[emrt]["needs_plan"])
+        self.post(path+"/decision",{"action":"submit"},actor=supplier,code=400)
+        with patch("mineral_survey.parse_reference",return_value=[
+                {"cid":cid,"status":"Conformant"} for cid in ("CID000001","CID000002")]):
+            self.reference("Q3","verified")
+        self.post(path+"/decision",{"action":"submit"},actor=supplier)
+        self.assertNotIn(plan,str(self.get(path).json))
+
+    def test_unlisted_plan_does_not_clear_noncompliant_result(self):
+        supplier="T-MIN-A"
+        self.reference("Q1","Non-Conformant")
+        path="/tasks/"+self.post("/tasks",{"title":"合规核对","suppliers":[{"code":supplier,"factories":["M"]}]})["ids"][0]
+        report=self.unlisted_report(path,mixed=True)
+        self.report(path,"EMRT")
+        self.save_plan(path,report,"原厂将于四月底前停止采购清单外来源，完成供应链核查后重新报送。")
+        detail=self.get(path,actor=supplier).json
+        self.assertFalse(detail["needs_plan"])
+        self.assertGreater(detail["bad_count"],0)
+        self.assertFalse(detail["can_submit"])
+        self.post(path+"/decision",{"action":"submit"},actor=supplier,code=400)
 
     def test_recent_history_and_exact_erp_source_are_separate(self):
         from datetime import datetime,timedelta,timezone
@@ -122,27 +347,25 @@ class MineralWorkflowTests(DatabaseCase):
         s="T-MIN-A"
         ids=self.post("/tasks",{"title":"复核","suppliers":[{"code":s,"factories":["A","B","C"]}]})["ids"]
         paths=["/tasks/"+ident for ident in ids]
-        def unavailable(i, note="", proof=None):
-            data={"factory":"ABC"[i],"reason":"联系不上","note":note}
-            if proof:data["file"]=(io.BytesIO(proof),"proof.pdf")
-            return self.post(paths[i]+"/unavailable",data,actor=s,form=True)
+        self.reference("Q1","Conformant")
         def batch(selected,code=200,note=""):
             return self.post("/tasks/batch-submit",{"ids":selected,"note":note},actor=s,code=code)
-        unavailable(0,proof=b"first");unavailable(1);unavailable(2)
+        for path,factory in zip(paths,"ABC"):
+            self.pair(path,factory)
         batch(ids[:2])
+        for path in paths[:2]:self.legacy_review(path)
         for path in paths[:2]:self.post(path+"/decision",{"action":"return","note":"请核对最新联络记录"})
         self.assertEqual(self.post(paths[0]+"/decision",{"action":"submit","note":"   "},actor=s,code=400)["error"].split(" 的资料")[0],"A")
         self.get(paths[0],actor="T-MIN-B",code=404)
         self.post(paths[0]+"/decision",{"action":"submit","note":"改了"},actor="T-MIN-B",code=404)
-        self.assertTrue(unavailable(0,proof=b"first")["unchanged"])
-        self.assertTrue(unavailable(0)["unchanged"])
-        unavailable(0,"联系记录待核实")
+        self.assertTrue(self.report(paths[0],"CMRT",b"CMRT",factory="A")["duplicate"])
+        self.report(paths[0],"CMRT",b"updated",factory="A")
         self.assertTrue(self.get(paths[0],actor=s).json["can_submit"])
-        unavailable(0,"")
+        self.report(paths[0],"CMRT",b"CMRT",factory="A")
         self.assertTrue(self.get(paths[0],actor=s).json["can_submit_with_note"])
         batch(ids,400)
         self.assertEqual(self.get(paths[2]).json["state"],"OPEN")
-        unavailable(0,proof=b"new evidence")
+        self.report(paths[0],"CMRT",b"new evidence",factory="A")
         self.assertTrue(self.get(paths[0],actor=s).json["can_submit"])
         note="已电话复核，原厂将于周五回复。"
         batch(ids,200,note)
@@ -159,8 +382,9 @@ class MineralWorkflowTests(DatabaseCase):
             self.assertEqual(sum(dict(zip(values[0],r)).get("最近整改说明")==note for r in values[1:]),2)
         finally:
             workbook.close()
+        self.legacy_review(paths[0])
         self.post(paths[0]+"/decision",{"action":"return","note":"请说明时间"})
-        self.assertTrue(self.get(paths[0]).json["needs_correction_note"])
+        self.assertTrue(self.get(paths[0],actor=s).json["needs_correction_note"])
         self.post(paths[0]+"/decision",{"action":"submit","note":"今天已重查"},actor=s)
 
     def test_retire_via_authenticated_app_preserves_pinned_download(self):
@@ -178,14 +402,16 @@ class MineralWorkflowTests(DatabaseCase):
         s="T-MIN-A"
         path=self.issue()
         ident=path.split("/")[-1]
+        self.reference("Q1","Conformant")
         for name in ("M","N"):
-            self.post(path+"/unavailable",{"reason":"联系不上","factory":name},actor=s,form=True)
+            self.pair(path,name)
         self.post(path+"/decision",{"action":"submit"},actor=s)
+        self.legacy_review(path)
         self.post(path+"/decision",{"action":"return","note":"补充来源"},actor="min-review")
         with closing(connect(self.database)) as db,db:
             db.execute("delete from mineral_event where task=? and action='退回资料指纹'",(ident,))
         self.post(path+"/decision",{"action":"submit"},actor=s,code=400)
-        self.post(path+"/unavailable",{"factory":"M","reason":"联系不上","note":"现已再次核实"},actor=s,form=True)
+        self.report(path,"CMRT",b"new")
         self.assertTrue(self.get(path,actor=s).json["can_submit"])
         clients=[self.app.test_client(),self.app.test_client()]
         for client in clients:sign_in_fixture(client,self.database,s)
@@ -215,26 +441,28 @@ class MineralWorkflowTests(DatabaseCase):
         self.get("/files/"+first["id"],actor="T-MIN-B",code=404)
         self.assertEqual(self.get("/files/"+alt["id"],actor="T-MIN-A").data,b"corrected")
         self.report(path,"EMRT")
-        self.post(path+"/unavailable",{"factory":"N","reason":"联系不上"},actor="T-MIN-A",form=True)
+        self.pair(path,"N")
         task=self.get(path,actor="T-MIN-A").get_json()
         self.assertTrue(task["can_submit"])
-        self.assertEqual(task["factories"][0]["archive"][0]["id"],first["id"])
-        self.assertEqual(next(r for r in task["factories"][0]["reports"] if r["kind"]=="EMRT")["rows"][0]["verdict"],"not_applicable")
+        self.assertNotIn("archive",task["factories"][0])
+        self.assertTrue(all("rows" not in r and "list_version" not in r for r in task["factories"][0]["reports"]))
+        self.assertNotIn("rows",first)
         self.post(path+"/decision",{"action":"submit"},actor="T-MIN-A")
+        self.legacy_review(path)
         self.post(path+"/decision",{"action":"return","note":"请补件"})
         same=self.report(path,"CMRT",b"corrected","revised.xlsx")
         self.assertTrue(same["duplicate"])
-        self.assertFalse(self.get(path).json["can_submit"])
+        self.assertFalse(self.get(path,actor="T-MIN-A").json["can_submit"])
         self.report(path,"CMRT",b"new revision","after-review.xlsx")
         self.assertEqual(self.get(path).get_json()["state"],"REMEDIATION")
-        self.assertTrue(self.get(path).json["can_submit"])
+        self.assertTrue(self.get(path,actor="T-MIN-A").json["can_submit"])
         self.report(path,"EMRT",b"second revision","after-review-emrt.xlsx")
         self.post(path+"/decision",{"action":"submit"},actor="T-MIN-A")
-        self.assertEqual(self.get(path).get_json()["state"],"SUBMITTED")
-        self.post(path+"/decision",{"action":"approve"})
+        self.assertEqual(self.get(path).get_json()["state"],"COMPLETE")
+        self.post(path+"/decision",{"action":"approve"},code=400)
         self.assertEqual(self.get(path).get_json()["state"],"COMPLETE")
         impact=self.reference("Q2","Non-Conformant")["impact"]
-        self.assertEqual(impact, {"reports":1,"suppliers":1,"factories":1})
+        self.assertEqual(impact, {"reports":2,"suppliers":1,"factories":2})
         self.assertEqual(self.get(path).get_json()["state"],"REMEDIATION")
         self.post(path+"/unavailable",{"factory":"M","reason":"联系不上"},actor="T-MIN-A",form=True,code=400)
         self.post(path+"/decision",{"action":"submit"},actor="T-MIN-A",code=400)
@@ -264,21 +492,161 @@ class MineralWorkflowTests(DatabaseCase):
         history=self.get(path).get_json()["history"]
         self.assertTrue(any(r["action"]=="下载整套调查资料" for r in history))
 
-    def test_unavailable_archives_pending_upload_and_download_keeps_progress_date(self):
+    def test_draft_hidden_until_submission_and_supplier_only_removal(self):
         path=self.issue()
-        self.report(path,"CMRT")
-        self.post(path+"/unavailable",{"factory":"M","reason":"联系不上"},actor="T-MIN-A",form=True)
-        self.post(path+"/unavailable",{"factory":"N","reason":"联系不上"},actor="T-MIN-A",form=True)
-        task=self.get(path).get_json()
-        self.assertTrue(task["can_submit"])
-        factory=next(f for f in task["factories"] if f["name"]=="M")
-        self.assertFalse(factory["reports"])
-        url="/files/"+factory["archive"][0]["id"]
-        self.assertEqual(self.clients["T-MIN-A"].head(self.base+url).status_code,200)
-        self.assertEqual(len(self.get(path).get_json()["history"]),len(task["history"]))
-        self.get(url,actor="T-MIN-A")
-        refreshed=self.get(path).get_json()
-        self.assertEqual(refreshed["updated"],task["updated"])
-        self.assertEqual(len(refreshed["history"]),len(task["history"])+1)
+        actor="T-MIN-A"
+        initial=self.get(path).json
+        first=self.report(path,"CMRT",b"mistake","private-draft.xlsx")
+        url="/files/"+first["id"]
+        for role in ("min-review","min-read","T-MIN-B"):
+            self.get(url,actor=role,code=404)
+            self.assertEqual(self.clients[role].head(self.base+url).status_code,404)
+        self.assertEqual(self.clients[actor].head(self.base+url).status_code,200)
+        self.assertEqual(self.get(url,actor=actor).data,b"mistake")
+        self.post(path+"/unavailable",{"factory":"M","reason":"联系不上"},actor=actor,form=True,code=400)
+        self.post(path+"/decision",{"action":"submit"},actor=actor,code=400)
+        self.assertEqual(self.get(path).json,initial)
+        factory=self.get(path,actor=actor).json["factories"][0]
+        self.assertTrue(factory["reports"][0]["can_remove"])
+        self.assertFalse(factory["reports"][0]["can_restore"])
+        self.assertNotIn("archive",factory)
+        remove=path+"/remove-report"
+        self.post(remove,{"file_id":first["id"]},actor="T-MIN-B",code=404)
+        self.post(remove,{"file_id":first["id"]},code=403)
+        self.post(remove,{"file_id":first["id"]},actor=actor)
+        self.post(remove,{"file_id":first["id"]},actor=actor,code=400)
+        self.get(url,actor=actor,code=404)
+        self.assertEqual(self.get(path,actor=actor).json["factories"][0]["reports"],[])
+        self.assertEqual(self.get(path).json,initial)
         self.assertEqual(self.get("/suppliers?q=%25").get_json()["items"],[])
         self.assertEqual(self.get("/tasks?q=_").get_json()["total"],0)
+
+    def test_review_and_export_keep_last_submission_until_correction_submitted(self):
+        path=self.issue()
+        actor="T-MIN-A"
+        def exported():
+            book=load_workbook(io.BytesIO(self.get("/export.xlsx?mode=detail").data),read_only=True)
+            try:
+                values=list(book.active.values)
+                return [dict(zip(values[0],r))["报告"] for r in values[1:]]
+            finally:
+                book.close()
+        self.reference("Q1","Conformant")
+        cmrt,emrt=self.pair(path,"M")
+        self.pair(path,"N")
+        self.assertEqual(exported(),[])
+        self.post(path+"/decision",{"action":"submit"},actor=actor)
+        self.assertEqual(len(exported()),4)
+        self.legacy_review(path)
+        self.post(path+"/decision",{"action":"return","note":"核对原厂"},actor="min-review")
+        published=self.get(path).json
+        self.post(path+"/remove-report",{"file_id":cmrt},actor=actor,code=400)
+        previous=self.report(path,"CMRT",b"incorrect","wrong.xlsx")
+        draft=self.report(path,"CMRT",b"replaced","new.xlsx")
+        self.assertTrue(draft["can_restore"])
+        self.assertEqual(self.get(path).json,published)
+        self.get("/files/"+draft["id"],code=404)
+        self.get("/files/"+previous["id"],code=404)
+        self.assertEqual(self.get("/files/"+cmrt).data,b"CMRT")
+        self.assertNotIn("new.xlsx",exported())
+        undo=self.post(path+"/remove-report",{"file_id":draft["id"]},actor=actor)
+        self.assertEqual(undo["restored_id"],cmrt)
+        self.assertTrue(self.get(path,actor=actor).json["needs_correction_note"])
+        self.assertEqual(self.get(path).json,published)
+        self.get("/files/"+draft["id"],actor=actor,code=404)
+        new_id=self.report(path,"CMRT",b"corrected","fixed.xlsx")["id"]
+        self.post(path+"/decision",{"action":"submit"},actor=actor)
+        self.assertEqual(self.get("/files/"+new_id).data,b"corrected")
+        self.get("/files/"+cmrt,code=404)
+        self.get("/files/"+emrt)
+        self.assertEqual(exported().count("fixed.xlsx"),1)
+        factory=self.get(path).json["factories"][0]
+        self.assertNotIn("archive",factory)
+        self.assertEqual({f["id"] for f in factory["reports"]},{new_id,emrt})
+        self.assertNotIn("wrong.xlsx",str(self.get(path).json))
+
+    def test_recalculate_draft_privately_and_undo_uses_current_list(self):
+        path=self.issue()
+        actor="T-MIN-A"
+        self.reference("Q1","Conformant")
+        original=self.report(path,"CMRT",b"version one")
+        newer=self.report(path,"CMRT",b"version two")
+        self.reference("Q2","Non-Conformant")
+        self.post(path+"/remove-report",{"file_id":newer["id"]},actor=actor)
+        restored=self.get(path,actor=actor).json["factories"][0]["reports"][0]
+        self.assertEqual(restored["id"],original["id"])
+        self.assertNotIn("list_version",restored)
+        self.assertNotIn("rows",restored)
+        self.assertTrue(self.get(path,actor=actor).json["bad_count"])
+        self.assertEqual(self.get(path).json["state"],"OPEN")
+        self.assertEqual(self.get(path).json["bad_count"],0)
+        self.assertFalse(any(e["action"]=="生成整改要求" for e in self.get(path).json["history"]))
+
+    def test_only_new_noncompliant_cids_notify_and_preserve_return_reason(self):
+        actor="T-MIN-A"
+        path=self.issue()
+        self.reference("Q1","Conformant")
+        self.pair(path,"M")
+        self.pair(path,"N")
+        self.post(path+"/decision",{"action":"submit"},actor=actor)
+        self.legacy_review(path)
+        self.post(path+"/decision",{"action":"return","note":"核对 M 原厂"},actor="min-review")
+        initial=self.get(path).json
+        self.reference("Q2","Non-Conformant")
+        staff=self.get(path).json
+        self.assertEqual(staff["correction_due"],initial["correction_due"])
+        events=[e for e in staff["history"] if e["action"]=="生成整改要求"]
+        self.assertEqual(len(events),1)
+        self.assertIn("核对 M 原厂",events[0]["note"])
+        self.assertTrue(self.get(path,actor=actor).json["needs_correction_note"])
+        self.post(path+"/dispute",{"note":"已核实","file":(io.BytesIO(b"proof"),"proof.pdf")},actor=actor,form=True)
+        self.reference("Q3","Non-Conformant")
+        self.assertEqual(self.get(path).json["dispute"]["state"],"PENDING")
+        self.assertEqual(self.get("/tasks?state=PENDING",actor=actor).json["total"],0)
+        self.assertEqual(sum(e["action"]=="生成整改要求" for e in self.get(path).json["history"]),1)
+
+    def test_old_submitted_emrt_ignores_list_without_side_effects(self):
+        actor="T-MIN-A"
+        path=self.issue()
+        self.reference("Q1","Conformant")
+        _,emrt=self.pair(path,"M")
+        self.pair(path,"N")
+        self.post(path+"/decision",{"action":"submit"},actor=actor)
+        legacy=json.dumps([{"cid":"CID000001","status":"","verdict":"not_applicable","list_version":""}])
+        with closing(connect(self.database)) as db,db:
+            db.execute("update mineral_file set list_version='',evaluated=? where id=?",(legacy,emrt))
+        view=self.get(path).json
+        report=next(r for r in view["factories"][0]["reports"] if r["id"]==emrt)
+        self.assertEqual(report["list_version"],"")
+        self.assertEqual(report["rows"][0]["verdict"],"not_applicable")
+        self.assertEqual(view["state"],"COMPLETE")
+        self.assertFalse(any(e["action"]=="生成整改要求" for e in view["history"]))
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select evaluated from mineral_file where id=?",emrt)["evaluated"],legacy)
+
+    def test_upgrade_only_publishes_proven_active_submissions(self):
+        from database import migrate,postgres
+        from pathlib import Path
+        self.reference("Q1","Conformant")
+        a,b,c=self.post("/tasks",{"title":"升级","suppliers":[{"code":"T-MIN-A","factories":["A","B","C"]}]})["ids"]
+        self.pair("/tasks/"+a,"A")
+        self.report("/tasks/"+b,"CMRT",b"discarded",factory="B")
+        confirmed=self.pair("/tasks/"+b,"B")
+        _,unchanged=self.pair("/tasks/"+c,"C")
+        self.post("/tasks/batch-submit",{"ids":[b,c]},actor="T-MIN-A")
+        self.legacy_review("/tasks/"+c)
+        self.post("/tasks/"+c+"/decision",{"action":"return","note":"更新 CMRT"})
+        self.report("/tasks/"+c,"CMRT",b"new draft",factory="C")
+        with closing(connect(self.database)) as db,db:
+            db.execute("delete from workbench_migration where name='mineral_submitted_reports_v1'")
+            db.execute("update mineral_file set submitted=0,replaces=''")
+            for _ in range(2):
+                if postgres(self.database):
+                    sql_path=Path(__file__).resolve().parents[1]/"deploy"/"mineral_submissions.sql"
+                    for statement in sql_path.read_text(encoding="utf8").split(";"):
+                        if statement.strip():
+                            db.execute(statement)
+                else:
+                    migrate(db,False)
+                self.assertEqual({r["id"] for r in db.execute("select id from mineral_file where submitted=1")},
+                                 {*confirmed,unchanged})

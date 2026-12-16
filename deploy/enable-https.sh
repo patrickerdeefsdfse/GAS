@@ -38,6 +38,9 @@ rollback() {
 }
 trap rollback EXIT
 cat > "$site" <<'NGINX'
+# Keep upload filenames out of access logs. Proxy the original request unchanged.
+log_format gpm_path_only '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+                         '$status $body_bytes_sent "-" "$http_user_agent"';
 server {
     listen 80;
     listen [::]:80;
@@ -65,16 +68,25 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
     client_max_body_size 36m;
     include /opt/env-workbench/deploy/nginx_static_assets.conf;
+    location = /api/iam/login {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
     location = /api/iam/callback {
         access_log off;
         proxy_pass http://127.0.0.1:8765;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 30s;
     }
     location / {
+        access_log /var/log/nginx/access.log gpm_path_only;
         proxy_pass http://127.0.0.1:8765;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

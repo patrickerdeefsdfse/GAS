@@ -1,5 +1,7 @@
 """Conflict-minerals supplier list preview, gateway uploads, and versioned reference documents."""
 import io
+from datetime import datetime, timezone
+from functools import partial
 import re
 from zipfile import BadZipFile
 
@@ -8,14 +10,54 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
+from werkzeug.datastructures import FileStorage
 
+from upload_gateway import TSD, TSD_MESSAGE
 from core import Problem, audit, one, require, rows
-from mineral_excel import MAX_ROWS, _table, read_mineral_upload as validate_upload
+from mineral_excel import MAX_BYTES, MAX_ROWS, _table, read_mineral_upload as validate_upload
 
 
-def read_mineral_upload(file_storage, *, allow_pdf=False):
+class GatewayContentError(Problem):
+    """File rejected before any parsing or storage."""
+
+    def __init__(self, message, *, upload_format="unknown"):
+        super().__init__(message)
+        self.upload_format = upload_format
+
+
+def _check_upload_header(name, header, *, allow_pdf):
+    if not header:
+        return  # The regular size check handles empty files.
+    name = name.lower()
+    pdf = allow_pdf and name.endswith(".pdf")
+    if not (pdf or name.endswith((".xlsx", ".xls"))):
+        return
+    if header.startswith(TSD):
+        raise GatewayContentError(TSD_MESSAGE, upload_format="tsd")
+    if header.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        # Old XLS and password-protected Office documents share an OLE container.
+        raise Problem("检测到旧版 XLS 或设置了打开密码的 Office 文件。请使用获准的、不含打开密码的标准 XLSX 文件。")
+    if pdf and not header.lstrip().startswith(b"%PDF-"):
+        raise GatewayContentError("服务器收到的文件无法识别为 PDF。请核对文件格式；如为公司加密文件，请联系管理员检查网关解密策略。")
+    if name.endswith(".xlsx") and not header.startswith(b"PK\x03\x04"):
+        raise GatewayContentError("服务器收到的文件无法识别为 XLSX。请核对文件格式；如为公司加密文件，请联系管理员检查网关解密策略。")
+
+
+def read_mineral_upload(file_storage, *, allow_pdf=False, report=False):
+    binary=has_request_context() and request.mimetype=="application/octet-stream"
+    if binary:
+        require(request.endpoint in ("mineral_suppliers_preview","mineral_resource_upload") and
+                file_storage is None, "该入口不接受单文件上传")
+        name=request.args.get("filename","")
+        require(name.lower().endswith(".xlsx") or (allow_pdf and name.lower().endswith(".pdf")),
+                "请选择 XLSX 或 PDF 文件" if allow_pdf else "请选择 XLSX 文件")
+        require(request.content_length is None or request.content_length<=MAX_BYTES,"文件不能超过 20 MB")
+        data=request.stream.read(MAX_BYTES+1)
+        require(0<len(data)<=MAX_BYTES,"单个文件须有内容且不超过 20 MB")
+        file_storage=FileStorage(stream=io.BytesIO(data),filename=name)
     if file_storage is not None and has_request_context():
-        require(len(request.files)==1 and len(request.files.getlist("file"))==1,"请每次上传一个文件")
+        if not binary:
+            require(len(request.files)==1 and len(request.files.getlist("file"))==1,"请每次上传一个文件")
         name = file_storage.filename or ""
         if "filename" in request.args or "size" in request.args:
             names, sizes = request.args.getlist("filename"), request.args.getlist("size")
@@ -26,11 +68,8 @@ def read_mineral_upload(file_storage, *, allow_pdf=False):
         stream=file_storage.stream
         header=stream.read(1024)
         stream.seek(0)
-        if name.lower().endswith(".xlsx"):
-            require(header.startswith(b"PK\x03\x04"),"服务器收到的文件无法识别为 XLSX。请核对文件格式；如为公司加密文件，请联系管理员检查网关解密策略。")
-        elif allow_pdf and name.lower().endswith(".pdf"):
-            require(header.lstrip().startswith(b"%PDF-"),"服务器收到的文件无法识别为 PDF。请核对文件格式；如为公司加密文件，请联系管理员检查网关解密策略。")
-    return validate_upload(file_storage,allow_pdf=allow_pdf)
+        _check_upload_header(name, header, allow_pdf=allow_pdf)
+    return validate_upload(file_storage,allow_pdf=allow_pdf,report=report)
 
 
 def supplier_template():
@@ -50,6 +89,36 @@ def supplier_template():
     book.close()
     out.seek(0)
     return out
+
+
+def _supplier_row(result, seen, line, code, *, sheet="", reason=""):
+    require(len(result)<2000,"每次最多预览 2000 行供应商编码")
+    if code and (len(code)>100 or not code.isprintable()):
+        reason="供应商编码无效"
+    if not reason:
+        if code in seen:
+            reason="重复编码，已合并"
+        seen.add(code)
+    result.append({"row":line,"sheet":sheet,"code":code[:100],"reason":reason})
+
+
+def manual_supplier_rows(payload):
+    require(isinstance(payload,dict) and set(payload)=={"codes"} and isinstance(payload["codes"],str),
+            "请按行输入供应商编码")
+    text=payload["codes"]
+    require(len(text)<=204000,"每次最多预览 2000 行，每个供应商编码最多 100 字")
+    lines=re.split(r"\r\n?|\n",text.rstrip("\r\n"))
+    require(len(lines)<=2000,"每次最多预览 2000 行供应商编码")
+    result=[]
+    seen=set()
+    for line,raw in enumerate(lines,1):
+        code=raw.strip()
+        if not code:
+            continue
+        require(not re.search(r"[\t@,，;；]",raw),"每行仅填写一个供应商编码，请勿粘贴联系人或其他列")
+        _supplier_row(result,seen,line,code)
+    require(result,"请先输入供应商编码")
+    return result
 
 
 def supplier_rows(data):
@@ -85,14 +154,7 @@ def supplier_rows(data):
                             code=code.zfill(len(cell.number_format))
                     elif cell.data_type!="s" or not isinstance(value,str):
                         reason="请将编码以文本格式填写，避免公式、小数或数字精度丢失"
-                    if len(code)>100 or not code.isprintable():
-                        reason="供应商编码无效"
-                    if not reason:
-                        if code in seen:
-                            reason="重复编码，已合并"
-                        seen.add(code)
-                result.append({"row":line,"sheet":sheet.title,"code":code[:100],"reason":reason})
-                require(len(result)<=2000,"每次最多预览 2000 行供应商编码")
+                _supplier_row(result,seen,line,code,sheet=sheet.title,reason=reason)
     finally:
         book.close()
     require(found,"未找到“供应商编码”表头，请使用供应商名单模板")
@@ -126,14 +188,32 @@ def preview(db, entries, selected_suppliers):
             "valid_count":len(valid),"duplicate_count":duplicates,"invalid_count":len(issues)-duplicates}
 
 
+def _resource_windows(packages):
+    """Match task issue times to versions without ever reverting to an older release."""
+    for i,doc in enumerate(packages):
+        # Retired versions still delimit the lifetime of their predecessors. In
+        # the gap after a withdrawal, wait for the first subsequent publication.
+        start=""
+        if i and packages[i-1]["kind"]==doc["kind"]:
+            start=min(packages[i-1]["retired_at"] or doc["created"],doc["created"])
+        end=doc["retired_at"]
+        if i+1<len(packages) and packages[i+1]["kind"]==doc["kind"]:
+            next_date=packages[i+1]["created"]
+            end=min(end or next_date,next_date)
+        if not end and doc["active"]!=1:
+            # No reliable retirement timestamp on older records. Only a recorded download can pin it.
+            continue
+        yield doc,start,end
+
+
 def resources_for_task(db,task):
     # Existing downloads recorded their exact kind/version list in the task history. A task
     # with no download yet receives the version at issue, or the first version published later.
-    packages=rows(db,"""select id,kind,version,filename,sha,created from mineral_file
+    packages=rows(db,"""select id,kind,version,filename,sha,created,retired_at,active from mineral_file
                         where task is null order by kind,created,id""")
     chosen={}
-    for doc in packages:
-        if doc["kind"] not in chosen or doc["created"]<=task["created"]:
+    for doc,start,end in _resource_windows(packages):
+        if start<=task["created"] and (not end or task["created"]<end):
             chosen[doc["kind"]]=doc
     record=one(db,"""select note from mineral_event where task=? and action='下载整套调查资料'
                       order by at desc,id desc limit 1""",task["id"])
@@ -146,7 +226,7 @@ def resources_for_task(db,task):
 
 
 def resource_visible_to_supplier(db,resource_id,supplier_code):
-    resource=one(db,"select id,active,kind,version,created from mineral_file where task is null and id=?",resource_id)
+    resource=one(db,"select id,active,kind,version,created,retired_at from mineral_file where task is null and id=?",resource_id)
     if not resource or not supplier_code:
         return False
     if resource["active"]==1:
@@ -157,27 +237,28 @@ def resource_visible_to_supplier(db,resource_id,supplier_code):
         return True
     # Query only this supplier's downloads and task dates, independent of other suppliers.
     target=resource["kind"]+" "+resource["version"]
-    notes=rows(db,"""select e.note from mineral_event e join mineral_task t on t.id=e.task
+    notes=rows(db,"""select e.task,e.note from mineral_event e join mineral_task t on t.id=e.task
                      where t.supplier=? and e.action='下载整套调查资料'""",supplier_code)
     if any(target in entry["note"].split("、") for entry in notes):
         return True
-    earlier=one(db,"select 1 from mineral_file where task is null and kind=? and (created<? or (created=? and id<?)) limit 1",
-        resource["kind"],resource["created"],resource["created"],resource_id)
-    later=one(db,"""select created from mineral_file where task is null and kind=?
-                      and (created>? or (created=? and id>?)) order by created,id limit 1""",
-        resource["kind"],resource["created"],resource["created"],resource_id)
-    clauses=["supplier=?"]
-    values=[supplier_code]
-    if earlier:
-        clauses.append("created>=?")
-        values.append(resource["created"])
-    if later:
-        clauses.append("created<?")
-        values.append(later["created"])
-    return bool(one(db,"select 1 from mineral_task where "+" and ".join(clauses)+" limit 1",*values))
+    pinned={entry["task"] for entry in notes if any(
+        key.startswith(resource["kind"]+" ") for key in entry["note"].split("、"))}
+    packages=rows(db,"""select id,kind,created,retired_at,active from mineral_file
+                        where task is null and kind=? order by created,id""",resource["kind"])
+    for doc,start,end in _resource_windows(packages):
+        if doc["id"]==resource_id:
+            sql="select id from mineral_task where supplier=? and created>=? and created<?"
+            return any(r["id"] not in pinned for r in db.execute(sql,(supplier_code,start,end)))
+    return False
 
 
 def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
+    @app.errorhandler(GatewayContentError)
+    def unreadable_mineral_upload(exc):
+        if exc.upload_format=="tsd":
+            return jsonify(error=str(exc),code="company_encrypted_upload",upload_format="tsd"),422
+        return jsonify(error=str(exc),code="mineral_unreadable_upload",upload_format=exc.upload_format),400
+
     @app.get("/api/minerals/supplier-template.xlsx")
     def mineral_supplier_template():
         staff(True)
@@ -188,14 +269,19 @@ def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
     def mineral_suppliers_preview():
         staff(True)
         g.db.commit()
-        _,data=read_mineral_upload(request.files.get("file"))
-        entries=supplier_rows(data)
+        if request.is_json:
+            entries=manual_supplier_rows(request.get_json())
+            select=partial(selected_suppliers,include_contacts=False)
+        else:
+            _,data=read_mineral_upload(request.files.get("file"))
+            entries=supplier_rows(data)
+            select=selected_suppliers
         g.db.execute("begin")
         refusal=authorize_account()
         if refusal is not None:
             return refusal
         staff(True)
-        return jsonify(preview(g.db,entries,selected_suppliers))
+        return jsonify(preview(g.db,entries,select))
 
     @app.post("/api/minerals/resources/<ident>/retire")
     def mineral_retire_resource(ident):
@@ -203,9 +289,10 @@ def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
         doc=one(g.db,"select kind,version,active from mineral_file where task is null and id=?",ident)
         if doc is None:
             abort(404)
-        if doc["active"]==1:
-            return jsonify(error="当前生效版本仍在使用，请先发布新版本"),409
-        if doc["active"]==0:
-            g.db.execute("update mineral_file set active=-1 where task is null and id=? and active=0",(ident,))
+        if doc["active"]==1 and doc["kind"]=="RMAP":
+            return jsonify(error="当前合规清单仍用于判定，请先发布新版本"),409
+        if doc["active"]>=0:
+            g.db.execute("update mineral_file set active=-1,retired_at=? where task is null and id=? and active>=0",
+                         (datetime.now(timezone.utc).isoformat(),ident))
             audit(g.db,g.user["name"],"移除矿产调查旧版资料",{"id":ident,"kind":doc["kind"],"version":doc["version"]})
         return jsonify(ok=True)

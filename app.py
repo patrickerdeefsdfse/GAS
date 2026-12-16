@@ -14,10 +14,12 @@ import time
 import webbrowser
 import zipfile
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from threading import Timer
 
+from upload_gateway import check_upload, preflight, upload_headers, upload_payload, upload_route
 from flask import Flask, Response, g, jsonify, request, send_file, session
 from werkzeug.exceptions import HTTPException
 from auth_sessions import LIFETIME_SECONDS, new_session, revoke_session, session_is_active
@@ -130,13 +132,13 @@ def app_for(path, ticket=None):
     if app.config["AUTH_MODE"] not in ("local","iam_supplier"):
         raise RuntimeError("ENV_AUTH_MODE 配置无效")
     initialize(path)
-    from iam_auth import register_iam
+    from iam_auth import active_employee, register_iam
     register_iam(app, path)
     from erp_v2_http import register_erp_v2
     v2_file = os.environ.get("ENV_ERP_V2_TOKEN_CONFIG_FILE", erp_token_file)
     register_erp_v2(app, path, erp_token_config if v2_file == erp_token_file else load_erp_token_config(v2_file))
     from communications import register_communications
-    register_communications(app)
+    register_communications(app, lambda: role_admin())
     from supplier_access import protect, register_supplier_access, record_device, verification_mail_configured
     from supplier_learning import register_learning
     register_supplier_access(app,password_hash,lambda:employee() and g.user["role"]=="reviewer")
@@ -163,6 +165,10 @@ def app_for(path, ticket=None):
             actor = TOKEN_ACTOR["name"] if legacy else "erp-token"
         g.user = {"name": actor, "role": "integration", "supplier": ""}
 
+    @app.get("/api/uploads/ready")
+    def uploads_ready():
+        return jsonify(upload="gpm-multipart-v1")
+
     @app.before_request
     def before():
         start_request()
@@ -178,12 +184,18 @@ def app_for(path, ticket=None):
             return authorize_direct_erp(legacy=True)
         if not request.path.startswith("/api/"):
             return
+        if request.endpoint=="uploads_ready":
+            return
+        if request.method=="OPTIONS" and upload_route():
+            return preflight()
         if request.path=="/api/auth/options" or request.path.startswith("/api/iam/"):
             return
         erp_direct = erp_auth == "direct" and request.path.startswith("/api/erp/v1/")
-        multipart_report=(request.mimetype=="multipart/form-data" and
-                          request.endpoint in ("stage_material_pdf","preview_supplier_report","mineral_upload","mineral_resource_upload",
-                                               "mineral_unavailable","mineral_dispute","mineral_import_suppliers","mineral_suppliers_preview"))
+        multipart_report=request.mimetype=="multipart/form-data" and upload_route()
+        # The company gateway's URL mode carries one original file in the body.
+        # Keep this exception confined to the two authenticated staff imports.
+        mineral_binary=(request.mimetype=="application/octet-stream" and
+                        request.endpoint in ("mineral_suppliers_preview","mineral_resource_upload"))
         if erp_direct:
             if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
                 return jsonify(error="ERP 接口仅接受服务端调用", request_id=request_id()),403
@@ -197,17 +209,21 @@ def app_for(path, ticket=None):
             g.erp_scope = None
             if request.method == "POST":
                 require(request.mimetype == "application/json", "POST 须使用 Content-Type: application/json")
-        elif request.method=="POST" and (not (request.is_json or multipart_report) or request.headers.get("X-Workbench")!="1"):
+        elif request.method=="POST" and (not (request.is_json or multipart_report or mineral_binary) or request.headers.get("X-Workbench")!="1"):
             return jsonify(error="请求格式或来源无效"),403
-        if request.method == "POST" and not multipart_report:
+        if request.method == "POST" and not (multipart_report or mineral_binary):
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
-        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "import_components", "stage_material_pdf")
+        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "import_components", "stage_material_pdf", "rd_import")
                     or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
             return
-        return authorize_account()
+        refusal=authorize_account()
+        if refusal is not None:
+            return refusal
+        if multipart_report:
+            return check_upload()
 
     def authorize_account():
         user=one(g.db,"""select name,role,supplier from account where name=? and enabled=1 and credential_version=?""",
@@ -225,6 +241,13 @@ def app_for(path, ticket=None):
         iam_identity=user["name"].startswith("iam:") or user["role"]=="reviewer"
         if app.config["AUTH_MODE"]=="iam_supplier" and iam_identity and session.get("auth_method")!="iam":
             return jsonify(error="公司员工请通过 IAM 登录"),401
+        if user["name"].startswith("iam:") and user["role"] in ("reviewer","reader"):
+            identity=active_employee(g.db,user["name"],include_legacy=True)
+            if not identity:
+                session.clear()
+                return jsonify(error="当前账号未获员工端授权或已停用，请联系管理员。"),403
+            # Covers previous sessions signed by IAM before the employee role migration.
+            user.update(role="reviewer",display_name=identity["display_name"])
         if user["role"]=="supplier" and app.config["AUTH_MODE"]=="iam_supplier":
             user["require_rohs10"]=True
             policy=one(g.db,"select changed_at,first_contacts from supplier_password_policy where name=?",user["name"])
@@ -260,6 +283,7 @@ def app_for(path, ticket=None):
     @app.after_request
     def finish(response):
         response = format_erp_response(response)
+        upload_headers(response)
         if hasattr(g,"db"):
             if response.status_code<400:
                 g.db.commit()
@@ -281,7 +305,7 @@ def app_for(path, ticket=None):
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["Referrer-Policy"]="no-referrer"
         response.headers["Cache-Control"]="no-store"
-        response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+        response.headers["Content-Security-Policy"]="default-src 'self'; connect-src 'self' https://gpm.megmeet.com:443; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
         return response
 
     @app.teardown_request
@@ -372,7 +396,8 @@ def app_for(path, ticket=None):
         if not employee():
             return jsonify(error="仅公司员工可以查看模型用量"),403
         from ai_usage import usage_dashboard
-        return jsonify(usage_dashboard(g.db,request.args.get("period","24h"),request.args.get("before")))
+        return jsonify(usage_dashboard(g.db,request.args.get("period","24h"),request.args.get("before"),
+                                       request.args.get("page"),request.args.get("through")))
 
     @app.post("/api/login")
     def login():
@@ -503,7 +528,7 @@ def app_for(path, ticket=None):
     @app.get("/api/overview")
     def overview():
         if g.erp_scope or app.config["AUTH_MODE"]=="iam_supplier" and session.get("auth_method")=="service":
-            return jsonify(user=g.user,today=date.today().isoformat())
+            return jsonify(user=g.user,today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat())
         db=g.db
         scoped=g.user["role"]=="supplier"
         slim=employee() and request.args.get("slim")=="1"
@@ -549,7 +574,7 @@ def app_for(path, ticket=None):
              tasks=tasks,materials=material,contacts=[] if slim else contacts_with_preferences(db,contact_scope),
              surveys=[r["name"] for r in rows(db,"select name from survey_type order by name")],
              suppliers=[] if slim else rows(db,"select * from supplier_master" + (" where code=?" if scoped else ""),*args),
-             chemicals=chemicals,can_add_chemical=employee(),today=date.today().isoformat(),
+             chemicals=chemicals,can_add_chemical=employee(),today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
              announcements=portal.active_announcements(db, supplier_account=g.user["name"] if scoped else None))
         if scoped or employee():
             directory=rows(db,"select id,name,email,phone from company_contact_directory order by id")
@@ -558,9 +583,14 @@ def app_for(path, ticket=None):
             out["role_contacts"]=[] if slim else contacts_with_preferences(db,contact_scope,role_contacts=True)
         if scoped:
             out["contact_confirmation"]=portal.contact_confirmation(db,g.user["supplier"],account_name=g.user["name"])
+            out["mineral_pending_count"]=one(db,"""select count(*) pending from mineral_task
+                where supplier=? and state in ('OPEN','REMEDIATION') and dispute_state<>'PENDING'""",
+                g.user["supplier"])["pending"]
         if not scoped:
             from customer_templates import published_templates
             if employee():
+                out["mineral_review_count"]=one(db,"""select count(*) n from mineral_task
+                    where state='SUBMITTED' or dispute_state='PENDING'""")["n"]
                 from mes_pcn_sync import pending_environmental
                 out["mes_pending_environmental"]=pending_environmental(db)
             if slim:
@@ -590,7 +620,7 @@ def app_for(path, ticket=None):
 
     @app.post("/api/action/<action>")
     def action(action):
-        data=request.get_json()
+        data=upload_payload()
         original=None
         if action=="template" and ("preset" in data or "blank_original" in data or app.config["AUTH_MODE"]=="iam_supplier"):
             if not employee() or g.user["role"]!="reviewer":
@@ -647,11 +677,12 @@ def app_for(path, ticket=None):
                 (app.config["AUTH_MODE"]=="local" or session.get("auth_method")=="iam"))
 
     def role_admin():
-        return employee() and (g.user["role"]=="reviewer" if app.config["AUTH_MODE"]=="local"
-                               else g.user["name"] in portal.iam_admins())
+        return employee() and g.user["role"]=="reviewer" and not g.user["supplier"]
 
     from iam_directory import register_iam_directory
     register_iam_directory(app,role_admin)
+    from rd_config import register_rd_config
+    register_rd_config(app,role_admin,authorize_account)
     from erp_pending_review import register_pending_review
     register_pending_review(app, employee)
 
@@ -676,6 +707,13 @@ def app_for(path, ticket=None):
         record=portal.task_for(g.db,data["task_id"],g.user)
         require(record,"流程不存在或无权限")
         return record
+
+    @app.post("/api/reviews/archive")
+    def review_archive():
+        from flow_review_archive import history
+        require(role_admin(),"仅内部审核员可查看审核归档")
+        data=request.get_json()
+        return jsonify(history(g.db,review_record(data),g.user,archive_id=data.get("archive_id")))
 
     @app.post("/api/reviews/start")
     def start_flow_review():
@@ -710,7 +748,7 @@ def app_for(path, ticket=None):
             return jsonify(error="仅公司模板维护人员可读取客户样表"),403
         from template_preview import preview
         g.db.commit()
-        return jsonify(preview(request.get_json()))
+        return jsonify(preview(upload_payload()))
 
     from material_policy import register_rohs
     register_rohs(app,employee)
@@ -744,7 +782,8 @@ def app_for(path, ticket=None):
             return jsonify(error="需要员工权限管理员补录姓名"),403
         if not employee() or g.user["role"]!="reviewer" and not (operation in ("user_role","user_display") and role_admin()):
             return jsonify(error="需要内部审核权限"),403
-        data=request.get_json()
+        from chemical_upload import chemical_import_data
+        data=chemical_import_data(request) if operation=="chemical_import" else upload_payload()
         if operation=="mail-check":
             from notification_worker import configured_sender
             import smtplib
@@ -911,7 +950,7 @@ def app_for(path, ticket=None):
                 return jsonify(error="仅公司员工可分页查看 CAS 字典"),403
             limit=request.args.get("limit","100")
             require(limit in {"10","20","50","100"},"字典每页可选 10、20、50 或 100 条")
-            return jsonify(browse_chemicals(g.db,request.args.get("after",""),int(limit)))
+            return jsonify(browse_chemicals(g.db,request.args.get("after",""),int(limit),request.args.get("page")))
         query=request.args.get("q","")
         if request.args.get("resolve")=="1":
             exact=list_chemicals(g.db,query,exact_only=True)
@@ -1167,7 +1206,7 @@ def app_for(path, ticket=None):
         from report_authenticity import comparison_preflight, comparison_submission, note_official_received, rohs_report, save_comparison
         from report_comparison import ComparisonUnavailable, InvalidOfficialPDF, compare_pdfs, find_qr
         from monitoring import record_local_ai
-        data=request.get_json()
+        data=upload_payload()
         report=rohs_report(g.db,report_id)
         sha=report["sha"]
         if data.get("sha")!=sha:

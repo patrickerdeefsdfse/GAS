@@ -1,3 +1,4 @@
+import {preparePost} from './upload.js';
 export const terms = {
   itemCertification:'物料环保认证流程',materialCertification:'均质材料认证流程',survey:'环保调查流程',
   taskList:'待办任务',history:'流程查询',workflow:'流程详情',requestReceipt:'签收',viewFlow:'查看流程',
@@ -36,7 +37,7 @@ export const words = {
   DRAFT:'草稿',REVIEW:'待审核',PUBLISHED:'已发布',OPEN:'待处理',CLOSED:'已完成',SKIPPED:'已过滤',REUSED:'认证复用',
   PENDING:'待定',DECLARE:'需申报',PASS:'符合',FAIL:'超出标准',TEST:'RoHS 测试报告',MSDS:terms.msds,
   HALOGEN:'卤素报告',REACH:'REACH 报告',
-  purchase:'采购下单',promise:'交期回复',reviewer:'内部审核',supplier:'供应商',reader:'只读',integration:'系统接口',
+  purchase:'采购下单',promise:'交期回复',reviewer:'管理员',supplier:'供应商',reader:'只读',integration:'系统接口',
   composition:'成分比对',test:'检测值比对',material:'材料',bom:'BOM',item:'物料'
 };
 
@@ -127,7 +128,7 @@ export const exportFields={item:'物料编码',description:'物料描述',projec
   test_values:'实测物质及数值（ppm）',report:'测试报告编号',msds:'成分报告编号',surveys:'符合性调查',pfas_survey:'PFAS 调查登记状态'};
 
 
-export const pages=['工作台','待办任务','流程查询','均质库','产品管理','历史报告','供应商管理','麦米环保标准','物质库','环保调查','冲突矿产调查','变更','ERP 联调','MCP 插件平台','系统管理','系统设置','监控日志','培训与知识库'];
+export const pages=['工作台','待办任务','流程查询','均质库','产品管理','历史报告','供应商管理','麦米环保标准','物质库','环保调查','冲突矿产调查','变更','ERP 联调','MCP 插件平台','系统管理','研发配置表','系统设置','监控日志','培训与知识库'];
 export function pageTitle(page) {
   if(page==='创建均质') return terms.newMaterial;
   if(page==='工作台') return '首页';
@@ -136,7 +137,7 @@ export function pageTitle(page) {
 export function navigationPages(role,mcpPlatform=false) {
   if(role==='integration') return ['产品管理','物质库'];
   const employee=['reader','reviewer'].includes(role);
-  return pages.filter(page=>(page!=='历史报告'||employee)&&(page!=='ERP 联调'||employee)&&(page!=='MCP 插件平台'||employee&&mcpPlatform===true));
+  return pages.filter(page=>(page!=='研发配置表'||role==='reviewer')&&(page!=='历史报告'||employee)&&(page!=='ERP 联调'||employee)&&(page!=='MCP 插件平台'||employee&&mcpPlatform===true));
 }
 export function can(data,action) {
   if(action==='chemical') return data.can_add_chemical===true;
@@ -155,15 +156,7 @@ export function associationUsage(row,directLabel='直接关联') {
 }
 export async function api(url,body,signal,{downloadInfo=false}={}) {
   const options={signal};
-  if(body!==undefined){
-    options.method='POST';
-    options.headers={'X-Workbench':'1'};
-    if(body instanceof FormData)options.body=body;
-    else{
-      options.headers['Content-Type']='application/json';
-      options.body=JSON.stringify(body);
-    }
-  }
+  if(body!==undefined)url=await preparePost(url,body,options);
   let response;
   try {response=await fetch(url,options)}
   catch(error) {
@@ -190,6 +183,14 @@ export async function api(url,body,signal,{downloadInfo=false}={}) {
   if(!response.ok && !(response.status===409 && url==='/api/delivery')) {
     if(response.status===401) window.dispatchEvent(new Event('workbench-unauthorized'));
     const error=failure(result.error || '请求失败（'+response.status+'）',result.request_id);
+    if(response.status===422&&result.code==='company_encrypted_upload'){
+      error.code=result.code;
+      error.uploadFormat='tsd';
+    }
+    if(response.status===400&&result.code==='mineral_unreadable_upload'){
+      error.code=result.code;
+      error.uploadFormat=result.upload_format==='tsd'?'tsd':'unknown';
+    }
     if(Number.isInteger(result.model_call_count))error.modelCallCount=result.model_call_count;
     if(downloadInfo&&response.status===409&&Array.isArray(result.suppliers))error.suppliers=result.suppliers;
     throw error;

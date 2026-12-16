@@ -44,7 +44,7 @@ export function useReviewClaim(record,original) {
   const stage=claim&&claim.base===original?.round_token?claim.stage:original;
   const mine=stage?.reviewer===data.user.name;
   async function ensureReview(){
-    if(mine)return stage;
+    if(mine&&(stage.started_at||claim?.stage===stage))return stage;
     if(!inFlight.current){
       inFlight.current=api('/api/reviews/start',{...record,expected_round:stage?.round_token??null})
         .then(next=>{setClaim({base:original?.round_token,stage:next});return next;})
@@ -59,7 +59,7 @@ export function ReviewOwner({stage}){
   const t=useSupplierText();
   const {data}=useApp();
   return stage?.reviewer&&stage.reviewer!==data.user.name&&!stage.can_reassign?
-    <p role="status">{t('此轮由')} {stage.reviewer} {t('办理，请联系当前审核人。')}</p>:null;
+    <p role="status">{t('此轮由')} {stage.reviewer_name||stage.reviewer.replace(/^iam:/,'')} {t('办理，请联系当前审核人。')}</p>:null;
 }
 
 export function Rectification({detail,record,employee=false}) {

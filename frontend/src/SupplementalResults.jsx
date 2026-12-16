@@ -1,3 +1,4 @@
+import Pager from './Pager';
 import React,{useContext,useState} from 'react';
 import {FlexibleTable} from './FlexibleTable';
 import catalog from '../../supplemental_catalog.json';
@@ -26,7 +27,6 @@ export default function SupplementalResults({kind,values={},change,readings=[],f
       {matches.slice(page*20,page*20+20).map(row=><tr key={row.key}><td>{row.key}</td><td title={en?row.zh:row.en}>{en?row.en||row.zh:row.zh||row.en}</td><td>{row.cas}</td>
         <td data-keep={change?'true':undefined}>{change?<input aria-label={row.key+(en?' test result':' 检测结果')} value={values[row.key]??''} onChange={e=>change({[row.key]:e.target.value})}/>:fmt(values[row.key])}</td></tr>)}
     </tbody></FlexibleTable></div>
-    {matches.length>20&&<div className="actions"><Btn quiet disabled={!page} onClick={()=>setPage(page-1)}>{en?'Previous':'上一页'}</Btn>
-      <span>{page+1} / {Math.ceil(matches.length/20)}</span><Btn quiet disabled={(page+1)*20>=matches.length} onClick={()=>setPage(page+1)}>{en?'Next':'下一页'}</Btn></div>}
+    {matches.length>20&&<Pager page={page+1} pages={Math.ceil(matches.length/20)} onChange={n=>setPage(n-1)}/>}
   </fieldset>;
 }

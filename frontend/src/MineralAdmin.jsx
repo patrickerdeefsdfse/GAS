@@ -1,7 +1,8 @@
+import Pager from './Pager';
 import React,{useState} from 'react';
 import {FlexibleTable} from './FlexibleTable';
 import {Panel,SupplierIdentity} from './ui';
-import {base,kinds,post,useOperation,useQuery,verdicts} from './mineralUi';
+import {base,kinds,post,useOperation,useQuery} from './mineralUi';
 import {localMinute} from './domain';
 
 export function Feedback({value}){
@@ -20,8 +21,7 @@ function PagedRows({rows,children}){
   const [index,setIndex]=useState(0);
   const size=12,pages=Math.ceil(rows.length/size),page=Math.max(0,Math.min(index,pages-1));
   return <>{children(rows.slice(page*size,(page+1)*size))}
-    {pages>1&&<div className="min-pager"><button type="button" className="quiet" disabled={!page} onClick={()=>setIndex(page-1)}>上一页</button>
-      <span>{page+1} / {pages}</span><button type="button" className="quiet" disabled={page+1>=pages} onClick={()=>setIndex(page+1)}>下一页</button></div>}</>;
+    {pages>1&&<Pager page={page+1} pages={pages} onChange={n=>setIndex(n-1)}/>}</>;
 }
 
 function ImportPreview({preview,add,clear}){
@@ -32,7 +32,7 @@ function ImportPreview({preview,add,clear}){
     <p role="status">共 {preview.total_rows} 行，匹配 {items.length} 家，重复 {preview.duplicate_count} 行，无效 {preview.invalid_count} 行。</p>
     {issues.length>0&&<details open><summary>查看未加入的行（{issues.length}）</summary>
       <PagedRows rows={issues}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-import-issues">
-        <thead><tr><th>Excel 行号</th><th>供应商编码</th><th>原因</th></tr></thead>
+        <thead><tr><th>{preview.manual?'输入行号':'Excel 行号'}</th><th>供应商编码</th><th>原因</th></tr></thead>
         <tbody>{rows.map((row,i)=><tr key={i}><td>{row.row}</td><td>{row.code||'—'}</td><td>{row.reason}</td></tr>)}</tbody>
       </FlexibleTable></div>}</PagedRows></details>}
     {items.length>0&&<><PagedRows rows={items}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-import-matches">
@@ -89,6 +89,7 @@ function FactorySelect({supplier:s,update}){
 function NewSurvey({today,onIssued}){
   const [suppliers,setSuppliers]=useState([]),[search,setSearch]=useState(''),[issued,setIssued]=useState(false);
   const [byFactory,setByFactory]=useState(false),[preview,setPreview]=useState(null),[focus,setFocus]=useState('');
+  const [manual,setManual]=useState(false),[codes,setCodes]=useState('');
   const term=search.trim();
   const lookup=useQuery(term?'/suppliers?q='+encodeURIComponent(term)+(byFactory?'&by=factory':''):'');
   const {busy,feedback,run}=useOperation();
@@ -112,10 +113,17 @@ function NewSurvey({today,onIssued}){
     setPreview(null);
     run(()=>post('/suppliers/preview',body),result=>{setPreview({...result,filename:file.name});});
   }
+  function previewCodes(){
+    setPreview(null);
+    run(()=>post('/suppliers/preview',{codes}),result=>{setPreview({...result,filename:'手动输入的编码',manual:true});});
+  }
+  function clearPreview(){
+    setPreview(null);setCodes('');
+  }
   const groups=suppliers.map(s=>({code:s.code,factories:targets(s)}));
   const missing=groups.filter(s=>!s.factories.length||s.factories.some(v=>v.length>180));
   const count=groups.reduce((n,s)=>n+s.factories.length,0);
-  const blocked=!!(preview||!count||missing.length||count>2000);
+  const blocked=!!(preview||codes.trim()||!count||missing.length||count>2000);
   function submit(e){
     e.preventDefault();
     if(blocked||busy||!window.confirm('确认向 '+suppliers.length+' 家供应商下发 '+count+' 条原厂调查？每个原厂独立填报。'))return;
@@ -139,9 +147,18 @@ function NewSurvey({today,onIssued}){
             onClick={()=>{setByFactory(!!i);setSearch('');}}>{label}</button>)}</div>
           <input type="search" value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')e.preventDefault()}}
             placeholder={byFactory?'输入原厂名称，查找相关供应商':'输入供应商编码或名称'} aria-label={byFactory?'搜索原厂':'搜索供应商'}/></div>
-        <div><strong>Excel 批量导入</strong>
-          <a className="min-template-link" href={base+'/supplier-template.xlsx'} download>下载供应商编码模板</a>
-          <label>上传名单，预览匹配结果<input type="file" accept=".xlsx" onChange={importList}/></label></div>
+        <div><div className="min-choice-buttons">{['Excel 批量导入','手动输入编码'].map((label,i)=>
+          <button type="button" key={label} className="quiet" aria-pressed={manual===!!i}
+            onClick={()=>{if(manual!==!!i){clearPreview();setManual(!!i);}}}>{label}</button>)}</div>
+          {manual?<><label>供应商编码（每行一个，最多 2000 行）
+            <textarea rows="4" value={codes} placeholder={'000123\n000456'} spellCheck={false}
+              onChange={e=>{setCodes(e.target.value);setPreview(null);}}/></label>
+            <small>可直接粘贴 Excel 编码列，保留开头的 0。请勿粘贴联系人、邮箱或电话。</small>
+            <div className="min-filters"><button type="button" disabled={!codes.trim()} onClick={previewCodes}>预览匹配结果</button>
+              <button type="button" className="link" onClick={clearPreview}>清空输入</button></div></>:
+          <><label>上传名单，预览匹配结果<input type="file" accept=".xlsx" onChange={importList}/></label>
+            <a href={base+'/supplier-template.xlsx'} download>下载供应商编码模板</a>
+            <p className="hint">公司加密文件需由 IT 为本站开通网关解密权限，也可直接手动输入编码。</p></>}</div>
       </div>
       {term&&<div className="min-search-results">{lookup.error?<p role="alert">{lookup.error}</p>:!lookup.data?'正在查询…':!matches.length?'没有匹配的供应商。':
         <>{byFactory&&<div className="min-slot-title"><span>找到 {matches.length} 家供应商，仅预选名称匹配的调查原厂。</span>
@@ -152,14 +169,14 @@ function NewSurvey({today,onIssued}){
             <button type="button" className="quiet" disabled={!byFactory&&suppliers.some(a=>a.code===s.code)}
               onClick={()=>add([s],byFactory?term:'')}>{!byFactory&&suppliers.some(a=>a.code===s.code)?'已加入':'加入'}</button>
           </div>)}</>}</div>}
-      {preview&&<ImportPreview preview={preview} add={add} clear={()=>setPreview(null)}/>}
+      {preview&&<ImportPreview preview={preview} add={add} clear={clearPreview}/>}
       {suppliers.length>0&&<><div className="min-slot-title"><h3>待发名单 · {suppliers.length} 家供应商，{count} 条原厂调查</h3>
         {suppliers.length>12&&<input type="search" aria-label="查找已选供应商" placeholder="查找已选供应商" value={focus}
           onKeyDown={e=>{if(e.key==='Enter')e.preventDefault()}} onChange={e=>setFocus(e.target.value)}/>}</div>
         <p className="hint">按近一年调查记录带出原厂，请核对勾选范围。每家供应商每个原厂单独下发一条调查。</p>
         <PagedRows key={focus} rows={visible}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-selected-suppliers" className="min-selected"><thead><tr><th>供应商</th><th>联系邮箱</th><th data-keep="true">本次调查的原厂</th><th data-keep="true">操作</th></tr></thead>
           <tbody>{rows.map(s=><tr key={s.code}><td><SupplierIdentity code={s.code} name={s.name}/></td>
-            <td>{s.emails?.length?s.emails.join('、'):'未登记'}</td>
+            <td>{!s.emails?'下发时读取':s.emails.length?s.emails.join('、'):'未登记'}</td>
             <td data-keep="true"><FactorySelect supplier={s} update={patch=>setSuppliers(old=>old.map(r=>r.code===s.code?{...r,...patch}:r))}/></td>
             <td data-keep="true"><button type="button" className="link" onClick={()=>setSuppliers(all=>all.filter(a=>a.code!==s.code))}>移除</button></td></tr>)}</tbody>
         </FlexibleTable>{!visible.length&&<p>当前关键词未匹配待发名单。</p>}</div>}</PagedRows></>}
@@ -171,47 +188,46 @@ function NewSurvey({today,onIssued}){
   </Panel>;
 }
 
-function Policy({resource,onUpdate}){
-  const [mapping,setMapping]=useState(resource.mapping||{}),[exception,setException]=useState(Boolean(resource.exception_enabled));
-  const {run,feedback,busy}=useOperation();
-  return <Panel title="CMRT 判定规则"><form className="min-form" onSubmit={e=>{
-    e.preventDefault();run(()=>post('/policy',{mapping,exception_enabled:exception}),r=>{onUpdate();return impact(r);});}}>
-    <div className="min-filters">{['Conformant','Active','Non-Conformant'].map(key=><label key={key}>{key}
-      <select required value={mapping[key]||''} onChange={e=>setMapping(x=>({...x,[key]:e.target.value}))}>
-        <option value="" disabled>请选择</option>{['compliant','pending','noncompliant','unlisted'].map(v=><option key={v} value={v}>{verdicts[v][0]}</option>)}</select></label>)}</div>
-    <label className="min-checkbox"><input type="checkbox" checked={exception} onChange={e=>setException(e.target.checked)}/>允许供应商在异议复核期间临时提交</label>
-    <button type="submit" disabled={busy}>保存判定规则</button><Feedback value={feedback}/></form></Panel>;
-}
-
 function impact(r){
-  return r.impact?'已保存。本次涉及 '+r.impact.suppliers+' 家供应商、'+r.impact.factories+' 家原厂、'+r.impact.reports+' 份报告。':'已保存。';
+  return r.impact?.reports?'已保存。判定有变化的已提交报告共 '+r.impact.reports+' 份，涉及 '+r.impact.suppliers+' 家供应商、'+r.impact.factories+' 家原厂。':'已保存。';
 }
 
 function Resources(){
-  const [rev,setRev]=useState(0),[kind,setKind]=useState('CMRT');
+  const [rev,setRev]=useState(0),[kind,setKind]=useState('CMRT'),[filename,setFilename]=useState('');
+  const likelyList=['CMRT','EMRT'].includes(kind)&&/^RMI_Data_Export.*\.xlsx$/i.test(filename);
+  const wrongPdf=kind!=='GUIDE'&&/\.pdf$/i.test(filename);
   const resource=useQuery('/resources',rev),{run,feedback,busy}=useOperation();
   function retire(row){
-    if(busy||row.active||!window.confirm('确认删除历史版本「'+(kinds[row.kind]||row.kind)+' · '+row.version+'」？此操作将从列表移除旧版，已下发调查使用的资料仍可追溯。'))return;
+    const active=!!row.active;
+    if(busy||(active&&row.kind==='RMAP'))return;
+    const label=(kinds[row.kind]||row.kind)+' · '+row.version;
+    if(!window.confirm('确认删除「'+label+'」？已下发的调查仍可下载原资料。'+
+      (active?'发起新调查前，请用新版本号重新发布这类资料。':'')))return;
     run(()=>post('/resources/'+encodeURIComponent(row.id)+'/retire',{}),()=>{
-      setRev(n=>n+1);return '已删除历史版本「'+row.version+'」。';
+      setRev(n=>n+1);return (active?'已删除当前版本':'已删除历史版本')+'「'+label+'」。';
     });
   }
   return <><Panel title="调查模板、指南与季度清单"><form className="min-form" onSubmit={e=>{
     e.preventDefault();const form=e.currentTarget,body=new FormData(form);
-    run(()=>post('/resources',body),r=>{form.reset();setKind('CMRT');setRev(n=>n+1);return impact(r);});}}>
+    if(kind==='RMAP'&&!window.confirm('确认发布合规清单「'+body.get('version')+'」？系统将仅重新比对已提交的 CMRT 报告，并向涉及新增不合规冶炼厂的供应商发送整改邮件。'))return;
+    run(()=>post('/resources',body),r=>{form.reset();setFilename('');setKind('CMRT');setRev(n=>n+1);return impact(r);});}}>
     <div className="min-filters"><label>资料类型<select name="kind" value={kind} onChange={e=>setKind(e.target.value)}>{Object.entries(kinds).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
       <label>版本<input name="version" maxLength={80} placeholder={kind==='RMAP'?'例如 2026-Q4':'版本号'} required/></label>
-      <label>文件<input key={kind} name="file" type="file" accept={kind==='GUIDE'?'.pdf,.xlsx':'.xlsx'} required/></label>
-      <button type="submit" disabled={busy}>发布版本</button></div>
-    {kind==='RMAP'&&<p className="hint">清单需含 CID 与 RMAP 状态。发布后将用新清单重新比对在库 CMRT 报告。</p>}
+      <label>文件<input name="file" type="file" accept={kind==='GUIDE'?'.pdf,.xlsx':'.xlsx'} required
+        onChange={e=>setFilename(e.target.files[0]?.name||'')}/></label>
+      <button type="submit" disabled={busy||wrongPdf}>{busy?'处理中…':kind==='RMAP'?'更新合规清单':'发布版本'}</button></div>
+    {likelyList&&<p className="min-warning" role="status">这个文件可能是合规冶炼厂清单。若包含 CID 和 RMAP 状态，请将资料类型改为「合规冶炼厂清单」。若确为 {kind} 模板，可继续发布。</p>}
+    {wrongPdf&&<p className="min-warning" role="alert">PDF 仅适用于「填写指南」。请选择 XLSX 文件或改回「填写指南」。</p>}
+    <small>公司加密文件需由 IT 为本站开通网关解密权限，请在授权电脑上上传。</small>
+    {kind==='RMAP'&&<p className="min-warning">清单需含 CID 和 RMAP 状态。确认发布后，系统将仅重新比对已提交的 CMRT 报告。如发现新增的不合规冶炼厂，将向相关供应商发送整改邮件。</p>}
     <Feedback value={feedback}/></form>
     {resource.error?<p role="alert">{resource.error}</p>:!resource.data?<p>正在加载资料…</p>:
       <div className="min-scroll"><FlexibleTable tableId="mineral-resource-versions"><thead><tr><th>类型</th><th>版本</th><th>原件</th><th>发布日期</th><th>状态</th><th data-keep="true">操作</th></tr></thead>
         <tbody>{resource.data.items.map(r=><tr key={r.id}><td>{kinds[r.kind]||r.kind}</td><td>{r.version}</td><td><a href={base+'/files/'+encodeURIComponent(r.id)} download>{r.filename}</a></td>
           <td>{localMinute(r.created)||'—'}</td><td>{r.active?'已生效':'历史版本'}</td>
-          <td data-keep="true">{r.active?<small>发布新版后可删除</small>:<button type="button" disabled={busy} className="link min-warning" onClick={()=>retire(r)}>删除旧版</button>}</td>
+          <td data-keep="true">{r.active&&r.kind==='RMAP'?<small>生效中，发布新版后可删除</small>:<button type="button" disabled={busy} className="link min-warning" onClick={()=>retire(r)}>{r.active?'删除当前版':'删除旧版'}</button>}</td>
         </tr>)}</tbody></FlexibleTable>{!resource.data.items.length&&<p>暂无已发布资料。</p>}</div>}
-    </Panel>{resource.data&&<Policy resource={resource.data} onUpdate={()=>setRev(n=>n+1)}/>}</>;
+    </Panel></>;
 }
 
 export default function MineralAdmin({tab,today,onIssued}){

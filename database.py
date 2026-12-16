@@ -234,6 +234,24 @@ def migrate(db, is_postgres):
     task_migration = "task_issued_v1"
     monitor_migration = "request_log_peer_v1"
     applied = {row["name"] for row in db.execute("select name from workbench_migration")}
+    if "mineral_removal_plan_v1" not in applied:
+        add_columns(db,is_postgres,{"mineral_file":{
+            name:"TEXT NOT NULL DEFAULT ''" for name in ("removal_plan","submitted_plan","plan_scope")}})
+        db.execute("insert into workbench_migration(name) values('mineral_removal_plan_v1')")
+    if "mineral_plan_dates_v1" not in applied:
+        add_columns(db,is_postgres,{"mineral_file":{
+            name:"TEXT NOT NULL DEFAULT ''" for name in ("plan_due","submitted_due")}})
+        db.execute("insert into workbench_migration(name) values('mineral_plan_dates_v1')")
+    if "mineral_submitted_reports_v1" not in applied:
+        add_columns(db,is_postgres,{"mineral_file":{"submitted":"INTEGER NOT NULL DEFAULT 0",
+            "replaces":"TEXT NOT NULL DEFAULT ''","retired_at":"TEXT NOT NULL DEFAULT ''"}})
+        db.execute("""update mineral_file set submitted=1 where active=1 and submitted=0 and replaces=''
+            and kind in ('CMRT','EMRT') and exists (select 1 from mineral_task t where t.id=mineral_file.task
+                and (t.state in ('SUBMITTED','COMPLETE') or (t.state='REMEDIATION' and exists (
+                     select 1 from mineral_event e where e.task=t.id
+                     and e.action in ('供应商送审','整改资料复验后送审') and e.at>mineral_file.created))))""")
+        db.execute("create index if not exists mineral_file_submitted on mineral_file(task,factory,kind) where submitted=1")
+        db.execute("insert into workbench_migration(name) values('mineral_submitted_reports_v1')")
     if "first_stage_standard_revision_v1" not in applied:
         add_columns(db, is_postgres, {"task_a17_review": {"standard_version": "TEXT NOT NULL DEFAULT 'A17'",
                                                           "scope_checks": "TEXT NOT NULL DEFAULT '{}'"}})

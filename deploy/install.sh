@@ -18,10 +18,22 @@ fi
 install -d -m 750 -o envworkbench -g envworkbench /var/lib/env-workbench "$attachment_dir" "$export_dir"
 install -d -m 750 -o root -g envworkbench /var/lib/env-workbench-monitoring
 install -d -m 700 -o root -g root /var/lib/env-workbench/backups
-if mountpoint -q /data; then install -d -m 700 -o root -g root /data/env-workbench/backups; fi
+if mountpoint -q /data; then install -d -m 700 -o root -g root /data/env-workbench/backups /var/backups/env-workbench; fi
 install -d -m 755 /opt/env-workbench
 if [ "$source_dir" != /opt/env-workbench ]; then
-    rsync -a --chown=root:root --chmod=D755,F644 --exclude=.venv --exclude=data --exclude=__pycache__ --exclude=tests --exclude=node_modules --exclude=.git "$source_dir/" /opt/env-workbench/
+    # Only application files may receive mode 0644. Keep local secrets, test
+    # fixtures and business data out of the copy; leave existing files alone.
+    # Keep the source exclusions in sync with backup.sh (different root syntax).
+    source_excludes=(
+        --exclude=/data --exclude=/tmp --exclude=/attachments --exclude=/backups
+        --exclude=/credentials --exclude=/secrets --exclude=/tests
+        --exclude=.git --exclude=.idea --exclude=.vscode --exclude=.venv --exclude=venv
+        --exclude=node_modules --exclude=__pycache__ --exclude='.pytest_cache' --exclude='.coverage*'
+        --exclude='.env' --exclude='.env.*' --exclude='*.env' --exclude='*.key' --exclude='*.session-key'
+        --exclude='*.pem' --exclude='*.p12' --exclude='*.pfx' --exclude='*.py[cod]'
+        --exclude='*.sqlite*' --exclude='*.db' --exclude='*.dump' --exclude='*.log' --exclude='*.bak'
+    )
+    rsync -a --chown=root:root --chmod=D755,F644 "${source_excludes[@]}" "$source_dir/" /opt/env-workbench/
 fi
 # Lazy-loaded pages and tabs open during an upgrade still request their original hashed assets.
 # Build artifacts are cleaned in staging. Keep deployed generations available for those clients.

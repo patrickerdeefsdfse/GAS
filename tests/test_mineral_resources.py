@@ -9,7 +9,7 @@ from core import Problem,one
 from database import connect,initialize
 from mineral_resources import (read_mineral_upload, register_mineral_resources, resource_visible_to_supplier,
                                resources_for_task)
-from test_workflows import DatabaseCase
+from test_workflows import DatabaseCase, HEADERS, pdf_fixture, sign_in_fixture
 
 
 class MineralResourcesTest(DatabaseCase):
@@ -37,8 +37,9 @@ class MineralResourcesTest(DatabaseCase):
             return jsonify(error=str(exc)),400
         def staff(write=False):
             if g.user["role"]!="reviewer":abort(403)
-        def selected(codes):
-            return [{"code":c,"name":"厂商 "+c,"emails":[],"factories":["测试原厂"]} for c in codes]
+        def selected(codes,*,include_contacts=True):
+            return [{"code":c,"name":"厂商 "+c,"factories":["测试原厂"],
+                     **({"emails":[]} if include_contacts else {})} for c in codes]
         register_mineral_resources(app,staff,selected,lambda:None)
         @app.post("/proof")
         def proof():
@@ -96,9 +97,173 @@ class MineralResourcesTest(DatabaseCase):
             error=upload(b"opaque-company-content",ext)
             self.assertEqual(error.status_code,400)
             self.assertIn("网关解密",error.get_json()["error"])
+            self.assertEqual(error.json["upload_format"],"unknown")
+            tsd=upload(b"%TSD-Header-###%private-content",ext)
+            self.assertEqual(tsd.status_code,422)
+            self.assertEqual(tsd.json["code"],"company_encrypted_upload")
+            self.assertEqual(tsd.json["upload_format"],"tsd")
+            self.assertIn("公司加密",tsd.json["error"])
+            self.assertNotIn("private-content",tsd.json["error"])
+        for ext in ("旧版.xls","带密码.xlsx"):
+            ole=upload(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",ext)
+            self.assertEqual(ole.status_code,400)
+            self.assertIn("打开密码",ole.json["error"])
+            self.assertNotIn("code",ole.json)
         with patch("mineral_excel.MAX_BYTES",100):
             self.assertEqual(upload(data,size=2).status_code,400)
         self.assertEqual(upload(b"PK\x03\x04not-a-workbook").status_code,400)
+
+    def test_manual_preview_preserves_codes_and_does_not_read_contacts_or_issue(self):
+        client=self.resource_client()
+        path="/api/minerals/suppliers/preview"
+        payload={"codes":" 000123 \r\n\nB\n000123\nC\n123\n"}
+        sign_in_fixture(client,self.database,"B")
+        self.assertEqual(client.post(path,headers=HEADERS,json=payload).status_code,403)
+        sign_in_fixture(client,self.database,"uploader")
+        self.assertEqual(client.post(path,json=payload).status_code,403)
+        with patch("mineral_survey.business_mail_contacts_for",side_effect=AssertionError("contact lookup")) as contacts:
+            response=client.post(path,headers=HEADERS,json=payload)
+            self.assertEqual(response.status_code,200,response.json)
+            contacts.assert_not_called()
+        result=response.json
+        self.assertEqual([r["code"] for r in result["items"]],["000123","B"])
+        for item in result["items"]:
+            self.assertEqual(set(item),{"code","name","factories","erp_factories"})
+        self.assertEqual((result["total_rows"],result["valid_count"],result["duplicate_count"],result["invalid_count"]),
+                         (5,2,1,2))
+        self.assertEqual([(r["row"],r["code"]) for r in result["issues"]],[(4,"000123"),(5,"C"),(6,"123")])
+        self.assertEqual(self.db.execute("select count(*) from mineral_task").fetchone()[0],0)
+        self.assertEqual(self.db.execute("select count(*) from notice").fetchone()[0],0)
+
+    def test_manual_preview_limits_input_even_for_repeated_codes(self):
+        path="/api/minerals/suppliers/preview"
+        for payload in ({},{"codes":123},{"codes":["001"]},{"codes":"  \n"},{"codes":"A\tB"},
+                        {"codes":"B","other":"x"},{"codes":"B\n"*2001}):
+            self.assertEqual(self.client.post(path,json=payload).status_code,400)
+        result=self.client.post(path,json={"codes":"B\n"*2000})
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json["valid_count"],1)
+        self.assertEqual(result.json["duplicate_count"],1999)
+
+    def test_binary_gateway_preserves_preview_and_never_bypasses_validation(self):
+        path="/api/minerals/suppliers/preview"
+        content=self.workbook()
+        query={"filename":"甲 乙 + 供应商.xlsx","size":len(content)+1024}
+        def raw(data=content,query=query,role="reviewer"):
+            return self.client.post(path,query_string=query,data=data,content_type="application/octet-stream",
+                                    headers={"X-Role":role})
+        opaque=self.client.post(path,query_string=query,data={"file":(BytesIO(b"opaque"),query["filename"])})
+        self.assertEqual(opaque.status_code,400)
+        self.assertEqual(opaque.json["code"],"mineral_unreadable_upload")
+        self.assertEqual(raw().json["valid_count"],2)
+        self.assertEqual(raw(role="supplier").status_code,403)
+        self.assertEqual(raw(query={"filename":"a.xlsx"}).status_code,400)
+        self.assertEqual(raw(query={**query,"size":"abc"}).status_code,400)
+        self.assertEqual(raw(query={**query,"filename":"../a.xlsx"}).status_code,400)
+        self.assertEqual(raw(b"not XLSX").json["code"],"mineral_unreadable_upload")
+        malformed=raw(b"PK\x03\x04bad zip")
+        self.assertEqual(malformed.status_code,400)
+        self.assertNotIn("code",malformed.json)
+        self.assertEqual(self.db.execute("select count(*) from mineral_task").fetchone()[0],0)
+
+    def resource_client(self):
+        from app import account,app_for
+        with patch.dict("os.environ",{"ENV_AUTH_MODE":"local","ENV_HTTPS":"0"}):
+            app=app_for(self.database)
+        with self.db:
+            account(self.db,"uploader","synthetic-secret-001","reviewer")
+            account(self.db,"B","synthetic-secret-002","supplier","B")
+        return app.test_client()
+
+    def reference_bytes(self):
+        wb=Workbook()
+        wb.active.append(["CID","RMAP Status"])
+        wb.active.append(["CID000123","Conformant"])
+        content=BytesIO()
+        wb.save(content)
+        wb.close()
+        return content.getvalue()
+
+    def test_binary_gateway_resource_publication_authorization_and_idempotency(self):
+        client=self.resource_client()
+        content=self.reference_bytes()
+        path="/api/minerals/resources"
+        query={"filename":"冶炼厂名单.xlsx","size":str(len(content)+512),"kind":"RMAP","version":"V-测试"}
+        def raw(headers=HEADERS,params=query,body=content,target=path):
+            return client.post(target,headers=headers,query_string=params,data=body,content_type="application/octet-stream")
+        sign_in_fixture(client,self.database,"B")
+        self.assertEqual(raw().status_code,403)
+        sign_in_fixture(client,self.database,"uploader")
+        self.assertEqual(raw(headers={}).status_code,403)
+        self.assertEqual(raw(target="/api/minerals/tasks").status_code,403)
+        self.assertEqual(raw(params={**query,"version":""}).status_code,400)
+        self.assertEqual(raw(body=b"encrypted").json["code"],"mineral_unreadable_upload")
+        self.assertEqual(self.db.execute("select count(*) from mineral_file").fetchone()[0],0)
+        result=raw()
+        self.assertEqual(result.status_code,200,result.json)
+        self.assertEqual(raw().status_code,400)
+        files=list(self.db.execute("select filename,version,evaluated from mineral_file"))
+        self.assertEqual(len(files),1)
+        self.assertEqual(files[0]["filename"],query["filename"])
+        self.assertEqual(files[0]["version"],query["version"])
+        self.assertIn("CID000123",files[0]["evaluated"])
+
+    def test_resource_metadata_is_unique_in_form_or_query_and_never_combined(self):
+        client=self.resource_client()
+        path="/api/minerals/resources"
+        content=self.reference_bytes()
+        file_info={"filename":"测试 + 名单.xlsx","size":len(content)+512}
+        metadata={"kind":"RMAP","version":"V-测试 + 1"}
+        def upload(params,form=None):
+            return client.post(path,headers=HEADERS,query_string={**file_info,**params},
+                               data={**(form or {}),"file":(BytesIO(content),file_info["filename"])})
+        sign_in_fixture(client,self.database,"B")
+        self.assertEqual(upload(metadata).status_code,403)
+        sign_in_fixture(client,self.database,"uploader")
+        for params,form in (
+            (metadata,metadata), (metadata,{"kind":"CMRT"}), ({"kind":"RMAP"},{"version":"V1"}),
+            ({**metadata,"version":["V1","V2"]},{}), ({},{**metadata,"kind":["RMAP","RMAP"]}),
+        ):
+            with self.subTest(params=params,form=form):
+                failure=upload(params,form)
+                self.assertEqual(failure.status_code,400)
+                self.assertIn("唯一",failure.json["error"])
+                self.assertNotIn("code",failure.json)
+        self.assertEqual(self.db.execute("select count(*) from mineral_file").fetchone()[0],0)
+        self.assertEqual(upload({},{"kind":"RMAP","version":"legacy"}).status_code,200)
+        response=upload(metadata)
+        self.assertEqual(response.status_code,200,response.json)
+        self.assertEqual(upload(metadata).status_code,400)
+        records=self.db.execute("select kind,version,active from mineral_file order by active")
+        self.assertEqual([(r["kind"],r["version"],r["active"]) for r in records],
+                         [("RMAP","legacy",0),("RMAP",metadata["version"],1)])
+
+    def test_gateway_guide_pdf_is_verified_and_limited_to_guide(self):
+        client=self.resource_client()
+        sign_in_fixture(client,self.database,"uploader")
+        path="/api/minerals/resources"
+        original=pdf_fixture("GUIDE")
+        file_info={"filename":"指南.pdf","size":len(original)+512}
+        def raw(body,kind="GUIDE"):
+            return client.post(path,headers=HEADERS,content_type="application/octet-stream",data=body,
+                               query_string={**file_info,"kind":kind,"version":"1"})
+        tsd=raw(b"%TSD-Header-###%company-encrypted")
+        self.assertEqual(tsd.status_code,422)
+        self.assertEqual(tsd.json["upload_format"],"tsd")
+        self.assertEqual(tsd.json["code"],"company_encrypted_upload")
+        fake=raw(b"%PDF-not-a-pdf")
+        self.assertEqual(fake.status_code,400)
+        self.assertNotIn("code",fake.json)
+        for kind in ("CMRT","EMRT","RMAP"):
+            self.assertEqual(raw(original,kind).status_code,400)
+        preview=client.post("/api/minerals/suppliers/preview",headers=HEADERS,data=original,
+                            content_type="application/octet-stream",query_string=file_info)
+        self.assertEqual(preview.status_code,400)
+        self.assertEqual(self.db.execute("select count(*) from mineral_file").fetchone()[0],0)
+        result=raw(original)
+        self.assertEqual(result.status_code,200,result.json)
+        stored=one(self.db,"select data from mineral_blob b join mineral_file f on b.sha=f.sha where f.kind='GUIDE'")
+        self.assertEqual(bytes(stored["data"]),original)
 
     def test_retire_is_idempotent_and_pinned_historical_attachments_remain_visible(self):
         with self.db:
@@ -111,15 +276,20 @@ class MineralResourcesTest(DatabaseCase):
                               values(?,?,'合成',2026,'','2026-12-31',?,'tester',?)""",(ident,owner,date,date))
         base="/api/minerals/resources/"
         self.assertEqual(self.client.post(base+"old/retire",headers={"X-Role":"supplier"}).status_code,403)
-        self.assertEqual(self.client.post(base+"new/retire").status_code,409)
+        self.assertEqual(self.client.post(base+"new/retire").status_code,200)
         for _ in range(2):
             self.assertEqual(self.client.post(base+"old/retire").get_json(),{"ok":True})
         self.assertEqual(one(self.db,"select active from mineral_file where id='old'")["active"],-1)
-        self.assertEqual(self.db.execute("select count(*) from audit where action='移除矿产调查旧版资料'").fetchone()[0],1)
+        self.assertEqual(self.db.execute("select count(*) from audit where action='移除矿产调查旧版资料'").fetchone()[0],2)
         self.assertEqual(self.db.execute("select count(*) from mineral_blob").fetchone()[0],2)
         self.assertTrue(resource_visible_to_supplier(self.db,"old","000123"))
         self.assertFalse(resource_visible_to_supplier(self.db,"old","B"))
         self.assertTrue(resource_visible_to_supplier(self.db,"new","B"))
+        with self.db:
+            self.db.execute("""insert into mineral_task(id,supplier,title,year,requirements,due,created,creator,updated)
+                           values('T3','C','合成',2030,'','2030-12-31','2030-01-10','tester','2030-01-10')""")
+        self.assertFalse(resource_visible_to_supplier(self.db,"new","C"))
+        self.assertEqual(resources_for_task(self.db,one(self.db,"select * from mineral_task where id='T3'")),[])
         for ident,expected in (("T1","old"),("T2","new")):
             doc=resources_for_task(self.db,one(self.db,"select * from mineral_task where id=?",ident))[0]
             self.assertEqual(doc["id"],expected)
@@ -128,3 +298,36 @@ class MineralResourcesTest(DatabaseCase):
             self.db.execute("""insert into mineral_event(id,task,at,actor,action,note)
                 values('record','T1','2026-02-10','tester','下载整套调查资料','CMRT new')""")
         self.assertEqual(resources_for_task(self.db,one(self.db,"select * from mineral_task where id='T1'"))[0]["id"],"new")
+        self.assertTrue(resource_visible_to_supplier(self.db,"new","000123"))
+        self.assertFalse(resource_visible_to_supplier(self.db,"old","000123"))
+
+    def test_removed_current_template_never_falls_back_and_gap_waits_for_first_new_release(self):
+        def publish(ident,day):
+            with self.db:
+                self.db.execute("update mineral_file set active=0 where task is null and kind='EMRT' and active=1")
+                self.db.execute("insert into mineral_blob(sha,data) values(?,?)",(ident,ident.encode()))
+                self.db.execute("""insert into mineral_file(id,task,factory,kind,version,filename,sha,created,active)
+                        values(?,null,'','EMRT',?,'报告.xlsx',?,?,1)""",(ident,ident,ident,day))
+        def package(ident):
+            task=one(self.db,"select * from mineral_task where id=?",ident)
+            return [doc["id"] for doc in resources_for_task(self.db,task)]
+        publish("V1","2026-01-01")
+        publish("V2","2026-02-01")
+        self.assertEqual(self.client.post("/api/minerals/resources/V2/retire").status_code,200)
+        with self.db:
+            self.db.execute("update mineral_file set retired_at='2026-03-01' where id='V2'")
+            for ident,owner,day in (("T1","000123","2026-01-20"),("T2","B","2026-02-20"),("gap","C","2026-03-01")):
+                self.db.execute("""insert into mineral_task(id,supplier,title,year,requirements,due,created,creator,updated)
+                          values(?,?,'合成',2026,'','2026-12-31',?,'tester',?)""",(ident,owner,day,day))
+        self.assertEqual(package("T1"),["V1"])
+        self.assertEqual(package("T2"),["V2"])
+        self.assertEqual(package("gap"),[])
+        for prior in ("V1","V2"):
+            self.assertFalse(resource_visible_to_supplier(self.db,prior,"C"))
+        publish("V3","2026-04-01")
+        self.assertEqual(package("gap"),["V3"])
+        publish("V4","2026-05-01")
+        self.assertEqual(package("gap"),["V3"])
+        self.assertTrue(resource_visible_to_supplier(self.db,"V3","C"))
+        self.assertFalse(resource_visible_to_supplier(self.db,"V3","B"))
+        self.assertEqual(package("T2"),["V2"])

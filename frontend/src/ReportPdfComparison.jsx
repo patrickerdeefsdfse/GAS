@@ -1,6 +1,5 @@
 import React,{useEffect,useId,useRef,useState} from 'react';
 import {api,localMinute as dateTime} from './domain';
-import {encodeReport} from './SupplierReportDraft';
 import {ErrorText,Field,Table} from './ui';
 import './report-comparison.css';
 
@@ -90,7 +89,7 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
       const body={sha:data.report.sha,version:data.comparison_version};
       if(kind==='compare'){
         body.reference=reference.trim();
-        body.official_pdf=await encodeReport(file);
+        body.official_pdf=file;
       }else{
         body.reason=reason.trim();
       }

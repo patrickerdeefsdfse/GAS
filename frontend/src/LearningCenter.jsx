@@ -3,6 +3,7 @@ import {api,localMinute} from './domain';
 import {Btn,ErrorText,Panel,useApp} from './ui';
 import {PasswordHelp} from './SupplierAccess';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
+import {ManualContent,matchesChapter} from './HelpWindow';
 
 const moment=v=>localMinute(v)||'—';
 const steps=[['contact','补全并确认三组联系人','账户信息'],['task','签收首个待办任务','待办任务'],['material','填写第一份均质材料','创建均质']];
@@ -21,7 +22,7 @@ export default function LearningCenter(){
     catch(e){setError(e.message)}finally{setBusy(false)}
   }
   const c=data?.course,r=data?.record;
-  const articles=(data?.knowledge||[]).filter(article=>(article.title+' '+article.text).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const articles=(data?.knowledge||[]).filter(article=>matchesChapter(article,query.trim()));
   return <><ErrorText error={error}/>{c&&<><Panel title={c.title}><p>{t(c.plan)}</p>
     <p>{r?.signed_at?t('签到时间')+' '+moment(r.signed_at):t('尚未签到')}{r?.passed_at?' · '+t('已通过')+' '+moment(r.passed_at):''}</p>
     {!r&&<button disabled={busy} onClick={()=>action('/api/learning/attend',{})}>{t('课程签到')}</button>}
@@ -33,9 +34,9 @@ export default function LearningCenter(){
       {!r&&<span>{t('请先在课程上方签到。')}</span>}<button disabled={!r||busy}>{t('提交测验')}</button></form>
       {result!==''&&<p role="status">{typeof result==='number'?(lang==='en'?`Score: ${result}. Review the lessons and try again.`:`本次 ${result} 分，可复习课程后重试。`):t(result)}</p>}</Panel>
     <Panel title="考核记录">{data.attempts.length?<ul>{data.attempts.map((a,i)=><li key={i}>{moment(a.at_time)} · {a.score}/100 · {t(a.passed?'通过':'待复习')}</li>)}</ul>:<p>{t('尚无测验记录。')}</p>}</Panel>
-    <Panel title="操作知识库"><label>{t('查找操作说明')}<input type="search" placeholder={t('输入功能名称或问题关键词')} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+    <Panel title="操作知识库"><label>{t('查找操作说明')}<input type="search" maxLength={80} placeholder={t('输入功能名称或问题关键词')} value={query} onChange={e=>setQuery(e.target.value)}/></label>
       <a href={'/api/help/manual?format=pdf'+(lang==='en'?'&lang=en':'')} download>{t('下载本角色操作手册')}</a>
-      <div className="learning-articles">{articles.map(article=><details key={article.id}><summary>{article.title}</summary><p>{article.text}</p></details>)}
+      <div className="learning-articles">{articles.map(article=><details key={article.id}><summary>{article.title}</summary><ManualContent text={article.text} term={query.trim()}/></details>)}
       {!articles.length&&<p>{t('没有匹配的操作说明，请尝试其他关键词。')}</p>}</div></Panel>
   </>}</>;
 }

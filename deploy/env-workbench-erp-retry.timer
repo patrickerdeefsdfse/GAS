@@ -1,0 +1,11 @@
+[Unit]
+Description=Recheck archived ERP dependencies every hour
+
+[Timer]
+OnCalendar=*-*-* *:17:00 Asia/Shanghai
+AccuracySec=30s
+Persistent=true
+Unit=env-workbench-erp-retry.service
+
+[Install]
+WantedBy=timers.target

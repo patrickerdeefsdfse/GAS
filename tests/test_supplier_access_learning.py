@@ -304,9 +304,8 @@ class SupplierAccessLearningTest(DatabaseCase):
             sign_in_fixture(reviewer,self.database,"iam:reviewer")
             self.login(supplier)
             fields={"name":"iam:user","display_name":"补录姓名","expected_name":None}
-            self.post("/api/admin/user_display",fields,403,reviewer)
+            self.post("/api/admin/user_display",fields,client=reviewer)
             self.post("/api/admin/user_display",fields,403,supplier)
-            self.post("/api/admin/user_display",fields,client=admin)
             self.post("/api/admin/user_display",{**fields,"display_name":"过时窗口"},400,admin)
             self.assertEqual(admin.get("/api/audit-register?actor=补录姓名").json["records"][0]["actor"],"补录姓名（user）")
             with app.test_request_context():

@@ -7,7 +7,7 @@ import secrets
 import ssl
 import time
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -84,6 +84,58 @@ def get_iam_options():
     return {"configured": True, "login_url": "/api/iam/login", "message": "使用公司 IAM 身份进入工作台。"}
 
 
+def _authority(host):
+    # Only the HTTP Host preserved by our reverse proxy is relevant. Never trust
+    # Forwarded, X-Forwarded-* or query parameters to choose an OAuth destination.
+    host = host.lower()
+    return host.removesuffix(":443") if host.count(":") == 1 else host
+
+
+def _external_origin():
+    # A separate, non-secret setting allows a rolling update while ERP is pushing.
+    # The service environment takes precedence, including an explicit empty value.
+    if "ENV_IAM_EXTERNAL_ORIGIN" in os.environ:
+        return os.environ["ENV_IAM_EXTERNAL_ORIGIN"].removesuffix("/")
+    try:
+        return Path("/etc/env-workbench-iam-origin").read_text(encoding="ascii").strip().removesuffix("/")
+    except (OSError, UnicodeError):
+        return ""
+
+
+def _login_registration():
+    """A deployment with just one IAM callback may route both entries to 7443.
+
+    Keep the default public origin for other integrations. Redirect before
+    creating state, never forward an authorization code between origins.
+    """
+    config = IAMConfig.load()
+    origin = _external_origin()
+    if not origin.startswith("single:"):
+        return config
+    expected = "https://" + urlsplit(config.public_origin).hostname + ":7443"
+    if origin != "single:" + expected:
+        raise configuration_error()
+    return replace(config, public_origin=expected, redirect_uri=expected + CALLBACK_PATH)
+
+
+def _entry_config(config):
+    host = _authority(request.headers.get("Host", ""))
+    registered = urlsplit(config.public_origin)
+    if host == _authority(registered.netloc):
+        return config
+    allowed = registered.hostname + ":7443"
+    if host != allowed:
+        return None
+    external = _external_origin()
+    if not external:
+        return None
+    # Select an explicit, same-domain registration. Do not construct a callback
+    # from the incoming host, even when a proxy has validated the domain.
+    if external != "https://" + allowed:
+        raise configuration_error()
+    return replace(config, public_origin=external, redirect_uri=external + CALLBACK_PATH)
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, new_url):
         return None
@@ -150,6 +202,16 @@ def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _browser_digest(binding):
+    # The same browser cookie is sent to both ports. Keep outstanding primary
+    # logins valid, but bind every secondary state to its exact callback.
+    host = _authority(request.headers.get("Host", ""))
+    primary = os.environ.get("ENV_IAM_PUBLIC_ORIGIN", "").lower().rstrip("/")
+    if ":" not in host and primary in ("https://" + host, "https://" + host + ":443"):
+        return digest(binding)
+    return digest(binding + "\0https://" + host + CALLBACK_PATH)
+
+
 def create_login_state(database_path):
     state = secrets.token_urlsafe(32)
     binding = session.get("iam_browser_binding")
@@ -161,7 +223,7 @@ def create_login_state(database_path):
         db.execute("begin immediate")
         db.execute("delete from iam_login_state where expires_epoch<=?", (now,))
         db.execute("""insert into iam_login_state(digest,browser_digest,created_epoch,expires_epoch)
-                      values(?,?,?,?)""", (digest(state), digest(binding), now, now + STATE_LIFETIME))
+                      values(?,?,?,?)""", (digest(state), _browser_digest(binding), now, now + STATE_LIFETIME))
     return state
 
 
@@ -173,9 +235,54 @@ def consume_login_state(database_path, state):
         db.execute("begin immediate")
         used = db.execute("""delete from iam_login_state
                             where digest=? and browser_digest=? and expires_epoch>?""",
-                          (digest(state), digest(binding), int(time.time()))).rowcount
+                          (digest(state), _browser_digest(binding), int(time.time()))).rowcount
     if used != 1:
         raise IAMFailure("iam_invalid_state", "IAM 登录已失效，请重新发起登录。", 400)
+
+
+def _employee_accounts(db, *, local=False, name=None, include_legacy=False):
+    """Do not turn directory entries, supplier identities or machine readers into employees."""
+    # A verified OAuth profile is authoritative until the first directory snapshot. Once
+    # synchronization is active, an omitted, locked or disabled account cannot use this app.
+    sql = """select a.name,d.display_name directory_name,e.display_name saved_name
+             from account a left join iam_directory_account d on d.account_no=substr(a.name,5)
+             left join employee_display e on e.account_name=a.name
+             where a.enabled=1 and a.supplier='' and (a.role='reviewer'"""
+    if include_legacy:
+        sql += " or (a.role='reader' and substr(a.name,1,4)='iam:')"
+    sql += """) and ((substr(a.name,1,4)='iam:' and length(a.name)>4
+                    and (d.status=1 or (d.account_no is null and not exists
+                         (select 1 from iam_directory_checkpoint where singleton=1 and coalesce(last_sync_at,'')<>'')))
+                    and not exists (select 1 from supplier_master s where s.code=substr(a.name,5))
+                    and not exists (select 1 from account x where x.name=substr(a.name,5)
+                          and (x.supplier<>'' or x.role in ('supplier','supplier_portal','integration','reader'))))"""
+    if local:
+        sql += " or substr(a.name,1,4)<>'iam:'"
+    sql += ")"
+    if name is not None:
+        sql += " and a.name=?"
+    records = {}
+    for row in db.execute(sql, (name,) if name is not None else ()):
+        account = row["name"]
+        choices = (row["directory_name"],row["saved_name"]) if account.startswith("iam:") else (row["saved_name"],)
+        ignored = {account.casefold(),account.removeprefix("iam:").casefold()}
+        records[account] = next((s.strip() for s in choices if s and s.strip() and s.strip().isprintable()
+                                 and s.strip().casefold() not in ignored), "")
+    return records
+
+
+def active_employees(db, *, local=False):
+    """Assignable employee names, with a single query for the whole configuration page."""
+    return _employee_accounts(db,local=local)
+
+
+def active_employee(db, account_name, *, local=False, include_legacy=False):
+    if not isinstance(account_name,str) or not account_name:
+        return None
+    names = _employee_accounts(db,local=local,name=account_name,include_legacy=include_legacy)
+    if account_name in names:
+        return {"name":account_name,"display_name":names[account_name]}
+    return None
 
 
 def bind_employee(database_path, username, display=""):
@@ -187,13 +294,22 @@ def bind_employee(database_path, username, display=""):
     with closing(connect(database_path)) as db, db:
         db.execute("begin immediate")
         db.execute("""insert into account(name,role,supplier,salt,digest)
-                      values(?,'reader','',?,?) on conflict(name) do nothing""",
+                      values(?,'reviewer','',?,?) on conflict(name) do nothing""",
                    (name, salt, password_digest))
         account = one(db, "select name,role,supplier,enabled,credential_version from account where name=?", name)
         if not account["enabled"]:
             raise IAMFailure("iam_account_disabled", "该工作台账号已停用，请联系管理员。", 403)
         if account["role"] not in ("reviewer", "reader") or account["supplier"]:
             raise IAMFailure("iam_account_role", "该账号的工作台身份配置异常，请联系管理员。", 403)
+        employee = active_employee(db,name,include_legacy=True)
+        if not employee:
+            raise IAMFailure("iam_account_disabled", "当前账号未获员工端授权或已停用，请联系管理员。", 403)
+        if account["role"]=="reader":
+            db.execute("update account set role='reviewer' where name=? and role='reader'",(name,))
+            audit(db,name,"管理员工权限",{"name":name,"role":"reviewer","enabled":True,"source":"IAM"})
+        directory=one(db,"select display_name from iam_directory_account where account_no=?",username)
+        if directory and directory["display_name"].strip().casefold() not in ("",username.casefold(),name.casefold()):
+            display=directory["display_name"].strip()
         if display and display.casefold() not in (username.casefold(), name.casefold()):
             db.execute("""insert into employee_display(account_name,display_name,name_source) values(?,?,'iam')
                 on conflict(account_name) do update set display_name=excluded.display_name,name_source='iam'""",(name,display))
@@ -225,13 +341,10 @@ def register_iam(app, database_path):
     @blueprint.get("/api/iam/login")
     def login():
         try:
-            config = IAMConfig.load()
-            actual_host = urlsplit("//" + request.host)
-            public_host = urlsplit(config.public_origin)
-            actual_address = ((actual_host.hostname or "").lower(), actual_host.port or 443)
-            public_address = (public_host.hostname.lower(), public_host.port or 443)
-            if actual_address != public_address:
-                return redirect(config.public_origin + "/api/iam/login", code=303)
+            primary = _login_registration()
+            config = _entry_config(primary)
+            if config is None:
+                return redirect(primary.public_origin + "/api/iam/login", code=303)
             state = create_login_state(database_path)
         except IAMFailure as error:
             return jsonify(error=error.message, code=error.code), error.status
@@ -247,7 +360,9 @@ def register_iam(app, database_path):
             if len(request.args.getlist("state")) != 1:
                 raise IAMFailure("iam_invalid_state", "IAM 登录已失效，请重新发起登录。", 400)
             consume_login_state(database_path, request.args["state"])
-            config = IAMConfig.load()
+            config = _entry_config(_login_registration())
+            if config is None:
+                raise IAMFailure("iam_invalid_state", "IAM 登录已失效，请重新发起登录。", 400)
             if "error" in request.args:
                 raise IAMFailure("iam_login_denied", "IAM 登录未完成，请重新发起登录。", 400)
             codes = request.args.getlist("code")

@@ -5,6 +5,7 @@ import zipfile
 from contextlib import contextmanager
 from io import BytesIO
 from pathlib import PurePosixPath
+from urllib.parse import unquote
 from xml.parsers import expat
 from defusedxml import ElementTree as safe_xml
 from defusedxml.common import DefusedXmlException
@@ -22,9 +23,62 @@ MAX_EXPANDED = 160 * 1024 * 1024
 MAX_ROWS = 30000
 MAX_COLUMNS = 80
 CID = re.compile(r"CID\d{6}", re.ASCII)
+LINK_HELP = "请在副本中将冶炼厂清单粘贴为值，再到「数据 → 工作簿链接」断开链接，另存为 XLSX 后上传。"
+LINK_HINT = "工作簿含不支持的外部引用。" + LINK_HELP
+LINK_TARGET_HINT = "工作簿含不支持的外部引用（网络地址、共享目录或非普通工作簿）。" + LINK_HELP
+LINK_OBJECT_HINT = "工作簿含不支持的外部引用（DDE 或嵌入对象）。请删除外部对象。" + LINK_HELP
+_SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_RELATIONS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_EXTLINKS = "http://schemas.microsoft.com/office/spreadsheetml/2021/extlinks2021"
+_MISSING_LINK = "http://schemas.microsoft.com/office/2006/relationships/xlExternalLinkPath/xlPathMissing"
+_CACHE_ELEMENTS = {"externalLink", "externalBook", "sheetNames", "sheetName", "definedNames",
+                   "definedName", "sheetDataSet", "sheetData", "row", "cell", "v", "extLst", "ext"}
 
 
-def _validate_zip(data):
+def _local_book_target(target):
+    # Validate the textual relationship only. Never open, stat or resolve a path.
+    path = unquote(target).replace("\\", "/")
+    if path.casefold() in {"", "#ref!", "null", "about:blank"}:
+        return True  # deleted source retained in an otherwise usable cache
+    path = re.sub(r"(?i)^file:(?:/{1,3}|//localhost/)(?=[a-z]:/)", "", path)
+    if path.startswith("file:///") and not path.startswith("file:////"):
+        # A local POSIX path. Do not accept file://host/... or encoded UNC.
+        path = path[len("file:///"):]
+    return (path.strip()==path and "//" not in path and
+            re.fullmatch(r'(?i)(?:[a-z]:/)?[^/:?#%\x00-\x1f][^:?#%\x00-\x1f]*\.(?:xlsx|xls|xltx)',path) is not None)
+
+
+def _check_link_element(tag, attrs, *, relationships):
+    # Only an ordinary saved workbook cache is accepted. Excel may retain the
+    # author's local source file even after all results were pasted as values.
+    # Never resolve the path or follow the relationship.
+    namespace, _, local = tag.partition("}")
+    if not relationships:
+        require(local not in {"ddeLink","oleLink"},LINK_OBJECT_HINT)
+        # Excel can save alternative *relationship IDs* and compatibility wrappers
+        # for one local source. Validate every associated path in the .rels part.
+        if namespace==_EXTLINKS:
+            if local=="alternateUrls":
+                require(set(attrs)<={"driveId","itemId"},LINK_HINT)
+            else:
+                require(local in {"absoluteUrl","relativeUrl"} and set(attrs)=={_RELATIONS+"}id"}
+                        and re.fullmatch(r"[\w.-]+",attrs[_RELATIONS+"}id"]),LINK_HINT)
+            return
+        if namespace=="http://schemas.openxmlformats.org/markup-compatibility/2006":
+            require(local in {"AlternateContent","Choice","Fallback"},LINK_HINT)
+            return
+        require(namespace==_SPREADSHEET and local in _CACHE_ELEMENTS,LINK_HINT)
+        return
+    require(namespace == "http://schemas.openxmlformats.org/package/2006/relationships"
+            and local in {"Relationships", "Relationship"}, LINK_HINT)
+    if local != "Relationship":
+        return
+    require(attrs.get("Type") in {_RELATIONS+"/externalLinkPath",_MISSING_LINK}
+            and attrs.get("TargetMode") == "External" and "Target" in attrs, LINK_HINT)
+    require(_local_book_target(attrs["Target"]),LINK_TARGET_HINT)
+
+
+def _validate_zip(data, *, report=False):
     require(0 < len(data) <= MAX_BYTES, "请选择不超过 20 MB 的 XLSX 文件")
     try:
         with zipfile.ZipFile(BytesIO(data)) as archive:
@@ -39,8 +93,12 @@ def _validate_zip(data):
                 require(name not in names and not (z.flag_bits & 1) and "\\" not in name and
                         not name.startswith("/") and ".." not in PurePosixPath(name).parts, "工作簿目录无效或已加密")
                 require(not any(name.startswith("xl/" + p) for p in
-                            ("vbaproject", "activex/", "embeddings/", "externallinks/", "macrosheets/")),
-                        "请上传普通 XLSX，移除宏、嵌入对象或外部工作簿链接")
+                            ("vbaproject", "activex/", "embeddings/", "macrosheets/")),
+                        "工作簿含宏、控件或嵌入对象。请移除这些内容后另存为普通 XLSX。")
+                if not z.is_dir() and name.startswith("xl/externallinks/"):
+                    require(report and re.fullmatch(
+                        r"xl/externallinks/(?:externallink\d+\.xml|_rels/externallink\d+\.xml\.rels)",name),
+                        LINK_HINT)
                 names.add(name)
             require({"[content_types].xml", "xl/workbook.xml"} <= names, "请选择有效的 XLSX 工作簿")
             limit = 2 * 1024 * 1024
@@ -77,9 +135,23 @@ def _validate_zip(data):
                 mime = overrides.get(name,defaults.get(name.rsplit(".",1)[-1],""))
                 require(mime, "工作簿中存在未声明类型的内容")
                 xml = mime.endswith(("+xml","/xml")) or name.endswith((".xml",".rels",".vml")) or mime.endswith(".vmldrawing")
-                parser = expat.ParserCreate() if xml else None
+                link = name.startswith("xl/externallinks/")
+                require(link or not mime.endswith(".externallink+xml"),LINK_HINT)
+                if link:
+                    relationships = name.endswith(".rels")
+                    # WPS may drop the relationship after unlinking a source but
+                    # leave the cached cell values behind. Orphan targets are not OK.
+                    if relationships:
+                        require(name.replace("_rels/","").removesuffix(".rels") in names,LINK_HINT)
+                    required = ("application/vnd.openxmlformats-package.relationships+xml" if relationships
+                                else "application/vnd.openxmlformats-officedocument.spreadsheetml.externallink+xml")
+                    require(mime==required, LINK_HINT)
+                parser = expat.ParserCreate(namespace_separator="}" if link else None) if xml else None
                 if parser:
                     parser.StartDoctypeDeclHandler = reject_dtd
+                    if link:
+                        parser.StartElementHandler = lambda tag,attrs: _check_link_element(
+                            tag,attrs,relationships=relationships)
                 with archive.open(part) as source:
                     while chunk := source.read(64*1024):
                         expanded += len(chunk)
@@ -92,7 +164,7 @@ def _validate_zip(data):
         raise Problem("无法读取 XLSX，请确认文件完整、未加密") from exc
 
 
-def read_mineral_upload(file_storage, *, allow_pdf=False):
+def read_mineral_upload(file_storage, *, allow_pdf=False, report=False):
     require(file_storage is not None, "请先选择要上传的文件")
     name = (file_storage.filename or "").strip()
     require(0 < len(name) <= 240 and not re.search(r'[<>:"/\\|?*\x00-\x1f\x7f]', name), "上传文件名无效")
@@ -101,15 +173,15 @@ def read_mineral_upload(file_storage, *, allow_pdf=False):
     data = file_storage.stream.read(MAX_BYTES + 1)
     require(0 < len(data) <= MAX_BYTES, "单个文件须有内容且不超过 20 MB")
     if not pdf:
-        _validate_zip(data)
+        _validate_zip(data,report=report)
     if pdf:
         require(validate_pdf(data), "PDF 损坏或无法打开")
     return name, data
 
 
 @contextmanager
-def _workbook(data):
-    _validate_zip(data)
+def _workbook(data, *, report=False):
+    _validate_zip(data,report=report)
     book = None
     try:
         book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
@@ -133,13 +205,14 @@ def _key(value):
 
 
 COLUMNS = {
-    "cid": ("CID", "冶炼厂ID", "冶炼厂识别号", "冶炼厂识别号码", "冶炼厂识别号码输入列", "冶炼厂识别号输入栏", "冶炼厂识别号输入列",
+    "cid": ("CID", "冶炼厂ID", "冶炼厂识别", "冶炼厂识别号", "冶炼厂识别号码", "冶炼厂识别号码输入列", "冶炼厂识别号输入栏", "冶炼厂识别号输入列",
             "Smelter Identification Number", "Smelter Identification", "Smelter Identification Number Input Column",
             "Facility ID", "Smelter ID", "RMI Smelter ID", "SOR ID"),
-    "name": ("名称", "冶炼厂名称", "冶炼厂", "Smelter Name", "Standard Smelter Name", "Facility Name", "Standard Facility Name", "Smelter", "SOR Name", "Refiner Name"),
+    "name": ("名称", "冶炼厂名称", "冶炼厂", "标准冶炼厂名称", "Smelter Name", "Standard Smelter Name", "Standard Smelter Names", "Facility Name", "Standard Facility Name", "Smelter", "SOR Name", "Refiner Name"),
     "lookup": ("Smelter Look-up", "冶炼厂查询", "冶炼厂查找", "冶炼厂搜索"),
     "metal": ("金属", "金属分类", "金属类型", "矿物", "矿产", "Metal", "Mineral", "Mineral/Metal", "Metals Classification", "Metal Type"),
-    "country": ("国家", "冶炼厂国家", "冶炼厂所在国家", "所在国家地区", "Smelter Country", "Country", "Facility Country", "Facility Location", "Country Location", "Country Location of Smelter"),
+    "country": ("国家", "冶炼厂国家", "冶炼厂所在国家", "所在国家地区", "冶炼工厂地址（国家）", "冶炼厂地址：国家或地区", "冶炼厂所在国家或地区",
+                "Smelter Country", "Smelter Facility Location: Country", "Country", "Facility Country", "Facility Location", "Country Location", "Country Location of Smelter"),
     "status": ("RMAP状态", "RMAP Status", "RMAP Audit Status", "Assessment Status", "Audit Status", "审核状态", "RMAP评估状态", "状态", "Status"),
     "supplier": ("供应商编码", "供应商代码", "厂商编码", "厂商代码", "供应商编号", "Supplier Code", "Supplier Number", "Vendor Code")
 }
@@ -161,7 +234,7 @@ def _columns(row, reference=False):
     return found
 
 
-def _table(sheet, required, cell_objects=False, reference=False):
+def _table(sheet, required, cell_objects=False, reference=False, headings=None):
     # Some published workbooks have stale dimensions. Read actual row records,
     # cap the width explicitly and reject oversized tables instead of truncating them.
     sheet.reset_dimensions()
@@ -169,7 +242,15 @@ def _table(sheet, required, cell_objects=False, reference=False):
     for line, row in enumerate(rows, start=1):
         if line > 40:
             break
-        fields = _columns([cell.value for cell in row] if cell_objects else row, reference)
+        values = [cell.value for cell in row] if cell_objects else row
+        if headings and line in headings:
+            # Keep real captions (including any user edits). Only replace
+            # missing formula values if the remaining columns still line up.
+            labels = headings[line]
+            if all(not _text(v) or ALIASES.get(_key(v)) == ALIASES.get(_key(labels.get(i)))
+                   for i,v in enumerate(values)):
+                values = [v if _text(v) else labels.get(i) for i,v in enumerate(values)]
+        fields = _columns(values, reference)
         if all(any(k in fields for k in alternatives) for alternatives in required):
             return fields, enumerate(rows, start=line + 1)
     return {}, ()
@@ -188,9 +269,28 @@ def _kind_marks(text):
     found = set()
     if re.search(r"\bcmrt\b|conflict minerals? reporting template|冲突矿产报告模板", text):
         found.add("CMRT")
-    if re.search(r"\bemrt\b|extended minerals? reporting template|扩展矿产报告模板", text):
+    if re.search(r"\bemrt\b|extended minerals? reporting template|扩展矿[产物]报告模[板版]", text):
         found.add("EMRT")
     return found
+
+
+def _template_labels(wb, sheet):
+    # RMI's multilingual templates calculate captions from the L sheet. WPS
+    # exports can omit cached headings. Read the literal English dictionary
+    # entries keyed by worksheet and cell address; never evaluate a formula.
+    headings, marks = {}, set()
+    if "L" not in wb.sheetnames or "Declaration" not in wb.sheetnames:
+        return headings, marks
+    for title, address, caption in wb["L"].iter_rows(
+            min_col=2,max_col=4,max_row=1000,values_only=True):
+        if title=="Declaration" and address=="D2":
+            marks.update(_kind_marks(_text(caption)))
+        if title!=sheet.title or not _text(caption):
+            continue
+        match=re.fullmatch(r"([A-Z])([1-9]\d?)",_text(address))
+        if match and int(match[2])<=40:
+            headings.setdefault(int(match[2]),{})[ord(match[1])-ord("A")]=caption
+    return headings, marks
 
 
 def _report_table(wb, kind, template):
@@ -209,10 +309,12 @@ def _report_table(wb, kind, template):
                 for v in row:
                     marks.update(_kind_marks(_text(v)))
     require(len(sheets) == 1, "工作簿应包含一张填写好的 Smelter List（冶炼厂清单）工作表")
+    headings, dictionary_marks = _template_labels(wb, sheets[0])
+    marks.update(dictionary_marks)
     require(not marks or marks == {kind}, "工作簿声明的报告类型与当前 CMRT / EMRT 上传栏不一致")
     if template:
         require(marks == {kind}, "空白模板需在 Declaration 标题或 Smelter List 页名中标明 CMRT 或 EMRT")
-    fields, rows = _table(sheets[0], (("cid",), ("metal",), ("name", "lookup")))
+    fields, rows = _table(sheets[0], (("cid",), ("metal",), ("name", "lookup")),headings=headings)
     require(fields, "Smelter List 缺少金属、冶炼厂名称或 CID 列；若表头由公式生成，请用 Excel 重新计算并保存")
     return fields, rows
 
@@ -231,7 +333,7 @@ def _record(row, fields, line, reference=False):
     name = _value(row, fields, "name") or _value(row, fields, "lookup")
     country = _value(row, fields, "country")
     status = _value(row, fields, "status")
-    ids = {_text(row[i]).upper() for i in fields.get("cid", []) if _text(row[i])}
+    ids = {unicodedata.normalize("NFKC",_text(row[i])).upper() for i in fields.get("cid", []) if _text(row[i])}
     if not (metal or name or country or status or ids):
         return None
     require(len(ids) <= 1, f"第 {line} 行的两个 CID 不一致，请核对原表")
@@ -247,19 +349,48 @@ def _record(row, fields, line, reference=False):
     return {"cid": cid, "metal": metal, "name": name, "country": country, "status": status}
 
 
+def _complete_declared_ids(wb, records):
+    # Option A of both RMI templates lets suppliers enter just the CID.
+    # Only complete fields for explicit, unambiguous identifiers. The master
+    # directory must never add an undeclared facility or supply a verdict.
+    details=("metal","name","country")
+    needed={r["cid"] for r in records if r["cid"] and any(not r[k] for k in details)}
+    if not needed or "Smelter Look-up" not in wb.sheetnames:
+        return
+    sheet=wb["Smelter Look-up"]
+    headings,_=_template_labels(wb,sheet)
+    fields,rows=_table(sheet,(("cid",),("metal",),("name",)),headings=headings)
+    directory={}
+    for line,row in rows:
+        require(line<=MAX_ROWS,"冶炼厂参考目录超出可解析行数")
+        cid=_value(row,fields,"cid").upper()
+        if cid not in needed:
+            continue
+        info={k:_value(row,fields,k) for k in details}
+        if any(len(v)>512 for v in info.values()) or directory.setdefault(cid,info)!=info:
+            directory[cid]=None
+    for rec in records:
+        info=directory.get(rec["cid"])
+        if info:
+            for k in details:
+                rec[k]=rec[k] or info[k]
+
+
 def parse_report(data, kind):
-    with _workbook(data) as wb:
+    with _workbook(data,report=True) as wb:
         fields, rows = _report_table(wb, kind, False)
+        other_metals = KNOWN_METALS["EMRT" if kind == "CMRT" else "CMRT"]
         result = []
         for line, row in rows:
             require(line <= MAX_ROWS, "冶炼厂清单超出可解析行数")
             record = _record(row, fields, line)
             if record is not None:
                 metal = _key(record["metal"])
-                other_metals = KNOWN_METALS["EMRT" if kind == "CMRT" else "CMRT"]
                 require(metal not in other_metals, f"Smelter List 第 {line} 行的矿种与所选报告类型不符")
                 result.append(record)
-        require(result, "Smelter List 没有可读取的冶炼厂记录，请填写后保存；无法获取报告可在任务中说明原因")
+        require(result, "Smelter List 没有可读取的冶炼厂记录，请在冶炼厂清单中填写数据，重新计算并保存后上传。")
+        _complete_declared_ids(wb,result)
+        require(all(_key(r["metal"]) not in other_metals for r in result),"冶炼厂清单中的 CID 对应矿种与所选报告类型不符")
         return result
 
 

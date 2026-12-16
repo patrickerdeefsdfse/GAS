@@ -55,6 +55,13 @@ CREATE TABLE IF NOT EXISTS supplier_master(
     source_version BIGINT
 );
 CREATE TABLE IF NOT EXISTS contact(id BIGSERIAL PRIMARY KEY,supplier TEXT,name TEXT,job TEXT,email TEXT,phone TEXT,UNIQUE(supplier,email));
+CREATE TABLE IF NOT EXISTS supplier_reference_contact(
+    supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+    batch TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '旧系统',
+    PRIMARY KEY(supplier,email), CHECK(email<>'' OR phone<>''), CHECK(origin IN ('旧系统','ISP'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS supplier_reference_mail ON supplier_reference_contact(lower(email)) WHERE email<>'';
+CREATE UNIQUE INDEX IF NOT EXISTS supplier_reference_phone ON supplier_reference_contact(phone) WHERE phone<>'';
 CREATE TABLE IF NOT EXISTS sla(kind TEXT PRIMARY KEY,days INTEGER NOT NULL);
 INSERT INTO sla VALUES('首次认证',15),('变更重认证',15) ON CONFLICT(kind) DO NOTHING;
 CREATE TABLE IF NOT EXISTS task(id BIGSERIAL PRIMARY KEY,item TEXT REFERENCES item,supplier TEXT,kind TEXT,mpn TEXT,brand TEXT,order_no TEXT,line TEXT,received TEXT,due TEXT,state TEXT NOT NULL DEFAULT 'OPEN',reason TEXT,
@@ -320,6 +327,20 @@ CREATE TABLE IF NOT EXISTS contact_preference(
 CREATE TABLE IF NOT EXISTS announcement_attachment(
     announcement_id BIGINT NOT NULL REFERENCES announcement(id) ON DELETE CASCADE,sha TEXT NOT NULL,
     filename TEXT NOT NULL,byte_size BIGINT NOT NULL,content BYTEA NOT NULL,PRIMARY KEY(announcement_id,sha));
+CREATE TABLE IF NOT EXISTS announcement_archive(
+    id TEXT PRIMARY KEY, announcement_id BIGINT NOT NULL, revision TEXT NOT NULL,
+    title TEXT NOT NULL, content TEXT NOT NULL, author TEXT NOT NULL, published_at TEXT NOT NULL,
+    archived_at TEXT NOT NULL, archived_by TEXT NOT NULL, reason TEXT NOT NULL, UNIQUE(announcement_id,revision));
+CREATE INDEX IF NOT EXISTS announcement_archive_chronology ON announcement_archive(archived_at,id);
+CREATE TABLE IF NOT EXISTS announcement_archive_blob(
+    sha TEXT PRIMARY KEY, content BYTEA NOT NULL);
+CREATE TABLE IF NOT EXISTS announcement_archive_attachment(
+    archive_id TEXT NOT NULL REFERENCES announcement_archive(id),
+    sha TEXT NOT NULL REFERENCES announcement_archive_blob(sha), filename TEXT NOT NULL,
+    byte_size BIGINT NOT NULL, PRIMARY KEY(archive_id,sha));
+CREATE TABLE IF NOT EXISTS announcement_archive_receipt(
+    archive_id TEXT NOT NULL REFERENCES announcement_archive(id), account_name TEXT NOT NULL,
+    PRIMARY KEY(archive_id,account_name));
 CREATE TABLE IF NOT EXISTS announcement_retention(
     id INTEGER PRIMARY KEY CHECK(id=1),months INTEGER NOT NULL CHECK(months BETWEEN 1 AND 36));
 CREATE TABLE IF NOT EXISTS announcement_receipt(
@@ -346,6 +367,11 @@ CREATE TABLE IF NOT EXISTS rohs_clause_review_config(
     customer TEXT NOT NULL,customer_acceptance TEXT NOT NULL,basis_sha TEXT NOT NULL,basis_filename TEXT NOT NULL,
     PRIMARY KEY(substance,code),FOREIGN KEY(code,substance) REFERENCES rohs_exemption_clause(code,substance));
 
+CREATE TABLE IF NOT EXISTS flow_review_archive(
+  id BIGSERIAL PRIMARY KEY, subject TEXT NOT NULL, ref TEXT NOT NULL, supplier TEXT NOT NULL,
+  revision INTEGER, action TEXT NOT NULL, actor TEXT NOT NULL, captured_at TEXT NOT NULL,
+  digest TEXT NOT NULL, snapshot TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS flow_review_archive_lookup ON flow_review_archive(subject,ref,supplier,id DESC);
 CREATE TABLE IF NOT EXISTS flow_review_stage(
   subject TEXT NOT NULL, ref TEXT NOT NULL, round_token TEXT NOT NULL,
   reviewer TEXT, started_at TEXT, PRIMARY KEY(subject,ref));
@@ -374,7 +400,10 @@ CREATE TABLE IF NOT EXISTS mineral_blob(sha TEXT PRIMARY KEY,data BYTEA NOT NULL
 CREATE TABLE IF NOT EXISTS mineral_file(
  id TEXT PRIMARY KEY, task TEXT REFERENCES mineral_task(id), factory TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL,
  filename TEXT NOT NULL, sha TEXT NOT NULL REFERENCES mineral_blob(sha), created TEXT NOT NULL, active INTEGER NOT NULL,
- evaluated TEXT NOT NULL DEFAULT '', list_version TEXT NOT NULL DEFAULT '');
+ evaluated TEXT NOT NULL DEFAULT '', list_version TEXT NOT NULL DEFAULT '',
+ submitted INTEGER NOT NULL DEFAULT 0, replaces TEXT NOT NULL DEFAULT '', retired_at TEXT NOT NULL DEFAULT '',
+ removal_plan TEXT NOT NULL DEFAULT '', submitted_plan TEXT NOT NULL DEFAULT '', plan_scope TEXT NOT NULL DEFAULT '',
+ plan_due TEXT NOT NULL DEFAULT '', submitted_due TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS mineral_file_task ON mineral_file(task,active,factory,kind);
 CREATE UNIQUE INDEX IF NOT EXISTS mineral_resource_version ON mineral_file(kind,version) WHERE task IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS mineral_resource_current ON mineral_file(kind) WHERE task IS NULL AND active=1;
@@ -383,6 +412,16 @@ CREATE TABLE IF NOT EXISTS mineral_event(
  id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES mineral_task(id), at TEXT NOT NULL,actor TEXT NOT NULL,
  action TEXT NOT NULL, note TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS mineral_event_task ON mineral_event(task,at);
+CREATE TABLE IF NOT EXISTS mineral_submission_snapshot(
+    event_id TEXT NOT NULL REFERENCES mineral_event(id), file_id TEXT NOT NULL REFERENCES mineral_file(id),
+    task TEXT NOT NULL REFERENCES mineral_task(id), sha TEXT NOT NULL REFERENCES mineral_blob(sha),
+    factory TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL, filename TEXT NOT NULL,
+    submitted_plan TEXT NOT NULL, submitted_due TEXT NOT NULL, plan_scope TEXT NOT NULL,
+    list_version TEXT NOT NULL, evaluated TEXT NOT NULL, dispute_state TEXT NOT NULL,
+    auto_passed INTEGER NOT NULL CHECK(auto_passed IN (0,1)), PRIMARY KEY(event_id,file_id));
+CREATE INDEX IF NOT EXISTS mineral_snapshot_task ON mineral_submission_snapshot(task,event_id);
+CREATE INDEX IF NOT EXISTS mineral_snapshot_file ON mineral_submission_snapshot(file_id);
+CREATE INDEX IF NOT EXISTS mineral_snapshot_sha ON mineral_submission_snapshot(sha);
 
 CREATE TABLE IF NOT EXISTS legacy_report_blob(
  sha TEXT PRIMARY KEY, byte_size BIGINT NOT NULL CHECK(byte_size>0), content BYTEA NOT NULL);
@@ -398,6 +437,12 @@ CREATE TABLE IF NOT EXISTS legacy_report_part(
 CREATE INDEX IF NOT EXISTS legacy_report_part_code ON legacy_report_part(part_code,report_id);
 
 
+CREATE TABLE IF NOT EXISTS rd_owner(
+    employee TEXT PRIMARY KEY, display_name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rd_category(
+    id TEXT PRIMARY KEY, code TEXT NOT NULL, category TEXT NOT NULL,
+    owner TEXT REFERENCES rd_owner(employee), UNIQUE(code,category));
+CREATE INDEX IF NOT EXISTS rd_category_owner ON rd_category(owner);
 CREATE TABLE IF NOT EXISTS iam_directory_account (
     account_no TEXT PRIMARY KEY,
     display_name TEXT NOT NULL,

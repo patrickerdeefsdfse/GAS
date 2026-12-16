@@ -92,6 +92,24 @@ class LegacyBomTests(DatabaseCase):
         data=self.bom("002",[{"PART":"A","NUM":"2","UNIT":"g"},{"PART":"A","NUM":"3","UNIT":"kg"}])
         self.assertEqual(self.send(data,2)["status"],"PENDING")
 
+    def test_exact_long_usage_strings_round_trip_and_compare_without_rounding(self):
+        a=".007575757575757575757575757575757575757576"
+        b=".009259259259259259259259259259259259259259"
+        data=self.bom("101",[{"PART":"A","NUM":a},{"PART":"A","NUM":a[:-1]+"5"},{"PART":"B","NUM":b}])
+        self.assertEqual(self.send(data,1)["status"],"APPLIED")
+        self.assertEqual([r["quantity"] for r in self.saved()["components"]],["0"+a,"0"+b])
+        self.assertEqual(self.send(data,2)["status"],"SKIPPED")
+        self.assertEqual(self.saved()["source_version"],1)
+
+    def test_integer_and_decimal_limits_are_independent_and_protect_prior_bom(self):
+        limit="9"*38+"."+"1"*64
+        self.assertEqual(self.send(self.bom("101",[{"PART":"A","NUM":limit}]),1)["status"],"APPLIED")
+        for invalid in ("1"+limit,limit+"1","-1","1e-5"):
+            with self.assertRaises(Problem):
+                self.send(self.bom("102",[{"PART":"A","NUM":invalid}]),2)
+        self.assertEqual(self.saved()["components"][0]["quantity"],limit)
+        self.assertEqual(self.saved()["source_version"],1)
+
     def test_real_archived_parent_rows_if_available(self):
         # Optional local workbook sample is never copied into the codebase or transmitted.
         filename=os.environ.get("ENV_LEGACY_ERP_SAMPLE")

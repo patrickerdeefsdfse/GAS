@@ -165,6 +165,7 @@ class OrderReuseTest(WorkbenchCase):
         certified = self.certify()
         with closing(connect(self.database)) as db, db:
             db.execute("delete from task_certification where task_id=?",(certified,))
+            db.execute("delete from flow_review_archive where subject='task' and ref=?",(str(certified),))
         detail = self.get(f"/api/tasks/{certified}").json
         self.assertEqual(detail["evidence_source"],"legacy_current")
         self.assertIn("历史结案未保存快照",detail["links_caption"])

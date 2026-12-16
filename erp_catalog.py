@@ -5,6 +5,24 @@ from itertools import islice
 from core import Problem, one, rows, require
 from database import Postgres
 
+# References are not address book entries. Only account managers can consult
+# them, and only while this exact ERP company still lacks a registered contact.
+REFERENCE_CONTACTS = """(
+    select r.supplier,r.name,r.email,r.phone,r.origin || '待核实' as job
+    from supplier_reference_contact r join supplier_master m on m.code=r.supplier
+    where m.source='ERP' and m.active=1 and m.name=r.supplier_name
+      and not exists(select 1 from contact a where a.supplier=r.supplier)
+      and not exists(select 1 from supplier_role_contact b where b.supplier=r.supplier)
+      and (r.phone='' or r.phone not in (
+          select phone from contact where phone is not null union all
+          select phone from supplier_role_contact where phone is not null))
+      and (r.email='' or lower(r.email) not in (
+          select lower(email) from contact where email is not null union all
+          select lower(email) from supplier_role_contact where email is not null union all
+          select lower(email) from supplier_recovery_mailbox where email is not null))
+)"""
+REGISTERED_CONTACTS = (("supplier_role_contact", "role"), ("contact", "job"))
+
 # Table names and expressions are fixed. All user-supplied values are bound parameters.
 CATALOGS = {
     "items": ("item x", "x.*", ("code", "description"), ("code",), ("code",)),
@@ -13,6 +31,8 @@ CATALOGS = {
     "suppliers": ("supplier_master x", "x.*", ("code", "name", "address", "source"), ("code",), ("code",)),
     "contacts": ("contact x", "x.*", ("supplier","name","job","email","phone"), ("supplier","id"), ("supplier",)),
     "role-contacts": ("supplier_role_contact x", "x.*", ("supplier","name","role","email","phone"), ("supplier","role"), ("supplier",)),
+    "directory-contacts": ("", "x.*", ("supplier","name","job","email","phone","origin"),
+                           ("supplier","origin","job","name","email"), ("supplier",)),
 }
 
 
@@ -88,9 +108,18 @@ def page(db, kind, query, *, manage=False, export=False):
     require(kind in CATALOGS, "目录类型无效")
     require(not export or (kind=="suppliers" and manage), "需要供应商账号管理权限")
     require("activity" not in query or (kind=="suppliers" and manage),"需要供应商账号管理权限")
+    require("contact_state" not in query or (kind=="suppliers" and manage),"需要供应商账号管理权限")
     source, columns, fields, order, demo_keys = CATALOGS[kind]
+    contacts = REGISTERED_CONTACTS + (((REFERENCE_CONTACTS,"job"),) if manage else ())
+    if kind=="directory-contacts":
+        source = """(select id,supplier,name,job,email,phone,'普通联系人' as origin from contact
+            union all select null,supplier,name,role,email,phone,'供应商负责人' from supplier_role_contact"""
+        if manage:
+            source += f""" union all select null,supplier,name,'' as job,email,phone,ref.job
+                           from {REFERENCE_CONTACTS} ref"""
+        source += ") x"
     search_fields = {key:"x."+key for key in fields}
-    with_supplier = kind in ("relations", "contacts", "role-contacts")
+    with_supplier = kind in ("relations", "contacts", "role-contacts", "directory-contacts")
     if with_supplier:
         source += " left join supplier_master sm on sm.code=x.supplier"
         columns += ",sm.name as supplier_name"
@@ -124,8 +153,8 @@ def page(db, kind, query, *, manage=False, export=False):
         for key, text in column_filters(query["columns"], allowed).items():
             if key == "contact_names":
                 clauses.append("(" + " or ".join(
-                    f"exists(select 1 from {table} c where c.supplier=x.code and {match(text, ['c.name'])})"
-                    for table in ("contact", "supplier_role_contact")) + ")")
+                    f"exists(select 1 from {table} c where c.supplier=x.code and {match(text, ['c.name','c.job'] if table==REFERENCE_CONTACTS else ['c.name'])})"
+                    for table,_ in contacts) + ")")
             elif key == "active":
                 require(text in ("0", "1"), "有效状态只支持 0 或 1")
                 clauses.append("x.active=?")
@@ -146,7 +175,7 @@ def page(db, kind, query, *, manage=False, export=False):
         params.append(query["item"])
         if query.get("eligible") == "1":
             clauses.append("x.active=1 and not exists (select 1 from supplier_master s where s.code=x.supplier and s.active=0)")
-    if kind in ("contacts","role-contacts") and query.get("supplier","").strip():
+    if kind in ("contacts","role-contacts","directory-contacts") and query.get("supplier","").strip():
         clauses.append("x.supplier=?")
         params.append(query["supplier"].strip())
     if kind == "suppliers":
@@ -155,11 +184,17 @@ def page(db, kind, query, *, manage=False, export=False):
             params.append(int(query["active"]))
         if query.get("contact", "").strip():
             contact_filters = []
-            for table, job in (("contact", "job"), ("supplier_role_contact", "role")):
+            for table, job in contacts:
                 fields = ["c.name", "c.phone", "c.email", "c."+job]
                 contact_filters.append(f"exists (select 1 from {table} c where c.supplier=x.code and " +
                                        match(query["contact"].strip(), fields) + ")")
             clauses.append("(" + " or ".join(contact_filters) + ")")
+        if query.get("contact_state"):
+            state = query["contact_state"]
+            require(state in ("registered","reference","missing"), "联系人状态无效")
+            tables = {"registered": REGISTERED_CONTACTS, "reference": contacts[-1:], "missing": contacts}[state]
+            clauses.append(("not " if state=="missing" else "") + "(" + " or ".join(
+                f"exists (select 1 from {table} c where c.supplier=x.code)" for table,_ in tables) + ")")
         if query.get("account"):
             status = query["account"]
             require(manage and status in ("missing","enabled","disabled"), "账号筛选不可用")
@@ -191,25 +226,34 @@ def _export_directory(db, cursor, term):
     records=map(dict,cursor)
     while batch:=list(islice(records,400)):
         # Attach only the displayed contact names, never recovery addresses.
-        _directory(db,batch,term,False)
+        _directory(db,batch,term,False,export=True)
         yield from batch
 
 
-def _directory(db, records, term, manage):
+def _directory(db, records, term, manage, *, export=False):
     by_code={row["code"]:row for row in records}
     marks=",".join("?" for _ in by_code)
     names={code:[] for code in by_code}
-    for table, job in (("supplier_role_contact","role"),("contact","job")):
+    references={}
+    for table, job in REGISTERED_CONTACTS + (((REFERENCE_CONTACTS,"job"),) if manage or export else ()):
         args=list(by_code)
         clause=""
         if term:
             clause=" and ("+" or ".join(f"lower({key}) like ? escape '!'" for key in ("name","email","phone",job))+")"
             args.extend([literal_search(term)]*4)
-        for c in rows(db,f"select distinct supplier,name from {table} where supplier in ({marks}){clause} order by supplier,name",*args):
+        display = "'' as name" if export and table==REFERENCE_CONTACTS else "name"
+        if table==REFERENCE_CONTACTS:
+            display+=",job as origin"
+        for c in rows(db,f"select distinct supplier,{display} from {table} directory where supplier in ({marks}){clause} order by supplier,name",*args):
+            if table==REFERENCE_CONTACTS:
+                references.setdefault(c["supplier"],set()).add(c["origin"])
             if c["name"] and c["name"] not in names[c["supplier"]]:
                 names[c["supplier"]].append(c["name"])
     for code,row in by_code.items():
         row["contact_names"]="、".join(names[code])
+        if code in references:
+            label=" / ".join(sorted(references[code]))
+            row["contact_names"] = label if export or not row["contact_names"] else row["contact_names"]+"（"+label+"）"
     if manage:
         for entry in rows(db,f"""select s.code,a.name as account_name,a.enabled,r.email as recovery_email,c.confirmed_on
             from supplier_master s left join account a on a.name=s.code and a.supplier=s.code and a.role='supplier'

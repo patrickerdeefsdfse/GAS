@@ -1,6 +1,7 @@
 import {testItems,displayLimit,overLimit} from './RohsForm';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import SupplementalResults from './SupplementalResults';
+import ReviewArchive from './ReviewArchive';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,associationUsage,can,decode,fmt,linkState,localMinute,percentFromPpm,terms} from './domain';
 import {SupplierIdentity,Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
@@ -506,6 +507,7 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
       startReturn={startReturn} comparisonRef={rohsResult}/>
     {detail.reports.filter(r=>r.revision===m.revision&&['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} collapsible={compact} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})}/></Panel>)}
     <ReviewEvents events={detail.review_events||[]} compact={compact}/>
+    {role==='reviewer'&&<ReviewArchive key={mid+'-'+m.revision} reference={{material:mid,revision:m.revision}}/>}
     {role!=='supplier'&&Object.keys(currentTest?.exemptions||{}).length>0&&<Panel title="RoHS 豁免适用性审核">
       {Object.entries(currentTest.exemptions).map(([key,c])=>{
         const info=c.review_config||c;

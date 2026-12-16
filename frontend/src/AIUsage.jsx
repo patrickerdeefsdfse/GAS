@@ -1,4 +1,5 @@
 import React,{useEffect,useState} from 'react';
+import Pager from './Pager';
 import {api,EMPTY_DISPLAY,fmt,isBlankValue,localMinute} from './domain';
 import {Btn,ErrorText,Field,Table} from './ui';
 
@@ -15,18 +16,17 @@ const fields={day:'日期（北京时间）',display_time:'调用时间',feature
 const integer=n=>isBlankValue(n)?EMPTY_DISPLAY:Number(n).toLocaleString('zh-CN');
 
 export default function AIUsage({time,bytes,outcomes}){
-  const [period,setPeriod]=useState('24h'),[pages,setPages]=useState([null]),[retry,setRetry]=useState(0);
+  const [period,setPeriod]=useState('24h'),[paging,setPaging]=useState({page:1}),[retry,setRetry]=useState(0);
   const [data,setData]=useState(null),[error,setError]=useState(''),[detail,setDetail]=useState(null);
-  const cursor=pages.at(-1);
   useEffect(()=>{
     const abort=new AbortController();
     setData(null);setError('');setDetail(null);
-    const params=new URLSearchParams({period});if(cursor)params.set('before',cursor);
+    const params=new URLSearchParams({period,...paging});
     api('/api/monitoring/ai-usage?'+params,undefined,abort.signal)
       .then(result=>{if(!abort.signal.aborted)setData(result);})
       .catch(err=>{if(!abort.signal.aborted)setError(err.message);});
     return ()=>abort.abort();
-  },[period,cursor,retry]);
+  },[period,paging,retry]);
   function readable(row){
     return {...row,feature:names[row.feature]||names.legacy,display_time:time(row.occurred_at),
       result:outcomes[row.outcome]||row.outcome,request_bytes:bytes(row.request_bytes),response_bytes:bytes(row.response_bytes),
@@ -36,8 +36,8 @@ export default function AIUsage({time,bytes,outcomes}){
   return <div className="ai-usage">
     <div className="toolbar"><Field label="模型用量时段" value={period}
       options={[['24h','近 24 小时'],['7d','近 7 天'],['30d','近 30 天']]}
-      onChange={p=>{setPeriod(p);setPages([null]);}}/>
-      <Btn quiet onClick={()=>setRetry(n=>n+1)}>刷新用量</Btn></div>
+      onChange={p=>{setPeriod(p);setPaging({page:1});}}/>
+      <Btn quiet onClick={()=>{setPaging({page:1});setRetry(n=>n+1);}}>刷新用量</Btn></div>
     {error?<ErrorText error={error}/>:!s?<p role="status">正在读取模型用量…</p>:<>
       <div className="cards">{[
         ['实际调用',integer(s.calls)],['输入 token',s.calls?integer(s.input_tokens):'0'],['输出 token',s.calls?integer(s.output_tokens):'0'],
@@ -73,8 +73,8 @@ export default function AIUsage({time,bytes,outcomes}){
         {['actor','served_model','input_tokens','output_tokens','total_tokens','cache_hit_tokens','cache_miss_tokens','reasoning_tokens','request_bytes','response_bytes','http_status','request_id'].map(key=>
           <React.Fragment key={key}><dt>{fields[key]}</dt><dd>{fmt(detail[key])}</dd></React.Fragment>)}
       </dl></div>}
-      {(pages.length>1||data.next_before)&&<div className="actions"><Btn quiet disabled={pages.length<2} onClick={()=>setPages(p=>p.slice(0,-1))}>上一页调用</Btn>
-        <Btn quiet disabled={!data.next_before} onClick={()=>setPages(p=>[...p,data.next_before])}>下一页调用</Btn></div>}
+      {data.total>data.page_size&&<Pager label="模型调用明细" page={data.page} pages={Math.ceil(data.total/data.page_size)}
+        previousLabel="上一页调用" nextLabel="下一页调用" onChange={page=>setPaging({page,through:data.through})}/>}
     </>}
   </div>;
 }

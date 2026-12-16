@@ -6,6 +6,7 @@ keeps the complete legacy row, including fields we do not understand yet.
 
 from core import one, require
 from erp import item_record, supplier_record
+from erp_legacy import predates_retry
 from erp_reference import clean_text, manufacturer_record, reference_record
 from erp_legacy_source import project_flow, project_source
 
@@ -51,6 +52,10 @@ def _supplier(db, row, user):
     code = _text(row, "CODE", True)
     if user.get("bulk_replay") and one(db, "select 1 from supplier_master where code=?", code):
         return {"status":"PENDING","reason":"供应商档案已存在，请核对变更顺序后单批重试。"}
+    if "erp_replay_received_at" in user:
+        current=one(db,"select synced_at from supplier_master where code=?",code)
+        if current and not predates_retry(user,current["synced_at"],seconds=True):
+            return {"status":"PENDING","reason":"供应商档案已有更新或变更顺序不明，未覆盖现有资料。"}
     existing = one(db, "select address from supplier_master where code=?", code) if "ADDRESS" not in row else None
     return supplier_record(db, {
         "code": code, "name": _text(row, "NAME", True),
@@ -65,6 +70,11 @@ def _item(db, row, user):
     existing = reference_record(db, "items", {"item": key})
     if user.get("bulk_replay") and (existing or one(db, "select 1 from item where code=?", key)):
         return {"status":"PENDING","reason":"物料档案已存在，请核对变更顺序后单批重试。"}
+    if "erp_replay_received_at" in user:
+        current=one(db,"select description from item where code=?",key)
+        if (current or existing) and not (current and existing and predates_retry(user,existing["updated_at"])
+                                          and current["description"]==existing["record"].get("description")):
+            return {"status":"PENDING","reason":"物料档案已有更新或变更顺序不明，未覆盖现有资料。"}
     previous_organization = existing["record"].get("details", {}).get("organization") if existing else None
     if previous_organization and details.get("organization") and previous_organization != details["organization"]:
         return {"status": "PENDING", "reason": "同料号已记录不同所属组织，已保留原文等待映射。"}
@@ -94,6 +104,8 @@ def _manufacturer(db, row, user):
     existing = reference_record(db, "manufacturers", identity)
     if user.get("bulk_replay") and existing:
         return {"status":"PENDING","reason":"制造商型号已存在，请核对变更顺序后单批重试。"}
+    if "erp_replay_received_at" in user and existing and not predates_retry(user,existing["updated_at"]):
+        return {"status":"PENDING","reason":"制造商型号已有更新或变更顺序不明，未覆盖现有资料。"}
     previous = existing["record"] if existing else {}
     if any(previous.get(key) and fields.get(key) and
            previous[key] != fields[key] for key in ("organization", "model_id", "manufacturer_id")):

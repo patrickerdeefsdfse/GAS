@@ -1,9 +1,12 @@
 import {useCatalog,CatalogControls,CatalogTable} from './Catalog';
+import SupplierContactDirectory from './SupplierContactDirectory';
+import Pager from './Pager';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, can, decode, localMinute as dateTime,navigationPages,reportLibraryStatus,reportLibraryStatuses,terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Group, Panel, SearchTable, Table, useApp} from './ui';
 import Monitoring from './Monitoring';
 const LegacyReports = React.lazy(()=>import('./LegacyReports'));
+const RdConfig = React.lazy(()=>import('./RdConfig'));
 const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import AuditRegister from './AuditRegister';
 import ChangeNotices from './ChangeNotices';
@@ -21,9 +24,14 @@ function eventRows(events) {
 }
 
 function TaskPage({history=false}) {
-  return <TaskCenter history={history} renderTask={(task,back,readOnly)=><section className="workspace-detail">
+  const {data,navigate}=useApp();
+  return <>
+    {!history&&data.mineral_review_count>0&&<div className="actions">
+      <Btn onClick={()=>navigate('冲突矿产调查')}>冲突矿产调查 · 待人工审核 {data.mineral_review_count} 项</Btn>
+    </div>}
+    <TaskCenter history={history} renderTask={(task,back,readOnly)=><section className="workspace-detail">
     <div className="actions"><Btn quiet onClick={back}>返回流程列表</Btn></div><AdminTaskDetail key={task.id} task={task} history={history} readOnly={readOnly} onDecided={back}/>
-  </section>}/>;
+  </section>}/></>;
 }
 
 function MaterialPage() {
@@ -85,30 +93,29 @@ function CasCatalogTable({rows,empty}) {
 }
 
 function CasCatalogBrowse() {
-  const [catalog,setCatalog]=useState({rows:[],trail:[],total:null,next:null,loading:true,error:null});
+  const [catalog,setCatalog]=useState({rows:[],page:0,total:null,next:null,loading:true,error:null});
   const [pageSize,setPageSize]=useState(()=>window.matchMedia('(max-width: 640px)').matches?'10':'100');
   const request=useRef(null);
   const pageStatus=useRef(null),returnToTop=useRef(false);
   const count=new Intl.NumberFormat('zh-CN');
-  const load=useCallback(async (trail,fromBottom=false)=>{
+  const load=useCallback(async (number,fromBottom=false,cursor=null)=>{
     request.current?.abort();
     returnToTop.current=fromBottom;
     const controller=new AbortController();
     request.current=controller;
     setCatalog(current=>({...current,loading:true,error:null}));
     const params=new URLSearchParams({browse:'1',limit:pageSize});
-    const cursor=trail.at(-1);
-    if(cursor) params.set('after',cursor);
+    if(cursor) params.set('after',cursor);else params.set('page',number);
     try {
       const page=await api('/api/chemicals?'+params,undefined,controller.signal);
-      if(!controller.signal.aborted) setCatalog(current=>({rows:page.chemicals,trail,total:page.total??current.total,
+      if(!controller.signal.aborted) setCatalog(current=>({rows:page.chemicals,page:number,total:page.total??current.total,
         next:page.next_cursor,loading:false,error:null}));
     } catch(error) {
-      if(!controller.signal.aborted) setCatalog(current=>({...current,loading:false,error,retry:trail}));
+      if(!controller.signal.aborted) setCatalog(current=>({...current,loading:false,error,retry:number}));
     }
   },[pageSize]);
   useEffect(()=>{
-    load([null]);
+    load(1);
     return ()=>request.current?.abort();
   },[load]);
   useEffect(()=>{
@@ -119,21 +126,20 @@ function CasCatalogBrowse() {
     }
   },[catalog]);
   function pageButtons(fromBottom){
-    return <nav className="toolbar" aria-label={fromBottom?'CAS 字典表尾翻页':'CAS 字典翻页'}>
-      <Btn quiet disabled={catalog.loading||catalog.trail.length===1} onClick={()=>load(catalog.trail.slice(0,-1),fromBottom)}>上一页</Btn>
-      <Btn quiet disabled={catalog.loading||!catalog.next} onClick={()=>load([...catalog.trail,catalog.next],fromBottom)}>下一页</Btn>
-    </nav>;
+    const pages=Math.ceil(catalog.total/Number(pageSize));
+    return pages>1&&<Pager label={fromBottom?'CAS 字典表尾翻页':'CAS 字典翻页'} page={catalog.page}
+      pages={pages} disabled={catalog.loading} onChange={n=>load(n,fromBottom,n===catalog.page+1?catalog.next:null)}/>;
   }
   return <>
     <div className="toolbar"><Field label="字典每页条数" value={pageSize} options={['10','20','50','100']}
-      onChange={value=>{if(value!==pageSize){setCatalog(current=>({...current,rows:[],trail:[],next:null,loading:true,error:null}));setPageSize(value);}}}/></div>
+      onChange={value=>{if(value!==pageSize){setCatalog(current=>({...current,rows:[],page:0,next:null,loading:true,error:null}));setPageSize(value);}}}/></div>
     <p ref={pageStatus} tabIndex={-1} className="hint" role="status">{catalog.total!=null&&`CAS 字典共 ${count.format(catalog.total)} 条。`}
-      {catalog.loading?'正在读取字典…':catalog.trail.length>0&&`第 ${catalog.trail.length} 页，本页 ${catalog.rows.length} 条。`}</p>
+      {catalog.loading?'正在读取字典…':catalog.page>0&&`第 ${catalog.page} 页，本页 ${catalog.rows.length} 条。`}</p>
     {catalog.error&&<div className="actions"><ErrorText error={catalog.error}/><Btn quiet onClick={()=>load(catalog.retry)}>重试读取字典</Btn></div>}
-    {catalog.trail.length>0&&<>
+    {catalog.page>0&&<>
       {pageButtons(false)}
-      <CasCatalogTable key={catalog.trail.length} rows={catalog.rows} empty="CAS 字典暂无记录。"/>
-      {(catalog.next||catalog.trail.length>1)&&pageButtons(true)}
+      <CasCatalogTable key={catalog.page} rows={catalog.rows} empty="CAS 字典暂无记录。"/>
+      {pageButtons(true)}
     </>}
   </>;
 }
@@ -146,16 +152,15 @@ function CasPage() {
   const [error,setError] = useState(null);
   const [csv,setCsv]=useState('');
   const [importing,setImporting]=useState(false);
-  const [readingFile,setReadingFile]=useState(false);
+  const [csvFile,setCsvFile]=useState(null);
   const [importStatus,setImportStatus]=useState('');
   const [importError,setImportError]=useState(null);
   const [catalogVersion,setCatalogVersion]=useState(0);
   const request = useRef(null);
-  const fileSelection = useRef(0),csvInput=useRef(null);
+  const csvInput=useRef(null);
   const options = useId();
   useEffect(() => () => {
     request.current?.abort();
-    fileSelection.current+=1;
   }, []);
   function changeQuery(value) {
     request.current?.abort();
@@ -185,30 +190,23 @@ function CasPage() {
       if (!controller.signal.aborted) setBusy(false);
     }
   }
-  async function readChemicalFile(event) {
-    const file=event.target.files?.[0];
-    if(!file)return;
-    const selection=++fileSelection.current;
-    setCsv('');
+  function chooseChemicalFile(file) {
     setImportStatus('');
     setImportError(null);
-    setReadingFile(true);
-    try {
-      if(file.size>2_000_000)throw Error('CSV 文件最大 2 MB。');
-      const content=await file.text();
-      if(!content.trim())throw Error('CSV 文件为空。');
-      if(selection===fileSelection.current)setCsv(content);
-    }catch(error){
-      if(selection===fileSelection.current)setImportError(error);
-    }finally{
-      if(selection===fileSelection.current)setReadingFile(false);
-    }
+    const error=!file?null:!file.name.toLowerCase().endsWith('.csv')?'请选择 CSV 文件。':
+      !file.size?'CSV 文件为空。':file.size>2_000_000?'CSV 文件最大 2 MB。':null;
+    if(error)setImportError(Error(error));
+    if((!file||error)&&csvInput.current)csvInput.current.value='';
+    setCsvFile(error?null:file||null);
   }
   async function importChemicals(e) {
-    e.preventDefault();if(importing||readingFile||!csv.trim())return;
+    e.preventDefault();if(importing||(!csvFile&&!csv.trim()))return;
     setImporting(true);setImportError(null);setImportStatus('');
     try {
-      const report=await api('/api/admin/chemical_import',{csv});
+      const body=csvFile?new FormData():{csv};
+      if(csvFile)body.append('file',csvFile);
+      const report=await api('/api/admin/chemical_import',body);
+      setCsvFile(null);
       setCsv('');
       if(csvInput.current)csvInput.current.value='';
       setImportStatus(`新增 ${report.inserted} 条，已有 ${report.existing} 条。`);
@@ -236,11 +234,14 @@ function CasPage() {
         <CasCatalogTable rows={result.chemicals} empty="CAS 字典没有匹配的物质。"/>
       </>}
       {data.user.role==='reviewer'&&<details><summary>批量导入物质资料</summary><form className="admin-form" onSubmit={importChemicals}>
-        <label>选择 CSV 文件<input ref={csvInput} type="file" accept=".csv,text/csv" disabled={importing} onChange={readChemicalFile}/></label>
-        <label>CSV 内容<textarea required rows={5} placeholder="cas,name,source,source_ref" value={csv}
-          disabled={importing||readingFile} onChange={e=>{setCsv(e.target.value);setImportError(null);setImportStatus('');}}/></label>
-        <p className="hint">使用 UTF-8 CSV，每次最多 5,000 条。必填列为 cas、name。PubChem 来源须填对应 CID。</p>
-        <button disabled={importing||readingFile||!csv.trim()}>{importing?'正在导入…':readingFile?'正在读取 CSV…':'导入物质库'}</button>
+        <label>选择 CSV 文件<input ref={csvInput} name="file" type="file" accept=".csv,text/csv" disabled={importing} onChange={e=>chooseChemicalFile(e.target.files?.[0])}/></label>
+        {csvFile?<div className="actions">
+          <span role="status">本次将导入所选文件。</span>
+          <Btn quiet disabled={importing} onClick={()=>chooseChemicalFile(null)}>移除文件，改用手填</Btn>
+        </div>:<label>或粘贴 CSV 内容<textarea required rows={5} placeholder="cas,name,source,source_ref" value={csv}
+          disabled={importing} onChange={e=>{setCsv(e.target.value);setImportError(null);setImportStatus('');}}/></label>}
+        <p className="hint">使用 UTF-8 CSV，每次最多 2 MB、5,000 条。必填列为 cas、name。PubChem 来源须填对应 CID。</p>
+        <button disabled={importing||(!csvFile&&!csv.trim())}>{importing?'正在导入…':'导入物质库'}</button>
         <ErrorText error={importError}/>{importStatus&&<p className="admin-success" role="status">{importStatus}</p>}
       </form></details>}
     </Panel>
@@ -499,16 +500,11 @@ function DeliveryPage() {
 }
 
 function SuppliersPage() {
-  const {data, open} = useApp();
   const suppliers = rows=>rows.map(s => ({...s, supplier_code:s.code, synced_at:dateTime(s.synced_at)}));
   return <>
     <Actions names={['supplier_sync','contact']}/>
     <Panel title="供应商主数据"><CatalogTable kind="suppliers" prepare={suppliers} cols={['supplier_code','name','address','source','synced_at']}/></Panel>
-    <Panel title="环保联系人"><CatalogTable kind="contacts" cols={['supplier','name','job','email','phone']}
-      actions={can(data,'contact') ? r => <>
-        <Btn link onClick={() => open('action',{...r,action:'contact'})}>编辑</Btn>
-        <Btn link onClick={() => open('action',{...r,action:'remove_contact'})}>移除</Btn>
-      </> : undefined}/></Panel>
+    <Panel title="环保联系人"><SupplierContactDirectory/></Panel>
   </>;
 }
 
@@ -552,6 +548,7 @@ export default function Pages({page}) {
   const {data} = useApp();
   if(data.user.role==='integration'&&!Array.isArray(data.materials))return <p>当前账号用于系统接口对接。查看员工工作台请使用员工账号登录。</p>;
   if (!navigationPages(data.user.role,data.user.mcp_platform).includes(page)) return <TaskPage/>;
+  if (page==='研发配置表') return <RdConfig/>;
   if (page==='历史报告') return <LegacyReports/>;
   if (page==='冲突矿产调查') return <MineralInvestigations/>;
   if (page==='流程查询') return <TaskPage history/>;

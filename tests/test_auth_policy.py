@@ -48,7 +48,7 @@ class AuthPolicyTest(DatabaseCase):
         self.assertEqual(self.client.post("/api/action/item",headers=HEADERS,
                                          json={"item":"ANONYMOUS","description":"blocked"}).status_code,401)
 
-    def test_iam_employee_can_add_cas_without_reviewer_privilege(self):
+    def test_iam_employee_has_same_cas_permissions_as_existing_reviewer(self):
         with closing(connect(self.database)) as db, db:
             account(db,"iam:cas-employee",self.password,"reader")
             account(db,"iam:cas-reviewer",self.password,"reviewer")
@@ -65,7 +65,7 @@ class AuthPolicyTest(DatabaseCase):
         result = employee.get("/api/chemicals?q=7732-18-5").json["chemicals"][0]
         self.assertEqual((result["name"],result["source"],result["source_ref"]),
                          ("合成水条目","员工新增","合成来源"))
-        self.assertEqual(employee.post("/api/admin/chemical_import",json={},headers=HEADERS).status_code,403)
+        self.assertEqual(employee.post("/api/admin/chemical_import",json={},headers=HEADERS).status_code,400)
         for name, entry in (("V-A","supplier"),("machine-reader",None),("machine-erp",None)):
             with self.subTest(name=name):
                 client = self.app.test_client()
@@ -190,16 +190,19 @@ class AuthPolicyTest(DatabaseCase):
         sign_in_fixture(self.client,self.database,"iam:employee-reader")
         self.assertEqual(self.client.get("/api/overview").status_code,200)
 
-    def test_designated_readonly_iam_admin_can_manage_employee_roles_only(self):
+    def test_iam_employees_manage_accounts_without_designation_and_cannot_assign_reader(self):
         with closing(connect(self.database)) as db, db:
             account(db,"iam:designated",self.password,"reader")
             account(db,"iam:review-target",self.password,"reader")
         sign_in_fixture(self.client,self.database,"iam:designated")
         action=self.client.post
-        with patch.dict(os.environ,{"ENV_IAM_ADMIN_NAMES":"designated"}):
+        with patch.dict(os.environ,{"ENV_IAM_ADMIN_NAMES":"another-operator"}):
             options=self.client.get("/api/admin/workspace").json
             self.assertTrue(options["can_manage_users"])
-            self.assertFalse(options["can_manage"])
-            self.assertEqual(action("/api/admin/announcement",json={},headers=HEADERS).status_code,403)
+            self.assertTrue(options["can_manage"])
+            self.assertEqual(self.client.get("/api/admin/iam-directory").status_code,200)
+            self.assertEqual(self.client.get("/api/overview?slim=1").json["user"]["role"],"reviewer")
+            response=action("/api/admin/user_role",json={"name":"iam:review-target","role":"reader","enabled":True},headers=HEADERS)
+            self.assertEqual(response.status_code,400)
             response=action("/api/admin/user_role",json={"name":"iam:review-target","role":"reviewer","enabled":True},headers=HEADERS)
             self.assertEqual(response.status_code,200,response.json)

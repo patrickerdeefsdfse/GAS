@@ -22,7 +22,32 @@
 .min-slot article {margin:.4rem 0 .8rem}
 .min-file {font-weight:500;font-size:.94em;width:fit-content}
 .min-file-row {justify-content:space-between;overflow-wrap:anywhere}
+.min-file-row>a {min-width:0;font-weight:600}
+.min-report-actions,.min-report-actions .min-file {display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+.min-report-actions .min-draft {background:#fff3db;color:#854311;border-radius:.35rem;font-size:.92em;padding:.2rem .5rem}
 .min-warning {color:#982319;font-weight:600}
+.min-plan-alert,.min-saved-plan {margin:.7rem 0;padding:.75rem 1rem;border-radius:.45rem;overflow-wrap:anywhere}
+.min-plan-alert {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.6rem;border:1px solid #eab9b1;background:#fff4f1}
+.min-plan-alert button {background:#9c3020;color:white}
+.min-saved-plan {background:var(--wash,#f4f8f3);border-left:3px solid #45785a}
+.min-saved-plan .min-note {margin:.3rem 0 0}
+.min-plan-dialog {width:min(47rem,94vw);max-height:88dvh;box-sizing:border-box;overflow:auto;padding:0 1.15rem 1rem;border:0;border-radius:.75rem;color:var(--ink,#294032);background:white}
+.min-plan-dialog::backdrop {background:#13291f69}
+.min-plan-dialog>.dialog-head {display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:1;padding:.85rem 0;gap:.6rem;background:white;border-bottom:1px solid var(--line)}
+.min-plan-dialog h2,.min-plan-dialog h3 {margin:0;overflow-wrap:anywhere}
+.min-plan-dialog p {margin:.65rem 0}
+.min-plan-report {border-top:1px solid var(--line);padding:.85rem 0;overflow-wrap:anywhere}
+.min-plan-list {max-height:min(32vh,17rem);overflow:auto;padding:0;margin:.5rem 0 .9rem;list-style:none;border-radius:.4rem;background:#fff4f1;color:#96291b;font-size:.94em}
+.min-plan-list li {display:grid;grid-template-columns:3rem minmax(7rem,auto) 1fr auto;gap:.5rem;padding:.45rem .65rem}
+.min-plan-list li+li {border-top:1px solid #f4d8d3}
+.min-plan-report form,.min-plan-report label {display:grid;gap:.5rem}
+.min-plan-report form {margin-top:.6rem}
+.min-plan-report textarea {width:100%;min-height:6rem}
+.min-plan-report form button {justify-self:start}
+@media(max-width:620px){
+  .min-plan-list li {grid-template-columns:auto 1fr auto}
+  .min-plan-list li span:nth-child(3) {grid-column:2/-1;grid-row:2}
+}
 .min-note {white-space:pre-wrap}
 .min-decision {margin-top:1rem}
 .minerals details:not(.panel-disclosure) {margin-block:.6rem}
@@ -61,7 +86,9 @@
 .min-surveys td:not([data-keep]) .supplier-full-name,.min-selected td:not([data-keep]) .supplier-full-name {display:inline;margin-inline-start:.4em}
 .min-surveys td:not([data-keep]) small {display:inline;margin-inline-start:.45em}
 .min-factory .min-slot {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.3rem 1rem;align-items:center}
-.min-factory .min-slot>article {grid-column:1/-1}
+.min-factory .min-slot>article,.min-factory .min-slot>p {grid-column:1/-1;min-width:0}
+.min-factory .min-slot>article {border-inline-start:3px solid #b6cdbd;padding-inline-start:.7rem}
+.min-factory .min-slot>p {margin:.25rem 0}
 .min-factory .min-slot>.min-file {grid-column:2;grid-row:1;display:flex;align-items:center;gap:.5rem}
 .min-file .supplier-file-picker {white-space:nowrap}
 @media(max-width:860px){
@@ -79,3 +106,12 @@
   .min-batch button {margin:0;width:100%}
   .min-template-link {display:block;margin:.4rem 0}
 }
+
+.min-task-nav { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px }
+.minerals .min-template-button { display:inline-flex; padding:9px 15px; border-radius:6px; color:white;
+  background:var(--accent,#12634d); text-decoration:none; font-weight:650; line-height:1.45 }
+.minerals .min-template-button:hover { background:#094d3c; color:white }
+.min-correction-card,.min-review-alert { margin:12px 0; padding:12px 16px; background:#fff3eb;
+  border-left:4px solid #c44925; border-radius:5px; color:#902b16; overflow-wrap:anywhere }
+.min-correction-card p { margin:5px 0 0; white-space:pre-wrap }
+.min-plan-report input[type="date"] { display:block; margin:6px 0 12px; max-width:100% }

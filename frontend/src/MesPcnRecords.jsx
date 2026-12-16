@@ -1,3 +1,4 @@
+import Pager from './Pager';
 import React,{useEffect,useState} from 'react';
 import {AnnouncementDialog} from './Communications';
 import {api,EMPTY_DISPLAY,localMinute} from './domain';
@@ -114,11 +115,8 @@ export default function MesPcnRecords({onOpenInternal}) {
           internal_status:row.internal_id?row.internal_id+' · '+row.internal_state:'未转入'
         })[key]}
         actions={row=><Btn link onClick={()=>select(row)}>查看变更详情</Btn>}/>
-      {data.total>data.page_size&&<div className="actions">
-        <Btn quiet disabled={data.page<=1} onClick={()=>setPage(data.page-1)}>上一页</Btn>
-        <span>第 {data.page} / {Math.ceil(data.total/data.page_size)} 页</span>
-        <Btn quiet disabled={data.page*data.page_size>=data.total} onClick={()=>setPage(data.page+1)}>下一页</Btn>
-      </div>}
+      {data.total>data.page_size&&<Pager label="MES 变更记录" page={data.page}
+        pages={Math.ceil(data.total/data.page_size)} onChange={n=>{select(null);setPage(n);}}/>}
     </>}
     {selected&&<PcnDetail record={selected} onClose={()=>select(null)} onShowItems={showItems} onOpenInternal={openInternal} canEdit={canEdit}/>}
   </Panel>;

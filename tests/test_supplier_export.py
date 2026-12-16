@@ -98,6 +98,16 @@ class SupplierExportTests(DatabaseCase):
             if filters["q"]=="Factory":
                 self.assertEqual(catalog,["00001"])
 
+    def test_reference_filter_redacts_contact_from_export(self):
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('0012','关联厂','','ERP','',1)")
+            db.execute("insert into supplier_reference_contact(supplier,supplier_name,name,email,batch) values('0012','关联厂','旧联系人','history@example.invalid','trial')")
+        for query in ({"contact":"HISTORY@"},{"contact_state":"reference"}):
+            result=list(self.download(**query).values)
+            self.assertEqual(len(result),2)
+            self.assertEqual(result[1][9],"旧系统待核实")
+            self.assertNotIn("旧联系人",str(result))
+
     def test_role_validation_and_invalid_filter_fail_closed(self):
         for name in ("reader","machine","00000"):
             client=self.app.test_client()

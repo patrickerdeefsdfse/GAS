@@ -184,7 +184,7 @@ def notice_owners(db,notices):
             groups["mineral_task"].setdefault(key,[]).append(notice)
             continue
         if notice["kind"]=="新公告":
-            if notice_ref_id(key) is not None and supplier:
+            if notice_ref_id(key.partition(":")[0]) is not None and supplier:
                 notice["supplier"]=supplier
             continue
         if key.isdecimal() and len(key)<=18:
@@ -222,17 +222,21 @@ def source(db, notice, today, *, tasks=None, reports=None, task_policy=None, min
     ref, _, dated = notice["ref"].partition("@")
     key = notice_ref_id(ref)
     if kind=="新公告":
+        key=notice_ref_id(ref.partition(":")[0])
         if key is None or not dated:
             return None
-        from communications import announcement_deadline, announcement_months
-        note=one(db,"""select n.title,n.published_at from announcement n
+        from communications import announcement_deadline, announcement_mail_key, announcement_months
+        note=one(db,"""select n.title,n.published_at,
+            (select count(*) from announcement_archive a where a.announcement_id=n.id and a.reason='撤下') withdrawals
+            from announcement n
             join supplier_master s on s.code=? and s.active=1
             where n.id=? and n.published_at is not null and exists(
               select 1 from account a where a.supplier=s.code and a.role='supplier' and a.enabled=1)
             and not exists(select 1 from announcement_receipt r join account a on a.name=r.account_name
               where r.announcement_id=n.id and a.supplier=s.code and a.role='supplier'
               and r.revision=n.updated_at)""",dated,key)
-        if note and announcement_deadline(note["published_at"],announcement_months(db))>datetime.now(timezone.utc):
+        if (note and ref==announcement_mail_key(key,note["withdrawals"]) and
+                announcement_deadline(note["published_at"],announcement_months(db))>datetime.now(timezone.utc)):
             return dated, f"新公告《{note['title']}》已发布，请登录平台查看。"
         return None
     if key is None or (kind not in ("任务下发","任务退回") and dated != today.isoformat()
@@ -419,6 +423,8 @@ def digest_message(owner, notices):
     body = f"{owner}，{PLATFORM_NAME}本次共有 {len(items)} 项通知。\n\n" + "\n\n".join(lines)
     body += f"\n\n供应商平台入口\n{SUPPLIER_PORTAL_URL}"
     if len(notices) == 1:
+        if notices[0]["kind"] in mineral_mail.KINDS:
+            return dict(notices[0])
         return {**notices[0], "body":body}
     ids = ",".join(str(n["id"]) for n in notices)
     return {"kind":f"待办与提醒（{len(items)} 项）","ref":hashlib.sha256(ids.encode()).hexdigest(),
@@ -454,6 +460,8 @@ def claim_notices(db, owner, notice_ids, now, clock, demo_contacts, *, preview=F
                 message = prepare(db, notice, clock().astimezone(SHANGHAI).date(), demo_contacts)
                 if not message or message["supplier"] != owner:
                     continue
+                if not preview and notice["kind"] in mineral_mail.KINDS:
+                    message["subject"]=mineral_mail.subject(db,notice)
                 if not preview and notice["kind"]==mineral_mail.CORRECTION:
                     detail=mineral_mail.correction_attachment(db,notice["ref"].partition("@")[0])
                     if detail:
@@ -499,6 +507,8 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
         expire_announcements(db, now)
         generate_reminders(db, today)
         mineral_mail.generate(db,today)
+        if now.astimezone(SHANGHAI).hour>=9:
+            mineral_mail.generate_plans(db,today)
         # A crash after acceptance by the relay leaves the final outcome unknown.
         db.execute("""update notice set status='待核实' where status='投递中' and id in
                       (select notice_id from notice_delivery where claimed_at<?)""",

@@ -4,9 +4,9 @@
 
 供应商从认证任务进入，同屏填写均质材料、成分和重量，上传成分报告与测试报告。内部审核员发布材料后，可以按料号判定、按 CAS 追溯及按客户模板导出。
 
-前端采用 React 19 和 Vite，构建产物由同一台 Ubuntu 服务器的 Nginx 与 Flask 提供。服务器运行应用时使用已构建的静态文件。本地修改前端后，在 `frontend` 目录执行 `npm ci` 和 `npm run build`，产物写入 `static`。
+前端构建使用 Node.js 20.19+ 或 22.12+，采用 React 19 和 Vite，构建产物由同一台 Ubuntu 服务器的 Nginx 与 Flask 提供。服务器运行应用时使用已构建的静态文件。本地修改前端后，在 `frontend` 目录执行 `npm ci` 和 `npm run build`，产物写入 `static`。
 
-主机为 `10.4.56.62`，新版 ERP 正式地址为 `https://gpm.megmeet.com/api/erp/v2`。生产配置 `ENV_AUTH_MODE=iam_supplier`。公司员工通过 IAM 登录。首次登录的员工默认只读，已有员工沿用其已配置角色。在 `ENV_IAM_ADMIN_NAMES` 配置负责权限的 IAM 登录名，多个登录名以逗号分隔。指定人员可在「系统设置」调整其他员工角色。审核权限通过独立角色授予。
+主机为 `10.4.56.62`，新版 ERP 正式地址为 `https://gpm.megmeet.com/api/erp/v2`。生产配置 `ENV_AUTH_MODE=iam_supplier`。已获授权且启用的公司员工通过 IAM 登录，员工端使用管理员权限。供应商和系统接口账号沿用各自的权限。
 
 会话有效期自登录起为 8 小时，退出后立即失效。ERP 服务端的两类令牌新签发后均有效 12 小时（43,200 秒）。由 `/Authentication/GetToken` 签发的令牌用于 `/SyncService/…` 和 `/api/erp/v1/…`，由 `/api/erp/v2/token` 签发的令牌用于 `/api/erp/v2/…`。已有令牌按其中的 `exp` 到期。MCP 只读账号使用按料号、材料、CAS 和判定的查询接口。现有对接账号的工作台概览仅返回自身账号和业务日期。
 
@@ -28,7 +28,11 @@
 
 RoHS 报告的「机构原件比对」支持本地识别报告二维码，以及比对审核员从机构取得的 PDF。系统按全文件 SHA-256 判断是否完全一致，指纹不同时按页标出文本和画面差异，并注明明细的扫描范围。二维码只显示页码、协议和域名。机构 PDF 只用于本轮处理，比较记录保留来源说明、指纹、结果和摘要，绑定到供应商提交的该版原件。系统在内部处理 PDF 和检测数据。此功能依赖 PyMuPDF 与 zxing-cpp。
 
-IAM 回调地址为 `https://gpm.megmeet.com/api/iam/callback`。服务端配置 `ENV_IAM_BASE_URL`、`ENV_IAM_PUBLIC_ORIGIN`、`ENV_IAM_CLIENT_ID` 和 `ENV_IAM_CLIENT_SECRET_FILE`；如公司使用自建 CA，可设置 `ENV_IAM_CA_FILE`。secret 文件留在服务器私密目录，服务用户需可读。该域名的 DNS、HTTPS 入口与 IAM 注册参数由公司现场提供；缺配置时页面明确显示待配置，员工入口不会退回本地密码或匿名访问。
+当前正式环境的员工和供应商都从 `https://gpm.megmeet.com:7443/` 进入。IAM 只登记一个回调地址 `https://gpm.megmeet.com:7443/api/iam/callback`。员工登录请求如从 443 发起，会先切换到 7443 再申请授权。
+
+配置 `ENV_IAM_BASE_URL`、`ENV_IAM_PUBLIC_ORIGIN=https://gpm.megmeet.com`、`ENV_IAM_CLIENT_ID` 和 `ENV_IAM_CLIENT_SECRET_FILE`。密钥保存在服务器私密目录，仅授权服务账号读取。如公司使用自建 CA，可配置 `ENV_IAM_CA_FILE`。保留原有的基础地址，使用单回调设置覆盖登录入口。部署时由 root 将 `single:https://gpm.megmeet.com:7443` 独占一行写入 `/etc/env-workbench-iam-origin`。若设置了 `ENV_IAM_EXTERNAL_ORIGIN`，该变量优先，须使用相同的单回调设置。由反向代理在 IAM 登录和回调请求中保留端口。ERP 和 MCP 对接地址保持不变。
+
+验收时从内网和外网点击「IAM 登录」，确认授权请求中 `redirect_uri` 使用同一 7443 回调，认证后返回平台。切勿记录或转发完整授权链接、回调参数、会话或令牌。若 IAM 仅允许内网接入，请通过公司批准的远程办公网络访问。
 
 ## 按 11 项清单试用
 
@@ -54,7 +58,7 @@ IAM 回调地址为 `https://gpm.megmeet.com/api/iam/callback`。服务端配置
 - 这次新增的均质编号计数保存在 `material_daily_counter`，建表语句见两份 schema。恢复已有库时保留计数与材料数据，避免已删除草稿的编号被复用。每日按北京时间分配，首次保存时取号，修改和升级沿用原编码。
 - 供应商管理导出、材料行审核和 ERP 待匹配复核均要求相应员工权限。操作步骤见 [员工手册](help_guides/employee.pdf)、[供应商手册](help_guides/supplier.pdf) 和 [Supplier manual](help_guides/supplier.en.pdf)。
 - 仓库保存程序、当前网页构建产物和测试。还原正式环境还需使用受控备份，恢复数据库、报告原件、配置和密钥。MES 查询标识随备份单独保存，路径及权限见下文。旧版代码回退时也需核对与该版本对应的数据库和配置。
-- 离线浏览器测试需要可用的 Playwright 和浏览器。Windows 可设置 `GPM_BROWSER_CHANNEL=msedge` 后运行 `node tests/browser/draft_table_scope.cjs` 等用例。测试使用临时数据。
+- 离线浏览器测试需要可用的 Playwright 和浏览器。前端依赖不包含 Playwright。单独安装时，设置 NODE_PATH 指向包含 Playwright 的 node_modules，供 tests/browser 和 deploy 下的工具使用。Windows 可设置 `GPM_BROWSER_CHANNEL=msedge` 后运行 `node tests/browser/draft_table_scope.cjs` 等用例。测试使用临时数据。
 
 ## 从 Git 仓库部署
 
@@ -106,7 +110,7 @@ sudo bash /opt/env-workbench/deploy/manage.sh add-user env-reviewer --role revie
 sudo bash /opt/env-workbench/deploy/manage.sh add-user supplier01 --role supplier --supplier S001
 ```
 
-脚本安装 PostgreSQL、Gunicorn、Nginx 和 systemd 服务。浏览器访问 `http://服务器地址:8080/`。上述账号名为示例，首次创建时在终端输入并确认至少 12 位的密码。另有 `reader` 只读账号及 `integration` 系统对接账号。正式开放访问前，配置公司内网 HTTPS 入口，启用 `ENV_HTTPS=1` 并重启工作台服务。
+脚本安装 PostgreSQL、Gunicorn、Nginx 和 systemd 服务。浏览器通过已配置的域名访问。正式入口为 [GPM](https://gpm.megmeet.com:7443/)，IAM 回调为 https://gpm.megmeet.com:7443/api/iam/callback 。上述账号名为示例，首次创建时在终端输入并确认至少 12 位的密码。另有 `reader` 只读账号及 `integration` 系统对接账号。正式开放访问前，配置公司内网 HTTPS 入口，启用 `ENV_HTTPS=1` 并重启工作台服务。
 
 数据库连接配置位于 `/etc/env-workbench.env`。安装时若检测到独立挂载的 `/data` 数据盘，报告原件保存在 `/data/env-workbench/attachments`，其余环境使用 `/var/lib/env-workbench/attachments`。备份 PostgreSQL、实际附件目录、部署配置及会话密钥，恢复演练应核对历史报告可下载、文件摘要一致，以及客户资料包可重新生成。
 
@@ -154,3 +158,22 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 - PLM/TC 或其他变更源向 `/api/action/change` 提交事件。EW/DSH 可通过 `mcp_adapter.py` 的四个只读工具查询料号、材料、CAS 影响范围和判定。部署时配置 `ENV_WORKBENCH_URL`、`ENV_WORKBENCH_USER`、`ENV_WORKBENCH_PASSWORD`；账号宜用 `reader`，远程地址使用 HTTPS。
 - 在本目录运行 `python -m unittest discover -s tests -p test_mcp.py -v` 可复验 MCP。默认使用独立临时 SQLite 库，在本机启动 HTTP 服务，通过 stdio 验证四项查询、调用失败及只读账号的写入权限。
 - 提供一张已签收订单、两份报告、一版签批规则和一个真实客户模板，从供应商填报一直走到资料包下载。随后修订报告，核查旧版本可追溯、原交付被阻断、关联料号重开任务。采购人员同时在 ERP/SCM 验证逾期供应商的下单和交期回复两个入口。
+
+
+### 冲突矿产文件上传与安全网关
+
+浏览器通过原生 `multipart/form-data` 上传文件，每份文件只发一次。请求地址包含 `filename` 和 `size`，由浏览器生成表单边界。员工上传名单或发布资料时，表单只含 `file`，资料类型 `kind` 和版本 `version` 随发布地址传入。供应商填报仍在表单中提交原厂、报告类型和替换信息。
+
+通过 `https://gpm.megmeet.com:7443` 进入平台时，浏览器先向同域名 443 端口的 `/api/uploads/ready` 发起不带文件和登录凭据的检查。检查通过后走 443 上传，否则使用当前入口。文件发出后即使请求失败也不会自动换端口重传。
+
+公司加密文件需要 IT 为实际上传站点开通网关解密权限。平台收到仍带公司加密标识的文件时返回 HTTP 422 并停止处理。请记录提示、问题编号、时间和上传站点，交给 IT 核对策略。员工导入名单也可选「手动输入编码」，每行一家，最多 2000 行，预览后再加入待发名单。
+
+本地执行 `node tests/browser/mineral_gateway.cjs` 可检查请求格式及失败后是否重复传输。执行 `node tests/browser/mineral_survey.cjs` 可在离线浏览器中检查员工发布和供应商填报提示。两项测试都使用模拟数据，实际解密效果需在授权设备上用无敏感内容的测试文件验证。
+
+### ERP 待处理资料自动补齐
+
+`auto_retry_erp.py` 沿用应用数据库连接。省略 `--apply` 时仅复核，打印汇总数量。带 `--apply --limit 400` 时，每轮最多写入 400 个缺失的 BOM 或供货来源。每个母件或供货来源单独提交。相同来源只有备注不同时沿用最后一份备注，原始报文均保留。已有版本、冲突记录、停用来源和资料不全的行保留给员工核对。历史认证申请只统计条件是否齐备，不调用认证下发或邮件发送。
+
+- 正式环境使用本机 PostgreSQL 和服务账号，通过 Unix 套接字连接。先在事务外运行 `deploy/erp_retry_index.sql`，再安装同目录下的 `env-workbench-erp-retry.service` 和 `env-workbench-erp-retry.timer`，由 systemd 每小时第 17 分钟启动。
+- 在「供应与接入 → ERP 联调」按批次查看逐行回执。运维可查看 `journalctl -u env-workbench-erp-retry.service`。applied 为实际写入数，skipped 为归并的重复行，held 含未满足条件的资料和未下发的流程。errors 大于零时检查失败行，保留原报文。
+- 暂停后续自动补齐可停用该 timer。禁止用全量重放命令代替此任务，以免对外发送历史认证。

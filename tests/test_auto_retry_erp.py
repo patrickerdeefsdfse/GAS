@@ -1,0 +1,264 @@
+"""Replay real compatibility envelopes in isolated SQLite / PostgreSQL databases."""
+import json
+from contextlib import closing
+from unittest.mock import patch
+
+import auto_retry_erp
+from auto_retry_erp import run
+from core import Problem, connect, initialize, one, rows
+from erp_legacy import receive, receipt
+from erp_legacy_bom import PROJECT, reference
+from test_workflows import DatabaseCase
+
+
+ERP = {"name": "erp-retry-fixture", "role": "integration"}
+SUPPLIER = {"CODE": "S-1", "ID": "00011", "NAME": "合成供应商", "STATUS": "1"}
+SOURCE = {"ID": "101", "PART": "C", "PART_ID": "id-C", "MPN": "MF-1",
+          "MPN_MODEL_ID": "007", "MPN_MODEL": "M1", "SUPPLIER": "00011",
+          "SUPPLIER_STATUS": "1", "Deault_STATUS": "1"}
+FLOW = {"ID": "102", "PART": "C", "PART_ID": "id-C", "MPN": "MF-1",
+        "MPN_MODEL_ID": "007", "MPN_MODEL": "M1", "SUPPLIER": "00011", "TYPE": "1"}
+
+
+def bom(parent, child="C", job="100"):
+    return {"ID": job, "PARENT_PART": parent, "PARENT_PART_ID": "id-" + parent,
+            "ITEMS": [{"PART": child, "PART_ID": "id-" + child, "NUM": "2.5"}]}
+
+
+class AutoRetryTests(DatabaseCase):
+    def setUp(self):
+        super().setUp()
+        initialize(self.database)
+        self.db = self.enterContext(closing(connect(self.database)))
+
+    def send(self, kind, message, *records):
+        raw = json.dumps({"MESSAGE_HEADER": {"MESSAGE_ID": message}, "REQUESTS": records}).encode()
+        with self.db:
+            receive(self.db, kind, raw, None, ERP)
+            return receipt(self.db, {"API_NAME": kind, "MESSAGE_ID": message})["DATA"]
+
+    def items(self, *codes):
+        result = self.send("syncpart", "items-" + "-".join(codes),
+                           *({"CODE": c, "ID": "id-" + c, "NAME": "合成物料"} for c in codes))
+        self.assertEqual(result["TOTAL_STATUS"], 1)
+
+    def result(self, mid):
+        return json.loads(one(self.db, "select result from erp_legacy_message where message_id=? order by id desc limit 1",
+                              mid)["result"])
+
+    def retry(self, **options):
+        self.db.commit()
+        return run(self.db, **options)
+
+    def assert_no_dispatch(self):
+        for table in ("task", "notice", "order_line", "erp_v2_cert_request"):
+            self.assertEqual(one(self.db, f"select count(*) n from {table}")["n"], 0, table)
+
+    def test_mixed_batch_preserves_receipt_and_raw_payload(self):
+        self.items("P0", "A")
+        records = (bom("P0", "A"), bom("P1"), bom("P2"), "bad row")
+        self.send("syncbom", "mixed", *records)
+        before = self.result("mixed")
+        self.assertEqual([r["status"] for r in before["rows"]], ["APPLIED", "PENDING", "PENDING", "ERROR"])
+        archive = "select id,raw_payload,digest,received_at from erp_legacy_message where message_id='mixed'"
+        original = one(self.db, archive)
+        self.assertEqual(self.retry(apply=True)["applied"], 0)
+        self.items("P1", "C")
+        self.assertEqual(self.retry()["ready"], 1)
+        self.assertEqual(self.result("mixed"), before)
+        self.assertIsNone(reference(self.db, "bom", (PROJECT, "P1")))
+        self.assertEqual(self.retry(apply=True)["applied"], 1)
+        after = self.result("mixed")
+        self.assertEqual((after["applied"], after["pending"], after["failed"]), (2, 1, 1))
+        for i in (0, 3):
+            self.assertEqual(after["rows"][i], before["rows"][i])
+        self.assertEqual(after["rows"][1]["row"], 2)
+        self.assertEqual(after["rows"][1]["status"], "APPLIED")
+        self.assertEqual(after["rows"][2]["status"], "PENDING")
+        self.assertEqual(one(self.db, archive), original)
+        self.assertEqual(self.retry(apply=True)["applied"], 0)
+        self.assertEqual(reference(self.db, "bom", (PROJECT, "P1"))["source_version"], 1)
+        self.assert_no_dispatch()
+
+    def test_duplicate_sources_resolve_once_and_never_send_pending_flow(self):
+        self.send("syncsupplier", "supplier", SUPPLIER)
+        self.send("syncpartsupplierrel", "source", SOURCE, SOURCE)
+        self.send("syncflow", "flow", FLOW)
+        self.items("C")
+        self.assertEqual(self.retry()["applied"], 0)
+        out = self.retry(apply=True)
+        self.assertEqual((out["applied"], out["skipped"]), (1, 1))
+        self.assertEqual(self.result("source")["pending"], 0)
+        self.assertEqual([r["status"] for r in self.result("source")["rows"]], ["SKIPPED", "APPLIED"])
+        self.assertEqual(rows(self.db, "select item,supplier,active from relation"),
+                         [{"item": "C", "supplier": "S-1", "active": 1}])
+        out = self.retry(apply=True)
+        self.assertEqual((out["applied"], out["flow_ready"]), (0, 1))
+        self.assertEqual(self.result("flow")["pending"], 1)
+        self.assert_no_dispatch()
+
+    def test_newer_versions_existing_relation_and_superseded_message_survive(self):
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.send("syncpartsupplierrel", "old-source", SOURCE)
+        self.send("syncbom", "old-bom", bom("P"))
+        self.send("syncbom", "superseded", bom("P1"))
+        self.send("syncbom", "superseded", bom("P2"))
+        self.items("P", "C", "A", "P1")
+        self.send("syncbom", "new-bom", bom("P", "A", "103"))
+        self.send("syncpartsupplierrel", "new-source", {**SOURCE, "ID": "105", "SUPPLIER_STATUS": "0"})
+        saved = reference(self.db, "bom", (PROJECT, "P"))
+        self.assertEqual(saved["items"], ["A"])
+        self.assertEqual(self.retry(apply=True)["applied"], 0)
+        self.assertEqual(reference(self.db, "bom", (PROJECT, "P")), saved)
+        self.assertIsNone(reference(self.db, "bom", (PROJECT, "P1")))
+        self.assertEqual(one(self.db, "select active from relation")["active"], 0)
+        self.assert_no_dispatch()
+
+    def test_ambiguous_snapshots_and_qa_inputs_stay_on_hold(self):
+        self.send("syncbom", "a", bom("P", "C"))
+        self.send("syncbom", "b", bom("P", "A", "102"))
+        alt = bom("P3")
+        alt["ITEMS"][0]["REPLACE"] = ["id-QA-P"]
+        self.send("syncbom", "test", bom("QA-P"), bom("P2", "QA-P"), alt)
+        self.send("syncpartsupplierrel", "test-source", {**SOURCE, "PART": "QA-P", "PART_ID": "id-QA-P"})
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.items("P", "A", "C", "P2", "P3", "QA-P")
+        self.assertEqual(self.retry(apply=True)["applied"], 0)
+        self.assertEqual(one(self.db, "select count(*) n from bom")["n"], 0)
+        self.assertEqual(one(self.db, "select count(*) n from relation")["n"], 0)
+        self.assert_no_dispatch()
+
+    def test_limit_advances_past_missing_rows_without_replaying_applied_ones(self):
+        self.send("syncbom", "limit", bom("missing"), bom("P1"), bom("P2"))
+        self.items("P1", "P2", "C")
+        for left in (2, 1):
+            self.assertEqual(self.retry(apply=True, limit=1)["applied"], 1)
+            self.assertEqual(self.result("limit")["pending"], left)
+        self.assertEqual(self.retry(apply=True, limit=1)["applied"], 0)
+        self.assertEqual(one(self.db, "select count(*) n from erp_bom_snapshot")["n"], 2)
+        self.assert_no_dispatch()
+
+    def test_invalid_limit_or_payload_digest_fails_closed(self):
+        self.send("syncbom", "corrupt", bom("P"))
+        self.items("P", "C")
+        for limit in (-1, 0, 5001, True):
+            with self.assertRaises(Problem):
+                self.retry(apply=True, limit=limit)
+        with self.assertRaises(Problem):
+            self.retry(apply="false")
+        original = self.result("corrupt")
+        self.db.execute("update erp_legacy_message set digest=? where message_id='corrupt'", ("0" * 64,))
+        self.assertGreater(self.retry(apply=True)["errors"], 0)
+        self.assertEqual(self.result("corrupt"), original)
+        self.assertIsNone(reference(self.db, "bom", (PROJECT, "P")))
+        self.assert_no_dispatch()
+
+    def test_disabled_supplier_or_conflicting_source_status_never_auto_creates_relation(self):
+        self.send("syncpartsupplierrel", "first", SOURCE)
+        self.send("syncpartsupplierrel", "second", {**SOURCE, "SUPPLIER_STATUS": "0"})
+        self.send("syncpartsupplierrel", "inactive", {**SOURCE, "SUPPLIER": "S-2"})
+        self.items("C")
+        self.send("syncsupplier", "sup", SUPPLIER, {**SUPPLIER, "CODE": "S-2", "ID": "12", "STATUS": "0"})
+        self.assertEqual(self.retry(apply=True)["applied"], 0)
+        self.assertEqual(one(self.db, "select count(*) n from relation")["n"], 0)
+        for msg in ("first", "second", "inactive"):
+            self.assertEqual(self.result(msg)["pending"], 1)
+        self.assert_no_dispatch()
+
+    def race(self, *messages):
+        # Deterministically inject real ERP envelopes after planning, before
+        # the first write check. A cursor refresh must not inject them twice.
+        original = auto_retry_erp._write
+        delivered = False
+
+        def raced(db, *args, **kwargs):
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                for kind, mid, record in messages:
+                    raw = json.dumps({"REQUESTS": [record]}).encode()
+                    receive(db, kind, raw, mid, ERP)
+            return original(db, *args, **kwargs)
+
+        with patch("auto_retry_erp._write", side_effect=raced):
+            report = self.retry(apply=True)
+        self.assertTrue(delivered)
+        self.assertEqual(report["errors"], 0)
+        return report
+
+    def test_newer_inbox_bom_only_blocks_its_own_parent_and_superseded_message(self):
+        self.send("syncbom", "original", bom("P"))
+        self.send("syncbom", "revised", bom("P2"))
+        self.send("syncbom", "other", bom("P3"))
+        self.items("P", "P2", "P3", "P4", "C", "A")
+        report = self.race(("syncbom", "newest", bom("P", "A", "201")),
+                           ("syncbom", "revised", bom("P4", "A", "202")))
+        self.assertTrue(report["interrupted"])
+        self.assertEqual(report["applied"], 1)
+        self.assertEqual(reference(self.db, "bom", (PROJECT, "P"))["items"], ["A"])
+        self.assertIsNone(reference(self.db, "bom", (PROJECT, "P2")))
+        self.assertEqual(reference(self.db, "bom", (PROJECT, "P3"))["items"], ["C"])
+        self.assertEqual(reference(self.db, "bom", (PROJECT, "P4"))["items"], ["A"])
+        self.assertEqual(self.result("original")["pending"], 1)
+        self.assertEqual(self.result("other")["pending"], 0)
+        self.assert_no_dispatch()
+
+    def test_unrelated_new_message_allows_progress_for_another_parent(self):
+        self.send("syncbom", "old", bom("P"))
+        self.items("P", "P2", "C")
+        report = self.race(("syncbom", "fresh", bom("P2")))
+        self.assertFalse(report["interrupted"])
+        self.assertEqual(report["applied"], 1)
+        self.assertEqual(self.result("old")["pending"], 0)
+        self.assertEqual(self.result("fresh")["pending"], 0)
+        self.assert_no_dispatch()
+
+    def test_newer_pending_source_blocks_same_part_even_if_no_source_exists_yet(self):
+        self.send("syncpartsupplierrel", "original", SOURCE)
+        self.send("syncpartsupplierrel", "other", {**SOURCE, "PART": "A", "PART_ID": "id-A"})
+        self.items("C", "A")
+        self.send("syncsupplier", "sup", SUPPLIER)
+        report = self.race(("syncpartsupplierrel", "new", {**SOURCE, "SUPPLIER": "not-synced"}))
+        self.assertTrue(report["interrupted"])
+        self.assertEqual(report["applied"], 1)
+        self.assertEqual(self.result("new")["pending"], 1)
+        self.assertEqual(self.result("original")["pending"], 1)
+        self.assertEqual(rows(self.db, "select item from relation"), [{"item": "A"}])
+        self.assert_no_dispatch()
+
+    def test_duplicate_batches_rollback_together_if_audit_fails(self):
+        self.send("syncpartsupplierrel", "batch-1", SOURCE)
+        self.send("syncpartsupplierrel", "batch-2", SOURCE)
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.items("C")
+        with patch("auto_retry_erp.audit", side_effect=[None, RuntimeError("sensitive diagnostic")]):
+            report = self.retry(apply=True)
+        self.assertEqual(report["errors"], 1)
+        self.assertNotIn("sensitive diagnostic", str(report))
+        self.assertEqual(one(self.db, "select count(*) n from relation")["n"], 0)
+        self.assertEqual(one(self.db, "select count(*) n from erp_reference where kind='sources'")["n"], 0)
+        for msg in ("batch-1", "batch-2"):
+            self.assertEqual(self.result(msg)["pending"], 1)
+        result = self.retry(apply=True)
+        self.assertEqual((result["applied"], result["skipped"]), (1, 1))
+        self.assertEqual(self.result("batch-1")["rows"][0]["status"], "SKIPPED")
+        self.assertEqual(self.result("batch-2")["rows"][0]["status"], "APPLIED")
+        self.assert_no_dispatch()
+
+    def test_organization_remarks_are_not_supply_keys_but_originals_are_retained(self):
+        for i in range(2):
+            self.send("syncpartsupplierrel", f"org-{i}",
+                      *({**SOURCE, "REMARK1": f"合成组织 {i}-{j}"} for j in range(3)))
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.items("C")
+        archive = ("select id,digest,raw_payload from erp_legacy_message "
+                   "where kind='syncpartsupplierrel' order by id")
+        before = rows(self.db, archive)
+        out = self.retry(apply=True, limit=1)
+        self.assertEqual((out["applied"], out["skipped"], out["errors"]), (1, 5, 0))
+        self.assertEqual(rows(self.db, archive), before)
+        self.assertEqual(one(self.db, "select count(*) n from relation")["n"], 1)
+        self.assertEqual([self.result(f"org-{i}")["pending"] for i in range(2)], [0, 0])
+        self.assertEqual(self.result("org-1")["rows"][-1]["status"], "APPLIED")
+        self.assertEqual(self.retry(apply=True)["applied"], 0)
+        self.assert_no_dispatch()

@@ -46,6 +46,103 @@ def table(title, rows):
 
 
 class MineralExcelTests(unittest.TestCase):
+    def test_saved_local_workbook_reference_in_returned_reports_is_not_followed(self):
+        def workbook(target="file:///C:/Templates/Tables%20v2.xlsx",tag="externalBook",extra="",unlink=False,missing=False):
+            buf = BytesIO()
+            rows=[["CID000009","Mica","Demo"]]
+            with ZipFile(BytesIO(report("EMRT",rows))) as src, ZipFile(buf,"w") as out:
+                for part in src.infolist():
+                    data=src.read(part)
+                    if part.filename=="[Content_Types].xml":
+                        data=data.replace(b"</Types>",b'<Override PartName="/xl/externalLinks/externalLink1.xml" '
+                            b'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/></Types>')
+                    if part.filename=="xl/_rels/workbook.xml.rels":
+                        data=data.replace(b'</Relationships>',b'<Relationship Id="rId100" '
+                            b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" '
+                            b'Target="externalLinks/externalLink1.xml"/></Relationships>')
+                    if part.filename=="xl/workbook.xml":
+                        data=data.replace(b'</sheets>',b'</sheets><externalReferences><externalReference '
+                            b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+                            b'r:id="rId100"/></externalReferences>')
+                    out.writestr(part,data)
+                out.writestr("xl/externalLinks/externalLink1.xml",
+                    '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    f'<{tag} r:id="rId1">{extra}</{tag}></externalLink>')
+                if not unlink:
+                    relation=("http://schemas.microsoft.com/office/2006/relationships/xlExternalLinkPath/xlPathMissing" if missing
+                              else "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath")
+                    out.writestr("xl/externalLinks/_rels/externalLink1.xml.rels",
+                        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                        '<Relationship Id="rId1" TargetMode="External" '
+                        f'Type="{relation}" '
+                        f'Target="{target}"/></Relationships>')
+            return buf.getvalue()
+        raw=workbook()
+        upload=SimpleNamespace(filename="EMRT.xlsx",stream=BytesIO(raw))
+        with patch("socket.socket.connect",side_effect=AssertionError("must not access external data")):
+            self.assertEqual(read_mineral_upload(upload,report=True)[1],raw)
+            self.assertEqual(parse_report(raw,"EMRT")[0]["cid"],"CID000009")
+            cache=('<sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1" t="str">'
+                   '<v>CID999999</v></cell></row></sheetData></sheetDataSet>'
+                   '<x:alternateUrls driveId="volume" itemId="42" '
+                   'xmlns:x="http://schemas.microsoft.com/office/spreadsheetml/2021/extlinks2021">'
+                   '<x:relativeUrl r:id="rId1"/></x:alternateUrls><extLst/>')
+            for target in ("file:/C:/Templates/old.xls","../source 1.xls","file:///Users/project/cache.xlsx",
+                           "#REF!", "NULL", "about:blank", None):
+                with self.subTest(path=target):
+                    data=workbook(target,extra=cache,unlink=target is None,missing=target=="NULL")
+                    incoming=SimpleNamespace(filename="EMRT.xlsx",stream=BytesIO(data))
+                    self.assertEqual(read_mineral_upload(incoming,report=True)[1],data)
+                    self.assertEqual([r["cid"] for r in parse_report(data,"EMRT")],["CID000009"])
+        with self.assertRaisesRegex(Problem,"外部引用"):
+            validate_template(raw,"EMRT")
+        with self.assertRaisesRegex(Problem,"上传栏"):
+            parse_report(raw,"CMRT")
+        for path in ("https://example.invalid/book.xlsx","file://server/share/book.xlsx",
+                     "file:////server/share/book.xlsx","file:///%5C%5Cserver/share/book.xlsx",
+                     "%5C%5Cserver/share/book.xlsx","local.xlsm","local.exe","local.xls?junk.xlsx"):
+            with self.subTest(path=path), self.assertRaisesRegex(Problem,"网络地址"):
+                parse_report(workbook(path),"EMRT")
+        for tag in ("oleLink","ddeLink"):
+            with self.subTest(tag=tag), self.assertRaisesRegex(Problem,"DDE"):
+                parse_report(workbook(tag=tag),"EMRT")
+            with self.assertRaisesRegex(Problem,"DDE"):
+                parse_report(workbook(extra=f"<extLst><ext><{tag}/></ext></extLst>"),"EMRT")
+
+    def test_official_chinese_formula_output_columns(self):
+        for kind,metal,country in (("EMRT","钴","冶炼工厂地址（国家） (*)"),
+                                   ("CMRT","锡","冶炼厂所在国家或地区 (*)")):
+            head=["冶炼厂识别号码输入列","金属 (*)","冶炼厂查找 (*)","冶炼厂名称 (1)",country,"冶炼厂识别"]
+            raw=table(kind+"_冶炼厂清单",[head,[None,metal,"别名","厂名","中国","CID000222"]])
+            self.assertEqual(parse_report(raw,kind),[
+                dict(metal=metal,cid="CID000222",name="厂名",country="中国",status="")])
+
+    def test_lost_formula_headings_use_rmi_dictionary_and_explicit_ids_only(self):
+        wb=Workbook()
+        wb.active.title="Declaration"
+        wb.active["D2"]='=L!D1'
+        labels=wb.create_sheet("L")
+        labels.append([None,"Declaration","D2","Extended Minerals Reporting Template (EMRT)"])
+        sheet=wb.create_sheet("Smelter List")
+        for col,caption in zip("ABCDEF",HEADERS):
+            labels.append([None,"Smelter List",col+"4",caption])
+            sheet[col+"4"]='=L!D'+str(labels.max_row)
+        sheet["A5"]="CID000007"
+        ref=wb.create_sheet("Smelter Look-up")
+        ref.append(["Metal","Smelter Look-up (*)","Standard Smelter Names","Smelter Facility Location: Country","Smelter ID"])
+        ref.append(["Mica","alias","Recovered","CHINA","CID000007"])
+        ref.append(["Mica","other","Not declared","CANADA","CID000002"])
+        raw=workbook_bytes(wb)
+        self.assertEqual(parse_report(raw,"EMRT"),[
+            dict(metal="Mica",cid="CID000007",name="Recovered",country="CHINA",status="")])
+        sheet["B4"]="金属 (*)"
+        self.assertEqual(parse_report(workbook_bytes(wb),"EMRT"),parse_report(raw,"EMRT"))
+        with self.assertRaisesRegex(Problem,"上传栏"):
+            parse_report(raw,"CMRT")
+        ref.append(["Nickel","another","Ambiguous","FRANCE","CID000007"])
+        self.assertEqual(parse_report(workbook_bytes(wb),"EMRT")[0]["name"],"")
+
     def test_report_uses_declared_facilities_only_and_keeps_missing_ids(self):
         data = report("CMRT", [
             ["cid000001", "Tin", "alias", "Standard One", "China", "CID000001", "Active"],

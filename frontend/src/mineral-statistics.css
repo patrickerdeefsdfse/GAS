@@ -1,0 +1,21 @@
+.min-product-export {
+  padding:.65rem .9rem;
+  background:var(--wash,#f4f8f3);
+  border:1px solid var(--line);
+  border-radius:.5rem;
+}
+.min-product-export summary {cursor:pointer;font-weight:600}
+.min-product-export .min-scroll {max-height:19rem}
+.min-stat-table {max-height:58vh}
+.min-stat-table td {white-space:nowrap}
+.min-stat-tabs,.min-stat-links {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem}
+.min-stat-tabs {margin:1rem 0 .6rem}
+.min-stat-tabs button span {font-variant-numeric:tabular-nums;margin-left:.35em;font-size:.93em}
+.min-stat-filters label,.min-product-export label {min-width:0}
+.min-stat-filters input,.min-product-export input {width:19rem;max-width:100%}
+.min-stat-links {margin-left:auto;min-height:var(--control-height)}
+.min-stat-links a {font-weight:600;text-underline-offset:.18rem}
+@media(max-width:860px){
+  .min-stat-links {margin-left:0}
+  .min-stat-filters label:has(input),.min-product-export label {width:100%}
+}

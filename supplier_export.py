@@ -58,7 +58,7 @@ def _text(sheet, value):
 
 
 def export_supplier_directory(db, query):
-    allowed={"q","active","contact","account","activity","directory","columns"}
+    allowed={"q","active","contact","contact_state","account","activity","directory","columns"}
     require(isinstance(query,dict) and query.keys()<=allowed and
             all(isinstance(v,str) and len(v)<=4096 and "\x00" not in v for v in query.values()),
             "供应商导出条件无效，请重新筛选")

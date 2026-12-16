@@ -6,7 +6,7 @@ import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 
 from core import Problem, audit, js, one, require, rows
-from history import utc_now
+from history import audit_timestamp, utc_now
 
 
 ACTIONS = {name.lower(): name for name in (
@@ -74,6 +74,17 @@ def _integrity_errors(db):
     return (psycopg.IntegrityError, psycopg.errors.CharacterNotInRepertoire)
 
 
+def predates_retry(user, stamp, *, seconds=False):
+    """A pending row may only replace state known to predate the original receipt."""
+    received = audit_timestamp(user["erp_replay_received_at"])
+    changed = audit_timestamp(stamp)
+    if received is None or changed is None:
+        return False
+    if seconds:  # supplier_master.synced_at is only accurate to the second.
+        received = received.replace(microsecond=0)
+    return changed < received
+
+
 def _result(db, kind, records, user, archive_id, previous=None):
     from erp_legacy_mapping import project_row
 
@@ -116,7 +127,7 @@ def receive(db, kind, raw, header, user):
     value = _header(body, header)
     generated = value is None or isinstance(value, str) and not value.strip()
     message_id = "GAS-" + digest if generated else message_key(value)
-    stored = one(db, "select id,result from erp_legacy_message where kind=? and message_id=? and digest=?",
+    stored = one(db, "select id,result,received_at from erp_legacy_message where kind=? and message_id=? and digest=?",
                  kind, message_id, digest)
     previous = json.loads(stored["result"]) if stored else None
     if stored:
@@ -125,6 +136,9 @@ def receive(db, kind, raw, header, user):
         latest = one(db, "select id from erp_legacy_message where kind=? and message_id=? order by id desc limit 1", kind, message_id)
         if latest["id"] != stored["id"]:
             return wrapper()
+        # Exact ERP retransmits and single-archive retries share this branch.
+        # Updating a different MESSAGE_ID may already have changed the same key.
+        user = {**user, "erp_replay_received_at":stored["received_at"], "erp_replayed_sources":set()}
     else:
         # Previously accepted messages keep their original retry and receipt semantics.
         require(len(records) <= SYNC_ROWS, f"每个新报文的 REQUESTS 最多 {SYNC_ROWS} 行，请分批推送")

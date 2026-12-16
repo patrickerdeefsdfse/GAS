@@ -1,3 +1,4 @@
+import Pager from './Pager';
 import React, {useEffect, useState} from 'react';
 import {FlexibleTable} from './FlexibleTable';
 import './native-tables.css';
@@ -62,10 +63,7 @@ export default function LegacyReports() {
         <td data-keep="true">{row.verified?<a href={'/api/legacy-reports/'+row.id+'/original'} download>下载原件</a>:'待回传核验'}</td>
       </tr>)}</tbody></FlexibleTable></div>
       {result&&!result.rows.length&&<p>没有符合条件的旧报告。</p>}
-      {result&&result.total>result.page_size&&<div className="actions">
-        <button type="button" disabled={query.page===1} onClick={()=>change({page:query.page-1})}>上一页</button>
-        <span>第 {result.page} / {Math.ceil(result.total/result.page_size)} 页</span>
-        <button type="button" disabled={query.page*result.page_size>=result.total} onClick={()=>change({page:query.page+1})}>下一页</button>
-      </div>}
+      {result&&result.total>result.page_size&&<Pager label="历史报告" page={result.page}
+        pages={Math.ceil(result.total/result.page_size)} onChange={page=>change({page})}/>}
   </section>;
 }

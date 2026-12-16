@@ -9,6 +9,65 @@ function highlight(text,term) {
   return parts.map((part,i)=>i%2?<mark key={i}>{part}</mark>:part);
 }
 
+// Only render the small set of markup used by the handbooks. All content
+// remains React text, including text that looks like HTML or a link.
+function inline(text,term) {
+  return text.split(/(\*\*[^*]+\*\*|「[^」]+」|`[^`]+`)/g).map((part,i)=>{
+    if(!(i%2))return <React.Fragment key={i}>{highlight(part,term)}</React.Fragment>;
+    if(part.startsWith('`'))return <code key={i}>{highlight(part.slice(1,-1),term)}</code>;
+    const quoted=part.startsWith('「');
+    return <strong key={i} className={quoted?'manual-action':undefined}>
+      {highlight(quoted?part.slice(1,-1):part.slice(2,-2),term)}
+    </strong>;
+  });
+}
+
+function blocks(text) {
+  const result=[];
+  for(const raw of text.split('\n')){
+    const line=raw.trim();
+    if(!line)continue;
+    const step=line.match(/^(\d{1,3})[.、)]\s+(.+)$/);
+    const bullet=line.match(/^[-*]\s+(.+)$/);
+    if(step||bullet){
+      const type=step?'steps':'bullets', number=step?Number(step[1]):null;
+      const prev=result.at(-1);
+      if(prev?.type===type&&(!step||prev.start+prev.lines.length===number)){
+        prev.lines.push(step?step[2]:bullet[1]);
+      }else result.push({type,start:number,lines:[step?step[2]:bullet[1]]});
+      continue;
+    }
+    const entry=line.match(/^(?:入口|路径|操作入口|Entry|Path|Where to start)\s*[:：]\s*(.+)$/i);
+    if(/^###\s+/.test(line))result.push({type:'heading',value:line.slice(4).trim()});
+    else if(entry||/^「[^」]+」$/.test(line))result.push({type:'entry',value:entry?entry[1]:line});
+    else if(/^(?:>|(?:注意|提示|Note|Tip)\s*[:：])/i.test(line))result.push({type:'note',value:line.replace(/^>\s*/,'')});
+    else result.push({type:'paragraph',value:line});
+  }
+  return result;
+}
+
+export function matchesChapter(section,term) {
+  const keywords=Array.isArray(section.keywords)?section.keywords.join(' '):section.keywords||'';
+  const body=section.text.replace(/\*\*|[`「」]/g,'');
+  return [section.title,body,keywords].some(s=>s.toLowerCase().includes(term.toLowerCase()));
+}
+
+export function ManualContent({text,term=''}) {
+  const english=useContext(SupplierLanguage)==='en';
+  return <div className="manual-copy">{blocks(text).map(({type,value,start,lines},i)=>{
+    if(type==='heading')return <h4 key={i}>{inline(value,term)}</h4>;
+    if(type==='entry')return <div className="manual-route" key={i}>
+      <span>{english?'Entry':'入口'}</span><div>{inline(value,term)}</div>
+    </div>;
+    if(type==='note')return <p className="manual-note" key={i}>{inline(value,term)}</p>;
+    if(type==='steps')return <ol className="manual-steps" key={i} start={start}>
+      {lines.map((line,n)=><li key={n}><span aria-hidden="true">{start+n}</span><div>{inline(line,term)}</div></li>)}
+    </ol>;
+    if(type==='bullets')return <ul key={i}>{lines.map((line,n)=><li key={n}>{inline(line,term)}</li>)}</ul>;
+    return <p key={i}>{inline(value,term)}</p>;
+  })}</div>;
+}
+
 export default function ManualReader({onClose}) {
   const dialog=useRef(null), title=useId(), article=useRef(null), menu=useRef(null);
   const english=useContext(SupplierLanguage)==='en';
@@ -31,11 +90,14 @@ export default function ManualReader({onClose}) {
 
   const term=query.trim();
   const sections=(manual?.sections||[]).map((s,i)=>({...s,num:String(i+1).padStart(2,'0')}))
-    .filter(s=>(s.title+' '+s.text).toLowerCase().includes(term.toLowerCase()));
+    .filter(s=>matchesChapter(s,term));
   const index=Math.max(0,sections.findIndex(s=>s.anchor===anchor)), current=sections[index];
   const count=sections.length;
   useLayoutEffect(()=>{
-    if(article.current)article.current.scrollTop=0;
+    if(article.current){
+      article.current.scrollTop=0;
+      article.current.querySelector('mark')?.scrollIntoView({block:'nearest'});
+    }
     menu.current?.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});
   },[current?.anchor,term]);
   const search=t('搜索章节或关键词','Search chapters or keywords');
@@ -68,10 +130,10 @@ export default function ManualReader({onClose}) {
         </select>}
       </div>
       {current?<div className="manual-page">
-        <article key={current.anchor} ref={article} tabIndex="0" aria-label={current.title}>
+        <article key={current.anchor} ref={article} tabIndex="0" aria-label={current.title} data-anchor={current.anchor}>
           <div className="manual-kicker">{t('第 '+current.num+' 章','Chapter '+current.num)}</div>
           <h3>{highlight(current.title,term)}</h3>
-          {current.text.split(/\n\s*\n/).map((paragraph,i)=><p key={i}>{highlight(paragraph,term)}</p>)}
+          <ManualContent text={current.text} term={term}/>
         </article>
         <div className="manual-pages">
           <button type="button" disabled={!index} onClick={()=>setAnchor(sections[index-1].anchor)}>‹ {term?t('上一条','Previous'):t('上一章','Previous')}</button>

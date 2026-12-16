@@ -43,24 +43,59 @@ def manufacturer_rows(db, today, *, codes=None, search=None):
     # investigation. ERP suggestions must stay separate from investigated names.
     active = "'true'" if not isinstance(db, sqlite3.Connection) else "1"
     pairs = " and ".join(f"r.{k}={src(k)}" for k in ("item","supplier","mpn","brand"))
-    model_code, model_id = src("details.model_code"), src("details.model_id")
-    maker_code, maker_id = src("details.manufacturer_code"), src("details.manufacturer_id")
-    def consistent(a,b):
-        return f"(coalesce({a},'')='' or coalesce({b},'')='' or {a}={b})"
-    erp = f"""select s.code,min(trim({maker('manufacturer_name')})) name,'erp' origin
+    postgres = not isinstance(db, sqlite3.Connection)
+    source_scope = scope
+    if postgres and codes is not None and all(len(code.encode("utf8"))<=512 for code in codes):
+        source_scope = f" and octet_length({src('supplier')})<=512 and {src('supplier')} in ({marks})"
+    eligible = f"""select s.code,r.item,sr.record_key,
+             {src('details.model_code')} model_code,{src('details.model_id')} model_id,
+             {src('details.manufacturer_code')} maker_code,{src('details.manufacturer_id')} maker_id,
+             {src('details.manufacturer_name')} maker_name
         from erp_reference sr join relation r on r.active=1 and {pairs}
         join supplier_master s on s.code=r.supplier and s.active=1
-        join erp_reference m on m.kind='manufacturers' and {maker('item')}=r.item
-            and {maker('manufacturer_code')}={maker_code}
-            and ((coalesce({model_code},'')<>'' and {maker('model_code')}={model_code})
-               or (coalesce({model_code},'')='' and coalesce({model_id},'')<>'' and {maker('model_id')}={model_id}))
         where sr.kind='sources' and sr.updated_at>=? and sr.updated_at<?
-          and {src('active')}={active} and {maker('active')}={active}
-          and trim({maker('manufacturer_name')})<>'' and coalesce({maker_code},'')<>'' {scope}
-          and {consistent(maker_id,maker('manufacturer_id'))} and {consistent(model_id,maker('model_id'))}
-          and {consistent(src('details.manufacturer_name'),maker('manufacturer_name'))}
-        group by s.code,sr.record_key having count(*)=1"""
-    sql = f"with names as ({history} union all {erp}) "
+          and {src('active')}={active} and trim({src('details.manufacturer_code')})<>'' {source_scope}"""
+
+    def consistent(a,b):
+        return f"(coalesce({a},'')='' or coalesce({b},'')='' or {a}={b})"
+
+    item_key = f"""m.kind='manufacturers' and {maker('item')}=e.item
+                       and {maker('manufacturer_code')}=e.maker_code"""
+    exact = f"""select e.code,min(trim({maker('manufacturer_name')})) name,'erp' origin
+        from eligible e join erp_reference m on {item_key}
+            and ((coalesce(e.model_code,'')<>'' and {maker('model_code')}=e.model_code)
+               or (coalesce(e.model_code,'')='' and coalesce(e.model_id,'')<>'' and {maker('model_id')}=e.model_id))
+        where {maker('active')}={active} and trim({maker('manufacturer_name')})<>''
+          and {consistent('e.maker_id',maker('manufacturer_id'))} and {consistent('e.model_id',maker('model_id'))}
+          and {consistent('e.maker_name',maker('manufacturer_name'))}
+        group by e.code,e.record_key having count(*)=1"""
+
+    # Missing same-item records may use the *name* of an ERP manufacturer only.
+    # Never infer a supplier, product model, or survey result from another item.
+    # Any same-item entry (even disabled or inconsistent) blocks this fallback.
+    missing = f"""select distinct e.code,e.maker_code,e.maker_id,e.maker_name from eligible e
+        where trim(e.maker_id)<>'' and
+          (select 1 from erp_reference m where {item_key} limit 1) is null"""
+    identity = f"""m.kind='manufacturers' and {maker('manufacturer_code')}=p.maker_code
+        and {maker('manufacturer_id')}=p.maker_id"""
+    label = f"trim({maker('manufacturer_name')})"
+    if postgres:
+        identity += f""" and octet_length({maker('manufacturer_code')})<=512
+                         and octet_length({maker('manufacturer_id')})<=512"""
+        label = f"left({label},181)"
+    # Use the endpoints of the ordered identity index once per distinct pair.
+    # A conflict in the registry suppresses the suggestion even for name searches.
+    registry = f"""select p.*,
+          (select {label} from erp_reference m where {identity} order by {label} asc limit 1) first_name,
+          (select {label} from erp_reference m where {identity} order by {label} desc limit 1) last_name,
+          (select 1 from erp_reference m where {identity} and {maker('active')}={active} limit 1) enabled
+        from (select distinct maker_code,maker_id from missing) p"""
+    fallback = """select f.code,d.first_name as name,'erp' origin from missing f
+        join registry d on d.maker_code=f.maker_code and d.maker_id=f.maker_id
+        where d.enabled=1 and d.first_name=d.last_name and length(d.first_name) between 1 and 180
+          and (coalesce(f.maker_name,'')='' or f.maker_name=d.first_name)"""
+    sql = f"""with eligible as materialized ({eligible}),missing as materialized ({missing}),
+            registry as materialized ({registry}), names as ({history} union all {exact} union all {fallback}) """
     params = [*bounds, *(codes or ()), *bounds, *(codes or ())]
     if search is not None:
         return rows(db,sql+"select distinct code from names where lower(name) like ? escape '!' order by code limit 50",

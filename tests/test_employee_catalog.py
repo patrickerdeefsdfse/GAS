@@ -58,6 +58,72 @@ class EmployeeCatalogTest(DatabaseCase):
         self.assertEqual(get("items",limit=101).status_code,400)
         self.assertEqual(get("items",page="x").status_code,400)
 
+    def test_reference_contact_is_management_only_never_a_recipient(self):
+        with closing(connect(self.database)) as db,db:
+            account(db,"read",secrets.token_urlsafe(24),"reader","")
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('0012','关联厂','','ERP','',1)")
+            db.execute("insert into supplier_reference_contact(supplier,supplier_name,name,email,batch) values('0012','关联厂','旧联系人','history@example.invalid','trial')")
+        endpoint="/api/catalog/"
+        def get(kind,**params):
+            return self.client.get(endpoint+kind,query_string=params).json
+        self.assertEqual(get("contacts",supplier="0012")["total"],0)
+        self.assertEqual(get("role-contacts",supplier="0012")["total"],0)
+        self.assertNotIn("history@example.invalid",self.client.get("/api/overview").text)
+        self.assertEqual(get("suppliers",contact_state="missing")["total"],2)
+        for filters in ({"contact":"HISTORY@"},{"contact_state":"reference"},
+                        {"columns":json.dumps({"contact_names":"旧联系人"})}):
+            data=get("suppliers",directory="1",**filters)
+            self.assertEqual(data["total"],1)
+            self.assertEqual(data["rows"][0]["contact_names"],"旧联系人（旧系统待核实）")
+            self.assertNotIn("history@example.invalid",str(data))
+        entry,=get("directory-contacts",supplier="0012",q="旧系统待核实")["rows"]
+        self.assertIsNone(entry["id"])
+        self.assertEqual((entry["supplier_name"],entry["email"],entry["phone"]),("关联厂","history@example.invalid",""))
+        for user in ("read","vendor","machine"):
+            client=self.app.test_client()
+            sign_in_fixture(client,self.database,user)
+            for kind in ("directory-contacts","suppliers?contact=HISTORY@"):
+                result=client.get(endpoint+kind)
+                if user=="read":
+                    self.assertEqual(result.json["total"],0)
+                else:
+                    self.assertEqual(result.status_code,403)
+        for change in ("update supplier_master set name='同号新厂' where code='0012'",
+                       "update supplier_master set active=0 where code='0012'",
+                       "insert into supplier_recovery_mailbox values('OLD','HISTORY@example.invalid')",
+                       "insert into contact(supplier,email) values('OLD','history@example.invalid')"):
+            with closing(connect(self.database)) as db,db:
+                db.execute(change)
+            self.assertEqual(get("suppliers",contact_state="reference")["total"],0)
+            self.assertEqual(get("directory-contacts",supplier="0012")["total"],0)
+            with closing(connect(self.database)) as db,db:
+                db.execute("update supplier_master set name='关联厂',active=1 where code='0012'")
+                db.execute("delete from supplier_recovery_mailbox where supplier='OLD'")
+                db.execute("delete from contact where supplier='OLD'")
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into supplier_role_contact values('0012','环保负责人','已登记','lead@example.invalid','000')")
+        self.assertEqual(get("suppliers",contact_state="registered",directory="1")["rows"][0]["contact_names"],"已登记")
+        self.assertEqual(get("directory-contacts",supplier="0012")["rows"][0]["origin"],"供应商负责人")
+        self.assertEqual(get("suppliers",contact_state="reference")["total"],0)
+        self.assertEqual(get("directory-contacts",q="HISTORY@")["total"],0)
+
+    def test_isp_reference_missing_name_or_email_and_no_login_use(self):
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('0023','测厂','','ERP','',1)")
+            db.execute("insert into supplier_reference_contact values('0023','测厂','','','trial','13800000000','ISP')")
+            db.execute("insert into supplier_reference_contact values('0023','测厂','','isp@example.invalid','trial','','ISP')")
+        endpoint="/api/catalog/"
+        get=lambda k,**kw:self.client.get(endpoint+k,query_string=kw).json
+        self.assertEqual(get('directory-contacts',supplier='0023')['total'],2)
+        for filters in (dict(contact='1380000'),dict(columns=json.dumps(dict(contact_names='ISP'))),dict(contact='ISP@')):
+            page=get('suppliers',directory=1,**filters)
+            self.assertEqual(page['total'],1)
+            self.assertEqual(page['rows'][0]['contact_names'],'ISP待核实')
+        self.assertEqual(get("contacts",supplier="0023")["total"],0)
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into contact(supplier,name,email,phone) values('OTHER','测试','other@example.invalid','13800000000')")
+        self.assertEqual(get('directory-contacts',supplier='0023')['total'],1)
+
     def test_survey_selection_matches_visible_code_and_name_only(self):
         with closing(connect(self.database)) as db, db:
             for i in range(23):

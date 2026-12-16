@@ -3,10 +3,11 @@ import io
 from datetime import date, datetime, timedelta, timezone
 from flask import g, jsonify, request, send_file
 
-from core import day, require, rows
+from core import day, require
 from database import Postgres
 from delivery import spreadsheet
 from monitoring import audit_time
+from paging import log_page
 
 LOCAL = timezone(timedelta(hours=8))
 ACTIONS = {
@@ -60,9 +61,9 @@ def read_register(db, args, export=False):
             clauses.append(expr + ("<" if after else ">=") + rhs)
             params.append(boundary.isoformat())
     limit=10000 if export else 50
-    result=rows(db,"""select a.id,a.created,a.actor,a.action,e.display_name from audit a
-                left join employee_display e on e.account_name=a.actor """+
-                (" where "+" and ".join(clauses) if clauses else "")+" order by a.id desc limit ?",*params,limit+1)
+    result,paging=log_page(db,"a.id,a.created,a.actor,a.action,e.display_name",
+                "audit a left join employee_display e on e.account_name=a.actor","a.id",clauses,params,limit,
+                None if export else args.get("page"),None if export else args.get("through"),raw)
     if export:
         require(len(result)<=limit,"符合条件的记录超过一万条，请缩小时间范围后导出")
     for r in result:
@@ -70,7 +71,7 @@ def read_register(db, args, export=False):
         r["created"]=datetime.fromisoformat(ts.replace("Z","+00:00")).astimezone(LOCAL).strftime("%Y-%m-%d %H:%M") if ts else "时间待核实"
         r["actor"]=actor_label(r["actor"],r.pop("display_name"))
         r["action"]=ACTIONS.get(r["action"],r["action"])
-    return result[:limit],result[limit-1]["id"] if len(result)>limit else None
+    return result[:limit],result[limit-1]["id"] if len(result)>limit else None,paging
 
 
 def register_audits(app,employee):
@@ -79,9 +80,9 @@ def register_audits(app,employee):
         if not employee():
             return jsonify(error="仅员工可查看操作记录"),403
         export=request.args.get("export")=="1"
-        records,before=read_register(g.db,request.args,export)
+        records,before,paging=read_register(g.db,request.args,export)
         if export:
             file=spreadsheet(["记录编号","操作时间（北京时间）","操作人","动作"],
                              ([r[k] for k in ("id","created","actor","action")] for r in records))
             return send_file(io.BytesIO(file),as_attachment=True,download_name="操作记录.xlsx")
-        return jsonify(records=records,next_before=before)
+        return jsonify(records=records,next_before=before,**paging)

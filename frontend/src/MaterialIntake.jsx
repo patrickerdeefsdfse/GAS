@@ -102,9 +102,7 @@ export function IngredientImport({materials,supplier,remember,append}) {
   }
   async function upload(file){
     if(!file||!file.name.toLowerCase().endsWith('.xlsx')||file.size>4*1024*1024)throw Error('请选择不超过 4 MB 的 .xlsx 成分模板。');
-    const bytes=new Uint8Array(await file.arrayBuffer());
-    const chunks=[];for(let i=0;i<bytes.length;i+=8190)chunks.push(btoa(String.fromCharCode(...bytes.subarray(i,i+8190))));
-    await apply({data:chunks.join('')});
+    await apply({data:file});
   }
   async function copy(){
     const detail=await api('/api/material?'+new URLSearchParams({material:source}));

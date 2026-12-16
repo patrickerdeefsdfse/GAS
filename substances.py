@@ -6,6 +6,7 @@ import unicodedata
 
 from core import audit, one, require, rows
 from database import Postgres
+from paging import page_number
 from workflow import cas_ok
 
 
@@ -161,12 +162,23 @@ def _chemical_total(db):
     return one(db, "select count(*) as n from chemical where cas<>'/'")["n"]
 
 
-def browse_chemicals(db, after, limit=100):
+def browse_chemicals(db, after, limit=100, number=None):
     require(not after or after=="/" or after.isascii() and cas_ok(after), "CAS 翻页位置无效")
-    records = rows(db, DICTIONARY_SELECT + " where c.cas>? and c.cas<>'/' order by c.cas limit ?", after, limit+1)
+    position=page_number(number,after)
+    if number is not None:
+        # Count once on the first page. Skip dictionary metadata joins for all skipped rows.
+        records=rows(db,DICTIONARY_SELECT+""" where c.cas in (
+            select cas from chemical where cas<>'/' order by cas limit ? offset ?
+        ) order by c.cas""",limit+1,(position-1)*limit)
+    else:
+        records = rows(db, DICTIONARY_SELECT + " where c.cas>? and c.cas<>'/' order by c.cas limit ?", after, limit+1)
     page = records[:limit]
     result = {"chemicals":with_aliases(db,page), "next_cursor":page[-1]["cas"] if len(records)>limit else None}
-    if not after:
+    if number is not None:
+        result["page"]=position
+        if position==1:
+            result["total"]=one(db,"select count(*) as n from chemical where cas<>'/'")["n"]
+    elif not after:
         result["total"] = _chemical_total(db)
     return result
 

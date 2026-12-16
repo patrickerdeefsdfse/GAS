@@ -207,14 +207,17 @@ class MonitoringTest(WorkbenchCase):
                                  client_id="synthetic-client", redirect_uri=origin + "/api/iam/callback")
         self.app.config["AUTH_MODE"] = "iam_supplier"
         client = self.app.test_client()
-        with patch("iam_auth.IAMConfig.load", return_value=config), patch("iam_auth.identity_from_code", return_value="SYNTHETIC-MONITOR-EMPLOYEE"):
+        # Do not inherit the host's production callback registration in this synthetic domain.
+        with patch.dict(os.environ, {"ENV_IAM_EXTERNAL_ORIGIN": ""}), \
+             patch("iam_auth.IAMConfig.load", return_value=config), \
+             patch("iam_auth.identity_from_code", return_value="SYNTHETIC-MONITOR-EMPLOYEE"):
             begin = client.get("/api/iam/login", base_url=origin)
             self.assertEqual(begin.status_code, 303)
             state = parse_qs(urlsplit(begin.location).query)["state"][0]
             result = client.get("/api/iam/callback", query_string={"state": state, "code": "PRIVATE-OAUTH-CODE"}, base_url=origin)
         self.assertEqual((result.status_code, result.location), (303, "/"))
         record = self.logs()[0]
-        self.assertEqual((record["actor"], record["role"]), ("iam:SYNTHETIC-MONITOR-EMPLOYEE", "reader"))
+        self.assertEqual((record["actor"], record["role"]), ("iam:SYNTHETIC-MONITOR-EMPLOYEE", "reviewer"))
         self.assertNotIn(state, json.dumps(self.logs()))
         self.assertNotIn("PRIVATE-OAUTH-CODE", json.dumps(self.logs()))
 

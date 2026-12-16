@@ -1,5 +1,5 @@
 """Resolve live supplier mineral notices and schedule deadline reminders."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 from urllib.parse import urlencode
 
@@ -11,11 +11,14 @@ RETURNED = "矿产调查退回"
 CORRECTION = "矿产调查整改"
 DUE = "矿产调查到期提醒"
 OVERDUE = "矿产调查逾期催办"
-KINDS = (ISSUED, RETURNED, CORRECTION, DUE, OVERDUE)
+PLAN_DUE="矿产调查移除计划到期提醒"
+PLAN_LATE="矿产调查移除计划逾期催办"
+KINDS = (ISSUED, RETURNED, CORRECTION, DUE, OVERDUE, PLAN_DUE, PLAN_LATE)
 PORTAL = "https://gpm.megmeet.com:7443/"
-LIVE = """select t.*,coalesce(nullif(t.correction_due,''),t.due) deadline
+ALL_TASKS = """select t.*,s.name supplier_name,coalesce(nullif(t.correction_due,''),t.due) deadline
           from mineral_task t join supplier_master s on s.code=t.supplier and s.active=1
-          where t.state in ('OPEN','REMEDIATION')"""
+          """
+LIVE = ALL_TASKS+"where t.state in ('OPEN','REMEDIATION')"
 
 
 def _reminder(deadline, today):
@@ -26,6 +29,61 @@ def _reminder(deadline, today):
     if elapsed >= 7:
         return OVERDUE, (due+timedelta(days=(elapsed//7)*7)).isoformat()
     return None, ""
+
+
+def _plans(db, *, ident=None, through=None):
+    # A reviewed plan remains actionable after approval. Draft plans cannot send mail.
+    from mineral_survey import latest_submissions, _plan_scope
+    sql=latest_submissions()+"""select t.id,t.supplier,f.id file_id,f.submitted_due deadline,f.evaluated,f.factory,f.plan_scope
+        from mineral_file f join mineral_task t on f.task=t.id
+        join latest l on l.id=t.id and l.factory=f.factory
+        join supplier_master s on s.code=t.supplier and s.active=1
+        where f.kind='CMRT' and f.submitted=1 and f.submitted_plan<>'' and f.submitted_due<>''"""
+    if ident:
+        sql+=" and t.id=?"
+    else:
+        sql+=" and f.submitted_due<=?"
+    for row in db.execute(sql,(ident or through,)):
+        if row["plan_scope"] and _plan_scope(json.loads(row["evaluated"]))==row["plan_scope"]:
+            yield dict(row)
+
+
+def _plan_node(task,today):
+    kind,cycle=_reminder(task["deadline"],today)
+    if kind:
+        return (PLAN_DUE if kind==DUE else PLAN_LATE),task["deadline"]+"@"+cycle
+    return None,""
+
+
+def generate_plans(db,today):
+    day=today.isoformat()
+    # The notification worker already holds the write lock. A restart cannot repeat this day's scan.
+    if one(db,"select 1 from reminder_schedule where kind=? and ref=? and created_on=?","矿产调查计划扫描","daily",day):
+        return
+    seen=set()
+    for task in _plans(db,through=(today+timedelta(days=3)).isoformat()):
+        kind,node=_plan_node(task,today)
+        if not kind or (task["id"],node) in seen:
+            continue
+        seen.add((task["id"],node))
+        ref=task["id"]+"@"+node
+        if not one(db,"select 1 from notice where kind=? and ref=?",kind,ref):
+            notify(db,kind,ref,task["supplier"])
+    db.execute("""insert into reminder_schedule(kind,ref,created_on) values(?,?,?)
+            on conflict(kind,ref) do update set created_on=excluded.created_on""",("矿产调查计划扫描","daily",day))
+
+
+def notification_history(db,ident):
+    records=rows(db,"""select n.id,n.kind,n.status,n.ref,n.recipient,d.sent_at,d.last_error
+        from notice n left join notice_delivery d on d.notice_id=n.id
+        where n.kind like ? and n.ref like ? order by coalesce(d.sent_at,'') desc,n.id desc""","矿产调查%",ident+"@%")
+    for r in records:
+        kind=r["kind"]
+        r["round"]=r.pop("ref")
+        r["reminder"]=kind in (DUE,OVERDUE,PLAN_DUE,PLAN_LATE)
+        r["trigger"]="人工下发" if kind==ISSUED else "人工退回" if kind==RETURNED else "系统自动"
+        r["error"]=r.pop("last_error") or (r["status"] if r["status"] in ("缺联系人","已关闭邮件推送") else "")
+    return records
 
 
 def generate(db, today):
@@ -53,20 +111,48 @@ def live_tasks(db, keys):
     if not keys:
         return {}
     marks = ",".join("?" for _ in keys)
-    return {t["id"]:t for t in rows(db,LIVE+" and t.id in ("+marks+")",*keys)}
+    return {t["id"]:t for t in rows(db,ALL_TASKS+"where t.id in ("+marks+")",*keys)}
+
+
+def _date(stamp):
+    return datetime.fromisoformat(stamp).astimezone(timezone(timedelta(hours=8))).date().isoformat()
 
 
 def source(db, notice, today, tasks=None):
     ident, _, suffix = notice["ref"].partition("@")
-    task = tasks.get(ident) if tasks is not None else one(db,LIVE+" and t.id=?",ident)
+    task = (tasks if tasks is not None else live_tasks(db,[ident])).get(ident)
     if not task:
         return None
     kind = notice["kind"]
-    lines = [f"{task['supplier']}，冲突矿产调查《{task['title']}》。截止日期 {task['deadline']}。"]
-    if kind in (DUE,OVERDUE):
-        if _reminder(task["deadline"],today)!=(kind,suffix):
+    name=task["supplier_name"] or task["supplier"]
+    year=task["year"]
+    issued=_date(task["created"])
+    deadline=task["deadline"]
+    followup=(today+timedelta(days=7)).isoformat()
+    lines=[f"{task['supplier']}，冲突矿产调查《{task['title']}》。",f"尊敬的{name}，您好！"]
+    if kind in (PLAN_DUE,PLAN_LATE):
+        plans=[p for p in _plans(db,ident=ident) if _plan_node(p,today)==(kind,suffix)]
+        if not plans:
             return None
-        lines.append("请在截止日前完成填报。" if kind==DUE else "调查已逾期，请尽快完成填报。")
+        lines+=[f"贵司提交的冶炼厂移除计划{'已逾期' if kind==PLAN_LATE else '即将到期'}，整改完成时间为 {plans[0]['deadline']}。",
+                "涉及原厂："+"、".join(sorted({p['factory'] for p in plans})),
+                "请按计划移除未收录冶炼厂，进入本次调查更新 CMRT，并重新提交。"]
+    elif task["state"] not in ("OPEN","REMEDIATION"):
+        return None
+    elif kind in (DUE,OVERDUE):
+        if _reminder(deadline,today)!=(kind,suffix):
+            return None
+        if task["state"]=="OPEN":
+            lines+=[f"我司于 {issued} 发出 {year} 年度冲突矿产调查通知，截至目前尚未收到贵司提交的报告。",
+                    "请上传 CMRT 和 EMRT。不涉及相关金属也请填写 DECLARATION 公司信息。无冶炼厂明细请先联系环保专员核实。"]
+        else:
+            event=one(db,"""select at from mineral_event where task=? and action in ('退回供应商','生成整改要求')
+                        order by at desc limit 1""",ident)
+            when=_date(event["at"]) if event else issued
+            lines+=[f"我司于 {when} 发出整改通知，尚未收到贵司更新的整改资料。",
+                    "请重新上传更新后的 CMRT，或对未收录冶炼厂提交移除计划并填写整改完成时间。"]
+        lines += [f"原截止日期为 {deadline}。请于 {followup} 前（本邮件发出后 7 天内）完成反馈。",
+                  "逾期未处理将影响双方后续合作及贵司供应商绩效评价。"]
     else:
         event = one(db,"""select id,action,note from mineral_event where task=? and
               action in ('下发调查','退回供应商','生成整改要求') order by at desc,id desc limit 1""",ident)
@@ -76,31 +162,56 @@ def source(db, notice, today, tasks=None):
         if kind==ISSUED:
             if task["state"]!="OPEN":
                 return None
+            lines += ["麦格米特积极响应全球对冲突矿产的抵制，致力于尊重人权、遵守适用法律法规。请配合完成本年度调查。",
+                      f"一、提交要求\n请于 {deadline} 前完成填报。统计年度为 {year} 年，使用 CMRT 6.6 及以上和 EMRT 2.11 及以上版本。",
+                      "不涉及相关金属也请填写 DECLARATION（声明）页的公司名称、地址、联系人、签署人等信息，勿空缺或仅口头回复。无冶炼厂明细请先联系环保专员核实。",
+                      "二、填写注意事项\n代理商请按与麦格米特交易的各个品牌原厂分别上传报告。请使用原始 Excel 工作簿（.xlsx），不要转为 PDF、图片或压缩包。",
+                      "三、数据用途\n仅用于汇总麦格米特冲突矿产报告并提供给有需要的客户，不向 RMI 等组织或其他第三方提供。"]
             if task["requirements"]:
                 lines.append("调查要求："+task["requirements"])
-            lines.append("请逐家原厂填写 CMRT 和 EMRT，或在平台登记无法获取的原因。")
-            contacts = rows(db,"select name,email,phone from company_contact_directory order by id limit 3")
-            lines.append("咨询联系人："+"；".join(" ".join(str(c[k]) for k in ("name","email","phone") if c[k]) for c in contacts)
-                         if contacts else "如有疑问，请联系日常对接的麦格米特采购或环保专员。")
         else:
             if task["state"]!="REMEDIATION":
                 return None
             lines.append(("退回原因：" if kind==RETURNED else "整改要求：")+event["note"])
+            if kind==CORRECTION:
+                lines+=["请核对附件中的 CMRT 冶炼厂清单，重新上传更新后的报告。未收录项也可提供移除计划并说明整改完成时间。"]
+            lines.append(f"请于 {deadline} 前完成整改。")
+    contacts = rows(db,"select name,email,phone from company_contact_directory order by id limit 3")
+    lines.append("咨询联系人："+"；".join(" ".join(str(c[k]) for k in ("name","email","phone") if c[k]) for c in contacts)
+                 if contacts else "如有疑问，请联系日常对接的麦格米特采购或环保专员。")
+    lines.append("登录 GPM 管理平台 → 认证流程 → 冲突矿产调查，打开本次调查并提交。感谢贵司配合！")
     url = PORTAL+"?"+urlencode({"page":"冲突矿产调查","mineral":ident})
     lines += ["登录填报："+url, "登录后下载调查资料（模板及填写指南）："+PORTAL+"api/minerals/tasks/"+ident+"/resources.zip"]
     return task["supplier"], "\n".join(lines)
 
 
+def subject(db, notice):
+    task=one(db,"""select t.year,t.state,s.name from mineral_task t join supplier_master s on t.supplier=s.code
+               where t.id=?""",notice["ref"].partition("@")[0])
+    name=" ".join(task["name"].split())
+    if notice["kind"]==ISSUED:
+        return f"关于 {task['year']} 年度冲突矿产调查的通知"
+    if notice["kind"]==CORRECTION:
+        return f"关于冲突矿产调查不合规冶炼厂移除的通知（{name}）"
+    if notice["kind"] in (DUE,OVERDUE) and task["state"]=="OPEN":
+        return f"催办｜{task['year']} 年度冲突矿产（CMRT / EMRT）调查填报（{name}）"
+    if notice["kind"]==RETURNED:
+        return f"冲突矿产调查退回整改通知（{name}）"
+    return f"催办｜冲突矿产调查冶炼厂移除整改（{name}）"
+
+
 def correction_attachment(db, ident):
     from mineral_excel import export_rows
     issues = []
-    for f in rows(db, """select factory,filename,evaluated from mineral_file
-        where task=? and active=1 and kind='CMRT' order by factory,filename,id""",ident):
-        issues.extend({**row, "factory":f["factory"],"filename":f["filename"]} for row in json.loads(f["evaluated"])
-                      if row["verdict"]=="noncompliant")
+    for f in rows(db, """select t.supplier,s.name supplier_name,f.factory,f.kind,f.filename,f.evaluated
+        from mineral_file f join mineral_task t on f.task=t.id join supplier_master s on s.code=t.supplier
+        where f.task=? and f.submitted=1 and f.kind='CMRT' order by f.factory,f.kind,f.filename,f.id""",ident):
+        issues.extend({**row, **{k:f[k] for k in ("supplier","supplier_name","factory","kind","filename")}} for row in json.loads(f["evaluated"])
+                      if row["verdict"] in ("noncompliant","unlisted"))
     if not issues:
         return None
-    columns = [("factory","原厂"),("filename","填报文件"),("metal","矿种"),("cid","冶炼厂识别码"),
+    columns = [("supplier","供应商编码"),("supplier_name","供应商名称"),("factory","原厂"),("kind","报告类型"),
+               ("filename","填报文件"),("metal","矿种"),("cid","冶炼厂识别码"),
                ("name","冶炼厂"),("country","所在国家/地区"),("status","RMAP 状态"),("list_version","清单版本")]
     return {"filename":f"不合规冶炼厂明细-{ident}.xlsx","data":export_rows("整改明细",columns,issues),
             "subtype":"vnd.openxmlformats-officedocument.spreadsheetml.sheet"}

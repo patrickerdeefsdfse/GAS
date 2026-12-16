@@ -1,3 +1,4 @@
+import Pager from './Pager';
 import {CatalogTable} from './Catalog';
 import ErpPendingReview from './ErpPendingReview';
 import React,{useEffect,useRef,useState} from 'react';
@@ -72,7 +73,7 @@ function LegacyInbox({version,select}) {
   const [attempt,retry]=useState(0);
   const result=useErpRead('/api/erp-console/legacy?'+new URLSearchParams({...query,page}),version+':'+attempt);
   const field=(key,value)=>setFilters(current=>({...current,[key]:value}));
-  const pages=Math.max(1,Math.ceil((result.data?.total||0)/50));
+  const pages=Math.max(1,Math.ceil((result.data?.total||0)/(result.data?.limit||50)));
   return <>
     <form className="toolbar monitor-filters" onSubmit={event=>{event.preventDefault();select(null);setPage(1);setQuery({...filters});retry(attempt+1);}}>
       <Field label="接口" value={filters.method} onChange={value=>field('method',value)}
@@ -95,9 +96,8 @@ function LegacyInbox({version,select}) {
       <Table rows={result.data.messages.map(legacyRow)} cols={legacyColumns} mobileColumns={legacyColumns}
         columnLabels={legacyLabels} actions={row=><Btn link onClick={()=>select(row)}>查看逐行回执</Btn>}
         empty="没有符合条件的 ERP 收件记录。"/>
-      <div className="actions"><Btn quiet disabled={page<=1} onClick={()=>{select(null);setPage(page-1);}}>上一页</Btn>
-        <span role="status">第 {page} / {pages} 页 · 共 {result.data.total} 批</span>
-        <Btn quiet disabled={page>=pages} onClick={()=>{select(null);setPage(page+1);}}>下一页</Btn></div>
+      <Pager label="ERP 收件记录" page={page} pages={pages} count={'共 '+result.data.total+' 批'}
+        onChange={n=>{select(null);setPage(n);}}/>
     </>}
   </>;
 }
@@ -118,9 +118,8 @@ function LegacyPreview({detailUrl,kind,version}) {
       <SearchTable key={url} paginate={false} rows={result.rows} cols={fields} mobileColumns={fields} columnLabels={previewLabels}
         empty="这条报文没有可预览的记录。"
         actions={!parent&&kind==='syncbom'?row=>row.child_count>0&&<Btn link onClick={()=>changeParent(row.row)}>查看子件</Btn>:undefined}/>
-      <div className="actions"><Btn quiet disabled={page===1} onClick={()=>setPage(page-1)}>上一页</Btn>
-        <span role="status">第 {page} 页 · 共 {result.total} 行</span>
-        <Btn quiet disabled={!result.has_more} onClick={()=>setPage(page+1)}>下一页</Btn></div>
+      <Pager label="报文业务字段" page={page} pages={Math.ceil(result.total/(result.page_size||50))}
+        count={'共 '+result.total+' 行'} onChange={setPage}/>
     </>}
   </>;
 }

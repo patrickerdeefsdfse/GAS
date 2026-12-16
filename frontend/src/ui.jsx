@@ -1,3 +1,4 @@
+import Pager from './Pager';
 import React,{createContext,useContext,useDeferredValue,useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {can,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,pathLabel,tableDateValue} from './domain';
 import {SupplierLanguage,supplierText,useSupplierText} from './SupplierLanguage';
@@ -219,11 +220,9 @@ export function SearchTable({rows:inputRows=[],cols,actions,headerFilters=true,f
     });
   }
   function controls(returnToTop=false) {
-    return <div className="table-page-controls" role="group" aria-label={english?`${t(panel||'记录')} pagination`:`${panel||'记录'}翻页`}>
-      <button type="button" className="quiet" disabled={shownPage===0} aria-label={t('上一页记录')} onClick={()=>move(shownPage-1,returnToTop)}>{t('上一页')}</button>
-      <span aria-live="polite" aria-atomic="true">{shownPage+1} / {pages}</span>
-      <button type="button" className="quiet" disabled={shownPage+1>=pages} aria-label={t('下一页记录')} onClick={()=>move(shownPage+1,returnToTop)}>{t('下一页')}</button>
-    </div>;
+    return <Pager page={shownPage+1} pages={pages} onChange={n=>move(n-1,returnToTop)}
+      label={english?`${t(panel||'记录')} pagination`:`${panel||'记录'}翻页`}
+      previousLabel={t('上一页记录')} nextLabel={t('下一页记录')}/>;
   }
   return <><div ref={top} tabIndex={-1} className="toolbar search-toolbar"><input type="search" aria-label={t(searchLabel)||(english?`Search ${t(panel||'记录')}`:`搜索${panel||'记录'}`)} placeholder={t(searchPlaceholder)} value={q} onChange={e=>{onScopeChange?.();query(e.target.value);setPage(0)}}/>
     {Object.entries(filters).map(([k,options])=>{

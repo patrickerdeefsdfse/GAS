@@ -1,8 +1,10 @@
+import Pager from './Pager';
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from './domain';
 import {Btn,ErrorText,Field,Table,useApp} from './ui';
 
 const searchable={
+  'directory-contacts':['supplier','name','job','email','phone','origin'],
   suppliers:['code','name','address','source','synced_at','contact_names'],
   items:['code','description'],boms:['project','bom'],relations:['item','supplier','supplier_name','mpn','brand','exempt'],
   contacts:['supplier','name','job','email','phone'],'role-contacts':['supplier','name','role','email','phone']
@@ -55,11 +57,7 @@ export function CatalogControls({catalog}) {
   if(error)return <><ErrorText error={error}/><Btn quiet onClick={retry}>重新读取</Btn></>;
   if(total<=limit&&page===1)return null;
   const pages=Math.max(1,Math.ceil(total/limit));
-  return <div className="toolbar">
-    <Btn quiet disabled={page<=1} onClick={()=>setPage(Math.max(1,Math.min(page-1,pages)))}>上一页</Btn>
-    <span>第 {page} 页，共 {pages} 页（{total} 条）</span>
-    <Btn quiet disabled={page>=pages} onClick={()=>setPage(page+1)}>下一页</Btn>
-  </div>;
+  return <Pager page={page} pages={pages} count={'共 '+total+' 条'} onChange={setPage}/>;
 }
 
 export function CatalogTable({kind,filters={},prepare=rows=>rows,searchLabel='搜索编码或名称',...tableProps}) {

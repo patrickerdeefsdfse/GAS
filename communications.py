@@ -7,6 +7,7 @@ import hashlib
 import io
 import re
 import unicodedata
+from uuid import uuid4
 
 from flask import g, jsonify, request, send_file
 
@@ -32,8 +33,15 @@ def announcement_deadline(published_at, months):
     return published.replace(year=year, month=month + 1, day=min(published.day, monthrange(year, month + 1)[1]))
 
 
+def announcement_mail_key(ident, withdrawals):
+    # Initial publications keep the historical key. An explicit republish
+    # must neither reactivate prior recipients nor reuse a delivered row.
+    return f"{ident}:{withdrawals}" if withdrawals else str(ident)
+
+
 def queue_new_announcement(db, ident):
     # Snapshot enabled business recipients at publication. Contacts can opt out before delivery.
+    withdrawals=one(db,"select count(*) n from announcement_archive where announcement_id=? and reason='撤下'",ident)["n"]
     db.execute("""insert into notice(kind,ref,recipient,status)
         select '新公告',cast(? as text)||'@'||c.supplier,min(c.email),'待投递' from (
           select c.supplier,c.email from contact c left join contact_preference p on p.contact_id=c.id
@@ -46,25 +54,56 @@ def queue_new_announcement(db, ident):
         where nullif(trim(c.email),'') is not null and exists(
           select 1 from account a where a.supplier=c.supplier and a.role='supplier' and a.enabled=1)
         group by c.supplier,lower(c.email)
-        on conflict(kind,ref,recipient) do nothing""", (ident,))
+        on conflict(kind,ref,recipient) do nothing""", (announcement_mail_key(ident,withdrawals),))
 
 
 def save_announcement_retention(db, data, actor):
     months = data.get("months")
     require(type(months) is int and 1 <= months <= 36, "公告保留期须为 1 至 36 个月")
+    # Seal anything already expired before extending the window. Also apply a
+    # shortened window in this transaction, even between two worker cycles.
+    now = datetime.now(timezone.utc)
+    expire_announcements(db, now)
     db.execute("""insert into announcement_retention(id,months) values(1,?)
                   on conflict(id) do update set months=excluded.months""", (months,))
+    expire_announcements(db, now)
     audit(db, actor, "设置公告保留期", {"months": months})
     return {"months": months}
+
+
+def archive_announcement(db, ident, reason, actor, now):
+    """Capture the published version before any change, in the caller's transaction."""
+    key = uuid4().hex
+    inserted = db.execute("""insert into announcement_archive
+          (id,announcement_id,revision,title,content,author,published_at,archived_at,archived_by,reason)
+          select ?,id,updated_at,title,content,author,published_at,?,?,?
+          from announcement where id=? and published_at is not null""",
+          (key,now.astimezone(timezone.utc).isoformat(),actor,reason,ident))
+    require(inserted.rowcount==1, "公告已变化，请刷新列表")
+    db.execute("""insert into announcement_archive_blob(sha,content)
+        select sha,content from announcement_attachment where announcement_id=?
+        on conflict(sha) do nothing""",(ident,))
+    db.execute("""insert into announcement_archive_attachment(archive_id,sha,filename,byte_size)
+        select ?,sha,filename,byte_size from announcement_attachment where announcement_id=?""",(key,ident))
+    db.execute("""insert into announcement_archive_receipt(archive_id,account_name)
+        select ?,r.account_name from announcement_receipt r join announcement a on a.id=r.announcement_id
+        where a.id=? and r.revision=a.updated_at""",(key,ident))
+    if reason in ("到期","撤下"):
+        db.execute("""update notice set status='已失效' where kind='新公告'
+                      and (ref like ? or ref like ?) and status in ('待投递','待重试')""",
+                   (str(ident)+"@%",str(ident)+":%@%"))
 
 
 def expire_announcements(db, now):
     months = announcement_months(db)
     candidates = rows(db, """select id,published_at from announcement
-                              where published_at is not null order by published_at,id limit 100""")
-    expired = [(note["id"],) for note in candidates if announcement_deadline(note["published_at"], months) <= now]
-    if expired:
-        db.executemany("delete from announcement where id=?", expired)
+                              where published_at is not null order by published_at,id""")
+    for note in candidates:
+        if announcement_deadline(note["published_at"], months) <= now:
+            archive_announcement(db,note["id"],"到期","system",now)
+            # Keep the original and receipts. Existing download/notification
+            # paths require a publication date and cannot revive this version.
+            db.execute("update announcement set published_at=null where id=?", (note["id"],))
 
 
 def contact_fields(data, *, phone_required=True):
@@ -212,7 +251,44 @@ def update_attachments(db, ident, data):
         db.execute("delete from announcement_attachment where announcement_id=? and sha=?", (ident,key))
 
 
-def register_communications(app):
+def register_communications(app, may_view_archive):
+    @app.get("/api/admin/announcement-archive")
+    def announcement_archive():
+        if not may_view_archive():
+            return jsonify(error="仅管理员可查阅归档公告"),403
+        raw=request.args.get("page","1")
+        require(re.fullmatch("[1-9][0-9]{0,7}",raw),"页码无效")
+        page=int(raw)
+        total=one(g.db,"select count(*) n from announcement_archive")["n"]
+        entries=rows(g.db,"""select id,announcement_id,title,content,revision,published_at,
+                 archived_at,reason,(select count(*) from announcement_archive_receipt r
+                 where r.archive_id=a.id) read_count
+                 from announcement_archive a order by archived_at desc,id desc limit 10 offset ?""",(page-1)*10)
+        indexed={entry["id"]:entry for entry in entries}
+        for entry in entries:
+            entry["attachments"]=[]
+        if indexed:
+            marks=",".join("?" for _ in indexed)
+            for item in rows(g.db,f"""select archive_id,sha,filename,byte_size from announcement_archive_attachment
+                            where archive_id in ({marks}) order by filename,sha""",*indexed):
+                key=item["archive_id"]
+                indexed[key]["attachments"].append(dict(filename=item["filename"],size=item["byte_size"],
+                    url=f"/api/admin/announcement-archive/{key}/files/{item['sha']}"))
+        return jsonify(rows=entries,total=total,page=page)
+
+    @app.get("/api/admin/announcement-archive/<key>/files/<digest>")
+    def announcement_archive_attachment(key,digest):
+        if not may_view_archive():
+            return jsonify(error="仅管理员可下载归档附件"),403
+        item=one(g.db,"""select f.filename,f.byte_size,b.content from announcement_archive_attachment f
+            join announcement_archive_blob b on b.sha=f.sha where f.archive_id=? and f.sha=?""",key,digest)
+        if not item:
+            return jsonify(error="归档附件不存在"),404
+        data=bytes(item["content"])
+        require(len(data)==item["byte_size"] and hashlib.sha256(data).hexdigest()==digest,"归档附件校验失败，请联系管理员")
+        return send_file(io.BytesIO(data),mimetype="application/octet-stream",
+                         as_attachment=True,download_name=item["filename"])
+
     @app.post("/api/supplier/contact-preference")
     def supplier_contact_preference():
         supplier=g.user["supplier"]

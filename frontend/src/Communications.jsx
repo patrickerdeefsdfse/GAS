@@ -1,3 +1,4 @@
+import Pager from './Pager';
 import React, {useId,useLayoutEffect,useRef,useState} from 'react';
 import {api,localMinute} from './domain';
 import {ErrorText, Field, Panel, useApp} from './ui';
@@ -156,13 +157,7 @@ export function AnnouncementList({announcements=[],supplierReceipts=false}) {
     {pages>1&&<button type="button" className="quiet" aria-haspopup="dialog" onClick={()=>{select(null);setPage(1);setAll(true);}}>{t('更多公告')}</button>}
     {showing&&<AnnouncementDialog title={selected?selected.title:t('更多公告')} onClose={close}
       footer={selected?all&&<button type="button" className="quiet" onClick={()=>{select(null);setError('');}}>{t('返回公告列表')}</button>:
-        <nav className="announcement-pages" aria-label={t('公告分页')}>
-          <button type="button" className="quiet" disabled={currentPage===1} onClick={()=>setPage(currentPage-1)}>{t('上一页')}</button>
-          <select aria-label={t('页码')} value={currentPage} onChange={e=>setPage(Number(e.target.value))}>
-            {Array.from({length:pages},(_,i)=><option key={i+1} value={i+1}>{i+1} / {pages}</option>)}
-          </select>
-          <button type="button" className="quiet" disabled={currentPage===pages} onClick={()=>setPage(currentPage+1)}>{t('下一页')}</button>
-        </nav>}>
+        <Pager label={t('公告分页')} page={currentPage} pages={pages} onChange={setPage}/>}>
       {selected?<AnnouncementContent note={selected}><ErrorText error={error}/></AnnouncementContent>:entries((currentPage-1)*pageSize)}
     </AnnouncementDialog>}
   </>;
@@ -201,12 +196,8 @@ export function UnreadAnnouncementGate({announcements,scope}) {
 
 export async function readAttachmentFiles(files,subject) {
   if(files.reduce((sum,file)=>sum+file.size,0)>24*1024*1024)throw Error(subject+'每次上传附件合计最多 24 MB。');
-  return Promise.all(files.map(file=>new Promise((resolve,reject)=>{
-    const reader=new FileReader();
-    reader.onload=()=>resolve({filename:file.name,data:reader.result.split(',')[1]});
-    reader.onerror=()=>reject(Error('无法读取附件 '+file.name));
-    reader.readAsDataURL(file);
-  })));
+  // Keep each original as a file part so the company gateway can process it.
+  return files.map(file=>({filename:file.name,data:file}));
 }
 
 export function readAnnouncementFiles(files) {

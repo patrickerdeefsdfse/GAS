@@ -78,7 +78,7 @@ class CommunicationFeedbackTests(WorkbenchCase):
             notify(db,"任务下发",17,SUPPLIER)
             self.assertEqual([r["recipient"] for r in db.execute("select recipient from notice")],["person0@example.test"])
 
-    def test_announcement_read_tracks_revision_and_account_and_expiry_removes_attachment(self):
+    def test_announcement_read_tracks_revision_and_account_and_expiry_archives_attachment(self):
         from communications import announcement_deadline, expire_announcements
 
         fields = {"title":"演练公告", "content":"第一版", "published":True}
@@ -108,4 +108,59 @@ class CommunicationFeedbackTests(WorkbenchCase):
         with closing(connect(self.database)) as db, db:
             expire_announcements(db, datetime(2024, 2, 29, 8, tzinfo=timezone.utc))
             for table in ("announcement", "announcement_attachment", "announcement_receipt"):
-                self.assertEqual(db.execute(f"select count(*) from {table}").fetchone()[0], 0)
+                self.assertEqual(db.execute(f"select count(*) from {table}").fetchone()[0], 1)
+            expire_announcements(db, datetime.now(timezone.utc))
+            self.assertEqual(db.execute("select count(*) from announcement_archive_blob").fetchone()[0],1)
+        self.post(endpoint, {"months":36})
+        self.assertEqual(self.get("/api/overview",user="vendor").json["announcements"],[])
+        self.assertEqual(self.get("/api/admin/workspace").json["announcements"],[])
+        self.post("/api/admin/announcement",{**record, **fields},status=400)
+        archive="/api/admin/announcement-archive"
+        self.get(archive,user="vendor",status=403)
+        self.get(archive,user="erp",status=403)
+        self.get(archive,{"page":"0"},status=400)
+        data=self.get(archive).json
+        self.assertEqual(data["total"],2)
+        self.assertCountEqual([(r["content"],r["read_count"],r["reason"]) for r in data["rows"]],
+                              [("第一版",1,"修订"),("第二版",0,"到期")])
+        for entry in data["rows"]:
+            url=entry["attachments"][0]["url"]
+            self.assertEqual(self.get(url).data,b"TEST")
+            self.get(url,user="vendor",status=403)
+            self.get(url,user="erp",status=403)
+
+    def test_announcement_retention_prevents_revival_or_redelivery_between_worker_runs(self):
+        from datetime import timedelta
+        endpoint="/api/admin/announcement_retention"
+        fields=dict(title="合成公告",content="原始正文",published=True)
+        record=self.post("/api/admin/announcement",fields).json
+        received=self.get("/api/overview",user="vendor").json["announcements"][0]
+        backdate=(datetime.now(timezone.utc)-timedelta(days=68)).isoformat()
+        with closing(connect(self.database)) as db,db:
+            db.execute("update announcement set published_at=? where id=?", (backdate,record['id']))
+            db.execute("insert into notice(kind,ref,recipient,status) values('新公告',?,?,'待投递')",
+                       (str(record["id"])+"@"+SUPPLIER,"idle@example.invalid"))
+        self.post(endpoint, {"months":1})
+        self.post(endpoint, {"months":12})
+        self.assertFalse(self.get("/api/overview",user="vendor").json["announcements"])
+        self.post("/api/announcements/read",{**record,"revision":received["updated_at"]},"vendor",404)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("select status from notice where kind='新公告'").fetchone()[0],"已失效")
+        self.assertEqual(self.get("/api/admin/announcement-archive").json["total"],1)
+
+    def test_manual_withdrawal_preserves_published_content_and_rolls_back_failed_edit(self):
+        action="/api/admin/announcement"
+        archive="/api/admin/announcement-archive"
+        fields={"title":"已发布","content":"撤下前","published":True}
+        record=self.post(action,{**fields,"new_attachments":[{"filename":"demo.txt","data":"VEVTVA=="}]}).json
+        item=self.get("/api/overview",user="vendor").json["announcements"][0]
+        digest=item["attachments"][0]["url"].split("/")[-1]
+        update={**fields,**record,"content":"未发布的修改","published":False,"remove_attachments":[digest]}
+        self.post(action,{**update,"new_attachments":[{"filename":"bad","data":"bad!"}]},status=400)
+        self.assertEqual(self.get(archive).json["total"],0)
+        self.post(action,update)
+        self.assertFalse(self.get("/api/overview",user="vendor").json["announcements"])
+        self.assertEqual(self.get("/api/admin/workspace").json["announcements"][0]["content"],update["content"])
+        archived,=self.get(archive).json["rows"]
+        self.assertEqual((archived["content"],archived["reason"]),("撤下前","撤下"))
+        self.assertEqual(self.get(archived["attachments"][0]["url"]).data,b"TEST")

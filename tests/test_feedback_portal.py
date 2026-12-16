@@ -195,7 +195,7 @@ class FeedbackPortalTest(DatabaseCase):
 
     def test_review_can_be_reclaimed_after_original_reviewers_access_changes(self):
         target = "iam:qa-reviewer"
-        for role, enabled, older_claim in (("reader", True, False), ("reviewer", False, False),
+        for role, enabled, older_claim in (("reviewer", False, False),
                                             ("reader", True, True)):
             with self.subTest(role=role, enabled=enabled, older_claim=older_claim):
                 self.post(self.admin, "/api/admin/user_role", {"name":target, "role":"reviewer", "enabled":True})
@@ -241,8 +241,8 @@ class FeedbackPortalTest(DatabaseCase):
                      "due":date.today().isoformat(),
                      "new_attachments":[{"filename":filename,"data":base64.b64encode(content).decode()}
                                         for filename in ("调查 附件+.html","第二份.7z")]}
-        self.post(self.employee("qa-reader"),"/api/admin/survey",submitted,403)
-        result=self.post(self.reviewer,"/api/admin/survey",submitted)
+        self.post(self.v1,"/api/admin/survey",submitted,403)
+        result=self.post(self.employee("qa-reader"),"/api/admin/survey",submitted)
         self.assertEqual(result["task_count"],1)
         self.assertFalse(self.v1.get("/api/overview").json["tasks"])
         target=self.v2.get("/api/overview").json["tasks"][0]["id"]
@@ -333,7 +333,9 @@ class FeedbackPortalTest(DatabaseCase):
         for role in ("环保负责人","业务负责人","公司负责人"):
             self.post(self.v1,"/api/supplier/role-contact",{"role":role,"name":"Contact","email":"qa@example.invalid","phone":"555-1001"})
         self.assertFalse(self.post(self.v1,"/api/supplier/contact-confirmation",{})["due"])
-        self.post(self.reviewer,"/api/admin/user_role",{"name":"iam:qa-reader","role":"reviewer","enabled":True},400)
+        self.post(self.reviewer,"/api/admin/user_role",{"name":"iam:qa-admin","role":"reviewer","enabled":False},400)
+        self.post(self.reviewer,"/api/admin/user_role",{"name":"iam:qa-reviewer","role":"reviewer","enabled":False},400)
+        self.post(self.reviewer,"/api/admin/user_role",{"name":"iam:qa-reader","role":"reviewer","enabled":False})
         self.post(self.admin,"/api/admin/user_role",{"name":"iam:qa-reader","role":"reviewer","enabled":True})
         policy={"kind":"task","lead_days":3,"interval_days":2,"enabled":True}
         self.post(self.reviewer,"/api/admin/reminder_policy",policy)

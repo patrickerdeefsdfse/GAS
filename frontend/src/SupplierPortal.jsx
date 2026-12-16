@@ -30,13 +30,14 @@ function SupplierHome({tasks, materials, navigate}) {
   const openTasks = tasks.filter(isSupplierPending);
   const metrics = [
     [terms.taskList, openTasks.length+materials.filter(isSupplierPending).length, terms.taskList],
+    ['冲突矿产调查待办', data.mineral_pending_count||0, '冲突矿产调查'],
     ['均质库报告待更新', materials.filter(row=>reportNeedsUpdate(row,data.today)).length, terms.materialLibrary],
   ];
   const announcements = data.announcements || [];
   return <>
     <div className="supplier-metrics">
       {metrics.map(([label, value, page]) => <button className="supplier-metric" type="button" key={label} onClick={() => navigate(page)}>
-        <span>{t(label)}</span><strong>{value}</strong>
+        <span>{t(label)}</span><strong className={page==='冲突矿产调查'&&value>0?'mineral-pending-number':undefined}>{value}</strong>
       </button>)}
     </div>
     {data.contact_confirmation?.due && <div className="supplier-reminder">
@@ -50,6 +51,15 @@ function SupplierHome({tasks, materials, navigate}) {
     <CompanyContact/>
     <SupplierAnnouncements announcements={announcements}/>
   </>;
+}
+
+function MineralPending({count,navigate}){
+  const t=useSupplierText();
+  return <section className={'supplier-mineral-pending'+(count?' has-tasks':'')}>
+    <div><strong>{t('冲突矿产调查待办')} <span className={count?'mineral-nav-count':''}>{count}</span></strong>
+      {count>0&&<p>{t('请按原厂上传 CMRT 和 EMRT 报告，上传后记得提交审核。')}</p>}</div>
+    <Btn quiet={!count} onClick={()=>navigate('冲突矿产调查')}>{count?'去办理调查':'查看调查记录'}</Btn>
+  </section>;
 }
 
 function SupplierTasks({history=false}) {
@@ -388,7 +398,7 @@ export default function SupplierPortal({page, navigate, contactPrompt, closeCont
     <SupplierAccount supplier={supplier} contacts={contacts}
       onboarding={{prompt:contactPrompt,closePrompt:closeContactPrompt,complete:finishContactSetup}}/></div>;
   switch (page) {
-    case '待办任务': content = <><div className="actions"><Btn quiet onClick={()=>navigate('冲突矿产调查')}>冲突矿产调查</Btn></div><SupplierTasks key={page} tasks={tasks}/></>; break;
+    case '待办任务': content = <><MineralPending count={data.mineral_pending_count||0} navigate={navigate}/><SupplierTasks key={page} tasks={tasks}/></>; break;
     case '冲突矿产调查': content = <MineralInvestigations/>; break;
     case '创建均质': content = <Panel title="填写均质材料"><MaterialPacket/></Panel>; break;
     case '均质库': content = <><SupplierLibrary materials={materials}/><ChangeNotices/></>; break;

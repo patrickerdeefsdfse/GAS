@@ -36,12 +36,10 @@ TASK_QUERY = """select t.*,i.description as item_name,v.name as supplier_name,
 
 def task_query(supplier_view):
     if supplier_view:
-        return TASK_QUERY.format(review_fields="(st.reviewer is not null) as under_review",review_joins="")
+        return TASK_QUERY.format(review_fields="(st.started_at is not null) as under_review",review_joins="")
     return TASK_QUERY.format(
-        review_fields="""st.reviewer as current_reviewer,person.display_name as reviewer_name,
-                         (st.reviewer is not null and owner.name is null) as can_reassign""",
-        review_joins="""left join account owner on owner.name=st.reviewer and owner.enabled=1 and owner.role='reviewer'
-                        left join employee_display person on person.account_name=st.reviewer""")
+        review_fields="st.reviewer as current_reviewer,person.display_name as reviewer_name,false as can_reassign",
+        review_joins="left join employee_display person on person.account_name=st.reviewer")
 
 
 def iam_admins():
@@ -66,6 +64,8 @@ def local_minute(value):
 def task_list(db, supplier=None):
     args=(supplier,) if supplier is not None else ()
     tasks=rows(db,task_query(supplier is not None)+(" where t.supplier=?" if args else "")+" order by t.id desc",*args)
+    if supplier is None:
+        flow_review.fill_reviewers(db,tasks)
     for task in tasks:
         task["submitted_at_local"]=local_minute(task.get("submitted_at"))
         if args:
@@ -80,7 +80,10 @@ def task_for(db, task_id, user):
             task["under_review"]=bool(task["under_review"])
         return task
     require(user["role"] in ("reader", "reviewer"), "仅业务账号可查看任务")
-    return one(db, task_query(False) + " where t.id=?", task_id)
+    task = one(db, task_query(False) + " where t.id=?", task_id)
+    if task:
+        flow_review.fill_reviewers(db,[task])
+    return task
 
 
 def record_activity(db, task, action, user):
@@ -172,20 +175,20 @@ def material_flow_context(db, materials, supplier=None):
         group=references[start:start+400]
         placeholders=",".join("?" for _ in group)
         if supplier is not None:
-            for stage in rows(db,f"""select ref, round_token, (reviewer is not null) as under_review
+            for stage in rows(db,f"""select ref, round_token, (started_at is not null) as under_review
                                      from flow_review_stage where subject='material' and ref in ({placeholders})""",*group):
                 waiting[stage["ref"]].update(review_round=stage["round_token"],under_review=bool(stage["under_review"]))
             continue
-        for stage in rows(db,f"""select s.ref,s.round_token,s.reviewer,d.display_name,(a.name is null) as can_reassign
+        for stage in rows(db,f"""select s.ref,s.round_token,s.reviewer,d.display_name
                                   from flow_review_stage s
-                                  left join account a on a.name=s.reviewer and a.enabled=1 and a.role='reviewer'
                                   left join employee_display d on d.account_name=s.reviewer
                                   where s.subject='material' and s.ref in ({placeholders})""",*group):
             entry=waiting[stage["ref"]]
             entry["review_round"]=stage["round_token"]
             if stage["reviewer"]:
-                entry.update(current_reviewer=stage["reviewer"],reviewer_name=stage["display_name"],
-                             can_reassign=bool(stage["can_reassign"]))
+                entry.update(current_reviewer=stage["reviewer"],reviewer_name=stage["display_name"])
+    if supplier is None:
+        flow_review.fill_reviewers(db,waiting.values())
     key = _audit_field(db,"material")
     revision = _audit_field(db, "revision")
     for row in rows(db,f"""select m.id,a.created from audit a join (
@@ -266,9 +269,11 @@ def task_evidence_context(db, task):
         return dict(links=[],reports=[],item_weight_g=None,links_caption="",report_caption="",evidence_source="current")
     certified = (one(db,"select snapshot from task_certification where task_id=?",task["id"])
                  if task["state"]=="CLOSED" else None)
-    if certified:
-        snapshot = json.loads(certified["snapshot"]).get("basis",{}).get("links",[])
-        if snapshot:
+    if task["state"]=="CLOSED":
+        from flow_review_archive import closed_links
+        snapshot = (json.loads(certified["snapshot"]).get("basis",{}).get("links",[])
+                    if certified else closed_links(db,task))
+        if snapshot is not None:
             links = []
             files = {}
             for stored in snapshot:
@@ -523,7 +528,9 @@ def task_detail(db, task, user):
 
 def active_announcements(db, all_status=False, supplier_account=None):
     from communications import announcement_deadline, announcement_months, attachment_metadata
-    condition = "" if all_status else " where published_at is not null"
+    condition = (""" where not exists(select 1 from announcement_archive a
+                     where a.announcement_id=announcement.id and a.revision=announcement.updated_at)"""
+                 if all_status else " where published_at is not null")
     entries = rows(db, "select * from announcement" + condition + " order by updated_at desc,id desc")
     months = announcement_months(db)
     now = datetime.now(timezone.utc)
@@ -658,6 +665,7 @@ def submit_certification(db, data, user):
                   on conflict(task_id) do update set feedback=excluded.feedback,submitted_at=excluded.submitted_at""",
                (task["id"], feedback, utc_now()))
     db.execute("update task set state='REVIEW' where id=?", (task["id"],))
+    flow_review.capture(db,task,"submit",user["name"],note=data.get("correction_note"))
     record_activity(db, task, "提交认证审核", user)
     audit(db, user["name"], "提交认证审核", {"task_id": task["id"], "submission_note": data.get("correction_note") or feedback})
     return {"task_id": task["id"], "state": "REVIEW"}
@@ -702,6 +710,8 @@ def detach_task_material(db, data, user):
     if link is None:
         return {"removed": False}
     db.execute("delete from link where id=?", (link_id,))
+    material = one(db,"select id,revision,state from material where id=?",link["material"])
+    flow_review.sync_linked_reviewers(db,[material])
     capture_link(db, link_id, link, user["name"], "删除材料关联")
     audit(db, user["name"], "删除任务材料关联",
           {"task_id":task_id, "link_id":link_id, "item":link["item"], "material":link["material"]})
@@ -724,14 +734,22 @@ def workspace(db, manage, manage_users, section=None, *, paged=False):
                   from survey_batch b left join survey_task s on s.batch_id=b.id
                   left join task t on t.id=s.task_id
                   group by b.id,b.title,b.prompt,b.due,b.created_at order by b.id desc""") if section in (None,"surveys") else [],
-        users=rows(db, """select a.name,a.role,a.enabled,n.display_name,n.name_source from account a
+        users=rows(db, """select a.name,a.role,a.enabled,n.display_name,n.name_source,
+                                 d.display_name directory_name from account a
                           left join employee_display n on n.account_name=a.name
+                          left join iam_directory_account d on d.account_no=substr(a.name,5)
                           where a.name like 'iam:%' and a.role in ('reader','reviewer') and a.supplier='' order by a.name""") if manage_users and section in (None,"settings") else [],
         supplier_accounts=rows(db, """select a.name,a.supplier,a.enabled,r.email as recovery_email from account a
                                      left join supplier_recovery_mailbox r on r.supplier=a.supplier
                                      where a.role='supplier' and a.name=a.supplier order by a.name""") if manage and not paged and section in (None,"suppliers") else [],
         supplier_confirmations=rows(db, "select supplier,confirmed_on from supplier_contact_check") if manage and not paged and section in (None,"suppliers") else [],
     )
+    protected_accounts=iam_admins() if result["users"] else ()
+    for user in result["users"]:
+        user["can_edit"]=user["name"] not in protected_accounts
+        directory_name=(user.pop("directory_name") or "").strip()
+        if directory_name and directory_name.casefold() not in (user["name"].casefold(),user["name"][4:].casefold()):
+            user.update(display_name=directory_name,name_source="iam")
     return result
 
 
@@ -812,8 +830,23 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         stamp = utc_now()
         if data.get("id"):
             ident = int(data["id"])
-            previous=one(db,"select published_at from announcement where id=?",ident)
-            was_published=bool(previous and previous["published_at"])
+            from communications import archive_announcement, announcement_deadline, announcement_months
+            previous=one(db,"""select published_at,updated_at from announcement where id=? and not exists(
+                select 1 from announcement_archive a where a.announcement_id=announcement.id
+                and a.revision=announcement.updated_at)""",ident)
+            require(previous, "公告不存在或已归档，请刷新列表")
+            # Writers and receipts hold the same transaction lock. Keep each
+            # revision distinct even on clock rollback or a coarse host clock.
+            require("revision" not in data or data["revision"]==previous["updated_at"],"公告已变更，请重新打开后再编辑")
+            prior=audit_timestamp(previous["updated_at"])
+            if prior and datetime.fromisoformat(stamp)<=prior:
+                stamp=(prior+timedelta(microseconds=1)).isoformat(timespec="microseconds")
+            was_published=bool(previous["published_at"])
+            if was_published:
+                now=datetime.now(timezone.utc)
+                require(announcement_deadline(previous["published_at"],announcement_months(db))>now,
+                        "公告已到期，请新建公告")
+                archive_announcement(db,ident,"修订" if published else "撤下",actor,now)
             require(db.execute("""update announcement set title=?,content=?,author=?,updated_at=?,
                                published_at=case when ?=1 then coalesce(published_at,?) else null end where id=?""",
                                (title, content, actor, stamp, int(published), stamp, ident)).rowcount, "公告不存在")
@@ -824,9 +857,6 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         update_attachments(db,ident,data)
         if published and email_requested and not was_published:
             queue_new_announcement(db,ident)
-        if was_published and not published:
-            db.execute("""update notice set status='已失效' where kind='新公告'
-                       and ref like ? and status in ('待投递','待重试')""",(str(ident)+"@%",))
         audit(db, actor, "更新系统公告", {"id": ident, "published": published})
         return {"id": ident}
     if action == "reminder_policy":
@@ -874,6 +904,10 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         require(isinstance(display,str) and 0<len(display.strip())<=120 and display.strip().isprintable()
                 and display.strip().casefold() not in (name.casefold(),name[4:].casefold()),"请填写员工的实际姓名")
         previous=one(db,"select display_name,name_source from employee_display where account_name=?",name) or {}
+        directory=one(db,"select display_name from iam_directory_account where account_no=?",name[4:]) or {}
+        directory_name=directory.get("display_name","").strip().casefold()
+        require(not directory_name or directory_name in (name.casefold(),name[4:].casefold()),
+                "此姓名由 IAM 同步，请通过 IAM 更新")
         require(previous.get("name_source")!="iam" or previous.get("display_name","").casefold() in (name.casefold(),name[4:].casefold()),
                 "此姓名由 IAM 同步，请通过 IAM 更新")
         require(expected==previous.get("display_name"),"姓名已变更，请刷新后重新核对")
@@ -883,13 +917,17 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         audit(db,actor,"补录员工显示姓名",{"account":name,"previous_name":expected,"display_name":display.strip()})
         return {"saved":True}
     if action == "user_role":
-        require(manage_users, "需指定系统管理员权限")
+        require(manage_users, "需要管理员权限")
         name, role, enabled = (data.get(key) for key in ("name", "role", "enabled"))
         require(isinstance(name, str) and name.startswith("iam:") and name != actor and name not in protected_users
-                and role in ("reviewer", "reader") and type(enabled) is bool, "员工账号或角色无效")
+                and role=="reviewer" and type(enabled) is bool, "请选择其他可管理的员工账号，员工端统一使用管理员权限")
         changed = db.execute("""update account set role=?,enabled=?,credential_version=credential_version+1
-                               where name=? and role in ('reviewer','reader')""", (role, int(enabled), name)).rowcount
+                               where name=? and supplier='' and role in ('reviewer','reader')""", (role, int(enabled), name)).rowcount
         require(changed == 1, "员工账号尚未登记")
+        if enabled:
+            from iam_auth import active_employee
+            require(active_employee(db,name),"该员工尚未获 IAM 应用授权或已停用")
+        db.execute("delete from auth_session where name=?",(name,))
         audit(db, actor, "管理员工权限", {"name": name, "role": role, "enabled": enabled})
         return {"saved": True}
     if action == "survey_review":

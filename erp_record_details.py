@@ -93,7 +93,11 @@ def _quantity(value):
     whole, _, fraction = value.strip().partition(".")
     whole = whole.lstrip("0") or "0"
     fraction = fraction.rstrip("0")
-    require(len(whole) + len(fraction) <= 38, "BOM 子件数量最多 38 位数字")
+    # Oracle can pad recurring fractions with several leading decimal zeros.
+    # The stored quantity is text. Preserve every significant digit for exact
+    # snapshot matching and Decimal comparisons of repeated BOM lines.
+    require(len(whole) <= 38, "BOM 子件数量整数部分最多 38 位")
+    require(len(fraction) <= 64, "BOM 子件数量小数部分最多 64 位")
     return f"{whole}.{fraction}" if fraction else whole
 
 

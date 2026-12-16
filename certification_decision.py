@@ -163,6 +163,7 @@ def decide(db,data,user):
             task["item"],task["supplier"])
         db.execute("insert into task_final_material_checks(task_id,result,structure,closed_at) values(?,?,?,?)",
                    (task["id"],js(checks),js(structure),accepted_at))
+    flow_review.capture(db,task,"approve",user["name"],note=note,assessment=assessment,reusable=reusable)
     flow_review.clear_stage(db,task)
     db.execute("update task set state='CLOSED' where id=?",(task["id"],))
     audit(db,user["name"],"close",dict(task=task["id"],approval_versions=assessment["versions"],

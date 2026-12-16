@@ -8,9 +8,10 @@ User=root
 Group=root
 ExecStart=/bin/bash /opt/env-workbench/deploy/backup.sh
 UMask=0077
+Environment=ENV_BACKUP_MIRROR_ROOT=/var/backups/env-workbench
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/env-workbench-monitoring /var/lib/env-workbench/backups -/data/env-workbench/backups
+ReadWritePaths=/var/lib/env-workbench-monitoring /var/lib/env-workbench/backups -/data/env-workbench/backups -/var/backups/env-workbench

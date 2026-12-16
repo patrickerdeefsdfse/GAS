@@ -1,10 +1,12 @@
-import {useCatalog,CatalogControls,CatalogTable} from './Catalog';
+import Pager from './Pager';
+import {useCatalog,CatalogControls} from './Catalog';
 import {statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {emptyReturn,Rectification,ReturnFields,ReviewOwner,toReturn,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, associationUsage, can, decode, fmt, localMinute as dayTime, terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import './admin-portal.css';
+import SupplierContactDirectory from './SupplierContactDirectory';
 import './bulk-targets.css';
 import {useNamedRows} from './ColumnSearch';
 import {AnnouncementContent,AnnouncementDialog,AnnouncementList,AttachmentLinks,CompanyContact,latestAnnouncements,readAnnouncementFiles,readAttachmentFiles} from './Communications';
@@ -12,6 +14,7 @@ import {SupplierLearningFile} from './LearningCenter';
 import IamDirectory from './IamDirectory';
 import PriorityTasks from './PriorityTasks';
 import CertificationReview from './CertificationReview';
+import ReviewArchive from './ReviewArchive';
 import {LinkedMaterialActions,LinkedMaterialDecision} from './LinkedMaterialReview';
 import {activityNames,activityFilters,invitationFeedback,SupplierActivityDetail} from './SupplierActivity';
 
@@ -20,7 +23,6 @@ const tables = {
   supplier: {name:'供应商名称',supplier_status:'供应商状态',account_status:'账号状态',contact_confirmed:'联系方式确认日期'},
   announcement: {title:'标题', publication:'发布状态', published_time:'发布时间', updated_time:'更新时间'},
   survey: {title:terms.surveyTheme, due:terms.flowDue, task_count:'已下发', open_count:'待反馈', review_count:'待审核', closed_count:'已通过'},
-  contact: {name:'联系人', job:'职务'},
 };
 
 function nextWeek(today) {
@@ -117,7 +119,33 @@ function Dashboard({workspace,loading,error}) {
 
 const emptyAnnouncement={title:'',content:'',published:false,email_suppliers:false};
 
+function AnnouncementArchive({workspace,onView}) {
+  const [page,setPage]=useState(1);
+  const [result,setResult]=useState(null);
+  const [error,setError]=useState(null);
+  useEffect(()=>{
+    const controller=new AbortController();
+    setResult(null);setError(null);
+    api('/api/admin/announcement-archive?page='+page,undefined,controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setResult(data);})
+      .catch(e=>{if(!controller.signal.aborted)setError(e);});
+    return ()=>controller.abort();
+  },[page,workspace]);
+  return <>
+    <WorkspaceState loading={!result&&!error} error={error}/>
+    {result&&<>
+      <Table rows={result.rows.map(r=>({...r,archived_time:dayTime(r.archived_at),revision_time:dayTime(r.revision)}))}
+        cols={['title','reason','revision_time','archived_time','read_count']}
+        columnLabels={{title:'标题',reason:'归档原因',revision_time:'版本时间',archived_time:'归档时间',read_count:'已读账号数'}}
+        empty="暂无归档公告。" actions={r=><Btn link aria-haspopup="dialog" onClick={()=>onView(r)}>查看归档</Btn>}/>
+      <Pager label="归档公告" page={page} pages={Math.ceil(result.total/10)}
+        count={'共 '+result.total+' 条'} onChange={setPage}/>
+    </>}
+  </>;
+}
+
 function Announcements({workspace,loading,error,save}) {
+  const [archiveOpen,setArchiveOpen]=useState(false);
   const [edit,setEdit] = useState(emptyAnnouncement);
   const [view,setView] = useState(null);
   const [files,setFiles] = useState([]),[removed,setRemoved] = useState([]);
@@ -165,6 +193,11 @@ function Announcements({workspace,loading,error,save}) {
         <Btn link aria-haspopup="dialog" onClick={()=>setView(r)}>查看</Btn>
         {workspace?.can_manage&&<Btn link onClick={()=>choose({id:r.id,title:r.title,content:r.content,published:Boolean(r.published_at),wasPublished:Boolean(r.published_at),attachments:r.attachments})}>编辑</Btn>}
       </>}/></Panel>
+    {workspace?.can_manage&&<details onToggle={e=>setArchiveOpen(e.currentTarget.open)}>
+      <summary>归档公告</summary>
+      <p className="hint">可查阅到期、撤下及修订前的已发布版本。归档内容仅管理员可见。</p>
+      {archiveOpen&&<AnnouncementArchive workspace={workspace} onView={setView}/>}
+    </details>}
     {view&&<AnnouncementDialog title={view.title} onClose={()=>setView(null)}><AnnouncementContent note={view}/></AnnouncementDialog>}
   </div>;
 }
@@ -191,17 +224,17 @@ function PolicyEditor({policy,save,editable}) {
 }
 
 function RoleEditor({user,save,onCancel}) {
-  const [role,setRole]=useState(user.role);
   const [enabled,setEnabled]=useState(Boolean(user.enabled));
   const form=useSubmit();
   return <form className="admin-form" onSubmit={e=>form.submit(e,async()=>{
-    await save('user_role',{name:user.name,role,enabled});
-    return '员工账号权限已保存。';
+    await save('user_role',{name:user.name,role:'reviewer',enabled});
+    onCancel();
+    return enabled?'员工账号已启用。':'员工账号已停用，原登录已失效。';
   })}>
     <Field label="员工账号" value={user.name} readOnly/>
-    <Field label="系统权限" value={role} onChange={setRole} options={[[ 'reader','只读'],['reviewer','内部审核']]}/>
+    <Field label="员工姓名" value={user.display_name||'—'} readOnly/>
     <label className="check"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>允许访问系统</label>
-    <div className="actions"><button disabled={form.busy}>保存权限</button><Btn quiet disabled={form.busy} onClick={onCancel}>关闭编辑</Btn></div>
+    <div className="actions"><button disabled={form.busy||enabled===Boolean(user.enabled)}>保存账号状态</button><Btn quiet disabled={form.busy} onClick={onCancel}>关闭编辑</Btn></div>
     {form.feedback}
   </form>;
 }
@@ -210,12 +243,12 @@ function AnnouncementRetention({months,save,editable}) {
   const [value,setValue]=useState(String(months));
   const form=useSubmit();
   return <Panel title="公告保留期">
-    <p className="hint">公告及附件从发布日期起保留，到期后自动下架并定期清理。修改保留期会应用到已发布的公告。</p>
+    <p className="hint">保留期控制供应商可见时长。公告到期后自动下架，正文、附件和已读记录永久归档。调整期限仅影响仍在展示的公告，已归档的公告不会重新发布。</p>
     {editable?<form className="admin-form" onSubmit={event=>form.submit(event,async()=>{
       await save('announcement_retention',{months:Number(value)},{updateOverview:true});
       return '公告保留期已保存。';
     })}>
-      <Field label="保留月数" required type="number" min={1} max={36} step={1} value={value} onChange={setValue}/>
+      <Field label="展示月数" required type="number" min={1} max={36} step={1} value={value} onChange={setValue}/>
       <div className="actions"><button disabled={form.busy||Number(value)===months}>保存保留期</button></div>
       {form.feedback}
     </form>:<p>{months} 个月</p>}
@@ -242,7 +275,7 @@ function Settings({workspace,loading,error,save,children}) {
   const [nameEditor,setNameEditor]=useState(null);
   const actors=(workspace?.users||[]).map(u=>{
     const usable=u.display_name&&![u.name,u.name.slice(4)].some(s=>s.toLowerCase()===u.display_name.toLowerCase());
-    return {...u,display_source:usable?(u.name_source==='iam'?'IAM 同步':'管理员补录'):'待补录',account_status:u.enabled?'已启用':'已停用'};
+    return {...u,role:'管理员',display_source:usable?(u.name_source==='iam'?'IAM 同步':'管理员补录'):'待补录',account_status:u.enabled?'已启用':'已停用'};
   });
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
@@ -254,12 +287,13 @@ function Settings({workspace,loading,error,save,children}) {
     {workspace&&<AnnouncementRetention months={workspace.announcement_retention_months||6} save={save} editable={workspace.can_manage}/>}
     {workspace&&<CompanyContact editable={workspace.can_manage}/>}
     {workspace?.can_manage_users&&<Panel title="员工权限" collapsible={actors.length>10}>
+      <p className="hint">已获 IAM 授权并启用的员工统一拥有管理员权限。停用账号将立即结束该员工的登录。</p>
       {selected&&<RoleEditor key={selected.name} user={selected} save={save} onCancel={()=>setSelected(null)}/>}
       {nameEditor&&<EmployeeNameEditor key={nameEditor.name} user={nameEditor} save={save} close={()=>setNameEditor(null)}/>}
       <SearchTable rows={actors} cols={['name','display_name','display_source','role','account_status']} columnLabels={tables.account}
         filters={{account_status:['已启用','已停用']}}
         actions={r=><>{r.display_source!=='IAM 同步'&&<Btn link onClick={()=>{setSelected(null);setNameEditor(r)}}>{r.display_source==='待补录'?'补录姓名':'更新姓名'}</Btn>}
-          {r.name!==data.user.name&&<Btn link onClick={()=>{setNameEditor(null);setSelected(r)}}>编辑权限</Btn>}</>}/>
+          {r.name!==data.user.name&&r.can_edit!==false&&<Btn link onClick={()=>{setNameEditor(null);setSelected(r)}}>调整账号状态</Btn>}</>}/>
     </Panel>}
     {workspace?.can_manage_users&&<IamDirectory/>}
     {children}
@@ -337,16 +371,18 @@ function Suppliers({workspace,loading,error,save}) {
   const trainingSection=useRef(null),contactSection=useRef(null);
   function locate(ref){requestAnimationFrame(()=>ref.current?.scrollIntoView({block:'start'}));}
   const [contactQuery,setContactQuery] = useState('');
+  const [contactState,setContactState]=useState('');
   const [supplierQuery,setSupplierQuery]=useState('');
   const [status,setStatus]=useState('');
   const [accountState,setAccountState]=useState('');
   const [activity,setActivity]=useState('all'),[detailCode,setDetailCode]=useState('');
   const manages=Boolean(workspace?.can_manage);
   const catalog=useCatalog('suppliers',{q:supplierQuery,contact:contactQuery,active:status,account:accountState,directory:'1',
-    ...(manages?{activity}: {})});
+    ...(manages?{activity,contact_state:contactState}: {})});
   const suppliers=catalog.rows.map(s=>{
     return {...s,supplier_code:s.code,synced_at:dayTime(s.synced_at),
       activity_label:activityNames[s.activity_status],display_login:s.last_login_at?dayTime(s.last_login_at):'从未登录',display_action:dayTime(s.last_action_at),
+      contact_names:s.contact_names||'未登记',
       supplier_status:s.active===undefined||s.active?'有效':'停用', contact_confirmed:s.confirmed_on||'待首次确认',
       account_status:manages?(s.account_name?(s.enabled?'已启用':'已停用'):'未创建'):null};
   });
@@ -362,6 +398,8 @@ function Suppliers({workspace,loading,error,save}) {
       <div className="toolbar">
         <Field label="搜索厂商代码、账号或名称" type="search" value={supplierQuery} onChange={setSupplierQuery}/>
         <Field label="供应商状态" value={status} onChange={setStatus} options={[['','全部'],['1','有效'],['0','停用']]}/>
+        {manages&&<Field label="联系人情况" value={contactState} onChange={setContactState}
+          options={[['','全部'],['registered','已登记'],['reference','待核实（旧系统 / ISP）'],['missing','未登记']]}/>}
         {workspace?.can_manage&&<Field label="账号状态" value={accountState} onChange={setAccountState}
           options={[['','全部'],['missing','未创建'],['enabled','已启用'],['disabled','已停用']]}/>}
         {manages&&<Field label="账号活跃度" value={activity} onChange={setActivity} options={[['all','全部'],...activityFilters]}/>}
@@ -384,15 +422,7 @@ function Suppliers({workspace,loading,error,save}) {
         <Field label="供应商代码" value={contactSupplier} placeholder="全部供应商" onChange={setContactSupplier}/>
         {can(data,'contact')&&<Btn onClick={()=>open('action',{action:'contact',supplier:contactSupplier})}>新增联系人</Btn>}
       </div>
-      <h4>供应商负责人</h4>
-      <CatalogTable kind="role-contacts" filters={{supplier:contactSupplier}} searchLabel="搜索负责人"
-        cols={['supplier','role','name','email','phone']} columnLabels={{role:'负责人类型',name:'姓名'}}/>
-      <h4>其他联系人</h4>
-      <CatalogTable kind="contacts" filters={{supplier:contactSupplier}} searchLabel="搜索联系人" cols={['supplier','name','job','email','phone']} columnLabels={tables.contact}
-        actions={can(data,'contact')?r=><>
-          <Btn link onClick={()=>open('action',{...r,action:'contact'})}>编辑</Btn>
-          <Btn link onClick={()=>open('action',{...r,action:'remove_contact'})}>移除</Btn>
-        </>:undefined}/>
+      <SupplierContactDirectory key={contactSupplier} supplier={contactSupplier}/>
     </Panel></div>
   </div>;
 }
@@ -531,6 +561,7 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
         </Panel>
         <CertificationReview key={[task.id,record.state,detail.review_stage?.round_token].join('|')} task={record} detail={detail}
           readOnly={readOnly} done={onDecided}/>
+        {data.user.role==='reviewer'&&<ReviewArchive key={record.id} reference={{task_id:record.id}}/>}
       </>}
       {record.kind!=='环保调查'||record.state==='REVIEW'?<details className="admin-content-detail"><summary>查看办理记录与采购卡控</summary>
         <TaskEvidence detail={detail} readOnly={record.kind!=='环保调查'}/></details>:<TaskEvidence detail={detail}/>}
@@ -553,9 +584,8 @@ function SurveyRecipients({picked,suppliers,toggle,clear,disabled}) {
       <Btn link disabled={disabled} aria-label={'移除 '+supplier} onClick={()=>toggle(supplier,false)}>移除</Btn>
     </li>)}</ul>
     <div className="bulk-targets-heading">
-      {pages>1&&<><Btn quiet disabled={disabled||current===1} onClick={()=>go(current-1)}>上一组</Btn>
-        <span>已选名单 {current} / {pages}</span>
-        <Btn quiet disabled={disabled||current===pages} onClick={()=>go(current+1)}>下一组</Btn></>}
+      {pages>1&&<Pager label="已选名单" page={current} pages={pages} disabled={disabled}
+        previousLabel="上一组" nextLabel="下一组" onChange={go}/>}
       <Btn link disabled={disabled} onClick={clear}>清空已选</Btn>
     </div>
   </>;

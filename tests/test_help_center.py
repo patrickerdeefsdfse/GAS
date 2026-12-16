@@ -20,6 +20,10 @@ class HelpCenterTests(WorkbenchCase):
             chapters=data["sections"]
             self.assertEqual([s["anchor"] for s in chapters],[s.anchor for s in manual_sections("supplier")])
             self.assertGreater(len(chapters),10)
+            self.assertTrue(chapters[0]["keywords"])
+            self.assertIn("activation" if lang=="en" else "厂商代码",chapters[0]["keywords"])
+            for section in chapters:
+                self.assertNotRegex(section["text"],r"(?m)^(?:关键词|Keywords)[:：]")
             self.assertEqual([dict(id=s["anchor"],title=s["title"],text=s["text"]) for s in chapters],
                              self.get("/api/learning",query,"vendor").get_json()["knowledge"])
             if lang=="en":

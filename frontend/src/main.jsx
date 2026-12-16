@@ -140,7 +140,8 @@ const pageHelp={
   环保调查:['选择供应商下发调查，查看并审核反馈。'],
   'ERP 联调':['核对 ERP 推送回执、主数据及订单触发结果。'],
   'MCP 插件平台':['将环保流程查询工具接入公司 DSH，使用当前员工身份查询业务。'],
-  系统设置:['维护流程和报告提醒规则，并核对员工权限。'],
+  系统设置:['维护流程和报告提醒规则，管理员工账号。'],
+  研发配置表:['按物料分类指定审核负责人。修改后对新送审的流程生效。'],
 };
 
 function pageFromUrl(){
@@ -318,6 +319,8 @@ function App() {
   const currentPage=firstContacts?'账户信息':allowed.includes(page)?page:allowed[0];
   const sections=supplier?supplierSections:employeeSections;
   const section=sections.find(([,items])=>items.includes(currentPage))?.[0];
+  const employeeName=!supplier&&data?.user.role!=='integration'&&data?.user.display_name?.trim();
+  const accountLabel=employeeName||data?.user.name;
   const identity=supplier?t('供应商工作台')+' · '+data.user.supplier:data?.user.role==='integration'?'接口工作台':'员工工作台';
   const description=pageHelp[currentPage]?.[supplier?1:0];
   function rememberContactIntent(name,task=null){
@@ -378,10 +381,10 @@ function App() {
     {!ready?<p role="status" className="signin">{t('正在进入工作台…')}</p>:!data?<Login refresh={refresh} initialError={error} access={access} notice={loginNotice} language={language} onToggle={changeLanguage} invitation={invitation} clearInvitation={()=>setInvitation(null)}/>:<div id="shell">
       <a href="#workspace-title" className="skip-link">{t('跳到页面内容')}</a>
       <aside><Brand/><Navigation sections={sections} allowed={allowed} current={currentPage} navigate={navigate} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
-        <footer><i className="identity-monogram" aria-hidden="true">{Array.from(data.user.name)[0]}</i><div><strong>{data.user.name}</strong><span>{t(fmt(data.user.role))}</span></div></footer></aside>
+        <footer><i className="identity-monogram" aria-hidden="true">{Array.from(accountLabel)[0]}</i><div><strong title={employeeName?data.user.name.replace(/^iam:/,''):undefined}>{accountLabel}</strong><span>{t(fmt(data.user.role))}</span></div></footer></aside>
       <main><header className="workspace-header">
         <div className="workspace-header-main">
-          <MobileMenu sections={sections} allowed={allowed} current={currentPage} navigate={navigate} identity={identity} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
+          <MobileMenu sections={sections} allowed={allowed} current={currentPage} navigate={navigate} identity={employeeName?identity+' · '+employeeName:identity} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
           <div className="workspace-trail"><span className="workspace-identity">{identity}</span>
             {section&&<><span className="trail-slash" aria-hidden="true">/</span><span>{t(section)}</span></>}</div>
           <div className="workspace-session"><WorkspaceClock/>
