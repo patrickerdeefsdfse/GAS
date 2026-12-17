@@ -250,7 +250,7 @@ def _summary(draft,kind,sample,version):
     claims=[r for r in observations if r["type"]=="exemption" and (not r.get("sample") or r["sample"]==sample)]
     applicable_claims=[e for e in claims if e.get("sample")==sample or len(draft.get("samples",[]))<=1]
     fields={k:{name:v[name] for name in ("value","page") if name in v} for k,v in draft.get("fields",{}).items()
-            if k in ("number","issued","expires","issuer","conclusion") and isinstance(v,dict)}
+            if k in ("number","issued","expires","issuer","conclusion","supplier_name","sample_name","material_name","sample_model") and isinstance(v,dict)}
     incomplete=bool(draft.get("model_failed_pages") or draft.get("supplemental_ambiguous"))
     spec=_spec(records,extras,claims,version)
     return dict(version=SUPPLIER_VERSION.removeprefix("V"),source_sha=draft["source_sha"],kind=kind,sample=sample,available_samples=draft.get("samples",[]),fields=fields,

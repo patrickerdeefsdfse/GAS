@@ -3,24 +3,6 @@ import {api} from './domain';
 import {Btn,ErrorText,Table,useApp} from './ui';
 import {useSupplierText} from './SupplierLanguage';
 
-export const emptyReturn={target:'',category:'',items:''};
-const targets=['基础资料','成分与 MSDS','检测报告','物料关联与用量','调查反馈','其他资料'];
-const categories=['资料缺失','数据不一致','报告无效或过期','关联或用量错误','说明不充分','其他'];
-
-export function ReturnFields({value,onChange}) {
-  const t=useSupplierText();
-  function field(key,val){onChange({...value,[key]:val});}
-  return <div className="grid">
-    <label>{t('退回对象')}<select required value={value.target} onChange={e=>field('target',e.target.value)}>
-      <option value="">{t('请选择')}</option>{targets.map(x=><option key={x}>{x}</option>)}</select></label>
-    <label>{t('原因分类')}<select required value={value.category} onChange={e=>field('category',e.target.value)}>
-      <option value="">{t('请选择')}</option>{categories.map(x=><option key={x}>{x}</option>)}</select></label>
-    <label className="wide">{t('待补充项清单（每行一项）')}<textarea required rows={3} value={value.items} maxLength={12000}
-      onChange={e=>field('items',e.target.value)}/></label>
-  </div>;
-}
-
-export const toReturn=value=>({target:value.target,category:value.category,checklist:value.items.split('\n').map(x=>x.trim()).filter(Boolean)});
 export function versionsFor(data,customer) {
   return Object.fromEntries((data.rules||[]).filter(x=>x.active&&[customer,'公司'].includes(x.customer)).map(x=>[x.customer,x.version]));
 }
@@ -62,11 +44,13 @@ export function ReviewOwner({stage}){
     <p role="status">{t('此轮由')} {stage.reviewer_name||stage.reviewer.replace(/^iam:/,'')} {t('办理，请联系当前审核人。')}</p>:null;
 }
 
-export function Rectification({detail,record,employee=false}) {
+export function Rectification({detail,record,employee=false,displayedNote}) {
   const t=useSupplierText();
   const supplier=useApp().data.user.role==='supplier';
   const [advice,setAdvice]=useState(''),[busy,working]=useState(false),[error,setError]=useState('');
   if(!detail)return null;
+  const repeated=displayedNote&&!detail.target&&!detail.category&&detail.checklist.length===1&&detail.checklist[0]===displayedNote;
+  if(repeated&&!detail.correction_note)return null;
   async function ask(){
     working(true);setError('');
     try {setAdvice((await api('/api/reviews/correction-advice',record)).summary);}
@@ -74,7 +58,7 @@ export function Rectification({detail,record,employee=false}) {
   }
   return <section className="admin-content-detail"><h4>{t('退回与整改')}</h4>
     {(detail.target||detail.category)&&<p className={supplier?'supplier-rejection-reason':undefined}>{[detail.target,detail.category].filter(Boolean).map(t).join(' · ')}</p>}
-    <ul className={supplier?'supplier-rejection-reason':undefined}>{detail.checklist.map((x,i)=><li key={i}>{x}</li>)}</ul>
+    {!repeated&&<ul className={supplier?'supplier-rejection-reason':undefined}>{detail.checklist.map((x,i)=><li key={i}>{x}</li>)}</ul>}
     {detail.correction_note&&<><p>{t('整改说明')}　{detail.correction_note}</p>
       <Table rows={detail.differences} cols={['field','before','after']} columnLabels={{field:'差异字段',before:'退回时',after:'重提后'}}
         renderCell={(column,row)=>column==='field'&&row.field

@@ -20,6 +20,35 @@ class SupplierContactPreferenceTests(WorkbenchCase):
     def role(self,role,**changes):
         self.post("/api/supplier/role-contact",{"role":role,**self.person,**changes},"vendor")
 
+    def test_supplier_phone_and_mail_formats_for_both_contact_endpoints(self):
+        for phone in ("138 0000 0001","0755-12345678 转 123","010-12345678-123","（021）12345678",
+                      "+86 755 12345678 ext. 789","0086-13800000001","+1 (415) 555-0139","555-0139"):
+            with self.subTest(phone=phone):
+                self.role("环保负责人",phone=phone,email="qa.team+vendor@lab.example.test")
+        entry=self.ordinary(phone="+44 20 7946 0123 x31")
+        for change in ({"phone":"123"},{"phone":"12345678901"},{"phone":"abc555-1234"},
+                       {"phone":"1380000000"},{"phone":"0700-abcde"},{"phone":"13800000000#abc"},
+                       {"email":"qa..team@example.test"},{"email":"qa@-example.com"},
+                       {"email":"qa@example"},{"email":"qa@ex.123"},{"email":"a@b.com;x@y.com"}):
+            with self.subTest(field=change):
+                self.post("/api/supplier/role-contact",{**self.person,"role":"环保负责人",**change},"vendor",400)
+                self.act("contact",{**entry,**change},"vendor",400)
+        saved=self.get("/api/overview",user="vendor").json
+        self.assertEqual(saved["contacts"][0]["phone"],entry["phone"])
+        self.assertEqual(saved["role_contacts"][0]["email"],"qa.team+vendor@lab.example.test")
+
+    def test_bad_legacy_number_requires_correction_before_confirming(self):
+        for role in SUPPLIER_ROLES:
+            self.role(role)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update supplier_role_contact set phone='123' where supplier=? and role='业务负责人'",(SUPPLIER,))
+        overview=self.get("/api/overview",user="vendor").json
+        self.assertEqual(overview["contact_confirmation"]["missing_roles"],["业务负责人"])
+        self.assertEqual(len(overview["role_contacts"]),3)
+        self.post("/api/supplier/contact-confirmation",{},"vendor",400)
+        self.role("业务负责人",phone="0755-12345678 分机 126")
+        self.assertFalse(self.post("/api/supplier/contact-confirmation",{},"vendor").json["due"])
+
     def test_old_contacts_default_separate_edit_and_bound_supplier(self):
         ordinary=self.ordinary()
         self.assertEqual((ordinary["gender"],ordinary["remark"],ordinary["mail_enabled"]),("","",True))

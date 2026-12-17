@@ -1,4 +1,4 @@
-"""Browser uploads through the authorized IP-guard path. No local decryption."""
+"""Validate original files received on the current site before passing them to domain decoders."""
 import base64
 import json
 import re
@@ -7,7 +7,6 @@ from flask import jsonify, request
 
 from core import Problem, require
 
-UI_ORIGIN = "https://gpm.megmeet.com:7443"
 TSD = b"%TSD-Header-###%"
 TSD_MESSAGE = ("服务器收到的仍是公司加密文件，IP-guard 尚未放行可读内容。"
                "请联系 IT 核对本机和 GPM 上传地址的解密授权，生效后重新上传原文件。")
@@ -36,41 +35,6 @@ def _operation():
 def upload_route():
     key = _operation()
     return key[0] in _NATIVE or key in _FIELDS or key == ("update_admin", "chemical_import")
-
-
-def _from_ui():
-    return (request.host.lower() in ("gpm.megmeet.com", "gpm.megmeet.com:443")
-            and request.headers.get("Origin") == UI_ORIGIN)
-
-
-def preflight():
-    if not _from_ui() or request.headers.get("Access-Control-Request-Method") != "POST":
-        return "", 403
-    headers = {h.strip().lower() for h in request.headers.get("Access-Control-Request-Headers", "").split(",")}
-    if "x-workbench" not in headers or not headers <= {"x-workbench", "content-type"}:
-        return "", 403
-    return "", 204
-
-
-def upload_headers(response):
-    # Never enable credentialed CORS for any general-purpose JSON or download API.
-    if not _from_ui():
-        return
-    if request.endpoint == "uploads_ready" and request.method == "GET":
-        response.headers["Access-Control-Allow-Origin"] = UI_ORIGIN
-    elif upload_route():
-        if request.method == "OPTIONS" and response.status_code == 204:
-            response.headers["Access-Control-Allow-Methods"] = "POST"
-            response.headers["Access-Control-Allow-Headers"] = "X-Workbench, Content-Type"
-            response.headers["Access-Control-Max-Age"] = "600"
-        elif request.method != "POST" or request.mimetype != "multipart/form-data":
-            return
-        response.headers["Access-Control-Allow-Origin"] = UI_ORIGIN
-        response.headers["Access-Control-Allow-Credentials"] = "true"
-        response.headers["Access-Control-Expose-Headers"] = "X-Request-ID"
-    else:
-        return
-    response.vary.add("Origin")
 
 
 def check_upload():

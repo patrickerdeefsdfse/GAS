@@ -25,7 +25,7 @@ CACHE_SECONDS = 30 * 86400
 CACHE_MAX_ENTRIES = 512
 CACHE_MAX_RESULT_BYTES = 512 * 1024
 # Bump when extraction, model response validation, or sample merging changes.
-EXTRACTOR_VERSION = "2026-12-10.2"
+EXTRACTOR_VERSION = "2026-12-17.1"
 LEASE_SECONDS = 120
 _drivers = {}
 _guard = Lock()

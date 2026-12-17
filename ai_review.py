@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from prompt_templates import ENGINEER_VERSION, engineer_report_guidance
 
 
-MODEL = "deepseek-v4.1-flash"
+MODEL = "deepseek-v4.1-flash-1214"
 URL = "https://tokenkey.megmeet.com/v1/chat/completions"
 KEY_PATH = Path("/etc/env-workbench-secrets/company-gateway.key")
 GUIDE_PATH = Path("/etc/env-workbench-secrets/company-gateway-guide.json")

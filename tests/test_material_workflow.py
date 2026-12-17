@@ -81,7 +81,7 @@ class MaterialWorkflowTests(DatabaseCase):
         with self.assertRaises(Problem):
             self.act("supplier_sync", fields, self.supplier)
         self.act("supplier_sync", fields, self.integrator)
-        self.act("contact", dict(supplier="S-01",name="甲",job="工程",phone="123",
+        self.act("contact", dict(supplier="S-01",name="甲",job="工程",phone="555-0123",
                  email="s@example.test"), self.supplier)
         fields.update(name="更名供应商", address="地址乙")
         self.act("supplier_sync", fields, self.integrator)

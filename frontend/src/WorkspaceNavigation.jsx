@@ -1,6 +1,6 @@
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {useSupplierText} from './SupplierLanguage';
-import {pageTitle,terms} from './domain';
+import {pageTitle,supplierPendingCount,terms} from './domain';
 import {useApp} from './ui';
 
 export const employeeSections=[
@@ -30,6 +30,8 @@ export function Brand({heading=false}) {
 function GroupMenu({name,items,index,current,navigate,compact,firstContacts}) {
   const t=useSupplierText();
   const data=useApp()?.data;
+  const showPending=data?.user?.role==='supplier'&&!firstContacts&&items.includes(terms.taskList);
+  const totalPending=showPending?supplierPendingCount(data):0;
   const mineralPending=data?.user?.role==='supplier'&&!firstContacts&&data.mineral_pending_count;
   const [expanded,setExpanded]=useState(!compact||items.includes(current));
   const active=items.includes(current);
@@ -43,6 +45,7 @@ function GroupMenu({name,items,index,current,navigate,compact,firstContacts}) {
     <div className="section-children" id={id} hidden={!expanded}>
       {items.map(item=><button key={item} type="button" aria-current={item===current?'page':undefined}
         className={'page-link'+(item===current?' current':'')} onClick={()=>navigate(item)}>{t(pageTitle(item))}
+        {item===terms.taskList&&totalPending>0&&<small className="task-nav-count">{totalPending}</small>}
         {item==='冲突矿产调查'&&mineralPending>0&&<small className="mineral-nav-count">{mineralPending}</small>}
         {firstContacts&&item!=='账户信息'&&<small className="first-contact-locked">{t('待解锁')}</small>}</button>)}
     </div>

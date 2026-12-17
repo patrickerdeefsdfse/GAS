@@ -11,7 +11,7 @@ from flask import Flask,g,request
 
 from core import Problem
 from database import connect,initialize
-from erp_pending_review import register_pending_review
+from erp_pending_review import _lookup_parts, register_pending_review
 
 
 class PendingReviewTests(unittest.TestCase):
@@ -82,3 +82,31 @@ class PendingReviewTests(unittest.TestCase):
         self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-05-31").status_code,400)
         self.assertEqual(self.client.get(self.base+"?from=2020-02-30").status_code,400)
         self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-01-01").json["pending_count"],0)
+
+    def test_review_accepts_utf8_signature_and_numeric_ids_but_holds_disabled_supplier(self):
+        self.db.execute("insert into item values ('001','Part')")
+        self.db.execute("""insert into supplier_master(code,name,address,source,synced_at,active)
+                        values('002','Enabled','','ERP','',1),('003','Disabled','','ERP','',0)""")
+        source={"ID":7,"PART":"001","PART_ID":15,"MPN":"M","MPN_ID":9,
+                "MPN_MODEL_ID":42,"SUPPLIER":"002","SUPPLIER_STATUS":1}
+        self.message("syncpartsupplierrel","signed",[source,{**source,"SUPPLIER":"003"}],"")
+        self.message("syncflow","flow",[{**source,"TYPE":1}],"")
+        self.db.execute("update erp_legacy_message set raw_payload=? || raw_payload",("\ufeff",))
+        self.db.commit()
+        result=self.client.get(self.base)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual({r["kind"]:r["counts"] for r in result.json["current"]},
+                         {"SyncPartSupplierRel":{"ready":1,"inactive":1},"SyncFlow":{"supply":1}})
+        self.assertEqual(self.db.execute("select count(*) from relation").fetchone()[0],0)
+        self.assertEqual(self.db.execute("select count(*) from task").fetchone()[0],0)
+        self.assertEqual(self.db.execute("select count(*) from notice").fetchone()[0],0)
+
+    def test_small_batch_probes_without_enumerating_previous_parts(self):
+        class LookupOnly(dict):
+            def keys(self):
+                raise AssertionError("must not rescan earlier batches")
+            __iter__ = keys
+        self.db.execute("insert into item values ('new','Part')")
+        known=LookupOnly({"old":True,"missing":False})
+        _lookup_parts(self.db,known,{"","old","missing","new","unknown"})
+        self.assertEqual(known,{"old":True,"missing":False,"new":True,"unknown":False})

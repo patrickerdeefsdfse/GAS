@@ -1,5 +1,5 @@
 import React, {useContext,useEffect,useState} from 'react';
-import {api,EMPTY_DISPLAY,isBlankValue,localMinute,reportLibraryStatus,terms} from './domain';
+import {api,EMPTY_DISPLAY,isBlankValue,isSupplierPending,localMinute,reportLibraryStatus,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import {CertificationTable,DecisionButtons} from './CertificationReview';
@@ -24,10 +24,6 @@ export function statusName(task) {
     return task.state==='DRAFT'?'草稿':'待提交';
   }
   return '待核实';
-}
-
-export function isSupplierPending(record) {
-  return (record.state==='OPEN'||record.state==='DRAFT')&&['待提交','草稿','驳回'].includes(statusName(record));
 }
 
 export function expiryText(material, kind, t=value=>value) {
@@ -136,7 +132,7 @@ function exportFlows(rows,cols,labels,t) {
 }
 
 export default function TaskCenter({history=false, renderTask}) {
-  const {data,open,refresh,initialTask,clearInitialTask} = useApp();
+  const {data,open,refresh,initialTask,clearInitialTask,navigate} = useApp();
   const english=useContext(SupplierLanguage)==='en';
   const t=useSupplierText(),supplier=data.user.role==='supplier';
   const [group,setGroup]=useState(certification),[selected,select]=useState(()=>
@@ -184,6 +180,8 @@ export default function TaskCenter({history=false, renderTask}) {
       historyRevision:revision.revision});
   }
   const active=records.filter(row=>supplier?isSupplierPending(row):row.state==='REVIEW');
+  const mineralCount=(supplier?data.mineral_pending_count:data.mineral_review_count)||0;
+  const badge=count=><span className={count>0?'task-count-positive':undefined}>{count}</span>;
   const shown=history?records:active.filter(row=>row.flow_type===group);
   const filterValues=key=>[...new Set(shown.map(row=>row[key]).filter(Boolean))];
   const historyStatuses=({flow_type:type})=>['待审核','驳回','通过',
@@ -220,7 +218,10 @@ export default function TaskCenter({history=false, renderTask}) {
     ...(!supplier?['supplier']:[]),staffReview||materialFlow?'submitted_at':'due',...(hasSupplierReturns?['review_note']:[])];
   const compactColumns=['flow_id','status_name',...(mixedList?['flow_type']:[]),...subjectColumns,
     ...(!supplier?['supplier']:[]),staffInbox||materialFlow?'submitted_at':'due',...(hasSupplierReturns?['review_note']:[])];
-  const searchLabel=surveyList?'按环保调查主题、流程编号或供应商搜索':mixedList?'按流程编号、物料、环保调查主题或供应商搜索':'按流程编号、物料编码、名称或供应商搜索';
+  const searchLabel=surveyList?'按环保调查主题、流程编号或供应商搜索':
+    mixedList?'搜索流程号、物料、品牌、型号、调查主题、供应商等':
+    materialFlow?'搜索均质编码、名称、型号、关联物料、供应商等':
+    '搜索流程号、料号、名称、品牌、型号、供应商等';
   function view(row,readOnly=false) {
     setNotice('');setEditError('');
     if(row.flow_type===material) open('material',{material:row.material_id,readOnly:supplier||readOnly,historyRevision:row.historyRevision,
@@ -267,9 +268,13 @@ export default function TaskCenter({history=false, renderTask}) {
   return <div className="flow-list">
     {notice&&<p className="supplier-success" role="status">{notice}</p>}
     <ErrorText error={editError}/>
-    {!history&&<div className="workbench-tabs" role="group" aria-label={t(terms.taskList)}>{types.map(type=>
-      <button type="button" key={type} aria-pressed={group===type} onClick={()=>setGroup(type)}>{t(type)}
-        <span>{active.filter(row=>row.flow_type===type).length}</span></button>)}</div>}
+    {!history&&<div className="workbench-tabs" role="group" aria-label={t(terms.taskList)}>
+      {types.map(type=><button type="button" key={type} aria-pressed={group===type} onClick={()=>setGroup(type)}>
+        {t(type)}{badge(active.filter(row=>row.flow_type===type).length)}</button>)}
+      <button type="button" onClick={()=>navigate('冲突矿产调查',{mineralReview:!supplier&&mineralCount>0})}>
+        {supplier?t('冲突矿产调查待办'):'冲突矿产调查 · 待人工审核'}{badge(mineralCount)}
+      </button>
+    </div>}
     <Panel title={history?'全部流程':group}>
       <SearchTable key={history?'history':group} rows={shown} cols={cols} resultTable={certificationInbox?CertificationTable:Table}
         pageSizes={certificationInbox?[10,20,30]:undefined}

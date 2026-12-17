@@ -24,14 +24,9 @@ function eventRows(events) {
 }
 
 function TaskPage({history=false}) {
-  const {data,navigate}=useApp();
-  return <>
-    {!history&&data.mineral_review_count>0&&<div className="actions">
-      <Btn onClick={()=>navigate('冲突矿产调查')}>冲突矿产调查 · 待人工审核 {data.mineral_review_count} 项</Btn>
-    </div>}
-    <TaskCenter history={history} renderTask={(task,back,readOnly)=><section className="workspace-detail">
+  return <TaskCenter history={history} renderTask={(task,back,readOnly)=><section className="workspace-detail">
     <div className="actions"><Btn quiet onClick={back}>返回流程列表</Btn></div><AdminTaskDetail key={task.id} task={task} history={history} readOnly={readOnly} onDecided={back}/>
-  </section>}/></>;
+  </section>}/>;
 }
 
 function MaterialPage() {

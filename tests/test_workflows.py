@@ -430,7 +430,7 @@ class WorkflowTest(WorkbenchCase):
             self.assertTrue(any("原件" in gap["issue"] for gap in result.get_json()["gaps"]))
 
     def test_contacts_dispatch_and_survey_filter(self):
-        contact = {"supplier": SUPPLIER, "name":"合成测试联系人", "job":"质量", "phone":"TEST-001",
+        contact = {"supplier": SUPPLIER, "name":"合成测试联系人", "job":"质量", "phone":"555-0101",
                    "email":"initial@example.invalid"}
         self.act("contact", contact, "vendor")
         cid = self.get("/api/overview", user="vendor").get_json()["contacts"][0]["id"]

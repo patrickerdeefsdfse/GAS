@@ -3,10 +3,10 @@ import {can} from './domain';
 import {Btn,Field,Table,useApp} from './ui';
 import {useCatalog,CatalogControls} from './Catalog';
 
-export default function SupplierContactDirectory({supplier=''}) {
+export default function SupplierContactDirectory({supplier='',management=false}) {
   const {data,open}=useApp();
   const [query,setQuery]=useState('');
-  const catalog=useCatalog('directory-contacts',{supplier,q:query});
+  const catalog=useCatalog('directory-contacts',{supplier,q:query,...(management?{directory:'management'}:{})});
   const filtered=query.trim()||catalog.hasColumns;
   const empty=filtered?'没有符合筛选条件的联系人。':supplier?
     '该厂商暂无可核实的联系方式。请向采购核对后新增联系人，或请供应商登录后登记。':'暂无联系人。';

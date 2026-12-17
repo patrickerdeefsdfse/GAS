@@ -113,6 +113,44 @@ class MesPcnTests(DatabaseCase):
         self.assertIn("超时",failed["message"])
         self.assertEqual(self.read()["total"],0)
 
+    @patch("mes_pcn_sync.time.sleep")
+    def test_temporary_failure_restarts_and_only_publishes_complete_pages(self, sleep):
+        import mes_pcn_sync as mes
+        first = [notice("PARTIAL", str(i), 51) for i in range(50)]
+        calls = []
+        def fetch(page):
+            calls.append(page)
+            if len(calls) == 1:
+                return first
+            if page == 2:
+                raise mes._TemporaryFailure("MES 查询返回 HTTP 503。")
+            return [notice("OK", "A", 1)]
+        self.assertEqual(sync(self.database, fetch=fetch)["status"], "success")
+        self.assertEqual(calls, [1, 2, 1])
+        sleep.assert_called_once_with(3)
+        self.assertEqual([r["code"] for r in self.read()["records"]], ["OK"])
+
+    @patch("mes_pcn_sync._QUERY_FILE")
+    @patch.dict(os.environ, {"ENV_MES_PCN_USER_CODE":"test-user"})
+    @patch("mes_pcn_sync.http.client.HTTPConnection")
+    @patch("mes_pcn_sync.time.sleep")
+    def test_null_data_is_not_an_empty_snapshot_and_retries_are_bounded(self, sleep, http, config):
+        sync(self.database, fetch=lambda page:[notice("OK","A",1)])
+        config.read_text.return_value = "00000000-0000-4000-8000-000000000001"
+        response = http.return_value.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b'{"code":0,"message":"SECRET","ObjectData":null}'
+        result = sync(self.database)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("ObjectData=null", result["message"])
+        self.assertNotIn("SECRET", result["message"])
+        self.assertEqual(http.return_value.request.call_count, 3)
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [3, 12])
+        self.assertEqual([r["code"] for r in self.read()["records"]], ["OK"])
+        response.read.return_value = b'{"code":0,"Data":[]}'
+        self.assertIn("缺少 ObjectData", sync(self.database)["message"])
+        self.assertEqual(http.return_value.request.call_count, 4)
+
     def test_invalid_or_partial_page_cannot_hide_previous_data(self):
         old = sync(self.database,fetch=lambda page:[notice("OK","A",1)])
         self.assertEqual(old["status"],"success")

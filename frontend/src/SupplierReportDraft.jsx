@@ -91,7 +91,16 @@ function mergeRohs(prior,model,sample) {
     sample_proofs:{...prior.sample_proofs,...model.sample_proofs}}}:null;
 }
 
-function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,selected,pageUrl,apply}) {
+function MsdsDateHint({field,pageUrl,onConfirm}) {
+  const t=useSupplierText();
+  if(!field?.value||!onConfirm)return null;
+  return <p className="gap-note" role="status">
+    {t('未找到明确的生效日期。')} <ReportPage url={pageUrl} page={field.page} prefix="原件"/> · {field.label} <strong>{field.value}</strong>{' '}
+    <button type="button" className="quiet" onClick={()=>onConfirm(field)}>{t('确认用作生效日期')}</button>
+  </p>;
+}
+
+function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,selected,pageUrl,apply,onConfirmDate}) {
   const t=useSupplierText();
   const {vision}=localView;
   const pages=vision.pages;
@@ -111,7 +120,7 @@ function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,
     result.merged&&(rows.length||result.observations?.length||Object.keys(result.fields||{}).some(key=>!prior.fields?.[key]))&&
       {scope:'',count:rows.length+(result.observations?.length||0),draft:{...prior,...result.merged}});
   const additionalFields=Object.fromEntries(Object.entries(result?.fields||{}).filter(([key,field])=>
-    !prior.fields?.[key]&&field?.value&&(kind!=='MSDS'||key==='issued')));
+    !prior.fields?.[key]&&field?.value&&(kind!=='MSDS'||key==='issued'&&!prior.msds_date_conflict)));
   const additionalCount=Object.keys(additionalFields).length;
   const canApply=editable&&(proposal||additionalCount>0);
 
@@ -168,6 +177,8 @@ function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,
             <option value="">{t('请选择原件样品')}</option>{sampleChoices.map(value=><option key={value}>{value}</option>)}
           </select></label>}
           <DraftTable kind={kind} rows={filtered} pageUrl={pageUrl} components={modelParts.length>0} label="模型补读结果"/>
+          {kind==='MSDS'&&editable&&!prior.msds_date_conflict&&!prior.fields?.issued&&!prior.fields?.date_candidate&&
+            <MsdsDateHint field={result.fields?.date_candidate} pageUrl={pageUrl} onConfirm={onConfirmDate}/>}
           {Object.entries(additionalFields).map(([key,field])=><p key={key} className="hint">
             {t({number:'报告编号',issued:'生效日期',issuer:'检测机构名称',conclusion:'报告结论'}[key])} · {field.raw||field.value}
           </p>)}
@@ -187,7 +198,7 @@ function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,
   </div>;
 }
 
-export default function SupplierReportDraft({kind,file,staged,current,savedSample,onCandidates,onChecked,onFields,onWorking,queueModel,canSaveWhileReading,filled=0,pendingValues=0,metadataFilled=0}) {
+export default function SupplierReportDraft({kind,file,staged,current,savedSample,onCandidates,onChecked,onFields,onConfirmDate,onWorking,queueModel,canSaveWhileReading,filled=0,pendingValues=0,metadataFilled=0}) {
   const t=useSupplierText();
   const wholeReport=kind==='TEST';
   const title=({MSDS:'MSDS',TEST:'RoHS',HALOGEN:'卤素报告',REACH:'REACH 报告'})[kind];
@@ -246,7 +257,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       setPreview({source:sourceIdentity,result});
       const pendingFull=wholeReport&&result.vision?.job?.id;
       if(pendingFull)working.current?.(true);
-      if(file&&!pendingFull)fields.current?.(result.fields||{});
+      if((file||kind==='MSDS'&&stagedSha)&&!pendingFull)fields.current?.(result.fields||{});
       const selected=result.selected_sample||(stagedSha?savedSample:'')||result.selected_part;
       const choice=draftScope(kind,result,selected||(!changed&&activeSample.current)||'');
       if(wholeReport&&selected)confirmedSample.current=selected;
@@ -370,7 +381,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
   const reviewRows=kind==='TEST'?prior?.records?.filter(row=>(row.sample||'')!==selection&&(row.value==null||row.issue))||[]:[];
   const canRetry=['TIMED_OUT','READ_ERROR'].includes(view?.read_status);
   const partial=kind!=='MSDS'&&visible.some(row=>row.value==null);
-  const fieldsShown=Object.entries(prior?.fields||{}).filter(([key])=>kind!=='MSDS'||!['number','issuer'].includes(key));
+  const fieldsShown=Object.entries(prior?.fields||{}).filter(([key])=>kind==='MSDS'?['issued','expires'].includes(key):['number','issuer','issued','expires','conclusion'].includes(key));
   const supplementing=Boolean(model?.queued||model?.loading||jobId&&!model||file&&canAuto&&view.vision.auto_approved&&!model);
   const canSupplement=!wholeReport&&!supplementing&&view?.vision?.available===true&&typeof view.vision.token==='string'&&view.vision.pages?.length>0;
   const needChoice=!supplemental&&!selection&&(kind==='MSDS'?parts.length>1:samples.length>1);
@@ -378,7 +389,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     !visible.some(row=>row.key===key&&row.value!=null&&!row.issue)):[];
   const missingFields=kind==='TEST'?Object.entries({number:'报告编号',issued:'生效日期',issuer:'检测机构名称'}).filter(([key])=>!prior?.fields?.[key]?.value).map(([,label])=>label):[];
   const canApplyStaged=Boolean(staged&&!file&&!jobId&&!needChoice&&(onCandidates&&prior?.records?.length||
-    onFields&&Object.keys(prior?.fields||{}).length));
+    onFields&&fieldsShown.length));
   const hasCandidates=Boolean(filled||metadataFilled);
   const modelStatus=model?.result?.model_status;
   const calls=model?.result?.model_call_count;
@@ -414,6 +425,9 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     </p>}
     {kind==='MSDS'&&visible.some(row=>row.cas&&!(prior.chemicals||[]).some(chemical=>chemical.cas===row.cas))&&
       <p className="gap-note">{t('部分 CAS 尚未匹配物质库。请核对原件；确需新增时，请联系麦米环保专员维护该 CAS，再提交材料。')}</p>}
+    {kind==='MSDS'&&editable&&!supplementing&&onConfirmDate&&!prior?.fields?.issued&&
+      (prior?.msds_date_conflict?<p className="gap-note">{t('原件日期无法唯一确定，请核对后手动填写生效日期。')}</p>:
+        <MsdsDateHint field={prior?.fields?.date_candidate} pageUrl={pageUrl} onConfirm={field=>onConfirmDate(field,prior?.fields?.expires)}/>)}
     {fieldsShown.length>0&&<p className="hint">
       {fieldsShown.map(([key,field])=><span className="draft-origin-field" key={key}>
         {t({number:'报告编号',issued:'签发 / 生效日期',expires:'失效日期',issuer:kind==='MSDS'?'文件出具方':'检测机构名称',conclusion:'报告结论（按原件）'}[key]||key)} {field.raw||field.value}
@@ -464,6 +478,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       if(prior.records?.length)candidates.current?.(prior,selection);
     }}>{t('把识别结果填入草稿')}</button>}
     {canSupplement&&<ModelSupplement kind={kind} sourceFile={file} storedSource={storedSource} editable={editable} localView={view} prior={prior}
+      onConfirmDate={onConfirmDate&&((field)=>onConfirmDate(field,prior?.fields?.expires))}
       selected={selection} pageUrl={pageUrl} apply={({draft,scope,rowsAdded,fields:addedFields})=>{
         if(rowsAdded)candidates.current?.(draft,scope);
         if(kind==='TEST'&&rowsAdded)confirmedSample.current=scope;

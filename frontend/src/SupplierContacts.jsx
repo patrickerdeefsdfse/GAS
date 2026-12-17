@@ -3,6 +3,7 @@ import {api,EMPTY_DISPLAY,isBlankValue,localMinute} from './domain';
 import {AnnouncementDialog as ContactDialog,supplierContactRoles} from './Communications';
 import {Btn,ErrorText,Field,Panel,SearchTable,useApp} from './ui';
 import {useSupplierText} from './SupplierLanguage';
+import {validSupplierEmail,validSupplierPhone} from './supplierFormValidation';
 
 const other='其他联系人';
 const roleTitle=role=>role==='公司负责人'?'环保部门负责人':role;
@@ -16,6 +17,8 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
   const {data,refresh}=useApp(),t=useSupplierText(),supplier=data.user.supplier;
   const [dialog,setDialog]=useState(null),[draft,setDraft]=useState(null),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[notice,setNotice]=useState('');
+  const [checked,check]=useState({});
+  const phoneIssue=draft&&!validSupplierPhone(draft.phone),emailIssue=draft&&!validSupplierEmail(draft.email);
   const roleRecords=(data.role_contacts||[]).filter(r=>r.supplier===supplier);
   const ordered=supplierContactRoles.flatMap(role=>roleRecords.filter(r=>r.role===role));
   const rows=[...ordered,...contacts].map((r,i)=>({...r,seq:i+1,job:r.role?t(roleTitle(r.role)):r.job,
@@ -33,6 +36,7 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
   const vacant=supplierContactRoles.filter(role=>!roleRecords.some(r=>r.role===role));
   function edit(row,role){
     const type=row?.role||(row?other:role||vacant[0]||other);
+    check(row?{phone:true,email:true}:{});
     setDraft({type,name:row?.name||'',email:row?.email||'',phone:row?.phone||'',job:row?.job||'',
       gender:row?.gender||'',remark:row?.remark||'',mail_enabled:Boolean(row?.mail_enabled??mailDefault(type))});
     setDialog({mode:row?'edit':'add',row});setError('');setNotice('');
@@ -58,6 +62,11 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
   }
   function save(event){
     event.preventDefault();
+    if(phoneIssue||emailIssue){
+      check({phone:true,email:true});
+      event.currentTarget.querySelector(phoneIssue?'input[type=tel]':'input[type=email]')?.focus();
+      return;
+    }
     const {type,job,...person}=draft;
     if(type===other)return update('/api/action/contact',{...person,supplier,job,id:dialog.row?.id},'联系人已保存。');
     return update('/api/supplier/role-contact',{...person,role:type},'联系人已保存。');
@@ -85,8 +94,8 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
         <strong>{t(roleTitle(role))}</strong>
         <span>{t(missing.includes(role)?'待完善':'已填写')}</span>
         <button type="button" className="link" disabled={busy}
-          aria-label={t(missing.includes(role)?'填写':'修改')+' '+t(roleTitle(role))}
-          onClick={()=>edit(rows.find(row=>row.role===role),role)}>{t(missing.includes(role)?'填写':'修改')}</button>
+          aria-label={t(vacant.includes(role)?'填写':'修改')+' '+t(roleTitle(role))}
+          onClick={()=>edit(rows.find(row=>row.role===role),role)}>{t(vacant.includes(role)?'填写':'修改')}</button>
       </li>)}</ul>
       <h3>{t('第 2 步 · 确认并解锁业务功能')}</h3>
       <p role="status">{t(readyToConfirm?'三组资料已齐，请确认当前联系方式。':'三组负责人资料填写完整后，即可确认。')}</p>
@@ -120,7 +129,7 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
       </dl>
       {confirmation.actor&&<p>{t('确认人')} {confirmation.actor} · IP {isBlankValue(confirmation.peer)?EMPTY_DISPLAY:confirmation.peer}</p>}
       {missing.length>0&&<div id="missing-role-contacts" className="actions">
-        {missing.map(role=><Btn quiet disabled={busy} key={role} onClick={()=>edit(rows.find(r=>r.role===role),role)}>{t('填写')+t(roleTitle(role))}</Btn>)}
+        {missing.map(role=><Btn quiet disabled={busy} key={role} onClick={()=>edit(rows.find(r=>r.role===role),role)}>{t(vacant.includes(role)?'填写':'修改')+' '+t(roleTitle(role))}</Btn>)}
       </div>}
       <Btn disabled={busy||!readyToConfirm} onClick={confirm}>确认当前联系方式</Btn>
     </Panel>}
@@ -130,8 +139,14 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
           options={[...new Set([draft.type,...vacant,other])].map(role=>[role,roleTitle(role)])}
           onChange={type=>setDraft(prev=>({...prev,type,mail_enabled:mailDefault(type)}))}/>
         <Field label="姓名" required maxLength={120} value={draft.name} onChange={v=>change('name',v)}/>
-        <Field label="电话" required type="tel" maxLength={60} value={draft.phone} onChange={v=>change('phone',v)}/>
-        <Field label="邮箱" required type="email" maxLength={254} value={draft.email} onChange={v=>change('email',v)}/>
+        <div><Field label="电话" required type="tel" maxLength={60} value={draft.phone} onChange={v=>change('phone',v)}
+          placeholder="13800000000 / 0755-12345678 转 123" onBlur={()=>check(c=>({...c,phone:true}))}
+          aria-invalid={!!(checked.phone&&phoneIssue)} aria-describedby={checked.phone&&phoneIssue?'contact-phone-error':undefined}/>
+          {checked.phone&&phoneIssue&&<small className="error-msg" id="contact-phone-error" role="alert">{t('请填写有效的手机号或座机号码，国际号码请加国家区号。')}</small>}</div>
+        <div><Field label="邮箱" required type="email" maxLength={254} value={draft.email} onChange={v=>change('email',v)}
+          placeholder="name@example.com" onBlur={()=>check(c=>({...c,email:true}))} onInvalid={()=>check(c=>({...c,email:true}))}
+          aria-invalid={!!(checked.email&&emailIssue)} aria-describedby={checked.email&&emailIssue?'contact-email-error':undefined}/>
+          {checked.email&&emailIssue&&<small className="error-msg" id="contact-email-error" role="alert">{t('邮箱格式无效')}</small>}</div>
         {draft.type===other&&<Field label="职务" required maxLength={120} value={draft.job} onChange={v=>change('job',v)}/>}
         <Field label="性别" value={draft.gender} options={[[ '', '未填写'],'男','女']} onChange={v=>change('gender',v)}/>
         <label className="wide">{t('备注')}<textarea rows={2} maxLength={500} value={draft.remark} onChange={e=>change('remark',e.target.value)}/></label>

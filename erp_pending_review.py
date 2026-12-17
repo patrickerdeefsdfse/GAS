@@ -76,7 +76,9 @@ def _tokens(kind,rec):
 
 
 def _lookup_parts(db,known,codes):
-    unknown=sorted(codes-known.keys()-{""})
+    # Subtracting a dict_keys view traverses every item accumulated so far
+    # for every small incoming batch. Probe just this batch instead.
+    unknown=sorted(code for code in codes if code and code not in known)
     for i in range(0,len(unknown),500):
         part=unknown[i:i+500]
         marks=",".join("?" for _ in part)
@@ -103,6 +105,12 @@ def _assess(db,kind,rec,keys,known):
     if kind not in ("syncpartsupplierrel","syncflow"):
         return "other",item,None
     if item and not known[item]: return "item",item,None
+    # Match erp_legacy_mapping.project_row on both the read-only report and
+    # automatic reassessment. Preserve business codes (including leading zeros).
+    numeric={k:str(v) for k,v in rec.items()
+             if k in ("ID","PART_ID","MPN_ID","MPN_MODEL_ID") and type(v) is int and v>=0}
+    if numeric:
+        rec={**rec,**numeric}
     try:
         native,rel,catalog=source.resolve_source(db,rec)
         identity=tuple(native[k] for k in ("item","supplier","mpn","brand"))
@@ -112,7 +120,8 @@ def _assess(db,kind,rec,keys,known):
                    if rec.get(k) not in ("",None)}
             if len(flags)>1: return "other",item,None
             if rel: return "existing",item,identity
-            if not active or catalog.get("active") is False:
+            if (not active or catalog.get("active") is False or not
+                    one(db,"select 1 from supplier_master where code=? and active=1",native["supplier"])):
                 return "inactive",item,None
             return "ready",item,identity
         if rel is None: return "supply",item,None
@@ -159,7 +168,7 @@ def _snapshot(db,start,end):
         for msg in messages:
             last_id=msg["id"]
             kind=msg["kind"]
-            requests=json.loads(msg["raw_payload"])["REQUESTS"]
+            requests=json.loads(msg["raw_payload"].lstrip("\ufeff"))["REQUESTS"]
             outcomes=json.loads(msg["result"])["rows"]
             require(len(requests)==len(outcomes),"归档回执行数与原报文不符，请核对原批次")
             pending_rows=[(i,rec,out) for i,(rec,out) in enumerate(zip(requests,outcomes),1) if out.get("status")=="PENDING"]

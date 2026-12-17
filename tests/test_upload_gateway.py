@@ -1,4 +1,4 @@
-"""Browser FormData imports on the same site and the approved HTTPS upload origin."""
+"""Same-origin FormData imports must work without any port change or browser preflight."""
 import json
 from contextlib import closing
 from io import BytesIO
@@ -43,22 +43,19 @@ class UploadGatewayTest(WorkbenchCase):
         client = self.clients[user] if user else self.app.test_client()
         return client.post(url, data=data, headers=headers, query_string=metadata)
 
-    def test_only_approved_cross_origin_uploads_pass_preflight(self):
+    def test_uploads_do_not_advertise_or_grant_cross_port_access(self):
         client = self.app.test_client()
         ready = client.get(READY, base_url=HOST, headers={"Origin": UI})
-        self.assertEqual(ready.status_code, 200)
-        self.assertEqual(ready.json, {"upload": "gpm-multipart-v1"})
-        self.assertEqual(ready.headers.get("Access-Control-Allow-Origin"), UI)
+        self.assertNotIn("Access-Control-Allow-Origin", ready.headers)
+        self.assertNotEqual(ready.json, {"upload": "gpm-multipart-v1"})
         incoming = {"Origin": UI, "Access-Control-Request-Method": "POST",
                     "Access-Control-Request-Headers": "x-workbench"}
-        for url in (CSV, PREVIEW, COMPONENTS, STAGE, "/api/admin/announcement", "/api/action/template"):
+        for url in (CSV, PREVIEW, COMPONENTS, STAGE, "/api/admin/announcement", "/api/action/template",
+                    "/api/minerals/resources", "/api/minerals/suppliers/preview"):
             with self.subTest(url=url):
                 res = client.options(url, base_url=HOST, headers=incoming)
-                self.assertEqual(res.status_code, 204)
-                self.assertEqual(res.headers.get("Access-Control-Allow-Origin"), UI)
-                self.assertEqual(res.headers.get("Access-Control-Allow-Credentials"), "true")
-                self.assertEqual(res.headers.get("Access-Control-Allow-Methods"), "POST")
-                self.assertIn("x-workbench", res.headers.get("Access-Control-Allow-Headers", "").lower())
+                self.assertNotIn("Access-Control-Allow-Origin", res.headers)
+                self.assertNotIn("Access-Control-Allow-Credentials", res.headers)
         for url, host, extra in (
             (CSV, HOST, {"Origin": "https://gpm.megmeet.com.example.org:7443"}),
             (PREVIEW, HOST, {"Origin": "http://gpm.megmeet.com:7443"}),
@@ -77,7 +74,7 @@ class UploadGatewayTest(WorkbenchCase):
         unauth = client.post(CSV, base_url=HOST, headers={**HEADERS, "Origin": UI},
                              data={"file": (BytesIO(TSD), "test.csv")})
         self.assertEqual(unauth.status_code, 401)
-        self.assertEqual(unauth.headers.get("Access-Control-Allow-Origin"), UI)
+        self.assertNotIn("Access-Control-Allow-Origin", unauth.headers)
         self.assertNotIn("company_encrypted_upload", str(unauth.json))
         legacy = client.post(CSV, base_url=HOST, headers={**HEADERS, "Origin": UI}, json={"csv": "ignored"})
         self.assertNotIn("Access-Control-Allow-Origin", legacy.headers)

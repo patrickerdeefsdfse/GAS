@@ -1,6 +1,15 @@
 // Supplier material declarations, report reading and certification workflows.
 // Exemption descriptions use the corresponding English scope from the supplied RoHS catalog.
 export const flowEnglish = {
+  "正在读取报告…": "Reading reports…",
+  "供应商名称（报告所列）": "Supplier / applicant on report",
+  "测试样品名称": "Test sample name",
+  "样品型号": "Sample model",
+  "原材料名称": "Raw material name",
+  "对比项": "Field",
+  "对比结果": "Comparison",
+  "未识别的项目请核对上方报告原件。": "Check the original reports above for any unread fields.",
+  "MSDS 成分对比 · 第": "MSDS composition comparison · Version",
   "阴极射线管（CRT）玻璃中的铅": "Lead in glass of cathode ray tubes",
   "荧光灯管玻璃中的铅（≤0.2 wt%）": "Lead in glass of fluorescent tubes not exceeding 0,2 % by weight",
   "钢中作为合金元素的铅（≤0.35 wt%，含切削用钢及镀锌钢）": "Lead as an alloying element in steel for machining purposes and in galvanised steel containing up to 0,35 % lead by weight",
@@ -389,6 +398,9 @@ export const flowEnglish = {
   "确认批量关联": "Confirm bulk linking",
   "筛选其他物料": "Filter other items",
   "签发 / 生效日期": "Issue / effective date",
+  "未找到明确的生效日期。": "No explicit effective date was found.",
+  "确认用作生效日期": "Confirm as effective date",
+  "原件日期无法唯一确定，请核对后手动填写生效日期。": "Check the ambiguous dates on the original and enter the effective date manually.",
   "红色": "Red",
   "结构来源料号": "Source item",
   "绿色": "Green",

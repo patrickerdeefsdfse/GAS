@@ -59,6 +59,38 @@ class FeedbackPortalTest(DatabaseCase):
         for invalid in ({"page":"0"},{"page":"1.5"},{"page":"9"*20},{"query":"a"*257}):
             self.assertEqual(self.reviewer.get(path,query_string=invalid).status_code,400)
 
+    def test_survey_return_only_needs_a_note_and_preserves_corrections(self):
+        self.post(self.reviewer,"/api/admin/survey",{"title":"QA","prompt":"请反馈",
+                  "suppliers":["QA-V1"],"due":date.today().isoformat()})
+        task=self.v1.get("/api/overview").json["tasks"][0]["id"]
+        detail=lambda: self.v1.get(f"/api/tasks/{task}").json
+        self.post(self.v1,"/api/action/receive",{"task":task})
+        self.post(self.v1,"/api/action/survey_reply",{"task_id":task,"response":"初次"})
+        ref={"task_id":task,"expected_round":detail()["review_stage"]["round_token"]}
+        self.post(self.reviewer,"/api/reviews/start",ref)
+        action="/api/admin/survey_review"
+        for invalid in ("   ","字"*2001):
+            self.post(self.reviewer,action,{**ref,"approve":False,"reason":invalid},400)
+        self.post(self.admin,action,{**ref,"approve":False,"reason":"其他审核人"},400)
+        self.post(self.reviewer,action,{**ref,"approve":False,"reason":"错误轮次","expected_round":"old"},400)
+        self.assertIsNone(detail()["rectification"])
+        note="请补充客户要求的证明材料。"
+        self.post(self.reviewer,action,{**ref,"approve":False,"reason":" "+note+" "})
+        returned=detail()
+        self.assertEqual(returned["task"]["review_note"],note)
+        self.assertEqual(returned["flow_records"][-1]["note"],note)
+        case=returned["rectification"]
+        self.assertEqual((case["target"],case["category"],case["checklist"]),("","",[note]))
+        response={"task_id":task,"response":"已补充"}
+        self.post(self.v1,"/api/action/survey_reply",response,400)
+        self.post(self.v1,"/api/action/survey_reply",{**response,"correction_note":"核对完成"})
+        updated=detail()
+        self.assertEqual(updated["rectification"]["differences"],
+                         [{"field":"调查反馈","before":"初次","after":"已补充"}])
+        self.post(self.reviewer,action,{"task_id":task,"approve":True,
+                                        "expected_round":updated["review_stage"]["round_token"]})
+        self.assertEqual(detail()["task"]["state"],"CLOSED")
+
     def post(self,client,path,data,status=200):
         reply=client.post(path,json=data,headers=HEADERS)
         self.assertEqual(reply.status_code,status,reply.get_json())

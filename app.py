@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 from threading import Timer
 
-from upload_gateway import check_upload, preflight, upload_headers, upload_payload, upload_route
+from upload_gateway import check_upload, upload_payload, upload_route
 from flask import Flask, Response, g, jsonify, request, send_file, session
 from werkzeug.exceptions import HTTPException
 from auth_sessions import LIFETIME_SECONDS, new_session, revoke_session, session_is_active
@@ -165,10 +165,6 @@ def app_for(path, ticket=None):
             actor = TOKEN_ACTOR["name"] if legacy else "erp-token"
         g.user = {"name": actor, "role": "integration", "supplier": ""}
 
-    @app.get("/api/uploads/ready")
-    def uploads_ready():
-        return jsonify(upload="gpm-multipart-v1")
-
     @app.before_request
     def before():
         start_request()
@@ -184,10 +180,6 @@ def app_for(path, ticket=None):
             return authorize_direct_erp(legacy=True)
         if not request.path.startswith("/api/"):
             return
-        if request.endpoint=="uploads_ready":
-            return
-        if request.method=="OPTIONS" and upload_route():
-            return preflight()
         if request.path=="/api/auth/options" or request.path.startswith("/api/iam/"):
             return
         erp_direct = erp_auth == "direct" and request.path.startswith("/api/erp/v1/")
@@ -214,7 +206,7 @@ def app_for(path, ticket=None):
         if request.method == "POST" and not (multipart_report or mineral_binary):
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
-        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_comparison", "import_components", "stage_material_pdf", "rd_import")
+        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "import_components", "stage_material_pdf", "rd_import")
                     or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
@@ -283,7 +275,6 @@ def app_for(path, ticket=None):
     @app.after_request
     def finish(response):
         response = format_erp_response(response)
-        upload_headers(response)
         if hasattr(g,"db"):
             if response.status_code<400:
                 g.db.commit()
@@ -305,7 +296,7 @@ def app_for(path, ticket=None):
         response.headers["X-Content-Type-Options"]="nosniff"
         response.headers["Referrer-Policy"]="no-referrer"
         response.headers["Cache-Control"]="no-store"
-        response.headers["Content-Security-Policy"]="default-src 'self'; connect-src 'self' https://gpm.megmeet.com:443; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+        response.headers["Content-Security-Policy"]="default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
         return response
 
     @app.teardown_request
@@ -1166,6 +1157,17 @@ def app_for(path, ticket=None):
         from supplier_interpretation import attach
         attach(draft,kind,app.secret_key,db=g.db)
         return jsonify(draft)
+
+    @app.post("/api/report-identity/<int:report_id>")
+    def report_identity(report_id):
+        if not employee() and g.user["role"]!="supplier":
+            abort(403)
+        from rohs_identity import read_identity
+        try:
+            fields=read_identity(g.db,g.user,report_id)
+        except ValueError as exc:
+            raise Problem("未能读取报告，请核对原件。") from exc
+        return jsonify(fields=fields)
 
     @app.post("/api/report-review/<int:report_id>")
     def report_review(report_id):

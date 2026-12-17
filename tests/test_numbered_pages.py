@@ -1,12 +1,43 @@
 """Direct page jumps, cursor compatibility, and a stable viewport when new rows arrive."""
+from collections import OrderedDict
 from contextlib import closing
 import time
+from unittest.mock import patch
 
-from core import connect
+from core import audit, connect
+from database import Postgres
+import substances
 from test_workflows import WorkbenchCase
 
 
 class NumberedPages(WorkbenchCase):
+    def test_postgres_count_cache_checks_metadata_and_expiry(self):
+        db=object.__new__(Postgres)
+        db.url="postgresql:///one"
+        stamp={"username":"tester","oid":12,"ins":0,"edits":0}
+        counts=[]
+        def read(_db,sql):
+            if sql==substances._TOTAL_SQL:
+                counts.append(1)
+                return {"n":4300000+len(counts)}
+            return stamp.copy()
+        with patch.object(substances,"_TOTALS",OrderedDict()),patch.object(substances,"one",read), \
+             patch.object(substances.time,"monotonic",return_value=10) as now:
+            total=lambda: substances._chemical_total(db)
+            self.assertEqual((total(),total()),(4300001,4300001))
+            stamp["edits"]+=1
+            self.assertEqual(total(),4300002)
+            stamp["ins"]+=1
+            self.assertEqual(total(),4300003)
+            stamp["oid"]+=1
+            self.assertEqual(total(),4300004)
+            db.url="postgresql:///two"
+            self.assertEqual(total(),4300005)
+            now.return_value+=substances._TOTAL_TTL
+            self.assertEqual(total(),4300006)
+            stamp.clear()  # a writable transaction cannot seed or read this cache
+            self.assertEqual((total(),total()),(4300007,4300008))
+
     def test_logs_do_not_shift_and_legacy_cursor_still_works(self):
         with closing(connect(self.database)) as db,db:
             db.executemany("insert into audit(actor,action) values('paging-reviewer',?)",
@@ -50,6 +81,11 @@ class NumberedPages(WorkbenchCase):
         last=self.get(url,{**args,"page":3}).json
         self.assertEqual([r["cas"] for r in last["chemicals"]],[f"{i}-00-0" for i in range(10020,10024)])
         self.assertIsNone(last["next_cursor"])
+        self.assertEqual(self.get(url,args).json["total"],24)
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into chemical values('50-00-0','Test CAS')")
+            audit(db,"test","新增CAS物质字典",{"cas":"50-00-0"})
+        self.assertEqual(self.get(url,{**args,"page":1}).json["total"],25)
         for invalid in ("0","2.5","100000001","abc",""):
             self.get(url,{**args,"page":invalid},status=400)
         self.get(url,{**args,"page":1},user="vendor",status=403)

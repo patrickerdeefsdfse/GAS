@@ -35,6 +35,10 @@ class SyncError(ValueError):
     """Only these curated error messages may appear in the workbench."""
 
 
+class _TemporaryFailure(SyncError):
+    """A read-only request can be retried without publishing a partial snapshot."""
+
+
 class _TotalChanged(SyncError):
     """Different pages in a single read advertised different record counts."""
 
@@ -72,6 +76,8 @@ def fetch_page(page):
         with closing(http.client.HTTPConnection(_HOST, 9080, timeout=15)) as conn:
             conn.request("POST", path, json.dumps(body).encode(), {"Content-Type": "application/json"})
             with conn.getresponse() as response:
+                if response.status in (502, 503, 504):
+                    raise _TemporaryFailure(f"MES 查询返回 HTTP {response.status}。")
                 if response.status != 200:
                     raise SyncError(f"MES 查询返回 HTTP {response.status}。")
                 raw = response.read(_MAX_PAGE_BYTES + 1)
@@ -81,12 +87,16 @@ def fetch_page(page):
     except SyncError:
         raise
     except (OSError, http.client.HTTPException):
-        raise SyncError("连接 MES 失败或超时。") from None
+        raise _TemporaryFailure("连接 MES 失败或超时。") from None
     except (ValueError, RecursionError):
         raise SyncError("MES 响应不是有效的 JSON。") from None
     if not isinstance(payload, dict) or type(payload.get("code")) is not int or payload["code"] != 0:
         raise SyncError("MES 未成功执行 PCN 查询，请核对查询权限及接口状态。")
-    return payload.get("ObjectData")
+    if "ObjectData" not in payload:
+        raise SyncError("MES 响应缺少 ObjectData 字段，请核对 PCN 查询接口。")
+    if payload["ObjectData"] is None:
+        raise _TemporaryFailure("MES 返回成功，但 PCN 数据为空值（ObjectData=null）。请联系 MES 管理员核对查询结果与权限。")
+    return payload["ObjectData"]
 
 
 def _row(source):
@@ -123,12 +133,21 @@ def _row(source):
 
 def _snapshot(fetch):
     deadline = time.monotonic() + _BUDGET
-    for attempt in range(2):
+    # Always restart at page one. An earlier page may have changed while offline.
+    retries = iter((3, 12))
+    changed_once = False
+    while True:
         try:
             return _read_pages(fetch, deadline)
         except _TotalChanged:
-            if attempt:
+            if changed_once:
                 raise
+            changed_once = True
+        except _TemporaryFailure:
+            delay = next(retries, None)
+            if delay is None or time.monotonic() + delay >= deadline:
+                raise
+            time.sleep(delay)
 
 
 def _read_pages(fetch, deadline):

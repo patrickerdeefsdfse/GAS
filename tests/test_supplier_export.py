@@ -108,6 +108,38 @@ class SupplierExportTests(DatabaseCase):
             self.assertEqual(result[1][9],"旧系统待核实")
             self.assertNotIn("旧联系人",str(result))
 
+    def test_management_scope_filters_before_paging_totals_contacts_and_export(self):
+        with closing(connect(self.database)) as db,db:
+            for code in ("319999","900001","902762","9027620","531111","531112","QA-TEST"):
+                db.execute("insert into supplier_master(code,name,source,active,address,synced_at) values (?,?,'ERP',?,'','')",
+                           (code,"示例厂 "+code,int(code!="531112")))
+                db.execute("insert into account(name,role,supplier,salt,digest,enabled) values(?,'supplier',?,?,?,?)",
+                           (code,code,b"salt",b"NEVER_EXPORT",int(code!="QA-TEST")))
+                db.execute("insert into contact(supplier,name,email,job) values(?,'示例联系人','hidden@example.invalid','Quality')",(code,))
+        def catalog(kind="suppliers",**filters):
+            result=self.client.get("/api/catalog/"+kind,query_string=filters)
+            self.assertEqual(result.status_code,200)
+            return result.json
+        selection={"directory":"management","activity":"all"}
+        first=catalog(**selection,limit=2)
+        self.assertEqual(first["total"],3)
+        self.assertEqual(first["activity_summary"]["enabled"],2)
+        self.assertEqual(first["activity_summary"]["pending_activation"],2)
+        second=catalog(**selection,limit=2,page=2,activity_summary="0")
+        expected=["531111","902762","QA-TEST"]
+        self.assertEqual([r["code"] for r in first["rows"]+second["rows"]],expected)
+        self.assertEqual(first["rows"][0]["contact_names"],"示例联系人")
+        self.assertEqual([r[0] for r in list(self.download(**selection).values)[1:]],expected)
+        self.assertEqual(catalog(**selection,q="319999")["total"],0)
+        self.assertEqual(catalog(**selection,account="disabled")["rows"][0]["code"],"QA-TEST")
+        self.assertEqual(catalog(**selection,columns=json.dumps({"code":"902762"}))["total"],1)
+        self.assertEqual(catalog("directory-contacts",directory="management")["total"],3)
+        self.assertEqual(catalog("directory-contacts",directory="management",supplier="00000")["total"],0)
+        self.assertEqual(catalog("directory-contacts",supplier="00000")["total"],1)
+        self.assertEqual(catalog(target_q="319999",active=1)["total"],1)
+        self.assertEqual(catalog(q="531112")["total"],1)
+        self.assertEqual(catalog()["total"],12)
+
     def test_role_validation_and_invalid_filter_fail_closed(self):
         for name in ("reader","machine","00000"):
             client=self.app.test_client()

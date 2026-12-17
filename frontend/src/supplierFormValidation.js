@@ -1,3 +1,33 @@
+// Match communications.contact_fields for both role contacts and other contacts.
+export function validSupplierPhone(value) {
+  const phone=value.normalize('NFKC').trim();
+  let main=phone.replace(/ *(?:转(?:分机)?|分机|ext(?:ension)?\.?|x|#) *[:.]? *[0-9]{1,6}$/i,'');
+  if(main===phone)main=main.replace(/^((?:(?:\+|00)?86[ -]?)?\(?0?[1-9][0-9]{1,2}\)?[ -][0-9]{7,8})-[0-9]{1,6}$/,'$1');
+  if(!/^\+?[0-9(][0-9() .-]*[0-9]$/.test(main)||/[-.] *[-.]/.test(main))return false;
+  if(/[()]/.test(main)&&!/^[^()]*\([0-9]{1,5}\)[^()]+$/.test(main))return false;
+  let number=main.replace(/[() .-]/g,'');
+  const international=/^(\+|00)/.test(number);
+  if(international){
+    number=number.replace(/^(\+|00)/,'');
+    if(!/^[1-9][0-9]{6,14}$/.test(number))return false;
+    if(!number.startsWith('86'))return new Set(number).size>1;
+  }
+  const chinaCode=number.startsWith('86')&&(international||number.length>11);
+  if(chinaCode)number=number.slice(2);
+  if(/^1[3-9][0-9]{9}$/.test(number))return true;
+  if(!chinaCode&&/^[2-9][0-9]{6,7}$/.test(number))return new Set(number).size>1;
+  if(!chinaCode&&!number.startsWith('0'))return false;
+  return /^0?(?:10|[2-9][0-9]{1,2})[0-9]{7,8}$/.test(number);
+}
+
+export function validSupplierEmail(value) {
+  const parts=value.trim().split('@');
+  if(parts.length!==2||parts[0].length>64||!parts[0].split('.').every(part=>/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+$/.test(part)))return false;
+  const labels=parts[1].split('.');
+  return labels.length>=2&&labels.every(part=>/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(part))
+    &&/^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/i.test(labels.at(-1));
+}
+
 // Browsers choose built-in validation messages using the browser's own language.
 function englishValidationMessage(input) {
   const v=input.validity;

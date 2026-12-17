@@ -1,8 +1,12 @@
 """Local CAS dictionary lookup and reviewed, source-attributed CSV imports."""
 import csv
+import hashlib
 import io
 import re
+import threading
+import time
 import unicodedata
+from collections import OrderedDict
 
 from core import audit, one, require, rows
 from database import Postgres
@@ -153,13 +157,42 @@ def exact_chemical_names(db, term, escaped, limit):
         term, escaped + " [cas %]", term, term, term, term, limit)
 
 
+_TOTALS = OrderedDict()
+_TOTALS_LOCK = threading.Lock()
+_TOTAL_TTL = 120
+_TOTAL_SQL = "select count(*) as n from chemical where cas<>'/'"
+
+
 def _chemical_total(db):
-    if isinstance(db, Postgres):
-        est = one(db, "select reltuples::bigint as n from pg_class where oid='chemical'::regclass")
-        if est and est["n"] is not None and est["n"] >= 10000:
-            has_other = 1 if one(db, "select 1 from chemical where cas='/'") else 0
-            return max(0, int(est["n"]) - has_other)
-    return one(db, "select count(*) as n from chemical where cas<>'/'")["n"]
+    """Reuse only exact counts in read-only PostgreSQL snapshots."""
+    if not isinstance(db, Postgres):
+        return one(db, _TOTAL_SQL)["n"]
+    # PostgreSQL statistics can lag a commit. The audit entries are committed
+    # together with dictionary edits and imports, so also check those directly.
+    stamp = one(db, """select current_user as username, c.oid, c.relfilenode,
+                     pg_relation_size(c.oid) as bytes, pg_stat_get_tuples_inserted(c.oid) as ins,
+                     pg_stat_get_tuples_deleted(c.oid) as del, pg_stat_get_tuples_updated(c.oid) as upd,
+                     (select count(*) from audit where action in
+                        ('chemical','导入CAS物质字典','新增CAS物质字典')) as edits
+                  from pg_class c where c.oid='chemical'::regclass
+                     and current_setting('transaction_read_only')='on'
+                     and current_setting('track_counts')='on'""")
+    if not stamp:
+        return one(db, _TOTAL_SQL)["n"]
+    key = (hashlib.sha256(db.url.encode()).digest(), stamp["username"], stamp["oid"])
+    now = time.monotonic()
+    with _TOTALS_LOCK:
+        entry = _TOTALS.get(key)
+        if entry and now < entry[0] and entry[1] == stamp:
+            _TOTALS.move_to_end(key)
+            return entry[2]
+    total = one(db, _TOTAL_SQL)["n"]
+    with _TOTALS_LOCK:
+        _TOTALS[key] = (now + _TOTAL_TTL, stamp, total)
+        _TOTALS.move_to_end(key)
+        while len(_TOTALS) > 16:
+            _TOTALS.popitem(last=False)
+    return total
 
 
 def browse_chemicals(db, after, limit=100, number=None):
@@ -176,10 +209,8 @@ def browse_chemicals(db, after, limit=100, number=None):
     result = {"chemicals":with_aliases(db,page), "next_cursor":page[-1]["cas"] if len(records)>limit else None}
     if number is not None:
         result["page"]=position
-        if position==1:
-            result["total"]=one(db,"select count(*) as n from chemical where cas<>'/'")["n"]
-    elif not after:
-        result["total"] = _chemical_total(db)
+    if (number is not None and position==1) or (number is None and not after):
+        result["total"] = len(page) if len(records)<=limit else _chemical_total(db)
     return result
 
 

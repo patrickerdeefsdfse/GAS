@@ -10,6 +10,8 @@
 .flow-list .row-more dd { margin-bottom: .55rem; }
 .flow-list .row-more dt { color: var(--muted); }
 .flow-list .workbench-tabs button { min-height: 44px; }
+.flow-list .workbench-tabs button span { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.flow-list .workbench-tabs button .task-count-positive { color: #b42318; background: #ffebe8; font-weight: 700; }
 .flow-list .sticky-actions :is(button, summary) { white-space: nowrap; }
 
 .review-basis {

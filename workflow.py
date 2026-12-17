@@ -693,11 +693,10 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         db.execute("update task set state='CLOSED' where id=?",(t["id"],))
         result = a
     elif action=="contact":
-        from communications import save_contact_preferences
+        from communications import contact_fields, save_contact_preferences
         supplier = owned(string(d,"supplier"),user)
-        email = string(d,"email")
-        require(re.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+",email),"邮箱格式无效")
-        values = (supplier,string(d,"name"),string(d,"job"),email,string(d,"phone"))
+        name, email, phone = contact_fields(d)
+        values = (supplier,name,string(d,"job"),email,phone)
         changed=True
         if d.get("id"):
             contact_id=int(d["id"])

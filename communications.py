@@ -106,6 +106,51 @@ def expire_announcements(db, now):
             db.execute("update announcement set published_at=null where id=?", (note["id"],))
 
 
+def supplier_phone_valid(phone):
+    """Validate structure only. Keep the entered formatting for display and dialing."""
+    phone = unicodedata.normalize("NFKC", phone).strip()
+    main = re.sub(r" *(?:转(?:分机)?|分机|ext(?:ension)?\.?|x|#) *[:.]? *[0-9]{1,6}$", "", phone, flags=re.I)
+    # A trailing group may be an extension on an area-code landline.
+    if main == phone:
+        main = re.sub(r"^((?:(?:\+|00)?86[ -]?)?\(?0?[1-9][0-9]{1,2}\)?[ -][0-9]{7,8})-[0-9]{1,6}$", r"\1", main)
+    if not re.fullmatch(r"\+?[0-9(][0-9() .-]*[0-9]", main):
+        return False
+    if "(" in main or ")" in main:
+        if not re.fullmatch(r"[^()]*\([0-9]{1,5}\)[^()]+", main):
+            return False
+    if re.search(r"[-.] *[-.]", main):
+        return False
+    number = re.sub(r"[() .-]", "", main)
+    international = number.startswith(("+", "00"))
+    if international:
+        number = number[1:] if number[0] == "+" else number[2:]
+        if not re.fullmatch(r"[1-9][0-9]{6,14}", number):
+            return False
+        if not number.startswith("86"):
+            return len(set(number)) > 1
+    china_code = number.startswith("86") and (international or len(number) > 11)
+    if china_code:
+        number = number[2:]
+    if re.fullmatch(r"1[3-9][0-9]{9}", number):
+        return True
+    if not china_code and re.fullmatch(r"[2-9][0-9]{6,7}", number):
+        return len(set(number)) > 1
+    if not china_code and not number.startswith("0"):
+        return False
+    return bool(re.fullmatch(r"0?(?:10|[2-9][0-9]{1,2})[0-9]{7,8}", number))
+
+
+def supplier_email_valid(email):
+    local, _, host = email.partition("@")
+    if not (0 < len(local) <= 64 and all(re.fullmatch(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+", part)
+                                        for part in local.split("."))):
+        return False
+    labels = host.split(".")
+    return (len(labels) >= 2 and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part)
+                                    for part in labels)
+            and bool(re.fullmatch(r"[a-z]{2,63}|xn--[a-z0-9-]+", labels[-1], re.I)))
+
+
 def contact_fields(data, *, phone_required=True):
     values = []
     for key, label, limit in (("name","姓名",120), ("email","邮箱",254), ("phone","电话",60)):
@@ -116,7 +161,11 @@ def contact_fields(data, *, phone_required=True):
         require(isinstance(value, str) and 0 < len(value.strip()) <= limit and value.strip().isprintable(),
                 f"请填写有效的{label}")
         values.append(value.strip())
-    require(re.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+", values[1]), "邮箱格式无效")
+    if phone_required:
+        require(supplier_phone_valid(values[2]), "请填写有效的手机号或座机号码，国际号码请加国家区号。")
+        require(supplier_email_valid(values[1]), "邮箱格式无效")
+    else:
+        require(re.fullmatch(r"[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+", values[1]), "邮箱格式无效")
     return values
 
 

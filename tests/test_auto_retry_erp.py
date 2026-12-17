@@ -138,6 +138,39 @@ class AutoRetryTests(DatabaseCase):
         self.assertEqual(one(self.db, "select count(*) n from erp_bom_snapshot")["n"], 2)
         self.assert_no_dispatch()
 
+    def test_lookup_pages_do_not_merge_or_reorder_messages(self):
+        parents = [f"PN-{n:02d}" for n in range(11)]
+        for parent in parents:
+            self.send("syncbom", parent, bom(parent))
+        self.items("C", *parents[1:])
+        with patch("auto_retry_erp._lookup_parts", wraps=auto_retry_erp._lookup_parts) as lookup:
+            plan = self.retry()
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual((plan["checked"], plan["ready"]), (11, 10))
+        self.assertEqual(self.retry(apply=True, limit=1)["applied"], 1)
+        self.assertEqual([self.result(p)["pending"] for p in parents], [1, 0] + [1] * 9)
+        self.assert_no_dispatch()
+
+    def test_source_copy_checks_expire_before_the_locked_write(self):
+        copies = [{**SOURCE, "REMARK1": f"Org {i}"} for i in range(5)]
+        self.send("syncpartsupplierrel", "copies", *copies)
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.items("C")
+        write = auto_retry_erp._write
+
+        def disable_before_write(db, *args):
+            db.execute("update supplier_master set active=0 where code='S-1'")
+            return write(db, *args)
+
+        with (patch("auto_retry_erp._write", side_effect=disable_before_write),
+              patch("auto_retry_erp._assessment", wraps=auto_retry_erp._assessment) as assess):
+            report = self.retry(apply=True)
+        self.assertEqual(assess.call_count, 2)  # One planning lookup and one fresh, locked lookup.
+        self.assertEqual((report["ready"], report["applied"], report["held"], report["errors"]), (5, 0, 5, 0))
+        self.assertEqual(one(self.db, "select count(*) n from relation")["n"], 0)
+        self.assertEqual(self.result("copies")["pending"], 5)
+        self.assert_no_dispatch()
+
     def test_invalid_limit_or_payload_digest_fails_closed(self):
         self.send("syncbom", "corrupt", bom("P"))
         self.items("P", "C")

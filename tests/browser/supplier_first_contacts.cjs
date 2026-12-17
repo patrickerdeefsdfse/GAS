@@ -49,8 +49,16 @@ async function navigate(page, label, text, mobile) {
 async function fillAndSave(page, text, index) {
   const editor = page.getByRole('dialog').filter({ has: page.getByLabel(text.email, { exact: true }) });
   await editor.getByLabel(text.name, { exact: true }).fill('QA Contact ' + index);
+  const phone=editor.getByLabel(text.phone),email=editor.getByLabel(text.email,{exact:true});
+  await email.fill('test..team@example.invalid');
+  await phone.fill('123');
+  await byButton(editor,text.save).click();
+  await editor.locator('#contact-phone-error').waitFor();
+  await editor.locator('#contact-email-error').waitFor();
+  if(text===words.en)await checkEnglish(editor);
   await editor.getByLabel(text.email, { exact: true }).fill('responsible-' + index + '@example.invalid');
-  await editor.getByLabel(text.phone).fill('555-0139');
+  await phone.fill(['13800000001','0755-12345678 转 123','+1 (415) 555-0139 ext. 123'][index]);
+  assert.equal(await editor.locator('[aria-invalid=true]').count(),0);
   const saved = page.waitForResponse(response => response.url().endsWith('/api/supplier/role-contact'));
   await byButton(editor, text.save).click();
   assert.equal((await saved).status(), 200);

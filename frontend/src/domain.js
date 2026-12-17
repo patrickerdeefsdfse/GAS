@@ -14,6 +14,16 @@ export const terms = {
   subpart:'子部件名称',materialCount:'材料数量',unitWeight:'均质材料单个重量',totalWeight:'均质材料使用总重量',weightUnit:'重量单位',surveyTheme:'环保调查主题',
 };
 
+export function isSupplierPending(record) {
+  return record.state==='OPEN'||record.state==='DRAFT';
+}
+
+// Mineral surveys have their own inbox and are not in the certification task list.
+export function supplierPendingCount({user,tasks=[],materials=[],mineral_pending_count=0}) {
+  const mine=row=>row.supplier===user.supplier&&isSupplierPending(row);
+  return tasks.filter(mine).length+materials.filter(mine).length+Number(mineral_pending_count);
+}
+
 export const labels = {
   id:'编号',code:'物料编码',item:'物料编码',name:'名称',supplier:'供应商',class:terms.materialCategory,state:'状态',revision:'版本',
   material:terms.materialCode,model:terms.materialModel,maker:terms.materialSupplier,description:'物料描述',mpn:'厂家型号',brand:'品牌',

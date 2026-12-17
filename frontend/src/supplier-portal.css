@@ -16,19 +16,12 @@
 }
 .supplier-metric span { color: var(--muted); }
 .supplier-metric strong { font-size: 27px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.supplier-metric strong.mineral-pending-number {color:#9e3415}
-.mineral-nav-count {
+.supplier-metric strong.supplier-pending-number {color:#b42318}
+.task-nav-count,.mineral-nav-count {
   display:inline-block; margin-inline-start:.4em; padding:.13em .5em;
-  border-radius:1em; background:#a83410; color:#fff; font-size:.88em; font-weight:700;
+  border-radius:1em; background:#b42318; color:#fff; font-size:.88em; font-weight:700;
   line-height:1.35; font-variant-numeric:tabular-nums;
 }
-.supplier-mineral-pending {
-  display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between;
-  gap:.6rem; margin-bottom:.85rem; border:1px solid var(--line); border-radius:.65rem; padding:.55rem 1rem;
-}
-.supplier-mineral-pending.has-tasks {padding-block:.9rem; background:#fff8ed; border-color:#e7c495; border-inline-start:4px solid #b84814}
-.supplier-mineral-pending strong {font-size:var(--font-panel)}
-.supplier-mineral-pending p {margin:.3rem 0 0}
 .supplier-reminder {
   display: flex;
   flex-wrap: wrap;

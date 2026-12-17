@@ -7,10 +7,10 @@ const {buildSync}=require('node:module').createRequire(path.join(frontend,'packa
 async function test(){
   const {outputFiles}=buildSync({absWorkingDir:frontend,entryPoints:['src/mineralUi.js'],
     platform:'browser',format:'esm',bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}});
-  global.window={location:new URL('https://example.invalid/')};
+  global.window={location:new URL('https://gpm.megmeet.com:7443/')};
   const bundle='data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64');
   const {post}=await import(bundle);
-  const encrypted='文件仍处于加密状态，请联系 IT 核对网关权限。';
+  const encrypted='请上传已解密、可直接打开的文件。';
   const blocked=()=>Response.json({error:encrypted,code:'company_encrypted_upload',upload_format:'tsd'},{status:422});
   const xlsx=new File(['synthetic data'],'A B + 测试.xlsx');
   const pdf=new File(['synthetic guide'],'调查指南 + 1.pdf');
@@ -27,6 +27,10 @@ async function test(){
     assert.equal(calls.length,1);
     const [{url,options}]=calls;
     const headers=new Headers(options.headers);
+    assert.equal(url.origin,window.location.origin);
+    assert.equal(options.mode,'same-origin');
+    assert.equal(options.credentials,'same-origin');
+    assert.equal(options.redirect,'error');
     assert.equal(url.pathname,'/api/minerals'+route);
     assert.deepEqual(url.searchParams.getAll('filename'),[file.name]);
     assert.deepEqual(url.searchParams.getAll('size'),[String(file.size)]);
@@ -73,6 +77,8 @@ async function test(){
   respond(blocked());
   await assert.rejects(post('/tasks/synthetic/upload',report));
   assert.equal(calls.length,1);
+  assert.equal(calls[0].url.origin,window.location.origin);
+  assert.equal(calls[0].options.mode,'same-origin');
   assert.equal(calls[0].options.body,report);
   assert.deepEqual(calls[0].url.searchParams.getAll('filename'),[xlsx.name]);
   assert.deepEqual(calls[0].url.searchParams.getAll('size'),[String(xlsx.size)]);
@@ -84,34 +90,13 @@ async function test(){
   assert.equal(calls[0].url.search,'');
   assert.deepEqual(JSON.parse(calls[0].options.body),{codes:'000123\nB'});
 
-  // Independent pages, each with a fresh readiness cache and a mocked network.
-  window.location=new URL('https://gpm.megmeet.com:7443/');
-  for(const ready of [true,false]){
-    const {post:publish}=await import(bundle+'#probe-'+ready);
-    const form=new FormData();
-    form.append('file',xlsx);
-    form.append('kind','RMAP');
-    form.append('version','test');
-    calls.length=0;
-    global.fetch=async (url,options)=>{
-      calls.push({url:new URL(url,window.location),options});
-      if(options.method==='POST')return blocked();
-      if(!ready)throw Error('Offline');
-      return Response.json({upload:'gpm-multipart-v1'});
-    };
-    await assert.rejects(publish('/resources',form),err=>err.status===422);
-    assert.equal(calls.length,2);
-    const [probe,send]=calls;
-    assert.equal(probe.url.href,'https://gpm.megmeet.com/api/uploads/ready');
-    assert.equal(probe.options.body,undefined);
-    assert.equal(probe.options.credentials,'omit');
-    assert.equal(send.url.origin,ready?'https://gpm.megmeet.com':window.location.origin);
-    assert.equal(send.options.method,'POST');
-    assert.equal(send.options.redirect,'error');
-    assert.equal(send.options.body.get('file'),xlsx);
-    assert.deepEqual(send.url.searchParams.getAll('version'),['test']);
-    assert.deepEqual(send.url.searchParams.getAll('filename'),[xlsx.name]);
-  }
-  console.log('Mineral single-upload transport checks passed.');
+  // A user already on port 443 stays there as well. No readiness probes.
+  window.location=new URL('https://gpm.megmeet.com/');
+  const form=new FormData();
+  form.append('file',xlsx);
+  respond(Response.json({items:[]}));
+  await post('/suppliers/preview',form);
+  verify('/suppliers/preview',xlsx,{});
+  console.log('Mineral same-origin single-upload checks passed.');
 }
 test().catch(error=>{console.error(error.message);process.exitCode=1;});

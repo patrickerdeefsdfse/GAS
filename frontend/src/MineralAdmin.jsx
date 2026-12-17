@@ -123,16 +123,20 @@ function NewSurvey({today,onIssued}){
   const groups=suppliers.map(s=>({code:s.code,factories:targets(s)}));
   const missing=groups.filter(s=>!s.factories.length||s.factories.some(v=>v.length>180));
   const count=groups.reduce((n,s)=>n+s.factories.length,0);
-  const blocked=!!(preview||codes.trim()||!count||missing.length||count>2000);
+  const canSearch=suppliers.length>12;
+  const keyword=canSearch?focus.trim().toLowerCase():'';
+  const visible=keyword?suppliers.filter(s=>s.code.toLowerCase().includes(keyword)||s.name.toLowerCase().includes(keyword)):suppliers;
+  const hidden=suppliers.length-visible.length;
+  const blocked=!!(preview||codes.trim()||!count||missing.length||count>2000||!visible.length);
   function submit(e){
     e.preventDefault();
-    if(blocked||busy||!window.confirm('确认向 '+suppliers.length+' 家供应商下发 '+count+' 条原厂调查？每个原厂独立填报。'))return;
+    const reminder=hidden?'查找仅用于定位，待发名单中还有 '+hidden+' 家未匹配，也将收到调查。\n':'';
+    if(blocked||busy||!window.confirm(reminder+'确认向待发名单全部 '+suppliers.length+' 家供应商下发 '+count+' 条原厂调查？每个原厂独立填报。'))return;
     const body=Object.fromEntries(new FormData(e.currentTarget));
     body.year=Number(body.year);body.suppliers=groups;
     run(()=>post('/tasks',body),result=>{setIssued(true);return '已向 '+suppliers.length+' 家供应商下发 '+result.count+' 条调查，邮件发送情况可在调查详情查看。';});
   }
   const matches=lookup.data?.items||[];
-  const visible=focus?suppliers.filter(s=>s.code.includes(focus.trim())||s.name.includes(focus.trim())):suppliers;
   return <Panel title="发起供应商矿产调查">
     {issued?<><Feedback value={feedback}/><button type="button" onClick={onIssued}>查看调查台账</button></>:
     <form onSubmit={submit} className="min-form"><fieldset disabled={busy}>
@@ -158,7 +162,7 @@ function NewSurvey({today,onIssued}){
               <button type="button" className="link" onClick={clearPreview}>清空输入</button></div></>:
           <><label>上传名单，预览匹配结果<input type="file" accept=".xlsx" onChange={importList}/></label>
             <a href={base+'/supplier-template.xlsx'} download>下载供应商编码模板</a>
-            <p className="hint">公司加密文件需由 IT 为本站开通网关解密权限，也可直接手动输入编码。</p></>}</div>
+            <p className="hint">请上传已解密、可直接打开的文件。也可手动输入编码。</p></>}</div>
       </div>
       {term&&<div className="min-search-results">{lookup.error?<p role="alert">{lookup.error}</p>:!lookup.data?'正在查询…':!matches.length?'没有匹配的供应商。':
         <>{byFactory&&<div className="min-slot-title"><span>找到 {matches.length} 家供应商，仅预选名称匹配的调查原厂。</span>
@@ -171,10 +175,12 @@ function NewSurvey({today,onIssued}){
           </div>)}</>}</div>}
       {preview&&<ImportPreview preview={preview} add={add} clear={clearPreview}/>}
       {suppliers.length>0&&<><div className="min-slot-title"><h3>待发名单 · {suppliers.length} 家供应商，{count} 条原厂调查</h3>
-        {suppliers.length>12&&<input type="search" aria-label="查找已选供应商" placeholder="查找已选供应商" value={focus}
+        {canSearch&&<input type="search" aria-label="查找已选供应商" placeholder="查找已选供应商" value={focus}
           onKeyDown={e=>{if(e.key==='Enter')e.preventDefault()}} onChange={e=>setFocus(e.target.value)}/>}</div>
+        {!!hidden&&<p className="min-warning" role="status">匹配 {visible.length} 家，共 {suppliers.length} 家。查找不会改变下发范围，全部 {suppliers.length} 家均在待发名单中。
+          <button type="button" className="link" onClick={()=>setFocus('')}>显示全部</button></p>}
         <p className="hint">按近一年调查记录带出原厂，请核对勾选范围。每家供应商每个原厂单独下发一条调查。</p>
-        <PagedRows key={focus} rows={visible}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-selected-suppliers" className="min-selected"><thead><tr><th>供应商</th><th>联系邮箱</th><th data-keep="true">本次调查的原厂</th><th data-keep="true">操作</th></tr></thead>
+        <PagedRows key={canSearch?focus:''} rows={visible}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-selected-suppliers" className="min-selected"><thead><tr><th>供应商</th><th>联系邮箱</th><th data-keep="true">本次调查的原厂</th><th data-keep="true">操作</th></tr></thead>
           <tbody>{rows.map(s=><tr key={s.code}><td><SupplierIdentity code={s.code} name={s.name}/></td>
             <td>{!s.emails?'下发时读取':s.emails.length?s.emails.join('、'):'未登记'}</td>
             <td data-keep="true"><FactorySelect supplier={s} update={patch=>setSuppliers(old=>old.map(r=>r.code===s.code?{...r,...patch}:r))}/></td>
@@ -218,7 +224,7 @@ function Resources(){
       <button type="submit" disabled={busy||wrongPdf}>{busy?'处理中…':kind==='RMAP'?'更新合规清单':'发布版本'}</button></div>
     {likelyList&&<p className="min-warning" role="status">这个文件可能是合规冶炼厂清单。若包含 CID 和 RMAP 状态，请将资料类型改为「合规冶炼厂清单」。若确为 {kind} 模板，可继续发布。</p>}
     {wrongPdf&&<p className="min-warning" role="alert">PDF 仅适用于「填写指南」。请选择 XLSX 文件或改回「填写指南」。</p>}
-    <small>公司加密文件需由 IT 为本站开通网关解密权限，请在授权电脑上上传。</small>
+    <small>请上传已解密、可直接打开的文件。</small>
     {kind==='RMAP'&&<p className="min-warning">清单需含 CID 和 RMAP 状态。确认发布后，系统将仅重新比对已提交的 CMRT 报告。如发现新增的不合规冶炼厂，将向相关供应商发送整改邮件。</p>}
     <Feedback value={feedback}/></form>
     {resource.error?<p role="alert">{resource.error}</p>:!resource.data?<p>正在加载资料…</p>:

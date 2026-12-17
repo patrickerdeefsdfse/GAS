@@ -131,9 +131,9 @@ Keywords: CAS, composition, substance, percentage, MSDS, component, concentratio
 
 ### Check the MSDS first
 
-1. Upload the original MSDS PDF in the composition section. Check the effective and expiry dates.
+1. Upload the original MSDS PDF. Check the prefilled effective or issue date. Confirm a suggested revision or preparation date only when it applies.
 2. Review the proposed substances, CAS numbers and source pages. For a multi-part report, select the relevant component.
-3. Check concentration ranges and confirm the actual percentage. Use the original to verify missing sample columns, units or values.
+3. Check and edit the prefilled percentages. For a range or limit, confirm the actual concentration before entering it.
 
 The platform reads the text and tables first. DeepSeek can read scanned or incomplete pages. If access restrictions prevent reading, request a readable copy from the issuer.
 
@@ -280,6 +280,7 @@ In **Materials → Material Library**, search by material code, name or report n
 
 - Use **Delete Draft** even for a first draft that has never been submitted. Confirm deletion. If links block removal, follow the message first.
 - Deleting a renewal draft restores the previous approved version.
+- RoHS and MSDS files have separate versions. Reusing a file or deleting a draft does not increase its version. Compare RoHS versions to check the supplier, sample, material and model on each original.
 - Select drafts on the current page, choose **Delete Selected Drafts** and check the codes and names. Changing pages or filters clears the selection.
 
 ## Maintain contacts and notification preferences

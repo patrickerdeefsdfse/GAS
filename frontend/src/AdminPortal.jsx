@@ -1,7 +1,7 @@
 import Pager from './Pager';
 import {useCatalog,CatalogControls} from './Catalog';
 import {statusName,taskFlowType,TaskEvidence} from './TaskCenter';
-import {emptyReturn,Rectification,ReturnFields,ReviewOwner,toReturn,useReviewClaim} from './FlowReview';
+import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, associationUsage, can, decode, fmt, localMinute as dayTime, terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
@@ -373,11 +373,10 @@ function Suppliers({workspace,loading,error,save}) {
   const [contactQuery,setContactQuery] = useState('');
   const [contactState,setContactState]=useState('');
   const [supplierQuery,setSupplierQuery]=useState('');
-  const [status,setStatus]=useState('');
   const [accountState,setAccountState]=useState('');
   const [activity,setActivity]=useState('all'),[detailCode,setDetailCode]=useState('');
   const manages=Boolean(workspace?.can_manage);
-  const catalog=useCatalog('suppliers',{q:supplierQuery,contact:contactQuery,active:status,account:accountState,directory:'1',
+  const catalog=useCatalog('suppliers',{q:supplierQuery,contact:contactQuery,account:accountState,directory:'management',
     ...(manages?{activity,contact_state:contactState}: {})});
   const suppliers=catalog.rows.map(s=>{
     return {...s,supplier_code:s.code,synced_at:dayTime(s.synced_at),
@@ -390,6 +389,7 @@ function Suppliers({workspace,loading,error,save}) {
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
     <Panel title="供应商账号与主数据">
+      <p className="hint">仅显示有效供应商。已隐藏间采、费用类和个人供应商，蓝色河谷（902762）保留。</p>
       {manages&&catalog.activitySummary&&<div className="admin-metrics activity-counts">{activityFilters.map(([code,title])=>
         <button type="button" className="admin-metric" aria-pressed={activity===code} key={code}
           onClick={()=>setActivity(code===activity?'all':code)}><span>{title}</span><strong>{catalog.activitySummary[code]??0}</strong></button>)}</div>}
@@ -397,7 +397,6 @@ function Suppliers({workspace,loading,error,save}) {
       <Field label="按联系人筛选供应商" placeholder="姓名、邮箱、电话或职务" value={contactQuery} onChange={setContactQuery}/>
       <div className="toolbar">
         <Field label="搜索厂商代码、账号或名称" type="search" value={supplierQuery} onChange={setSupplierQuery}/>
-        <Field label="供应商状态" value={status} onChange={setStatus} options={[['','全部'],['1','有效'],['0','停用']]}/>
         {manages&&<Field label="联系人情况" value={contactState} onChange={setContactState}
           options={[['','全部'],['registered','已登记'],['reference','待核实（旧系统 / ISP）'],['missing','未登记']]}/>}
         {workspace?.can_manage&&<Field label="账号状态" value={accountState} onChange={setAccountState}
@@ -422,7 +421,7 @@ function Suppliers({workspace,loading,error,save}) {
         <Field label="供应商代码" value={contactSupplier} placeholder="全部供应商" onChange={setContactSupplier}/>
         {can(data,'contact')&&<Btn onClick={()=>open('action',{action:'contact',supplier:contactSupplier})}>新增联系人</Btn>}
       </div>
-      <SupplierContactDirectory key={contactSupplier} supplier={contactSupplier}/>
+      <SupplierContactDirectory key={contactSupplier} supplier={contactSupplier} management/>
     </Panel></div>
   </div>;
 }
@@ -431,7 +430,6 @@ export function SurveyReview({task,save,attachments,replyAttachments,rectificati
   const {data,refresh} = useApp();
   const [reason,setReason]=useState('');
   const [decision,setDecision]=useState('approve');
-  const [fix,setFix]=useState(emptyReturn);
   const {stage,available,ensureReview}=useReviewClaim({task_id:task.id},
     reviewStage??{reviewer:task.current_reviewer,round_token:task.round_token,can_reassign:task.can_reassign});
   const [loadedFiles,setLoadedFiles]=useState(null);
@@ -456,7 +454,7 @@ export function SurveyReview({task,save,attachments,replyAttachments,rectificati
     await form.submit(e,async()=>{
       const claimed=await ensureReview();
       const payload={task_id:task.id,approve:decision==='approve',reason:reason.trim(),
-        expected_round:claimed.round_token,...(decision==='return'?{rectification:toReturn(fix)}:{})};
+        expected_round:claimed.round_token};
       if(save) await save('survey_review',payload,{updateOverview:true});
       else {
         await api('/api/admin/survey_review',payload);
@@ -479,12 +477,12 @@ export function SurveyReview({task,save,attachments,replyAttachments,rectificati
       {response&&<><dt>供应商反馈</dt><dd>{response}</dd></>}
       {task.review_note&&<><dt>{terms.flowNote}</dt><dd>{task.review_note}</dd></>}</dl>
     {!!replies?.length&&<><h5>供应商回传文件</h5><AttachmentLinks files={replies} downloadButtons/></>}
-    <Rectification detail={rectification??loadedCase} record={{task_id:task.id}} employee={data.user.role==='reviewer'}/>
+    <Rectification detail={rectification??loadedCase} displayedNote={task.review_note} record={{task_id:task.id}} employee={data.user.role==='reviewer'}/>
     {task.state==='REVIEW'&&data.user.role==='reviewer'&&<ReviewOwner stage={stage}/>}
     {task.state==='REVIEW'&&available&&data.user.role==='reviewer'&&<form onSubmit={review}>
-      {decision==='return'&&<><ReturnFields value={fix} onChange={setFix}/>
-        <Field label="驳回意见" value={reason} onChange={setReason} required maxLength={2000}/></>}
-      <div className="review-decision-bar"><button disabled={form.busy}>{decision==='return'?'确认驳回':'同意'}</button>
+      {decision==='return'&&<label>驳回意见<textarea autoFocus required rows={3} maxLength={2000}
+        placeholder="请告诉供应商需要修改或补充的内容" value={reason} onChange={e=>setReason(e.target.value)}/></label>}
+      <div className="review-decision-bar"><button disabled={form.busy||(decision==='return'&&!reason.trim())}>{decision==='return'?'确认驳回':'同意'}</button>
         {decision==='approve'?<button className="review-reject" type="button" disabled={form.busy} onClick={()=>setDecision('return')}>驳回</button>:
         <Btn quiet disabled={form.busy} onClick={()=>{setDecision('approve');setReason('')}}>取消驳回</Btn>}</div>
     </form>}

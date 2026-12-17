@@ -421,7 +421,19 @@ def _run(kind, *, pages_only=False):
         from supplemental_results import assay_table
         result=assay_table(kind,pages)
     result["fields"]=report_fields(pages)
-    if kind!="MSDS":
+    if kind=="TEST":
+        from rohs_identity import text_identity
+        result["fields"].update(text_identity(pages))
+    if kind=="MSDS":
+        from msds_dates import read_dates
+        # The generic report parser can treat an unrelated first-page "Date"
+        # as the issue date. SDS use a separate set of document-control labels.
+        result["fields"].pop("issued",None)
+        dates=read_dates(pages)
+        if dates.pop("msds_date_conflict",False):
+            result["msds_date_conflict"]=True
+        result["fields"].update(dates)
+    else:
         from supplier_interpretation import document_exemptions
         result["observations"]=[*result.get("observations",[]),*document_exemptions(pages)]
         conclusion=report_conclusion(pages)

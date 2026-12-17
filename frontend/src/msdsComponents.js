@@ -1,6 +1,13 @@
 export function exactPercent(content) {
-  const match=/^(\d+(?:\.\d+)?|\.\d+)\s*(?:%|wt\.?\s*%|%\s*\(?w\s*\/\s*w\)?)$/i.exec(String(content||'').normalize('NFKC').trim());
+  const match=/^(\d+(?:\.\d+)?|\.\d+)\s*(?:%|wt\.?\s*%|%\s*wt\.?|%\s*\(?\s*(?:w\s*\/\s*w|m\s*\/\s*m)\s*\)?)$/i.exec(String(content||'').normalize('NFKC').trim());
   return match&&Number(match[1])<=100?match[1]:'';
+}
+
+// An explicit single percentage can be edited before submission. Never turn a
+// range, volume ratio, bound, or conflicting reading into a mass percentage.
+function suggestedPercent(row) {
+  if(row.non_mass_basis||row.issues?.some(issue=>/不一致|冲突|体积|體積/.test(issue)))return '';
+  return exactPercent(row.content);
 }
 
 function withoutOrigin(row) {
@@ -39,19 +46,25 @@ export function mergeMsdsComponents(previous,result,part,resumed,resolve,newKey)
     if(!row.cas||row.cas==='/'||grouped&&(!part||row.component!==part))continue;
     const content=(row.content||'').normalize('NFKC').replace(/\s+/g,'');
     if(!matches.has(row.cas))matches.set(row.cas,{row,content});
-    else if(matches.get(row.cas)?.content!==content)matches.set(row.cas,null);
+    else {
+      const prior=matches.get(row.cas);
+      if(prior&&(prior.content!==content||suggestedPercent(prior.row)!==suggestedPercent(row)))matches.set(row.cas,null);
+    }
   }
   const origin=row=>({originalName:row.name||undefined,originalContent:row.content||'待核实',originalSha:result.source_sha});
   const casOf=row=>resolve(row.cas||'')||row.cas;
   const retained=previous.filter(row=>!row.fromDraft||resumed&&!matches.has(casOf(row))).map(row=>{
     const cas=casOf(row),match=matches.get(cas);
-    if(match)return {...row,...origin(match.row)};
+    if(match) {
+      const blank=String(row.percent??'').trim()===''&&!row.percentEdited;
+      return {...row,...origin(match.row),...(blank?{percent:suggestedPercent(match.row)}:{})};
+    }
     if(resumed&&!matches.has(cas)&&row.originalSha===result.source_sha)return row;
     return withoutOrigin(row);
   });
   const seen=new Set(retained.map(casOf));
   const added=[...matches.values()].filter(match=>match&&!seen.has(match.row.cas)).map(({row})=>({
-    cas:row.cas,percent:row.mass_basis===true?exactPercent(row.content):'',...origin(row),fromDraft:true,_key:newKey()
+    cas:row.cas,percent:suggestedPercent(row),...origin(row),fromDraft:true,_key:newKey()
   }));
   if(added.length)return [...retained.filter(row=>row.cas||String(row.percent??'')!==''||row.remark),...added];
   return retained.length?retained:[{}];

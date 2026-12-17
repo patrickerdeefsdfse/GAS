@@ -59,3 +59,20 @@ test('two manual constituents without a CAS keep separate names, notes and perce
   const source=manual.map(row=>({...row,originalName:'另一个未编号组分',originalContent:'40%',originalSha:shaA}));
   assert.deepEqual(changeMsdsSource(manual,source,resolve),manual);
 });
+
+test('plain exact percentages fill the row, including zero, and an explicit edit wins',()=>{
+  for(const [content,value] of [['70.000%','70.000'],['0.500％','0.500'],['0 %','0'],['.5 wt%','.5'],['4 % (m/m)','4']]){
+    const rows=[{...record('fixture',content),mass_basis:false}];
+    assert.equal(read([],shaA,rows)[0].percent,value);
+    assert.equal(read([{cas,percent:''}],shaA,rows)[0].percent,value);
+    assert.equal(read([{cas,percent:'',percentEdited:true}],shaA,rows)[0].percent,'');
+    assert.equal(read([{cas,percent:'1'}],shaA,rows)[0].percent,'1');
+  }
+});
+
+test('ambiguous, non-mass, qualified and conflicting concentrations stay manual',()=>{
+  for(const content of ['1-20%','< 0.5%','20 ppm','80 vol%','101%','80','4% w/v'])
+    assert.equal(read([],shaA,[record('fixture',content)])[0].percent,'');
+  assert.equal(read([],shaA,[{...record('fixture','40%'),non_mass_basis:true}])[0].percent,'');
+  assert.equal(read([],shaA,[{...record('fixture','40%'),issues:['不同页的补读结果不一致，请核对原页']}])[0].percent,'');
+});

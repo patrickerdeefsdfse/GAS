@@ -90,7 +90,7 @@ class DeliveryAdviceTests(WorkbenchCase):
         self.assertEqual(result["checks"],guide["checks"])
         request=transport.return_value.open.call_args.args[0]
         self.assertEqual(request.full_url,"https://tokenkey.megmeet.com/v1/chat/completions")
-        self.assertEqual(json.loads(request.data)["model"],"deepseek-v4.1-flash")
+        self.assertEqual(json.loads(request.data)["model"],"deepseek-v4.1-flash-1214")
         self.assertEqual(json.loads(request.data)["messages"],[{"role":"user","content":ai_review.DELIVERY_PROMPT}])
 
     def test_reviewer_only_rechecks_data_and_can_fall_back(self):
@@ -103,7 +103,7 @@ class DeliveryAdviceTests(WorkbenchCase):
         self.assertEqual(result["mode"],"local")
         self.assertFalse(result["ready"])
         self.assertEqual(result["groups"][0]["examples"],[{"customer":"合成客户","issue":"缺客户模板"}])
-        guide={"model":"deepseek-v4.1-flash","generated_at":"2026-01-01","checks":{"setup":"请核对模板。"}}
+        guide={"model":"deepseek-v4.1-flash-1214","generated_at":"2026-01-01","checks":{"setup":"请核对模板。"}}
         with patch.object(ai_review,"delivery_guide",return_value=guide) as generate:
             result=self.post(url,data).get_json()
             generate.assert_called_once_with()

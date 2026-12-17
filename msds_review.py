@@ -160,7 +160,7 @@ def _row(line, page, implied_unit, components, content_first=False, formula_colu
 def _extract(pages):
     """Limit suggestions to the disclosed composition, not exposure or regulatory lists."""
     records, in_section, table, unit, components = [], False, False, None, False
-    mass_basis = content_first = formula_column = False
+    mass_basis = non_mass_basis = content_first = formula_column = False
     for page, text in pages:
         lines = _normalized(text).splitlines()
         for index, raw in enumerate(lines):
@@ -191,7 +191,8 @@ def _extract(pages):
                     components = bool(re.search(r"total\s*weight.*substance\s+in|组分中|成分中", surrounding, re.I))
                     headers = " ".join(line for line in lines[max(0,index-2):index+3]
                                        if not re.search(r"\d",line) and not _CAS_FIELD.fullmatch(line.strip()))
-                    mass_basis = bool(_MASS_BASIS.search(headers) or _TEXT_MASS.search(headers)) and not re.search(r"v\s*/\s*v|by volume|体积|體積",headers,re.I)
+                    non_mass_basis = bool(re.search(r"v\s*/\s*v|by volume|vol(?:ume)?\.?\s*%|体积|體積|摩尔|mol\s*%",headers,re.I))
+                    mass_basis = bool(_MASS_BASIS.search(headers) or _TEXT_MASS.search(headers)) and not non_mass_basis
                     # Spellings and columns come from the header itself, not a neighbouring row value.
                     content_first=bool(_PERCENT_LABEL.search(line[:cas_header.start()]) and not components)
                     formula_column=bool(re.search(r"\bformula\b|化[學学]式",line[cas_header.end():],re.I)) and not components
@@ -207,6 +208,8 @@ def _extract(pages):
             row = _row(raw, page, unit, components,content_first,formula_column)
             if row:
                 row["mass_basis"] = mass_basis or bool(_MASS_BASIS.search(row["content"] or ""))
+                if non_mass_basis:
+                    row["non_mass_basis"] = True
                 row["component_table"] = components
                 records.append(row)
                 if len(records) == _MAX_ROWS:

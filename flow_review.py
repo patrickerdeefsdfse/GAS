@@ -226,21 +226,25 @@ def snapshot(db, record):
 def return_case(db, record, data, user):
     check_round(db,record,data,user["name"])
     case = data.get("rectification")
-    # Earlier local integration clients did not supply a structured return.
-    if case is None and not data.get("material_return_note_only") and not user.get("require_review_token"):
+    # Preserve the old unstructured local API. The survey form always sends its round.
+    survey_note = case is None and record.get("kind")=="环保调查" and (
+        "expected_round" in data or user.get("require_review_token"))
+    if case is None and not survey_note and not data.get("material_return_note_only") and not user.get("require_review_token"):
         capture(db,record,"reject",user["name"],note=data.get("reason"))
         clear_stage(db,record)
         return
-    if subject(record)[0]=="material" and data.get("material_return_note_only") is True:
+    if survey_note or (subject(record)[0]=="material" and data.get("material_return_note_only") is True):
         reason=data.get("reason")
-        require(isinstance(reason,str) and 0<len(reason.strip())<=1000,"请填写有效的驳回意见")
+        limit=2000 if survey_note else 1000
+        require(isinstance(reason,str) and 0<len(reason.strip())<=limit,"请填写有效的驳回意见")
         case={"target":"","category":"","checklist":[reason.strip()]}
     else:
+        limit=400
         require(isinstance(case,dict) and case.get("target") in TARGETS and case.get("category") in CATEGORIES,
             "请选择退回对象与原因分类")
     items = case.get("checklist")
     require(isinstance(items,list) and 1 <= len(items) <= 30 and
-            all(isinstance(i,str) and 0<len(i.strip())<=(1000 if not case["target"] else 400) for i in items), "请逐项填写需要供应商补充的内容")
+            all(isinstance(i,str) and 0<len(i.strip())<=limit for i in items), "请逐项填写需要供应商补充的内容")
     prev = one(db,"select max(cycle) as cycle from flow_rectification where subject=? and ref=?",*subject(record))
     db.execute("""insert into flow_rectification(subject,ref,cycle,returned_at,actor,target,category,checklist,baseline)
                   values(?,?,?,?,?,?,?,?,?)""", (*subject(record),(prev["cycle"] or 0)+1,utc_now(),user["name"],

@@ -9,12 +9,13 @@ import {EvidenceAuthenticity,useEvidenceCheck} from './EvidenceAuthenticity';
 import {compareMsdsContent} from './msdsConcentration';
 import {statusName} from './TaskCenter';
 import {useSupplierText} from './SupplierLanguage';
+import {reportHistory,retainedExtras,compareIdentity} from './reportHistory';
 
 const materialColumns={id:terms.materialCode,material:terms.materialCode,name:terms.materialName,class:terms.materialCategory,
   color:"均质材料颜色",model:terms.materialModel,maker:terms.materialSupplier,supplier:terms.reportingSupplier,flow_status:terms.flowStatus};
 const usageColumns={id:terms.usageId,link_id:terms.usageId,item:'物料编码',path:terms.subpart,
   weight:terms.unitWeight,unit:terms.weightUnit,quantity:terms.materialCount,valid_revision:'关联版本'};
-const reportColumns={revision:'版本',kind:'报告类型',issuer:'检测机构',issued:'生效日期',expires:'失效日期',conclusion:'报告结论（按原件）'};
+const reportColumns={report_version:'版本',revision:'版本',kind:'报告类型',issuer:'检测机构',issued:'生效日期',expires:'失效日期',conclusion:'报告结论（按原件）'};
 
 function LinkedItemTable({links,flowQuery=false,showStatus=false,actions}) {
   const rows=(links||[]).map(link=>({...link,subpart:associationUsage(link).subpart}));
@@ -33,11 +34,11 @@ function CompositionDiff({rows,a,b}) {
   const t=useSupplierText();
   const values=rev=>new Map(rows.filter(x=>x.revision===rev&&x.cas!=='/').map(x=>[x.cas,x.ppm]));
   const others=[a.revision,b.revision].flatMap(rev=>rows.filter(x=>x.revision===rev&&x.cas==='/')
-    .map(x=>({...x,name:x.other_name,percent:displayPercent(x.ppm)})));
+    .map(x=>({...x,revision:rev===a.revision?a.report_version:b.report_version,name:x.other_name,percent:displayPercent(x.ppm)})));
   const older=values(a.revision),newer=values(b.revision);
   const compared=[...new Set([...older.keys(),...newer.keys()])].sort().map(cas=>({
     cas,old_ppm:older.get(cas),new_ppm:newer.get(cas),delta:!older.has(cas)?'新增':!newer.has(cas)?'移除':older.get(cas)!==newer.get(cas)?'含量变化':'相同'}));
-  return <><h4>{t('均质材料成分对比 · 第')} {a.revision} {t('版 → 第')} {b.revision} {t('版')}</h4>{a.revision===b.revision?
+  return <><h4>{t('MSDS 成分对比 · 第')} {a.report_version} {t('版 → 第')} {b.report_version} {t('版')}</h4>{a.revision===b.revision?
     <p className="hint">{t('两份 MSDS 文件属于均质材料的同一版本，共用一份填报成分。可下载 PDF 核对各份原件。')}</p>:
     <><p className="hint">{t('浓度取自各版本的 CAS 填报记录。报告原文可在上方下载。')}</p>{compared.length>0&&
       <Table rows={compared} cols={['cas','old_ppm','new_ppm','delta']} renderCell={(key,row)=>key==='delta'?t(row.delta):undefined}/>}
@@ -46,22 +47,46 @@ function CompositionDiff({rows,a,b}) {
 }
 function ComparePair({rows,composition}) {
   const t=useSupplierText();
-  const [old,setOld]=useState(String(rows[1].id)),[current,setCurrent]=useState(String(rows[0].id)),[shown,show]=useState(false);
-  const a=rows.find(r=>r.id===Number(old)),b=rows.find(r=>r.id===Number(current)), choices=rows.map(r=>[String(r.id),(reportNumber(r)||r.filename)+' · R'+r.revision]);
-  const values=r=>({报告编号:reportNumber(r),生效日期:localMinute(r.issued),失效日期:localMinute(r.effective_expires||r.expires),文件摘要:r.sha,...decode(r.values_json,{})});
-  const from=values(a),to=values(b);
-  const changes=[...new Set([...Object.keys(from),...Object.keys(to)])].map(field=>({field,before:from[field],after:to[field],delta:from[field]===to[field]?'相同':'有变化'}));
-  return <><div className="toolbar"><Field label="旧版" value={old} options={choices} onChange={v=>{setOld(v);show(false)}}/>
-    <Field label="新版" value={current} options={choices} onChange={v=>{setCurrent(v);show(false)}}/>
-    <Btn disabled={old===current} onClick={()=>show(true)}>对比字段差异</Btn></div>
-    {shown&&<><Table rows={changes} cols={['field','before','after','delta']} renderCell={(key,row)=>key==='field'||key==='delta'?t(row[key]):undefined}/>{a.kind==='MSDS'&&<CompositionDiff rows={composition} a={a} b={b}/>}</>}</>;
+  const [old,setOld]=useState(String(rows[1].id)),[current,setCurrent]=useState(String(rows[0].id));
+  const [changes,show]=useState(null),[failure,fail]=useState(''),[busy,setBusy]=useState(false);
+  const pending=useRef(null);
+  useEffect(()=>()=>pending.current?.abort(),[]);
+  const a=rows.find(r=>String(r.id)===old),b=rows.find(r=>String(r.id)===current);
+  const choices=rows.map(r=>[String(r.id),t('第 '+r.report_version+' 版')]);
+  function reset(){
+    pending.current?.abort();pending.current=null;show(null);fail('');setBusy(false);
+  }
+  async function compare(){
+    reset();
+    if(a.kind==='MSDS'){show([]);return;}
+    const request=new AbortController();
+    pending.current=request;setBusy(true);
+    try{
+      const [from,to]=await Promise.all([a,b].map(r=>api('/api/report-identity/'+r.id,{},request.signal)));
+      if(!request.signal.aborted)show(compareIdentity(from.fields,to.fields));
+    }catch(e){
+      if(!request.signal.aborted)fail(e.message);
+    }finally{
+      if(pending.current===request){setBusy(false);pending.current=null;}
+    }
+  }
+  return <><div className="toolbar"><Field label="旧版" value={old} options={choices} onChange={v=>{reset();setOld(v)}}/>
+    <Field label="新版" value={current} options={choices} onChange={v=>{reset();setCurrent(v)}}/>
+    <Btn disabled={old===current||busy} onClick={compare}>{busy?'正在读取报告…':'对比字段差异'}</Btn></div>
+    <ErrorText error={failure}/>
+    {changes&&(a.kind==='MSDS'?<CompositionDiff rows={composition} a={a} b={b}/>:
+      <><Table rows={changes} cols={['field','before','after','delta']} columnLabels={{field:'对比项',before:'旧版',after:'新版',delta:'对比结果'}}
+        renderCell={(key,row)=>key==='field'||key==='delta'?t(row[key]):row[key]||t('未识别')}/>
+        {changes.some(r=>r.delta==='待核对')&&<p className="hint">{t('未识别的项目请核对上方报告原件。')}</p>}</>)}</>;
 }
 function ReportComparison({reports,composition}) {
   const kinds=['TEST','MSDS'].filter(k=>reports.filter(r=>r.kind===k).length>1);
-  const [kind,change]=useState(kinds[0]);
-  if(!kind) return null;
-  const rows=reports.filter(r=>r.kind===kind).sort((a,b)=>b.revision-a.revision||(b.issued||'').localeCompare(a.issued||'')||b.id-a.id);
-  return <><Field label="报告类型" value={kind} options={kinds} onChange={change}/><ComparePair key={kind} rows={rows} composition={composition}/></>;
+  const [selected,change]=useState('');
+  const kind=kinds.includes(selected)?selected:kinds[0];
+  if(!kind)return null;
+  const rows=reports.filter(r=>r.kind===kind);
+  return <><Field label="报告类型" value={kind} options={kinds} onChange={change}/>
+    <ComparePair key={kind+rows.map(r=>r.id).join(',')} rows={rows} composition={composition}/></>;
 }
 function MaterialBasics({material,compact=false}) {
   const t=useSupplierText();
@@ -356,6 +381,7 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
   const [exemptionFeedback,setExemptionFeedback]=useState(null);
   const [reading,setReading]=useState(null),[comparison,setComparison]=useState(null),[reportError,setReportError]=useState(null);
   const rohsResult=useRef(null),msdsResult=useRef(null),reviewRequest=useRef(null),focusReview=useRef(false);
+  const history=reportHistory(detail.reports),extras=retainedExtras(detail.additional_files);
   const currentTest=detail.reports.find(r=>r.kind==='TEST'&&r.revision===m.revision);
   const currentMsds=detail.reports.find(r=>r.kind==='MSDS'&&r.revision===m.revision);
   const {stage,ensureReview,available}=useReviewClaim({material:mid,revision:m.revision},detail.review_stage);
@@ -543,17 +569,16 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
         <Btn quiet disabled={actionBusy} onClick={()=>renew('MSDS')}>更新 MSDS 文件</Btn>
         <Btn quiet disabled={actionBusy} onClick={()=>renew('HALOGEN')}>更新 / 补充卤素报告</Btn>
         <Btn quiet disabled={actionBusy} onClick={()=>renew('REACH')}>更新 / 补充 REACH 报告</Btn></div>}
-      <Table rows={detail.reports.map(reportRow)}
-      cols={['revision','kind','number','issuer','issued','expires',...(detail.reports.some(r=>r.conclusion)?['conclusion']:[]),'filename']}
+      <Table rows={history.map(reportRow)}
+      cols={['report_version','kind','number','issuer','issued','expires',...(detail.reports.some(r=>r.conclusion)?['conclusion']:[]),'filename']}
       columnLabels={reportColumns}
       actions={r=><><a href={'/api/evidence/'+r.id}>{t(terms.originalDownload)}</a>
         {role==='reviewer'&&<Btn link onClick={()=>check.openCheck(r)}>真伪核验</Btn>}
         {role==='reviewer'&&['TEST','MSDS'].includes(r.kind)&&<Btn link disabled={reading!==null} onClick={()=>compare(r)}>
           {reading?.id===r.id?'读取中…':r.kind==='MSDS'?'识别 MSDS 成分':'识别并核对'}</Btn>}</>}/>
-      {detail.additional_files?.length>0&&<details><summary>{t('附件版本历史（含已替换或移除的文件）')}</summary>
-        <Table rows={detail.additional_files.map(f=>({...f,role:f.slot==='primary'?'主件':'补充件',version_label:'第 '+f.version+' 版',status:f.sha?'留存':'已移除'}))}
-          cols={['revision','kind','role','filename','version_label','status']} columnLabels={{revision:'材料版本',kind:'报告类型',role:'附件位置',filename:'文件名',version_label:'附件版本',status:'记录'}}
-          actions={r=>r.sha&&<a href={'/api/material-attachment?'+new URLSearchParams({material:mid,sha:r.sha})}>{t('下载此版')}</a>}/></details>}
+      {extras.length>0&&<details><summary>{t('补充件')}</summary>
+        <Table rows={extras} cols={['kind','filename']} columnLabels={reportColumns}
+          actions={r=><a href={'/api/material-attachment?'+new URLSearchParams({material:mid,sha:r.sha})}>{t('下载此版')}</a>}/></details>}
       {role==='reviewer'&&check.id&&detail.reports.some(r=>r.id===check.id)&&<EvidenceAuthenticity key={check.id} id={check.id} close={check.closeCheck}/>}
       {(reading?.kind==='MSDS'||comparison?.kind==='MSDS'||reportError?.kind==='MSDS')&&<section className="report-review-result" ref={msdsResult} tabIndex={-1}>
         {reading?.kind==='MSDS'&&<p className="hint" role="status">{t('正在读取 MSDS 成分资料…')}</p>}
@@ -561,13 +586,7 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
         {comparison?.kind==='MSDS'&&<MSDSComparison key={comparison.id} result={comparison}
           composition={detail.composition.filter(row=>row.revision===compared?.revision)} startReturn={startReturn}/>}
       </section>}
-      <ReportComparison reports={detail.reports} composition={detail.composition}/>
-      {detail.discarded_drafts?.map(d=><details key={d.revision}>
-        <summary>第 {d.revision} 版 · 已删除草稿留存记录</summary>
-        <Table rows={[...d.reports,...d.attachments]} cols={['kind','filename']} columnLabels={reportColumns}
-          empty="该草稿没有留存的报告原件。"
-          actions={r=><a href={r.id?'/api/evidence/'+r.id:'/api/material-attachment?'+new URLSearchParams({material:mid,sha:r.sha})}>{t(terms.originalDownload)}</a>}/>
-        <ReviewEvents events={d.events}/></details>)}</Panel>
+      <ReportComparison reports={history} composition={detail.composition}/></Panel>
       {compact?(!!detail.revisions?.length||hasLinkHistory)&&<details><summary>{t(hasLinkHistory?'查看历史版本和使用位置变更':'查看历史版本')}</summary><History detail={detail} showLinkHistory={showLinkHistory}/></details>:<History detail={detail} showLinkHistory={showLinkHistory}/>}</>;
 }
 export function ItemDetail({detail:r}) {

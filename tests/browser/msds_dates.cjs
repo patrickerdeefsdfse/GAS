@@ -1,0 +1,102 @@
+// Offline document-date handling. No network, real PDFs, profiles or credentials.
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+const {buildSync}=require('../../frontend/node_modules/esbuild');
+
+const contents=`
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {Context} from './ui';
+import {SupplierLanguage} from './SupplierLanguage';
+import MaterialPacket from './MaterialPacket';
+const root=createRoot(document.getElementById('root'));
+const data={user:{role:'supplier',supplier:'S101',name:'fixture'},today:'2026-12-17',chemicals:[],tasks:[],materials:[]};
+let n=0;
+window.show=(language,detail)=>root.render(
+  <Context.Provider key={++n} value={{data,refresh:async()=>{},open:()=>{}}}>
+    <SupplierLanguage.Provider value={language}><MaterialPacket detail={detail}/></SupplierLanguage.Provider>
+  </Context.Provider>);
+`;
+
+(async()=>{
+  const bundle=buildSync({stdin:{contents,resolveDir:path.resolve(__dirname,'../../frontend/src'),loader:'jsx'},
+    bundle:true,platform:'browser',write:false,outfile:'offline.js',define:{'process.env.NODE_ENV':'"production"'}});
+  const browser=await chromium.launch({channel:process.env.GPM_BROWSER_CHANNEL||undefined,headless:true});
+  try {
+    const page=await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const errors=[];
+    page.on('pageerror',error=>{errors.push(error.message);console.error(error);});
+    const issued={page:1,label:'Effective Date',value:'2024-02-29'};
+    const date_candidate={page:5,label:'Revision date',value:'2024-05-10'};
+    const composition=[['7440-50-8','70.000%'],['7440-22-4','0.500%'],['7440-31-5','10% - 30%']]
+      .map(([cas,content])=>({cas,content,name:cas,page:2,mass_basis:false,issues:['原件含量基准待核对']}));
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url());
+      if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
+      if(url.pathname==='/api/material-policy')return route.fulfill({json:{clauses:[]}});
+      if(url.pathname==='/api/supplier/report-draft'){
+        if(url.searchParams.get('filename')==='components.pdf')
+          return route.fulfill({json:{source_sha:'test',records:composition,chemicals:composition,fields:{issued}}});
+        const revision=url.searchParams.get('filename')==='revision.pdf';
+        return route.fulfill({json:{source_sha:'test',records:[],fields:revision?{date_candidate}:{issued}}});
+      }
+      errors.push(url.pathname);
+      return route.abort();
+    });
+    await page.goto('http://127.0.0.1/');
+    await page.addScriptTag({content:bundle.outputFiles.find(file=>file.path.endsWith('.js')).text});
+    const date=page.locator('[data-entry="MSDS-issued"]'),expiry=page.locator('[data-entry="MSDS-expires"]');
+    const upload=name=>page.locator('[data-entry="MSDS-file"]').setInputFiles({name,mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n')});
+    const show=async(lang,detail={})=>{
+      const before=await page.locator('[data-entry="MSDS-issued"]').elementHandles();
+      await page.evaluate(([lang,detail])=>window.show(lang,detail),[lang,detail]);
+      if(before.length)await before[0].waitForElementState('hidden');
+      await date.waitFor();
+    };
+    for(const lang of ['zh','en']){
+      await show(lang);
+      await upload('first.pdf');
+      await page.getByText(/2024-02-29/).first().waitFor();
+      assert.equal(await date.inputValue(),'2024-02-29');
+      assert.equal(await expiry.inputValue(),'2029-02-28');
+      await show(lang);
+      await upload('components.pdf');
+      const percent=i=>page.locator('[data-entry="percent-'+i+'"]');
+      await percent(2).waitFor();
+      assert.equal(await percent(0).inputValue(),'70.000');
+      assert.equal(await percent(1).inputValue(),'0.500');
+      assert.equal(await percent(2).inputValue(),'');
+      await percent(0).fill('65.5');
+      await percent(1).fill('');
+      await upload('components.pdf');
+      await page.locator('.component-grid').getByText(/10% - 30%/).waitFor();
+      assert.equal(await percent(0).inputValue(),'65.5');
+      assert.equal(await percent(1).inputValue(),'');
+      assert.equal(await percent(2).inputValue(),'');
+      await upload('revision.pdf');
+      const confirm=page.getByRole('button',{name:lang==='en'?'Confirm as effective date':'确认用作生效日期'});
+      await confirm.waitFor();
+      assert.equal(await date.inputValue(),'');
+      await confirm.click();
+      assert.equal(await date.inputValue(),'2024-05-10');
+      assert.equal(await expiry.inputValue(),'2029-05-10');
+      assert.equal(await confirm.count(),0);
+      await show(lang);
+      await date.fill('2023-02-03');
+      await expiry.fill('2027-10-01');
+      await upload('manual.pdf');
+      await page.getByText(/2024-02-29/).first().waitFor();
+      assert.equal(await date.inputValue(),'2023-02-03');
+      assert.equal(await expiry.inputValue(),'2027-10-01');
+      await show(lang,{material:{id:'M-01',state:'DRAFT',revision:2},draft_fields:{reports:{MSDS:{issued:'',expires:''}}},
+        draft_files:{MSDS:{sha:'test',filename:'saved.pdf'}}});
+      await page.getByText(/2024-02-29/).first().waitFor();
+      assert.equal(await date.inputValue(),'2024-02-29');
+      assert.equal(await expiry.inputValue(),'2029-02-28');
+    }
+    assert.deepEqual(errors,[]);
+    console.log('MSDS date and composition tests passed (Chinese and English)');
+  } finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

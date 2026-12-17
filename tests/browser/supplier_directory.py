@@ -39,8 +39,8 @@ def main():
         with closing(connect(dbpath)) as db, db:
             for role in ("reviewer","reader"):
                 account(db,"qa-"+role,secrets.token_urlsafe(24),role)
-            for i in range(41):
-                code=f"{i:06}"
+            for i in range(42):
+                code=f"01{i:04}"
                 db.execute("insert into supplier_master(code,name,source,address,synced_at,active) values(?,?,'ERP',?,?,?)",
                            (code, "=2+2" if i==0 else "体验电子 "+code, "城市 "+code, "2026-12-11T18:06:25Z", int(i!=8)))
                 if i not in (2,4):
@@ -48,7 +48,9 @@ def main():
                                (code,code,b"salt",b"unusable",int(i!=6)))
                 db.execute("insert into contact(supplier,name,email,job) values (?,?,?,'品质')",
                            (code,"小李" if i%2==0 else "小王","qa@example.invalid"))
-            db.execute("insert into supplier_contact_check values ('000000','2026-12-12')")
+            db.execute("insert into supplier_contact_check values ('010000','2026-12-12')")
+            for code in ("001122","310001","900001"):
+                db.execute("insert into supplier_master(code,name,source,address,synced_at,active) values(?,'示例','ERP','','',1)",(code,))
         server = make_server("127.0.0.1", 0, app, threaded=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

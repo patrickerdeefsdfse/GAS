@@ -130,6 +130,13 @@ def page(db, kind, query, *, manage=False, export=False):
         raise Problem("页码或每页条数无效") from None
     require(1 <= number <= 100000000 and 1 <= limit <= 100, "页码或每页条数无效")
     clauses, params = [], []
+    if query.get("directory")=="management":
+        # Restrict only the employee management screen, before totals, activity and export.
+        # ERP master records and the recipient pickers keep the complete supplier catalog.
+        require(kind in ("suppliers","directory-contacts"), "当前目录不支持供应商管理筛选")
+        master="x" if kind=="suppliers" else "sm"
+        clauses.append(f"""{master}.active=1 and substr({master}.code,1,2) not in ('31','00')
+                        and (substr({master}.code,1,1)<>'9' or {master}.code='902762')""")
 
     def match(text, names):
         pattern = literal_search(text)
@@ -217,7 +224,7 @@ def page(db, kind, query, *, manage=False, export=False):
         data = rows(db, f"select {columns} from {source}{where} order by {ordering} limit ? offset ?",
                 *params, limit, (number-1)*limit)
         result=dict(rows=data,total=total)
-    if kind=="suppliers" and query.get("directory")=="1" and result["rows"]:
+    if kind=="suppliers" and query.get("directory") in ("1","management") and result["rows"]:
         _directory(db,result["rows"],query.get("contact","").strip(),manage)
     return result
 

@@ -12,12 +12,17 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
   import SupplierPortal from './SupplierPortal';
   import {Navigation,supplierSections} from './WorkspaceNavigation';
   import './style.css';
+  import './role-readability.css';
   const root=createRoot(document.getElementById('root'));
   let serial=0;
   function Portal({lang}){
     const [page,navigate]=React.useState('工作台'),[pending,setPending]=React.useState(3);
     const data={today:'2026-12-14',user:{role:'supplier',name:'offline',supplier:'S1'},
-      mineral_pending_count:pending,tasks:[],materials:[],contacts:[]};
+      mineral_pending_count:pending,contacts:[],
+      tasks:[{supplier:'S1',id:1,state:'OPEN',item:'I-01',brand:'TEST-BRAND',mpn:'MPN-001'},
+        {supplier:'S1',id:2,state:'OPEN',item:'I-02',review_note:'Returned'},
+        {supplier:'S1',id:3,state:'REVIEW',kind:'环保调查'}],
+      materials:[{supplier:'S1',id:'MAT-01',state:'DRAFT',model:'QA-model'},{supplier:'S1',id:'MAT-02',state:'PUBLISHED'}]};
     return <Context.Provider value={{data,refresh:async()=>setPending(n=>n-1),navigate}}>
       <SupplierLanguage.Provider value={lang}>
         <Navigation sections={supplierSections} allowed={supplierSections.flatMap(([,items])=>items)} current={page} navigate={navigate} supplier/>
@@ -39,9 +44,9 @@ const tasks=['Alpha','Beta','Gamma'].map((name,index)=>({
   state:'OPEN',factories:[name],can_submit:index<2,
 }));
 const file={name:'模板 A.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('synthetic-workbook')};
-const uploadError='公司文件仍处于加密状态，请联系 IT 核对本站网关权限。';
+const uploadError='请上传已解密、可直接打开的文件。';
 const requests=[];
-let detail,filter,dismissNext=false;
+let detail,filter,dismissNext=false,lastConfirmation='';
 let releaseReplacement;
 let replacementStarted;
 const replacementReady=new Promise(resolve=>{replacementStarted=resolve;});
@@ -72,6 +77,9 @@ function reply(route){
     }
     if(routePath==='/suppliers'){
       assert.equal(url.searchParams.get('by'),'factory');
+      if(url.searchParams.get('q')==='Bulk')return ok({items:Array.from({length:13},(_,i)=>({
+        code:'QA-'+(101+i),name:'Synthetic '+(i+1),emails:[],factories:['Bulk'],erp_factories:[],
+      }))});
       return ok({items:[supplier,next]});
     }
     if(routePath==='/resources')return ok({items:[
@@ -170,6 +178,36 @@ async function replaceWhileReady(page){
   assert.equal(await page.locator('.min-plan-dialog,.min-slot table').count(),0);
 }
 
+async function filteredRecipients(page){
+  await page.evaluate(()=>window.show(['reviewer']));
+  await button(page,'发起调查').click();
+  await page.locator('[name=title]').fill('Synthetic recipient check');
+  await button(page,'按原厂查找').click();
+  await page.getByLabel('搜索原厂').fill('Bulk');
+  await button(page,'加入本次查询结果').click();
+  const selection=page.locator('.min-selected tbody tr');
+  const before=requests.length;
+  const search=page.getByLabel('查找已选供应商');
+  const send=button(page,/^下发调查/);
+  await search.fill('not-selected');
+  assert.ok(await send.isDisabled());
+  await button(page,'显示全部').click();
+  assert.equal(await selection.count(),12);
+  await search.fill('qa-113');
+  assert.equal(await selection.count(),1);
+  await page.getByText('匹配 1 家，共 13 家。',{exact:false}).waitFor();
+  dismissNext=true;
+  await send.click();
+  assert.match(lastConfirmation,/12 家未匹配.*也将收到调查/);
+  assert.match(lastConfirmation,/待发名单全部 13 家供应商/);
+  await button(selection,'移除').click();
+  assert.equal(await selection.count(),12,'remaining recipients must stay visible when the filter disappears');
+  assert.equal(await search.count(),0);
+  assert.equal(await button(page,'显示全部').count(),0);
+  assert.ok(await send.isEnabled());
+  assert.equal(requests.length,before);
+}
+
 async function employee(page){
   await page.evaluate(()=>window.show(['reviewer']));
   await page.getByText('待人工审核 2 项').waitFor();
@@ -179,6 +217,7 @@ async function employee(page){
   assert.equal(filter,'REVIEW');
   await button(page,'发起调查').click();
   await page.locator('[name=title]').fill('Test survey');
+  await page.getByText(uploadError,{exact:false}).waitFor();
   assert.equal(await page.getByText('下载供应商编码模板').getAttribute('href'),'/api/minerals/supplier-template.xlsx');
   await page.locator('input[type=file]').setInputFiles(file);
   await page.getByText('无匹配记录').waitFor();
@@ -199,6 +238,7 @@ async function employee(page){
     {code:'S1',factories:supplier.factories},{code:'S2',factories:['Alpha']},
   ]);
   await button(page,'模板与合规清单').click();
+  await page.getByText(uploadError,{exact:true}).waitFor();
   await button(page.locator('tr').filter({hasText:'emrt.xlsx'}),'删除当前版').waitFor();
   assert.equal(await button(page,'删除当前版').count(),1);
   await button(page,'删除当前版').click();
@@ -236,22 +276,76 @@ async function employee(page){
   assert.equal(requests.at(-1).path,'/resources');
 }
 
+async function employeeTaskShortcut(browser){
+  // Exercise the actual route so the shortcut filter cannot affect normal navigation.
+  const app=buildSync({entryPoints:[path.resolve(__dirname,'../../frontend/src/main.jsx')],bundle:true,write:false,
+    outfile:'app.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
+  const page=await browser.newPage({viewport:{width:1480,height:880}});
+  try{
+    page.setDefaultTimeout(4500);
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',route=>{
+      const url=new URL(route.request().url());
+      if(url.pathname==='/api/auth/options')return route.fulfill({json:{mode:'accounts'}});
+      if(url.pathname==='/api/overview')return route.fulfill({json:{
+        today:'2026-12-17',user:{name:'offline',role:'reviewer'},tasks:[],materials:[],mineral_review_count:2}});
+      if(url.pathname==='/'||url.pathname==='/api/minerals/tasks')return reply(route);
+      errors.push(url.pathname);return route.abort();
+    });
+    await page.goto('http://127.0.0.1/?page='+encodeURIComponent('待办任务'));
+    await page.addStyleTag({content:app.find(file=>file.path.endsWith('.css')).text});
+    await page.addScriptTag({content:app.find(file=>file.path.endsWith('.js')).text});
+    const tabs=page.locator('.workbench-tabs button');
+    await tabs.nth(3).waitFor();
+    assert.deepEqual(await tabs.locator('span').allTextContents(),['0','0','0','2']);
+    assert.match(await tabs.nth(3).innerText(),/冲突矿产调查.*待人工审核/);
+    await tabs.nth(3).click();
+    await page.locator('.min-surveys').waitFor();
+    assert.equal(filter,'REVIEW');
+    await page.goBack();
+    await tabs.nth(3).waitFor();
+    await button(page.locator('aside'),'冲突矿产调查').click();
+    await page.locator('.min-surveys').waitFor();
+    assert.equal(filter,null);
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+}
+
 async function pendingSurveys(page,en){
   await page.evaluate(lang=>window.portal(lang),en?'en':'zh');
   const nav=page.locator('.workbench-nav');
   await nav.locator('.mineral-nav-count').filter({hasText:'3'}).waitFor();
   const metric=page.locator('.supplier-metric').filter({hasText:en?'Pending mineral surveys':'冲突矿产调查待办'});
   assert.equal(await metric.locator('strong').innerText(),'3');
-  await button(nav,en?'Pending Tasks':'待办任务').click();
-  const banner=page.locator('.supplier-mineral-pending.has-tasks');
-  await banner.getByText('3').waitFor();
-  if(en)assert.doesNotMatch(await banner.innerText(),/[\u3400-\u9fff]/);
-  await button(banner,en?'Respond to surveys':'去办理调查').click();
+  assert.equal(await page.locator('.supplier-metric').first().locator('strong').innerText(),'6');
+  assert.equal(await nav.locator('.task-nav-count').innerText(),'6');
+  await button(nav,en?/^Pending Tasks/:/^待办任务/).click();
+  const tabs=page.locator('.workbench-tabs button');
+  await tabs.nth(3).waitFor();
+  assert.equal(await page.locator('.supplier-mineral-pending').count(),0);
+  assert.deepEqual(await tabs.locator('span').allTextContents(),['2','1','0','3']);
+  const colors=await tabs.locator('span').evaluateAll(spans=>spans.map(n=>getComputedStyle(n).color));
+  assert.notEqual(colors[0],colors[2]);
+  assert.equal(colors[0],'rgb(180, 35, 24)');
+  assert.equal(colors[3],colors[0]);
+  if(en)assert.doesNotMatch(await page.locator('.workbench-tabs').innerText(),/[\u3400-\u9fff]/);
+  const search=page.getByRole('searchbox');
+  assert.match(await search.getAttribute('placeholder'),en?/brand.*model/:/品牌.*型号/);
+  for(const term of ['test-brand','mpn-001']){
+    await search.fill(term);
+    await page.getByText('I-02',{exact:true}).waitFor({state:'hidden'});
+    await page.getByText('I-01',{exact:true}).waitFor();
+    await search.fill('');
+    await page.getByText('I-02',{exact:true}).waitFor();
+  }
+  await tabs.nth(3).click();
   await page.locator('.min-surveys').waitFor();
   assert.equal(filter,'PENDING');
   assert.equal(await button(page,'冶炼厂统计').count(),0);
   await button(page,en?'Submit':'提交').first().click();
   await nav.locator('.mineral-nav-count').filter({hasText:'2'}).waitFor();
+  assert.equal(await nav.locator('.task-nav-count').innerText(),'5');
   await button(page,en?'View all statuses':'查看全部状态').click();
   await page.locator('.min-surveys').waitFor();
   assert.equal(filter,null);
@@ -359,7 +453,7 @@ async function respond(page,en){
   assert.equal(await pack.getAttribute('href'),'/api/minerals/tasks/'+tasks[2].id+'/resources.zip');
   assert.ok(await pack.evaluate(a=>a.hasAttribute('download')));
   await page.locator('.min-slot input[type=file]').first().setInputFiles(file);
-  await page.getByRole('alert').filter({hasText:en?'still encrypted':'仍处于加密状态'}).waitFor();
+  await page.getByRole('alert').filter({hasText:en?'Please upload a decrypted file':uploadError}).waitFor();
   assert.equal(requests.at(-1).path,'/tasks/'+tasks[2].id+'/upload');
   assert.match(requests.at(-1).body,/name="factory"\s+Gamma/);
   assert.match(requests.at(-1).body,/name="kind"\s+CMRT/);
@@ -508,14 +602,16 @@ async function resizeSurveyTable(page){
     const errors=[];
     page.setDefaultTimeout(4500);
     page.on('pageerror',err=>{errors.push(err.message);console.error(err);});
-    page.on('dialog',dialog=>{if(dismissNext){dismissNext=false;return dialog.dismiss();}return dialog.accept();});
+    page.on('dialog',dialog=>{lastConfirmation=dialog.message();if(dismissNext){dismissNext=false;return dialog.dismiss();}return dialog.accept();});
     await page.route('**/*',route=>{try{return reply(route);}catch(err){errors.push(err.message);console.error(err);return route.abort();}});
     await page.goto('http://127.0.0.1/');
     await page.addStyleTag({content:assets.find(file=>file.path.endsWith('.css')).text});
     await page.addScriptTag({content:assets.find(file=>file.path.endsWith('.js')).text});
     await employee(page);
+    await filteredRecipients(page);
     await employeeReports(page);
     await statistics(page);
+    await employeeTaskShortcut(browser);
     await pendingSurveys(page,false);
     await pendingSurveys(page,true);
     await drafts(page,false);

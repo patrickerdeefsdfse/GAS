@@ -15,14 +15,7 @@ export function useWords(){
 
 function message(error,lang){
   const text=error?.message||String(error);
-  if(error?.status===422){
-    if(lang!=='en')return text;
-    if(/IP-?guard|TSD|加密|解密/i.test(text)){
-      return 'The file is still encrypted. Ask IT to check the upload policy for this site.'+
-        (error.requestId?' Request ID: '+error.requestId:'');
-    }
-  }
-  if(error?.code==='mineral_unreadable_upload'){
+  if(error?.code==='mineral_unreadable_upload'&&error.uploadFormat!=='tsd'){
     const ref=error.requestId?(lang==='en'?' Request ID: ':' 问题编号 ')+error.requestId:'';
     return (lang==='en'?'The file does not match its format. Check the file type and confirm that the original opens without a password.':
       '文件内容与格式不符。请核对文件类型，确认原件可以正常打开且未设置打开密码。')+ref;
@@ -30,14 +23,10 @@ function message(error,lang){
   if(lang==='en'&&text.includes('旧版 XLS 或设置了打开密码')){
     return 'This may be an old XLS or password-protected Office file. Select an authorized XLSX file without an opening password.';
   }
-  if(text.includes('无法识别为')&&text.includes('加密文件')){
-    const hint=lang==='en'?'The file could not be read. Check its format. If it is company-encrypted, ask IT to enable authorized uploads for this site.':
-      '文件无法读取，请先核对格式。如果是公司加密文件，请联系 IT 确认本平台的上传解密权限。';
-    return hint+(error?.requestId?(lang==='en'?' Request ID: ':' 问题编号 ')+error.requestId:'');
-  }
-  if(/仍为密文|仍是密文|文件已加密|文件仍.*加密|未能.*解密|未解密|加密文件|加密原件/.test(text)){
-    const hint=lang==='en'?'The file is still encrypted. Upload it from an authorized device or ask your IT team for an approved readable copy.':
-      '系统收到的文件仍处于加密状态。请在有文件访问权限的电脑上重新上传，或请公司 IT 提供获准使用的可读版本。';
+  if(error?.code==='company_encrypted_upload'||error?.uploadFormat==='tsd'||
+     (error?.status===422&&/IP-?guard|TSD|加密|解密/i.test(text))||
+     /仍为密文|仍是密文|文件已加密|文件仍.*加密|未能.*解密|未解密|加密文件|加密原件/.test(text)){
+    const hint=lang==='en'?'Please upload a decrypted file that opens directly.':'请上传已解密、可直接打开的文件。';
     return hint+(error?.requestId?(lang==='en'?' Request ID: ':' 问题编号 ')+error.requestId:'');
   }
   if(lang!=='en')return text;

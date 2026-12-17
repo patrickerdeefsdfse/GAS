@@ -109,7 +109,7 @@ export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFilt
     }
     stored=JSON.parse(saved);
   }catch{/* browser storage is optional */}}
-  const initial=narrow?(mobileColumns||defaultColumns||cols.slice(0,4)):(layout==='compact'&&compactColumns||defaultColumns||cols);
+  const initial=cols;
   const visible=cols.filter(c=>(Array.isArray(stored)&&stored.some(k=>cols.includes(k))?stored:initial).includes(c));
   const hidden=cols.filter(c=>!visible.includes(c));
   function choose(next){
@@ -141,7 +141,7 @@ export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFilt
     {editing&&<ColumnDialog current={editing} header={header} filters={criteria} apply={setCriteria} close={closeFilter}/>}
     {narrow&&filterable.length>0&&<button type="button" className="quiet mobile-column-filter"
       onClick={e=>edit({button:e.currentTarget,key:filterable[0],choices:filterable})}>{english?'Filter by column':'按列筛选'}</button>}
-    {cols.length>2&&(adapt||narrow||typeof title==='string'&&title.includes('均质材料'))&&<details className="column-options"><summary>{t('列设置')}</summary>
+    {cols.length>2&&(adapt||narrow||typeof title==='string'&&title.includes('均质材料'))&&<details className="column-options" open><summary>{t('列设置')}</summary>
       {cols.map(c=><label key={c} className="check"><input type="checkbox" checked={visible.includes(c)}
         disabled={visible.length===1&&visible[0]===c} onChange={e=>choose(e.target.checked?[...visible,c]:visible.filter(k=>k!==c))}/>{header(c)}</label>)}
       <button type="button" className="link" onClick={()=>choose(initial)}>{t('恢复默认字段')}</button></details>}

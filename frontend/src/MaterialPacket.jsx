@@ -95,7 +95,7 @@ function ChemicalRow({row,change,remove,resolve,chemicals,remember,index}) {
       <input aria-label={t('其他成分名称（选填）')} placeholder={t('其他成分名称（选填）')} maxLength={200}
         value={row.name||''} onChange={e=>change({...row,name:e.target.value})}/>:candidate?.name_zh||'—'}</td>
     <td data-label={t('英文物质名称')}>{known==='/'?'—':candidate?.name_en||'—'}</td>
-    <td data-keep="true" data-label={t('成分百分比（%）')}><input data-entry={'percent-'+index} aria-label={t('成分百分比')} value={row.percent??''} onChange={e=>change({...row,percent:e.target.value})} type="number" min="0" max="100" step="any"/>
+    <td data-keep="true" data-label={t('成分百分比（%）')}><input data-entry={'percent-'+index} aria-label={t('成分百分比')} value={row.percent??''} onChange={e=>change({...row,percent:e.target.value,percentEdited:true})} type="number" min="0" max="100" step="any"/>
       {row.originalContent&&<small className="material-origin">{t('原文')} {row.originalContent}</small>}</td>
     <td data-keep={known==='/'?'true':undefined} data-label={t('备注')}>{known==='/'?<label>{mandatory(t('其他成分备注'))}
       <input data-entry={'remark-'+index} value={row.remark||''} required maxLength={500} onChange={e=>change({...row,remark:e.target.value})}/></label>:'—'}</td>
@@ -281,7 +281,10 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       if(!markers||markers[key]==='unknown')unknownAssays[key]=true;
       else if(!editedAssays[key])autoAssays[key]=value;
     }
-    return {...saved,assays,editedAssays,unknownAssays,autoAssays,pending,checking:Boolean(pending)&&data.user.role==='supplier',edited:Object.fromEntries(Object.keys(saved).map(key=>[key,true]))};
+    const edited=Object.fromEntries(Object.keys(saved).map(key=>[key,true]));
+    // A staged PDF may have been saved before its first reading completed.
+    if(kind==='MSDS'&&pending)for(const key of ['issued','expires'])if(!saved[key])delete edited[key];
+    return {...saved,assays,editedAssays,unknownAssays,autoAssays,pending,checking:Boolean(pending)&&data.user.role==='supplier',edited};
   }
   const [proof,setProof]=useState(()=>Object.fromEntries(['TEST','MSDS','HALOGEN','REACH'].map(kind=>[kind,savedProof(kind)]))),
     [error,showError]=useState(''),[saving,setSaving]=useState('');
@@ -448,9 +451,13 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       return {...previous,[kind]:{...state,assays,editedAssays:edited,bulkAssays:bulk,autoAssays:automatic,unknownAssays:unknown}};
     });
   }
-  function applyFields(kind,fields) {
+  function applyFields(kind,fields,confirmedMsdsDate=false) {
     setProof(previous=>{
       const next={...previous[kind]},autoFields={...next.autoFields};
+      if(kind==='MSDS'&&confirmedMsdsDate&&!next.issued){
+        next.issued=fields.issued.value;
+        next.edited={...next.edited,issued:true};
+      }
       for(const key of reportFields(kind))if(key!=='expires'&&!next[key]&&!next.edited?.[key]&&fields[key]?.value){
         next[key]=fields[key].value;
         autoFields[key]=next[key];
@@ -734,6 +741,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
           filled={components.filter(row=>row.fromDraft).length} pendingValues={components.filter(row=>row.fromDraft&&row.percent==='').length} metadataFilled={metadataFilled('MSDS')}
           queueModel={queueModel} canSaveWhileReading={data.user.role==='supplier'} onWorking={active=>reportWorking('MSDS',active)}
           onFields={fields=>applyFields('MSDS',fields)}
+          onConfirmDate={!proof.MSDS.issued?(issued,expires)=>applyFields('MSDS',{issued,expires},true):undefined}
           onChecked={()=>setProof(prev=>({...prev,MSDS:{...prev.MSDS,checking:false}}))}/>}
       </ReportInputs>
       <IngredientImport materials={data.materials} supplier={basics.supplier} {...{remember,append}}/>

@@ -73,7 +73,8 @@ export default function MineralInvestigations(){
   const [tab,setTab]=useState('list'),[id,setId]=useState(()=>{
     const selected=new URLSearchParams(window.location.search).get('mineral')||'';
     return /^[a-f0-9]{32}$/.test(selected)?selected:'';
-  }),[rev,refresh]=useState(0),[filters,setFilters]=useState({q:'',state:supplier&&data.mineral_pending_count>0?'PENDING':'',due:'',page:1});
+  }),[rev,refresh]=useState(0),[filters,setFilters]=useState(()=>({q:'',due:'',page:1,
+    state:supplier&&data.mineral_pending_count>0?'PENDING':!supplier&&window.history.state?.mineralReview?'REVIEW':''}));
   const query=new URLSearchParams(Object.entries(filters).filter(([,v])=>v!=='')).toString();
   const {data:list,error}=useQuery(tab==='list'&&!id?'/tasks?'+query:'',rev);
   const [notice,setNotice]=useState('');
@@ -112,7 +113,7 @@ export default function MineralInvestigations(){
         <><SurveyRows key={query+'|'+rev} list={list} supplier={supplier} today={data.today} open={key=>{setNotice('');setId(key);}}
           submitted={text=>{setNotice(text);refresh(n=>n+1);refreshOverview?.().catch(()=>{});}}/>
         {!list.items?.length&&<p>{w('没有符合条件的调查。','No matching surveys.')}</p>}
-        {supplier&&filters.state==='PENDING'&&<button type="button" className="link" onClick={()=>apply('state','')}>{w('查看全部状态','View all statuses')}</button>}
+        {(supplier?filters.state==='PENDING':filters.state==='REVIEW')&&<button type="button" className="link" onClick={()=>apply('state','')}>{w('查看全部状态','View all statuses')}</button>}
         <Pager page={page} pages={Math.ceil(list.total/(list.page_size||50))} count={w('共 '+list.total+' 条',list.total+' surveys')}
           onChange={n=>setFilters(f=>({...f,page:n}))}/></>}
     </Panel>}

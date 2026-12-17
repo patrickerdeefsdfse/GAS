@@ -52,11 +52,6 @@ def _qa(value):
 
 
 def _assessment(db, kind, record, known):
-    # Match the numeric-ID handling in erp_legacy_mapping.project_row.
-    if kind != BOM:
-        record = {**record, **{k:str(v) for k,v in record.items()
-                               if k in ("ID","PART_ID","MPN_ID","MPN_MODEL_ID")
-                               and type(v) is int and v >= 0}}
     keys = _tokens(kind, record)
     item = keys[0]
     if any(_qa(k) for k in keys) or _qa(record.get("MPN_MODEL")):
@@ -80,8 +75,6 @@ def _assessment(db, kind, record, known):
     if status == "ready" and kind == SOURCE:
         if any(_qa(token) for token in identity):
             return "test", identity
-        if not one(db, "select 1 from supplier_master where code=? and active=1", identity[1]):
-            return "inactive", identity
         if (bom.reference(db, "sources", identity)
                 or bom.reference(db, "legacy-source-identities", identity)):
             return "existing", identity
@@ -101,6 +94,7 @@ def _groups(db, positions, known, read, report):
     groups = defaultdict(list)
     first = {}
     conflict = set()
+    source_checks = {}
 
     def remember(key, signature):
         if first.setdefault(key, signature) != signature:
@@ -109,10 +103,18 @@ def _groups(db, positions, known, read, report):
     for archive_id, index, digest, kind in positions:
         record = read(archive_id)[index-1]
         raw_key = _tokens(kind, record)
-        state, identity = _assessment(db, kind, record, known)
+        signature = _signature(kind, record)
+        # Org copies with only remark differences use exactly the same source
+        # lookup. Share it within one item and one read snapshot only. _write
+        # still checks the current identity and all receipts under the lock.
+        if kind == SOURCE:
+            if signature not in source_checks:
+                source_checks[signature] = _assessment(db, kind, record, known)
+            state, identity = source_checks[signature]
+        else:
+            state, identity = _assessment(db, kind, record, known)
         # A second pending version or contradictory enable/default flag is
         # a manual decision, even if only one of the versions is ready.
-        signature = _signature(kind, record)
         remember(raw_key, signature)
         if identity:
             remember((kind, *identity), signature)
@@ -144,22 +146,27 @@ def _plan(db, report, limit):
             order by m.id limit 10""", last)
         if not batch:
             break
+        page = defaultdict(list)
         for message in batch:
             last, kind = message["id"], message["kind"]
             records, result = _checked(message)
             indexes = [r["row"] for r in result["rows"] if r["status"] == "PENDING"]
-            _lookup_parts(db, known, {_tokens(kind, records[i-1])[0] for i in indexes})
+            if kind == FLOW:
+                _lookup_parts(db, known, {_tokens(kind, records[i-1])[0] for i in indexes})
             for i in indexes:
                 report["checked"] += 1
                 record = records[i-1]
-                raw_key = _tokens(kind, record)
-                if not known.get(raw_key[0]):
-                    continue
                 if kind == FLOW:
                     state, _ = _assessment(db, kind, record, known)
                     report["flow_ready"] += int(state == "ready")
                 else:
-                    by_item[raw_key[0]].append((last, i, message["digest"], kind))
+                    item = _tokens(kind, record)[0]
+                    page[item].append((last, i, message["digest"], kind))
+        # Batch identity lookups by keyset page, retaining no decoded BOM bodies.
+        _lookup_parts(db, known, page)
+        for item, positions in page.items():
+            if known.get(item):
+                by_item[item].extend(positions)
 
     # Read only bounded sets of pending payloads from this same consistent
     # snapshot. Retain pointers, never the complete backlogged BOMs.

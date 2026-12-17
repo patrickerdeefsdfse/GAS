@@ -57,7 +57,7 @@ class CompanyGatewayRequestTest(unittest.TestCase):
         payload = json.loads(request.data)
         self.assertEqual(payload["messages"], [{"role":"user","content":engineer_report_guidance("TEST")+"\n\n"+ai_review.PROMPT}])
         self.assertEqual(result["template_version"],ENGINEER_VERSION)
-        self.assertEqual(payload["model"], "deepseek-v4.1-flash")
+        self.assertEqual(payload["model"], "deepseek-v4.1-flash-1214")
         self.assertEqual(result["checks"], GUIDE["checks"])
 
     def test_public_key_cannot_reach_gateway_and_old_paths_are_ignored(self):
@@ -191,7 +191,7 @@ class ReviewAdviceAccessTest(WorkbenchCase):
                 self.post(route,{})
                 good = self.get("/api/monitoring").get_json()["summary"]["ai"]
                 self.assertEqual((good["key_status"], good["calls_24h"], good["success_count"]), ("HEALTHY", 1, 1))
-                self.assertEqual((good["provider"],good["model"]),("麦米模型网关","deepseek-v4.1-flash"))
+                self.assertEqual((good["provider"],good["model"]),("麦米模型网关","deepseek-v4.1-flash-1214"))
                 self.assertEqual(good["latest_call"]["request_id"], response.headers["X-Request-ID"])
                 for error in (URLError(TimeoutError("PRIVATE_TIMEOUT")), URLError("PRIVATE_NETWORK"),
                               HTTPError(url, 429,"PRIVATE_QUOTA",{},None), HTTPError(url,401,"PRIVATE_AUTH",{},None)):

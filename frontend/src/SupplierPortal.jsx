@@ -2,10 +2,10 @@ import SupplierFilePicker from './SupplierFilePicker';
 import React, {useEffect, useRef, useState} from 'react';
 const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import {Rectification} from './FlowReview';
-import {api, associationUsage, decode, fmt, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, terms} from './domain';
+import {api, associationUsage, decode, fmt, isSupplierPending, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, supplierPendingCount, terms} from './domain';
 import {Actions, Btn, Chip, ErrorText, Panel, SearchTable, Table, useApp} from './ui';
 import {TaskMaterials} from './Archive';
-import TaskCenter, {expiryText, isSupplierPending, statusName, taskFlowType, TaskEvidence} from './TaskCenter';
+import TaskCenter, {expiryText, statusName, taskFlowType, TaskEvidence} from './TaskCenter';
 import MaterialPacket from './MaterialPacket';
 import {clearLegacySupplierDrafts} from './MaterialIntake';
 import {AttachmentLinks,CompanyContact,readAttachmentFiles,SupplierAnnouncements} from './Communications';
@@ -29,7 +29,7 @@ function SupplierHome({tasks, materials, navigate}) {
   const t=useSupplierText();
   const openTasks = tasks.filter(isSupplierPending);
   const metrics = [
-    [terms.taskList, openTasks.length+materials.filter(isSupplierPending).length, terms.taskList],
+    [terms.taskList, supplierPendingCount(data), terms.taskList],
     ['冲突矿产调查待办', data.mineral_pending_count||0, '冲突矿产调查'],
     ['均质库报告待更新', materials.filter(row=>reportNeedsUpdate(row,data.today)).length, terms.materialLibrary],
   ];
@@ -37,7 +37,7 @@ function SupplierHome({tasks, materials, navigate}) {
   return <>
     <div className="supplier-metrics">
       {metrics.map(([label, value, page]) => <button className="supplier-metric" type="button" key={label} onClick={() => navigate(page)}>
-        <span>{t(label)}</span><strong className={page==='冲突矿产调查'&&value>0?'mineral-pending-number':undefined}>{value}</strong>
+        <span>{t(label)}</span><strong className={value>0?'supplier-pending-number':undefined}>{value}</strong>
       </button>)}
     </div>
     {data.contact_confirmation?.due && <div className="supplier-reminder">
@@ -51,15 +51,6 @@ function SupplierHome({tasks, materials, navigate}) {
     <CompanyContact/>
     <SupplierAnnouncements announcements={announcements}/>
   </>;
-}
-
-function MineralPending({count,navigate}){
-  const t=useSupplierText();
-  return <section className={'supplier-mineral-pending'+(count?' has-tasks':'')}>
-    <div><strong>{t('冲突矿产调查待办')} <span className={count?'mineral-nav-count':''}>{count}</span></strong>
-      {count>0&&<p>{t('请按原厂上传 CMRT 和 EMRT 报告，上传后记得提交审核。')}</p>}</div>
-    <Btn quiet={!count} onClick={()=>navigate('冲突矿产调查')}>{count?'去办理调查':'查看调查记录'}</Btn>
-  </section>;
 }
 
 function SupplierTasks({history=false}) {
@@ -76,6 +67,8 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState('');
   const [loadError, setLoadError] = useState('');
+  const [retry, retryTask] = useState(0);
+  const unavailable = useRef(false);
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
   const [reply, setReply] = useState(task.survey_response || task.supplier_feedback || '');
@@ -86,19 +79,30 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   useEffect(()=>{detailHeading.current?.focus();},[id]);
 
   useEffect(() => {
+    // Overview refreshes must still update valid links, but must not replay
+    // missing tasks or continually refresh an inbox whose status is stale.
+    if(unavailable.current)return;
     const controller = new AbortController();
     setLoading(true);
     setLoadError('');
     api(url, undefined, controller.signal)
       .then(async next => {
         if(controller.signal.aborted)return;
-        if(!history&&!isSupplierPending(next.task))await refresh();
-        else setDetail(next);
+        if(!history&&!isSupplierPending(next.task)){
+          unavailable.current=true;
+          setDetail(null);setLoading(false);
+          setLoadError('流程状态已变更，请返回流程列表。');
+          await refresh();
+        }else setDetail(next);
       })
-      .catch(err => { if (!controller.signal.aborted) setLoadError(err.message); })
+      .catch(err => {
+        if(controller.signal.aborted)return;
+        if(err.status===404||err.status===403)unavailable.current=true;
+        setDetail(null);setLoadError(err.message);
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [url, data, history, refresh]);
+  }, [url, data, history, refresh, retry]);
 
   const record = {...task, ...detail?.task};
   const editable = !readOnly && Boolean(detail) && !loadError && record.state === 'OPEN';
@@ -191,7 +195,8 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
       {record.review_note && (statusName(record)==='驳回'
         ?<p className="supplier-rejection-reason"><strong>{t('驳回原因')}</strong>　{record.review_note}</p>
         :!history&&<p className="supplier-note-text">{t(terms.flowNote)}　{record.review_note}</p>)}
-      <Rectification detail={detail?.rectification} record={{task_id:id}}/>
+      <Rectification detail={detail?.rectification} record={{task_id:id}}
+        displayedNote={survey&&(!history||statusName(record)==='驳回')?record.review_note:null}/>
       {record.state==='REVIEW'&&detail&&(detail.review_stage?.under_review
         ?<p className="hint">{t('审核员已开始办理，请联系审核员处理。')}</p>
         :<Btn quiet disabled={Boolean(working)} onClick={()=>{
@@ -204,6 +209,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         </Btn>}
       </div>
       <ErrorText error={actionError || loadError}/>
+      {loadError&&<Btn quiet disabled={loading} onClick={()=>{unavailable.current=false;retryTask(n=>n+1);}}>重新读取流程</Btn>}
       {notice && <p className="supplier-success" role="status">{notice}</p>}
       {editable && !record.received && <p className="hint"><a href={'#receive-'+id}>{t('请先签收，再填写资料或调查反馈。')}</a></p>}
     </Panel>
@@ -398,7 +404,7 @@ export default function SupplierPortal({page, navigate, contactPrompt, closeCont
     <SupplierAccount supplier={supplier} contacts={contacts}
       onboarding={{prompt:contactPrompt,closePrompt:closeContactPrompt,complete:finishContactSetup}}/></div>;
   switch (page) {
-    case '待办任务': content = <><MineralPending count={data.mineral_pending_count||0} navigate={navigate}/><SupplierTasks key={page} tasks={tasks}/></>; break;
+    case '待办任务': content = <SupplierTasks key={page}/>; break;
     case '冲突矿产调查': content = <MineralInvestigations/>; break;
     case '创建均质': content = <Panel title="填写均质材料"><MaterialPacket/></Panel>; break;
     case '均质库': content = <><SupplierLibrary materials={materials}/><ChangeNotices/></>; break;
