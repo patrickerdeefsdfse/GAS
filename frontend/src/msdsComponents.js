@@ -1,12 +1,14 @@
+// MSDS tables often put the percent sign only in the column heading.
+// Keep the printed precision and never rescale a value below one.
 export function exactPercent(content) {
-  const match=/^(\d+(?:\.\d+)?|\.\d+)\s*(?:%|wt\.?\s*%|%\s*wt\.?|%\s*\(?\s*(?:w\s*\/\s*w|m\s*\/\s*m)\s*\)?)$/i.exec(String(content||'').normalize('NFKC').trim());
+  const match=/^(\d+(?:\.\d+)?|\.\d+)\s*(?:%|wt\.?\s*%|%\s*wt\.?|%\s*\(?\s*(?:w\s*\/\s*w|m\s*\/\s*m)\s*\)?)?$/i.exec(String(content??'').normalize('NFKC').trim());
   return match&&Number(match[1])<=100?match[1]:'';
 }
 
-// An explicit single percentage can be edited before submission. Never turn a
+// A single numeric suggestion can be edited before submission. Never turn a
 // range, volume ratio, bound, or conflicting reading into a mass percentage.
 function suggestedPercent(row) {
-  if(row.non_mass_basis||row.issues?.some(issue=>/不一致|冲突|体积|體積/.test(issue)))return '';
+  if(row.non_mass_basis||row.issues?.some(issue=>/不一致|冲突|体积|體積|摩尔|莫耳|ppm|mg\/kg|vol(?:ume)?\s*%/i.test(issue)))return '';
   return exactPercent(row.content);
 }
 
@@ -38,21 +40,35 @@ export function changeMsdsSource(previous,restored,resolve) {
   return retained.length?retained:[{}];
 }
 
-export function mergeMsdsComponents(previous,result,part,resumed,resolve,newKey) {
+const normalized=value=>String(value??'').normalize('NFKC').replace(/\s+/g,'');
+
+export function mergeMsdsComponents(previous,result,part,resumed,resolve,newKey,{restoreOnly=false}={}) {
   const grouped=result.records.some(row=>row.component);
   const matches=new Map();
   for(const row of result.records) {
     // A slash can stand for several distinct constituents; only an actual CAS identifies a row.
     if(!row.cas||row.cas==='/'||grouped&&(!part||row.component!==part))continue;
-    const content=(row.content||'').normalize('NFKC').replace(/\s+/g,'');
+    const content=normalized(row.content);
     if(!matches.has(row.cas))matches.set(row.cas,{row,content});
     else {
       const prior=matches.get(row.cas);
       if(prior&&(prior.content!==content||suggestedPercent(prior.row)!==suggestedPercent(row)))matches.set(row.cas,null);
     }
   }
-  const origin=row=>({originalName:row.name||undefined,originalContent:row.content||'待核实',originalSha:result.source_sha});
+  const origin=row=>({originalName:row.name||undefined,originalContent:String(row.content??'')||'待核实',originalSha:result.source_sha});
   const casOf=row=>resolve(row.cas||'')||row.cas;
+  if(restoreOnly) {
+    // A saved quotation alone has no unit/conflict metadata. Recheck it
+    // against the same PDF and never recreate rows the user removed.
+    return previous.map(row=>{
+      if(!row.fromDraft||row.percentEdited||String(row.percent??'').trim()||
+         !row.originalSha||row.originalSha!==result.source_sha)return row;
+      const match=matches.get(casOf(row));
+      if(!match||match.content!==normalized(row.originalContent))return row;
+      const percent=suggestedPercent(match.row);
+      return percent?{...row,percent}:row;
+    });
+  }
   const retained=previous.filter(row=>!row.fromDraft||resumed&&!matches.has(casOf(row))).map(row=>{
     const cas=casOf(row),match=matches.get(cas);
     if(match) {

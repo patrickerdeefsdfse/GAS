@@ -102,6 +102,7 @@ export const flowEnglish = {
   "原文含量": "Reported content",
   "部件归属待核实": "Verify the associated component",
   "核对是否为重量百分比": "Check that this is a percentage by weight",
+  "部分读数未带 %，已按原数值预填。请核对原表单位是否为质量百分比，可直接修改。": "Some readings had no % sign. We filled in the original numbers. Check that the table uses percent by weight and edit as needed.",
   "按原件保留范围或单位": "Keep the reported range or units",
   "核对百分比": "Check the percentage",
   "核对 ·": "Verify ·",

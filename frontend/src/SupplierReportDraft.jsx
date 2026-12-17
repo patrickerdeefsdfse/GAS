@@ -263,6 +263,8 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       if(wholeReport&&selected)confirmedSample.current=selected;
       if(changed||!activeSample.current)select(result.selected_sample||result.selected_part||choice.selected);
       if(file&&!pendingFull&&(supplemental||choice.canFill)&&(changed||!supplemented))candidates.current?.(result,choice.selected);
+      if(!file&&kind==='MSDS'&&stagedSha&&result.source_sha===stagedSha&&choice.canFill&&result.records?.length)
+        candidates.current?.(result,choice.selected,{restoreOnly:true});
       if(file||stagedSha)checked.current?.(kind==='TEST'?provenSamples((changed?null:supplemented)||result,result).length:0);
     })().catch(e=>{if(!ctrl.signal.aborted){setError(e.message);if(file||stagedSha)checked.current?.(0);}});
     return ()=>ctrl.abort();

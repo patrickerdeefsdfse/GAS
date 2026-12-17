@@ -133,7 +133,7 @@ Keywords: CAS, composition, substance, percentage, MSDS, component, concentratio
 
 1. Upload the original MSDS PDF. Check the prefilled effective or issue date. Confirm a suggested revision or preparation date only when it applies.
 2. Review the proposed substances, CAS numbers and source pages. For a multi-part report, select the relevant component.
-3. Check and edit the prefilled percentages. For a range or limit, confirm the actual concentration before entering it.
+3. Single values are filled in as printed and can be edited. If a value has no % sign, check the table heading for percent by weight. For a range or limit, confirm the actual concentration before entering it.
 
 The platform reads the text and tables first. DeepSeek can read scanned or incomplete pages. If access restrictions prevent reading, request a readable copy from the issuer.
 

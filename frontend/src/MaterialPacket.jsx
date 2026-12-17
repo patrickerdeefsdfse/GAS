@@ -7,7 +7,7 @@ import {Btn,ErrorText,Field,Group,useApp} from './ui';
 import {classes,testItems as rohsItems} from './RohsForm';
 import SupplementalResults from './SupplementalResults';
 import SupplierReportDraft from './SupplierReportDraft';
-import {changeMsdsSource,mergeMsdsComponents,restoreMsdsComponent} from './msdsComponents';
+import {changeMsdsSource,exactPercent,mergeMsdsComponents,restoreMsdsComponent} from './msdsComponents';
 import {AdditionalFiles,IngredientImport,currentSupplements,pdfIssue,stagePdf,useAutoDraft} from './MaterialIntake';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import './material-form.css';
@@ -331,7 +331,11 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
   const resolve=useMemo(()=>{const index=chemicalIndex(chemicals);return text=>text.trim()==='/'?'/':index.get(text.trim().toLowerCase());},[chemicals]);
   const savedAutoTests=()=>Object.fromEntries(Object.entries(savedDraft.tests||{}).filter(([key])=>!editedTests.current.has(key)&&!bulkNd.current.has(key)));
   const autoTests=useRef(savedAutoTests());
-  function applyMsds(result,part){
+  function applyMsds(result,part,options){
+    if(options?.restoreOnly) {
+      setComponents(previous=>mergeMsdsComponents(previous,result,part,true,resolve,newRequestId,options));
+      return;
+    }
     setProof(prev=>({...prev,MSDS:{...prev.MSDS,part:part||undefined}}));
     const resumed=proof.MSDS.pending&&(proof.MSDS.part||'')===(part||'');
     remember(result.chemicals||[]);
@@ -745,6 +749,8 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
           onChecked={()=>setProof(prev=>({...prev,MSDS:{...prev.MSDS,checking:false}}))}/>}
       </ReportInputs>
       <IngredientImport materials={data.materials} supplier={basics.supplier} {...{remember,append}}/>
+      {components.some(r=>r.fromDraft&&r.percent!==''&&exactPercent(r.originalContent)&&!/[％%]/.test(r.originalContent))&&
+        <p className="hint">{t('部分读数未带 %，已按原数值预填。请核对原表单位是否为质量百分比，可直接修改。')}</p>}
       <p className="material-scroll-tip">{t('左右滑动表格可填写全部列。')}</p>
       <div className="material-table component-grid" role="region" aria-label={t('材料成分录入表')} tabIndex={0}><FlexibleTable tableId="material-components"><thead><tr>{['CAS No.','中文物质名称','英文物质名称','成分百分比（%）','备注','操作'].map(c=><th key={c} data-keep={c==='英文物质名称'?undefined:'true'}>{t(c)}</th>)}</tr></thead>
       <tbody>{components.map((row,index)=><ChemicalRow key={row._key??index} {...{row,resolve,chemicals,remember,index}}

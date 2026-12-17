@@ -173,7 +173,12 @@ export default function TaskCenter({history=false, renderTask}) {
   }
   const records=[...data.tasks.map(row=>asTask(row,data.today,reportsBySource.get(source(row.supplier,row.item)),t,supplier,english)),
     ...data.materials.map(m=>asMaterial(m,t,data.today,supplier))];
-  if(history) for(const m of data.materials) for(const revision of m.published_flows||[]) {
+  if(history) for(const m of data.materials) {
+    // The current version is already listed. While its replacement is pending,
+    // keep the last approval alongside it (published_flows is newest first).
+    if(m.state==='PUBLISHED')continue;
+    const revision=m.published_flows?.[0];
+    if(!revision)continue;
     records.push({...asMaterial(m,t,data.today,supplier),flow_name:revision.name,material_model:revision.model,revision:revision.revision,
       item:revision.items.join('、'),item_name:'',status_name:'通过',state:'PUBLISHED',review_note:'',submitted_at:'',
       current_handler:t('已办结'),report_status:t('见该版本的报告'),

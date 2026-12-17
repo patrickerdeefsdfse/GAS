@@ -70,9 +70,33 @@ test('plain exact percentages fill the row, including zero, and an explicit edit
   }
 });
 
+test('plain numbers in a composition column retain decimal precision, including numeric zero',()=>{
+  for(const content of ['92.47','0.07','6.11','0.62','0.0049','80','100','0',0,0.07]){
+    const row={...record('fixture',content),mass_basis:false,issues:['原件含量基准待核对']};
+    const [result]=read([],shaA,[row]);
+    assert.equal(result.percent,String(content));
+    assert.equal(result.originalContent,String(content));
+  }
+});
+
+test('draft restore fills only untouched blanks confirmed by the current MSDS, keeping removed rows removed',()=>{
+  const saved={cas,percent:'',original_content:'92.47',original_sha:shaA,from_draft:true};
+  const row=restoreMsdsComponent(saved,shaA,1);
+  const restore=(prior,records,source_sha=shaA)=>mergeMsdsComponents(prior,{source_sha,records},'',true,resolve,key,{restoreOnly:true});
+  const current=record('Si','92.47');
+  assert.deepEqual(restore([],[current]),[]);
+  assert.equal(restore([row],[current])[0].percent,'92.47');
+  for(const invalid of [[{...current,non_mass_basis:true}],[current,record('Si','92')],[record('Si','90')],[]])
+    assert.deepEqual(restore([row],invalid),[row]);
+  assert.deepEqual(restore([row],[current],shaB),[row]);
+  for(const manual of [{...row,fromDraft:false},{...row,percent:'0'},{...row,percentEdited:true}])
+    assert.deepEqual(restore([manual],[current]),[manual]);
+});
+
 test('ambiguous, non-mass, qualified and conflicting concentrations stay manual',()=>{
-  for(const content of ['1-20%','< 0.5%','20 ppm','80 vol%','101%','80','4% w/v'])
+  for(const content of ['1-20%','< 0.5%','20 ppm','80 vol%','101%','101','-1','200 ppm','4% w/v'])
     assert.equal(read([],shaA,[record('fixture',content)])[0].percent,'');
+  assert.equal(read([],shaA,[{...record('fixture','40'),non_mass_basis:true}])[0].percent,'');
   assert.equal(read([],shaA,[{...record('fixture','40%'),non_mass_basis:true}])[0].percent,'');
   assert.equal(read([],shaA,[{...record('fixture','40%'),issues:['不同页的补读结果不一致，请核对原页']}])[0].percent,'');
 });
