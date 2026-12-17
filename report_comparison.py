@@ -85,14 +85,14 @@ def _open_pdf(fitz, pdf):
     raise ValueError("PDF 文件无法读取")
 
 
-def _raster(fitz, page, scale, colorspace):
+def _raster(fitz, page, scale, colorspace, *, alpha=False):
     rect = page.rect
     extent = max(rect.width, rect.height)
     if rect.is_empty or not 0 < extent <= 1_000_000:
         raise ValueError("PDF 页面尺寸不适合核验")
     zoom = min(scale, (MAX_RASTER_EDGE - 2) / extent)
     return page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=colorspace,
-                           alpha=False, annots=True)
+                           alpha=alpha, annots=True)
 
 
 def _page_print(fitz, page):
@@ -130,6 +130,128 @@ def _difference(fitz, submitted, official, page_number):
             "submitted":_excerpt(submitted_text,offset), "official":_excerpt(official_text,offset)}
 
 
+def _red_stamp(image):
+    """A complete elliptical border plus distinct interior markings, on white."""
+    import math
+    from PIL import Image, ImageChops, ImageFilter
+
+    w, h = image.size
+    if not (55 <= w <= 430 and 40 <= h <= 430 and 0.75 <= w/h <= 2.4):
+        return False
+    red, green, blue = image.split()
+    if red.getextrema()[0] < 120 or ImageChops.difference(green, blue).getextrema()[1] > 55:
+        return False
+    # A transparent red bitmap can have a nearly white, neutral antialiased
+    # fringe. Tolerate it only within one pixel of strong red ink.
+    chroma = ImageChops.subtract(red, ImageChops.lighter(green, blue))
+    coverage = ImageChops.invert(ImageChops.darker(red, ImageChops.darker(green, blue)))
+    fringe = ImageChops.multiply(coverage, chroma.point(lambda value: 0 if value else 255))
+    if fringe.getextrema()[1] > 16:
+        return False
+    if fringe.getbbox() and ImageChops.multiply(
+            fringe, chroma.filter(ImageFilter.MaxFilter(3)).point(lambda value: 0 if value >= 64 else 255)).getbbox():
+        return False
+    # Normalise to a circle. A red box, underline, empty ring, filled disk or
+    # isolated red numbers do not count as a seal.
+    small = chroma.resize((96, 96), Image.Resampling.BILINEAR)
+    sectors, inside = set(), []
+    ink = 0
+    for i, value in enumerate(small.tobytes()):
+        if value < 32:
+            continue
+        x, y = i % 96 - 47.5, i // 96 - 47.5
+        radius = math.hypot(x, y)
+        if radius > 50:
+            return False
+        ink += 1
+        if radius >= 44:
+            sectors.add(int((math.atan2(y, x)+math.pi)*48/math.tau))
+        elif radius <= 37:
+            inside.append((x, y))
+    if len(sectors) != 48 or not 110 <= len(inside) <= 2300 or ink > 3700:
+        return False
+    xs, ys = zip(*inside)
+    return max(xs)-min(xs) >= 30 and max(ys)-min(ys) >= 12
+
+
+def _only_red_stamps(old, new):
+    """Account for every changed pixel, including diagonally adjacent seals."""
+    from PIL import Image, ImageChops, ImageDraw, ImageOps
+    if old.size != new.size:
+        return False
+    red, green, blue = ImageChops.difference(old, new).split()
+    mask = ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(lambda v: 255 if v else 0)
+    if not 0 < mask.histogram()[255] <= 180_000:
+        return False
+    for _ in range(4):
+        bound = mask.getbbox()
+        if not bound:
+            return True
+        # The topmost changed pixel must belong to a closed outline. Fill
+        # its exterior separately to isolate the content enclosed by the ring.
+        y = bound[1]
+        x = mask.crop((0, y, mask.width, y+1)).getbbox()[0]
+        ImageDraw.floodfill(mask, (x, y), 128)
+        outline = mask.point(lambda v: 255 if v == 128 else 0)
+        box = outline.getbbox()
+        if not box:
+            return False
+        left, top, right, bottom = box
+        w, h = right-left, bottom-top
+        if w > 430 or h > 430:
+            return False
+        # Even the spaces inside a stamp must have been white before.
+        # A stamp over a signature, test value or QR is not eligible.
+        blank = old.crop((left-1, top-1, right+1, bottom+1))
+        if blank.getextrema() != ((255, 255),)*3:
+            return False
+        seal = ImageOps.expand(outline.crop(box), 1)
+        ImageDraw.floodfill(seal, (0, 0), 128)
+        seal = seal.crop((1, 1, w+1, h+1)).point(lambda v: 0 if v == 128 else 255)
+        if not _red_stamp(Image.composite(new.crop(box), blank.crop((1, 1, w+1, h+1)), seal)):
+            return False
+        mask.paste(0, box, seal)
+    return not mask.getbbox()
+
+
+def _stamp_only(fitz, submitted, official, changed):
+    """Fail closed. This suggests a manual review and never authenticates a report."""
+    from PIL import Image, ImageChops
+
+    def render(page):
+        # Keep identical compositing paths on both pages. A transparent stamp
+        # would otherwise change the renderer's antialiasing on unrelated text.
+        pix = _raster(fitz, page, 2, fitz.csRGB, alpha=True)
+        r, g, b, alpha = Image.frombytes("RGBA", (pix.width, pix.height), pix.samples).split()
+        white = ImageChops.invert(alpha)  # PyMuPDF uses premultiplied channels.
+        return Image.merge("RGB", [ImageChops.add(channel, white) for channel in (r, g, b)])
+
+    if any(doc.embfile_count() or doc.get_ocgs() for doc in (submitted, official)):
+        return False
+    for index in range(official.page_count):
+        before, after = official[index], submitted[index]
+        # A visually unchanged verification link can still point elsewhere.
+        annotations = before.annot_xrefs()
+        if (annotations != after.annot_xrefs() or before.get_links() != after.get_links() or
+                any(official.xref_object(ref) != submitted.xref_object(ref) for ref, *_ in annotations)):
+            return False
+        # Require intact original drawing instructions even when a page looks
+        # identical. A retyped, flattened or rescanned page is inconclusive.
+        original = before.read_contents()
+        updated = after.read_contents()
+        if index+1 not in changed:
+            if original != updated:
+                return False
+            continue
+        if (not original.strip() or original not in updated or
+                (before.rect, before.cropbox, before.mediabox, before.rotation) !=
+                (after.rect, after.cropbox, after.mediabox, after.rotation)):
+            return False
+        if not _only_red_stamps(render(before), render(after)):
+            return False
+    return True
+
+
 def _compare(fitz, submitted_pdf, official_pdf):
     submitted_sha = hashlib.sha256(submitted_pdf).hexdigest()
     official_sha = hashlib.sha256(official_pdf).hexdigest()
@@ -160,14 +282,28 @@ def _compare(fitz, submitted_pdf, official_pdf):
                 if row:
                     differences.append(row)
                     incomplete |= row["kind"] == "UNREADABLE"
+            stamp_pages = []
+            if not incomplete and 0 < len(differences) <= 6 and all(row["kind"] == "VISUAL" for row in differences):
+                changed = [row["page"] for row in differences]
+                try:
+                    if _stamp_only(fitz, submitted, official, changed):
+                        stamp_pages = changed
+                except (ImportError, RuntimeError, ValueError, OSError, TypeError, OverflowError, MemoryError):
+                    # The underlying mismatch remains valid when shape analysis fails.
+                    pass
     visible_pages = sum(row["kind"] != "UNREADABLE" for row in differences)
     summary = f"PDF 文件指纹不同。已定位 {visible_pages} 页差异。" if visible_pages else (
         "PDF 文件指纹不同。已检查的页面未定位到文字或画面差异。"
     )
     if incomplete:
         summary += "部分页面超出检查范围或无法读取，请对照原件。"
+    if stamp_pages:
+        pages = "、".join(map(str, stamp_pages))
+        summary = (f"第 {pages} 页空白处疑似仅加盖红章。逐页文字一致，未发现其他可见差异。"
+                   "请对照机构原件核实印章及报告内容后再确认。")
     return dict(status="DIFFERENT", summary=summary, submitted_sha=submitted_sha, official_sha=official_sha,
-                page_count=page_count, differences=differences, detail_complete=not incomplete, checked_pages=checked)
+                page_count=page_count, differences=differences, detail_complete=not incomplete, checked_pages=checked,
+                **({"stamp_candidate":True, "stamp_pages":stamp_pages} if stamp_pages else {}))
 
 
 def _qr_link(value):
@@ -185,7 +321,7 @@ def _qr_link(value):
     return None
 
 
-def _qr(fitz, zxing, pdf):
+def _qr(fitz, zxing, pdf, *, issuer_only=False):
     links = []
     with closing(_open_pdf(fitz, pdf)) as document:
         max_first = min(MAX_QR_FIRST_PAGES,document.page_count)
@@ -201,9 +337,24 @@ def _qr(fitz, zxing, pdf):
                     decoded = zxing.read_barcodes(view, formats=zxing.BarcodeFormat.QRCode)
                 except (OverflowError, ValueError, RuntimeError):
                     break
-                page_links.update(link for qr in decoded if (link := _qr_link(qr.text)))
+                if issuer_only:
+                    # Only the internal lookup worker receives query parameters.
+                    # The public /qr API continues to return host metadata alone.
+                    from issuer_transport import approved_url
+                    page_links.update(qr.text for qr in decoded if approved_url(qr.text))
+                    if not page_links and decoded:
+                        continue
+                else:
+                    page_links.update(link for qr in decoded if (link := _qr_link(qr.text)))
                 if page_links:
                     break
+            if issuer_only:
+                for address in sorted(page_links):
+                    if address not in links:
+                        links.append(address)
+                    if len(links)>1:
+                        return links
+                continue
             for scheme,host in sorted(page_links):
                 links.append(dict(page=index+1,scheme=scheme,host=host))
                 if len(links) == MAX_QR_RESULTS:
@@ -236,9 +387,9 @@ def _main(mode):
         pymupdf.TOOLS.mupdf_display_warnings(False)
         if mode == "compare":
             result = _compare(pymupdf, _read_pdf(), _read_pdf())
-        elif mode == "qr":
+        elif mode in ("qr","issuer"):
             import zxingcpp
-            result = _qr(pymupdf, zxingcpp, _read_pdf())
+            result = _qr(pymupdf, zxingcpp, _read_pdf(),issuer_only=mode=="issuer")
         else:
             return 1
         sys.stdout.buffer.write(json.dumps(result,ensure_ascii=False).encode("utf-8"))

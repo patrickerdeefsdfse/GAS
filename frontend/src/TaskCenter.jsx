@@ -9,10 +9,26 @@ const types=[certification,material,survey];
 const columnLabels={flow_id:terms.flowNumber,flow_type:terms.flowType,status_name:terms.flowStatus,item:'物料编码',
   item_name:'物料名称',mpn:'厂家型号',brand:'品牌',supplier:'供应商',survey_title:terms.surveyTheme,
   issued:terms.flowIssued,due:terms.flowDue,overdue:'时限',revision:'版本',submitted_at:'供应商送审时间',
-  review_note:'驳回原因',report_status:'报告状态',current_handler:'当前处理人'};
+  review_note:'驳回原因',report_status:'报告状态',current_handler:'当前处理人',cert_origin:'认证来源'};
 
 export function taskFlowType(task) {
   return task.kind==='环保调查'?survey:certification;
+}
+
+// Older tasks may have no trustworthy origin. Show the known task type only.
+export function certificationOrigin(task) {
+  if(task.kind==='环保调查')return '';
+  if(task.kind==='变更重认证'){
+    if(task.issue_source==='MES_PCN')return 'MES PCN · 变更重认证';
+    if(task.issue_source==='SUPPLIER_PCN')return '供应商 PCN · 变更重认证';
+    if(task.issue_source==='EMPLOYEE_PCN')return '员工 PCN · 变更重认证';
+  }
+  if(task.kind==='首次认证'){
+    if(task.issue_source==='manual')return '员工补发 · 首次认证';
+    if(task.reason==='ERP 自动发起物料认证'||task.reason==='ERP 手工发起物料认证')return 'ERP · 首次认证';
+    if(task.order_no&&task.line&&task.reason==='订单触发')return '订单触发 · 首次认证';
+  }
+  return task.kind||'来源待核实';
 }
 
 export function statusName(task) {
@@ -40,6 +56,7 @@ export function expiryText(material, kind, t=value=>value) {
 const formatSubmission=localMinute;
 
 function emptyReason(row,column) {
+  if(column==='cert_origin'&&row.flow_type!==certification)return '不适用';
   if(column==='survey_title'&&row.flow_type!==survey)return '不适用';
   if(row.flow_type===survey && ['item','item_name','brand','mpn'].includes(column))return '不适用';
   if(row.flow_type===material && ['brand','mpn','due','overdue'].includes(column))return '不适用';
@@ -88,6 +105,7 @@ function asTask(task,today,reports,t,supplierView,english) {
   const active=['OPEN','REVIEW'].includes(task.state);
   const reportLines=task.kind!=='环保调查'&&task.state!=='CLOSED'?reports:undefined;
   return {...task,flow_id:task.id,flow_type:taskFlowType(task),
+    cert_origin:supplierView?'':certificationOrigin(task),
     brand:task.kind==='环保调查'?'':task.brand,mpn:task.kind==='环保调查'?'':task.mpn,
     report_status:task.kind==='环保调查'?t('不适用'):task.state==='CLOSED'?t('见结案报告记录'):
       reportLines?.map(report=>report.summary).join(english?', ':'、')||t('未关联均质材料'),
@@ -201,6 +219,7 @@ export default function TaskCenter({history=false, renderTask}) {
   const surveyList=selectedType===survey;
   const mixedList=history&&!selectedType;
   const cols=['flow_id','flow_type','status_name'];
+  if(!supplier&&(mixedList||selectedType===certification))cols.push('cert_origin');
   if(surveyList||mixedList)cols.push('survey_title');
   if(!surveyList){
     cols.push('item','item_name');
@@ -284,10 +303,10 @@ export default function TaskCenter({history=false, renderTask}) {
       <SearchTable key={history?'history':group} rows={shown} cols={cols} resultTable={certificationInbox?CertificationTable:Table}
         pageSizes={certificationInbox?[10,20,30]:undefined}
         searchColumns={[...cols,'flow_name','material_model',...(!supplier?['supplier_name']:[])]} columnLabels={labels}
-        defaultColumns={certificationInbox?['flow_id','item','item_name','supplier','certification_analysis','due']:
+        defaultColumns={certificationInbox?['flow_id','cert_origin','item','item_name','supplier','certification_analysis','due']:
           staffInbox?['flow_id','status_name',materialList?'material_model':surveyList?'survey_title':'item',...(!materialList&&!surveyList?['item_name']:[]),'supplier','submitted_at','due','current_handler']:undefined}
-        mobileColumns={certificationInbox?['flow_id','item_name','supplier','certification_analysis']:mobileColumns}
-        compactColumns={certificationInbox?['flow_id','item_name','supplier','certification_analysis']:compactColumns}
+        mobileColumns={certificationInbox?['flow_id','cert_origin','item_name','supplier','certification_analysis']:mobileColumns}
+        compactColumns={certificationInbox?['flow_id','cert_origin','item_name','supplier','certification_analysis']:compactColumns}
         selectedFilters={history?historyFilters:undefined} onFiltersChange={history?setHistoryFilters:undefined}
         filters={staffInbox?{}:history?{flow_type:types,status_name:historyStatuses}:{status_name:filterValues('status_name')}}
         renderCell={(column,row)=>{

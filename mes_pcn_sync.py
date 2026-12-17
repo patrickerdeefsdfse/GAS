@@ -1,9 +1,10 @@
-"""Refresh externally reported MES PCNs without changing internal certification workflows."""
+"""Refresh MES PCNs and open eligible employee assessments; never issue supplier tasks here."""
 import hashlib
 import http.client
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,10 +15,11 @@ from pathlib import Path
 
 from core import connect, one, require, rows
 from history import utc_now
+from mes_pcn_trigger import (APPROVAL_FIELDS, SHANGHAI, SUPPLIER_FIELDS, eligibility,
+                             open_assessments, select_source, sources_for, workflow)
 
 
 FROM_DATE = "2026-10-01"
-SHANGHAI = timezone(timedelta(hours=8))
 _HOST = "api.megmeet.com"
 _QUERY_FILE = Path("/etc/env-workbench-secrets/mes-pcn-sql-id")
 _PAGE_SIZE = 50
@@ -117,7 +119,14 @@ def _row(source):
     except ValueError:
         raise SyncError("MES 返回的申请日期无法识别。") from None
     timestamp = timestamp.astimezone(SHANGHAI) if timestamp.tzinfo else timestamp.replace(tzinfo=SHANGHAI)
-    details = json.dumps({key: field(key) for key in _DETAILS}, ensure_ascii=False, separators=(",", ":"))
+    detail = {key: field(key) for key in _DETAILS}
+    # Keep missing fields distinct from facts supplied by the originating system.
+    for key in ("流程状态","结案状态",*SUPPLIER_FIELDS,*APPROVAL_FIELDS):
+        if key in source and (value:=field(key)):
+            if len(value)>256:
+                raise SyncError("MES 流程状态、审批时间或供应商编码过长。")
+            detail[key]=value
+    details = json.dumps(detail, ensure_ascii=False, separators=(",", ":"))
     content = (code, item, timestamp.isoformat(), supplier, model, category, impact, details)
     try:
         encoded = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()
@@ -213,9 +222,13 @@ def _publish(db, started, snapshot):
                   category=excluded.category,impact=excluded.impact,details=excluded.details,
                   fingerprint=excluded.fingerprint,is_current=1,changed_at=excluded.changed_at""", changes)
     db.executemany("update mes_pcn_record set is_current=0,changed_at=? where code=? and item=?", removed)
+    opened=open_assessments(db,snapshot,finished)
+    message="已同步 MES 变更记录。"
+    if opened:
+        message+=f"已转入 {opened} 条员工待评估单，尚未下发供应商。"
     db.execute("""update mes_pcn_sync_run set status='success',finished_at=?,source_count=?,record_count=?,
-                  changed_count=?,message='已同步 MES 变更记录。' where started_at=?""",
-               (finished, len(snapshot), len(snapshot), len(changes) + len(removed), started))
+                  changed_count=?,message=? where started_at=?""",
+               (finished, len(snapshot), len(snapshot), len(changes) + len(removed), message, started))
     return one(db, "select * from mes_pcn_sync_run where started_at=?", started)
 
 
@@ -296,18 +309,28 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
         args.append(code.strip())
     if query.strip():
         literal = query.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_")
-        columns = ("code", "item", "supplier_name", "model", "category", "impact")
-        where += " and (" + " or ".join(f"lower(m.{col}) like lower(?) escape '!'" for col in columns) + ")"
+        columns = ["m."+col for col in ("code","item","supplier_name","model","category","impact")]
+        # Search the declared supplier codes only, never the private attachment inventory.
+        for key in SUPPLIER_FIELDS:
+            columns.append(f"json_extract(m.details,'$.{key}')" if isinstance(db,sqlite3.Connection)
+                           else f"(m.details::jsonb ->> '{key}')")
+        where += " and (" + " or ".join(f"lower({col}) like lower(?) escape '!'" for col in columns) + ")"
         args.extend(["%" + literal + "%"] * len(columns))
     counts = one(db, "select count(*) as total,count(distinct m.code) as pcn_count" + joins + where, *args)
     page = min(page, max(1, (counts["total"] + page_size - 1) // page_size))
     records = rows(db, "select " + ",".join("m."+f for f in _FIELDS)
                    + ",m.changed_at,i.code as erp_code,p.id as internal_id,p.state as internal_state"+joins+where
                    + " order by m.applied_at desc,m.code,m.item limit ? offset ?", *args, page_size, (page-1)*page_size)
-    boms,suppliers,relations={},{},set()
+    boms,suppliers={},{}
+    for record in records:
+        detail=json.loads(record["details"])
+        record.update(workflow(detail))
+        detail[_EVIDENCE]=bool(detail[_EVIDENCE])
+        record["details"]=detail
+    sources=sources_for(db,(r["item"] for r in records))
     if records:
         items=sorted({r["item"] for r in records})
-        names=sorted({r["supplier_name"] for r in records if r["supplier_name"]})
+        names=sorted({r["supplier_code"] or r["supplier_name"] for r in records if r["supplier_code"] or r["supplier_name"]})
         item_marks=",".join("?" for _ in items)
         boms={r["item"]:r for r in rows(db,f"""select item,count(*) as bom_count,count(distinct project) as project_count
                               from bom where item in ({item_marks}) group by item""",*items)}
@@ -316,20 +339,22 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
             for s in rows(db,f"select name,code from supplier_master where active=1 and (name in ({marks}) or code in ({marks})) order by code",*names,*names):
                 for value in {s["name"],s["code"]}:
                     suppliers.setdefault(value,[]).append(s["code"])
-            for r in rows(db,f"""select distinct r.item,r.supplier from relation r join supplier_master s on s.code=r.supplier
-                          where r.active=1 and s.active=1 and r.item in ({item_marks})
-                          and (s.code in ({marks}) or s.name in ({marks}))""",*items,*names,*names):
-                relations.add((r["item"],r["supplier"]))
     for record in records:
         item=record["item"]
         record["in_erp_item"]=record.pop("erp_code") is not None
         record["bom_count"]=boms.get(item,{}).get("bom_count",0)
         record["project_count"]=boms.get(item,{}).get("project_count",0)
-        record["supplier_matches"]=[{"code":code,"supplies_item":(item,code) in relations}
-                                    for code in suppliers.get(record["supplier_name"],[])]
-        detail = json.loads(record["details"])
-        detail[_EVIDENCE] = bool(detail[_EVIDENCE])
-        record["details"] = detail
+        vendor=record["supplier_code"]
+        record["supplier_matches"]=[{"code":code,"supplies_item":(item,code) in sources}
+                                    for code in suppliers.get(vendor or record["supplier_name"],[]) if not vendor or vendor==code]
+        if record["internal_id"]:
+            record.update(trigger_status="LINKED",trigger_note="已转入内部 PCN，"+record["internal_state"])
+        else:
+            warning=eligibility(record,datetime.now(timezone.utc))
+            if not warning:
+                warning=select_source(record,sources)[1] if record["in_erp_item"] else "ERP 尚未同步该料号"
+            record.update(trigger_status="WAITING" if warning else "READY",
+                          trigger_note=warning or "已具备自动转入条件，待下次 MES 同步")
     last_run=one(db, "select * from mes_pcn_sync_run order by started_at desc limit 1")
     if last_run and last_run["status"]=="running" and (
             datetime.now(timezone.utc)-datetime.fromisoformat(last_run["started_at"])>timedelta(seconds=_BUDGET+120)):

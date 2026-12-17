@@ -1,6 +1,6 @@
 import Pager from './Pager';
 import {useCatalog,CatalogControls} from './Catalog';
-import {statusName,taskFlowType,TaskEvidence} from './TaskCenter';
+import {certificationOrigin,statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, associationUsage, can, decode, fmt, localMinute as dayTime, terms} from './domain';
@@ -541,6 +541,8 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
             <div><dt>{terms.flowDue}</dt><dd>{fmt(dayTime(record.due))}</dd></div>
             <div><dt>供应商送审时间</dt><dd>{fmt(dayTime(record.submitted_at))}</dd></div>
             <div><dt>{terms.flowType}</dt><dd>{taskFlowType(record)}</dd></div>
+            <div><dt>认证来源</dt><dd>{certificationOrigin(record)}</dd></div>
+            {record.issue_source==='MES_PCN'&&record.reason&&<div><dt>变更依据</dt><dd>{record.reason}</dd></div>}
             <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{record.mpn||'待 ERP 回填'} / {record.brand||'待 ERP 回填'}</dd></div>
             <div><dt>{terms.flowIssued}</dt><dd>{fmt(dayTime(record.issued))}</dd></div>
             <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>

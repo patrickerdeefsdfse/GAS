@@ -246,11 +246,13 @@ function CasPage() {
 function ChangesPage() {
   const {data, open} = useApp();
   const [internal,selectInternal]=useState(null);
+  const [internalVersion,refreshMes]=useState(0),[mesVersion,refreshInternal]=useState(0);
   const records = eventRows(data.change_events || data.events).filter(r => r.result.diff)
     .map(r => ({...r, type:r.type || (r.eventKind === 'revision' ? 'material' : 'item')}));
   return <>
-    {['reader','reviewer'].includes(data.user.role)&&<MesPcnRecords onOpenInternal={id=>selectInternal({id})}/>}
-    <ChangeNotices requested={internal}/>
+    {['reader','reviewer'].includes(data.user.role)&&<MesPcnRecords internalVersion={internalVersion}
+      onSynced={()=>refreshInternal(v=>v+1)} onOpenInternal={id=>selectInternal({id})}/>}
+    <ChangeNotices requested={internal} mesVersion={mesVersion} onUpdated={()=>refreshMes(v=>v+1)}/>
     <Panel title="最近物料、材料与 BOM 变更"><SearchTable rows={records}
       cols={['occurred_at','id','type','item','material','bom','reason']}
       actions={r => <Btn link onClick={() => open('result',{title:'变更明细',result:r.result})}>查看前后差异</Btn>}/></Panel>

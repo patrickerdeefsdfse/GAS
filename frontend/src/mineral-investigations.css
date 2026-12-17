@@ -80,7 +80,8 @@
 .min-batch .min-batch-note {flex:1 1 100%;max-width:48rem}
 .min-batch-note textarea {width:100%}
 .minerals .min-surveys .min-ledger-note {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.min-factory-labels>div,.min-factory-labels details:not([open]),.min-factory-labels details:not([open])>summary {display:inline}
+.min-factory-labels {display:grid;gap:.2rem;white-space:normal;overflow-wrap:anywhere;min-width:12rem}
+.min-factory-labels details:not([open]),.min-factory-labels details:not([open])>summary {display:inline}
 .min-factory-labels details:not([open])>summary {cursor:pointer;text-decoration:underline}
 .min-surveys td:not([data-keep]) .supplier-identity,.min-selected td:not([data-keep]) .supplier-identity {display:inline}
 .min-surveys td:not([data-keep]) .supplier-full-name,.min-selected td:not([data-keep]) .supplier-full-name {display:inline;margin-inline-start:.4em}

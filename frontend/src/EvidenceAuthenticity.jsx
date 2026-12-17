@@ -1,6 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from './domain';
-import {ErrorText,Field,Table} from './ui';
+import {ErrorText,Field,Table,useApp} from './ui';
 import ReportPdfComparison from './ReportPdfComparison';
 
 const states={PENDING:'待核验',MATCH:'与出具方记录一致',MISMATCH:'与出具方记录不一致',UNCONFIRMED:'暂无法核实'};
@@ -21,6 +21,11 @@ function officialUrl(value){
 }
 
 export function EvidenceAuthenticity({id,close}) {
+  const {data}=useApp();
+  return data.user.role==='reviewer'?<Verification key={id} id={id} close={close}/>:null;
+}
+
+function Verification({id,close}) {
   const path='/api/evidence/'+id+'/authenticity';
   const heading=useRef(null),saveRequest=useRef(null);
   const [data,setData]=useState(null),[error,setError]=useState(''),[saved,setSaved]=useState('');
@@ -38,6 +43,9 @@ export function EvidenceAuthenticity({id,close}) {
     setChecked(false);
     setSaved('');
     setReload(value=>value+1);
+  }
+  function updateComparison(result) {
+    setChecked(false);setSaved('');setError('');setData(result);
   }
   useEffect(()=>{
     heading.current?.focus();
@@ -70,23 +78,24 @@ export function EvidenceAuthenticity({id,close}) {
   const history=(data?.history||[]).map(entry=>({...entry,status:states[entry.status],source:sources[entry.source]}));
   const portals=(data?.portals||[]).map(p=>({...p,url:officialUrl(p.url)})).filter(p=>p.url);
   return <section className="review-advice" aria-label="报告真伪核验">
-    <div className="toolbar"><h3 tabIndex={-1} ref={heading}>报告真伪核验</h3><button type="button" className="quiet" disabled={editing} onClick={close}>关闭核验</button></div>
+    <div className="toolbar"><h3 tabIndex={-1} ref={heading}>报告真伪核验</h3><button type="button" data-close-verification className="quiet" disabled={editing} onClick={close}>关闭核验</button></div>
     {saved&&<p className="good" role="status">{saved}</p>}
     <ErrorText error={error}/>
     {error&&<button type="button" className="quiet" disabled={editing} onClick={reloadHistory}>重新读取核验历史</button>}
     {!fresh&&!error&&<p role="status">正在读取核验记录…</p>}
     {data&&<>
       <p><strong>{data.report.number}</strong> · {data.report.lab||'出具方待确认'}</p>
-      <p><strong>第三方验真结果　{data.verification_result?.label}</strong>　{data.verification_result?.note}</p>
+      <p role="status"><strong>第三方验真结果　{data.verification_result?.label}</strong>　{data.verification_result?.note}</p>
       {data.history?.length>0&&<p>最近一次人工登记　{states[data.history[0].status]}</p>}
       {!!data.verification_result?.pending?.length&&<ul>{data.verification_result.pending.map(file=>
         <li key={file.official_sha}>待比对机构件 · {file.reference} · 指纹 {file.official_sha.slice(0,12)}</li>)}</ul>}
-      <p><a href={'/api/evidence/'+id+'?inline=1'} target="_blank" rel="noopener noreferrer">打开本份原件</a></p>
-      <p className="hint">请在出具方官方渠道查询报告编号，核对样品、签发日期和报告内容。外部入口由你手动打开，原件保存在工作台内。</p>
+      <p><a href={'/api/evidence/'+id+'?inline=1'} target="_blank" rel="noopener noreferrer">打开供应商原件</a></p>
+      {['TEST','ROHS','HALOGEN','REACH'].includes(data.report.kind)&&<ReportPdfComparison key={data.report.sha} path={path} data={data} onResult={updateComparison}
+        onReload={reloadHistory} disabled={busy||!fresh} onBusy={setComparing}/>}
+      <h4>人工核验</h4>
+      <p className="hint">可在出具方官方渠道查询报告编号，核对样品、签发日期和报告内容。</p>
       {portals.length>0?<ul>{portals.map(p=><li key={p.url}><a href={p.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{p.label}</a>{p.hint&&' · '+p.hint}</li>)}</ul>:
         <p className="gap-note">本份报告暂无已配置的机构入口。可通过出具方官方渠道取得书面回复后登记。</p>}
-      {['TEST','ROHS','HALOGEN','REACH'].includes(data.report.kind)&&<ReportPdfComparison key={data.report.sha} path={path} data={data} onResult={setData}
-        onReload={reloadHistory} disabled={busy||!fresh} onBusy={setComparing}/>}
       <form onSubmit={record} className="admin-form">
         <fieldset disabled={editing||!fresh}><legend>登记本次人工核验</legend>
           <Field label="核验渠道" options={Object.entries(sources)} value={source} onChange={setSource}/>

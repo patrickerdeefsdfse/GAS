@@ -6,6 +6,7 @@ from flask import g, jsonify, request
 
 from core import COMPANY, audit, day, hide_internal_actors, js, one, require, rows, string, task_new
 from history import utc_now
+from mes_pcn_trigger import SUPPLIER_FIELDS, mes_scope, workflow
 
 TYPES = ("人员变更", "设备变更", "原材料变更", "工艺变更", "其他变更")
 
@@ -37,8 +38,12 @@ def impact(db, record):
                 customers.update(delivery.get("customers", []))
     customers.discard(COMPANY)
     customers.discard(None)
-    return dict(items=items, sources=sources, projects=[dict(project=p, bom=b) for p,b in sorted(projects)],
+    report=dict(items=items, sources=sources, projects=[dict(project=p, bom=b) for p,b in sorted(projects)],
                 customers=sorted(customers))
+    mes=mes_scope(db,record,json.loads(record["assessment"]).get("mes_auto",False))
+    if mes:
+        report.update(mes)
+    return report
 
 
 def apply_pcn(db, user, data, operation):
@@ -54,12 +59,13 @@ def apply_pcn(db, user, data, operation):
             linked = one(db,"select pcn_id from mes_pcn_link where code=? and item=?",mes,item)
             if linked:
                 return {"id":linked["pcn_id"],"saved":False,"existing":True}
-            source=one(db,"select supplier_name,changed_at from mes_pcn_record where code=? and item=? and is_current=1",mes,item)
+            source=one(db,"select supplier_name,changed_at,details from mes_pcn_record where code=? and item=? and is_current=1",mes,item)
             require(source,
                     "这条 MES 变更已更新，请刷新后重新核对")
             require("source_changed_at" not in data or source["changed_at"]==data["source_changed_at"],
                     "这条 MES 变更已更新，请刷新后重新核对")
             require(one(db,"select 1 from item where code=?",item),"该料号尚未由 ERP 同步入库，暂不能转入评估")
+            require(data.get("supplier"),"请核对 MES 对应的单家供应商，不能按料号向全部供应商下发")
         kind, reason, date = string(data, "kind"), string(data, "reason"), day(string(data, "effective"))
         require(all(isinstance(data.get(k,""),str) and len(data.get(k,""))<=1000 for k in ("material","item")),
                 "请输入有效的料号或均质材料编码")
@@ -81,13 +87,18 @@ def apply_pcn(db, user, data, operation):
                             where r.item=? and r.supplier=? and r.active=1 and s.active=1""",item,supplier)
                 require(vendor,"该供应商没有此料号的有效供货关系，请重新核对")
                 if mes is not None:
-                    require(source["supplier_name"] in (vendor["code"],vendor["name"]),
+                    details=json.loads(source["details"])
+                    if any(details.get(key) for key in SUPPLIER_FIELDS):
+                        require(workflow(details)["supplier_code"]==supplier,"MES 供应商编码不一致，请核实")
+                    require(source["supplier_name"] in (vendor["code"],vendor["name"]) or
+                            not source["supplier_name"] and workflow(details)["supplier_code"]==supplier,
                             "该供应商与 MES 记录不匹配，请核对供应商及供货范围")
         ident = "PCN-" + uuid4().hex[:14].upper()
+        origin="MES_PCN" if mes is not None else "SUPPLIER_PCN" if is_supplier else "EMPLOYEE_PCN"
         db.execute("""insert into product_change_notice
-            (id,kind,item,material,supplier,effective,reason,customer_plan,state,actor,updated)
-            values(?,?,?,?,?,?,?,?,?,?,?)""",
-            (ident,kind,item,material,supplier,date,reason,string(data,"customer_plan"),"待评估",actor,utc_now()))
+            (id,kind,item,material,supplier,effective,reason,customer_plan,state,actor,updated,assessment)
+            values(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (ident,kind,item,material,supplier,date,reason,string(data,"customer_plan"),"待评估",actor,utc_now(),js(dict(source_kind=origin))))
         if mes is not None:
             db.execute("insert into mes_pcn_link(code,item,pcn_id) values(?,?,?)",(mes,item,ident))
     else:
@@ -98,8 +109,20 @@ def apply_pcn(db, user, data, operation):
         if operation == "assess":
             require(state in ("待评估","待重认证"),"此 PCN 已进入重认证或已关闭")
             report = impact(db, rec)
-            if "expected_scope" in data:
-                require(data["expected_scope"] == report,"影响范围已有变化，请重新核对后保存评估")
+            require(not report.get("mes_warning"),report.get("mes_warning"))
+            if "expected_scope" in data or "mes_code" in report:
+                require(data.get("expected_scope") == report,"影响范围已有变化，请重新核对后保存评估")
+            previous=json.loads(rec["assessment"])
+            report["source_kind"]="MES_PCN" if "mes_code" in report else previous.get("source_kind","UNKNOWN")
+            if previous.get("mes_auto"):
+                require("mes_code" in report,"原 MES 记录无法关联，请核实")
+                report["mes_auto"]=True
+                kind=string(data,"kind")
+                require(kind in TYPES,"请选择变更类型")
+                effective=day(string(data,"effective"))
+                plan=string(data,"customer_plan")
+                db.execute("""update product_change_notice set kind=?,effective=?,customer_plan=?,reason=? where id=?""",
+                           (kind,effective,plan,"MES PCN "+report["mes_code"]+" · "+kind,ident))
             extras = data.get("customers",[])
             require(isinstance(extras,list) and len(extras)<=100 and all(isinstance(c,str) and 0<len(c.strip())<=200 for c in extras),
                     "请填写有效客户名称")
@@ -111,9 +134,16 @@ def apply_pcn(db, user, data, operation):
         elif operation == "issue":
             require(state=="待重认证","请先完成影响评估")
             report = json.loads(rec["assessment"])
-            require(all(report[k]==v for k,v in impact(db,rec).items()),"影响范围已有变化，请重新评估后下发")
-            ids = [task_new(db,source["item"],source["supplier"],"变更重认证",ident+" "+rec["reason"],source)
+            current=impact(db,rec)
+            require(not current.get("mes_warning"),current.get("mes_warning"))
+            require(report.get("mes_code")==current.get("mes_code") and
+                    all(report.get(k)==v for k,v in current.items()),"影响范围已有变化，请重新评估后下发")
+            reason=("MES PCN "+report["mes_code"]+" · "+ident+" · "+rec["kind"]
+                    if report.get("mes_code") else ident+" "+rec["reason"])
+            ids = [task_new(db,source["item"],source["supplier"],"变更重认证",reason,source)
                    for source in report["sources"]]
+            if report.get("source_kind") in ("MES_PCN","SUPPLIER_PCN","EMPLOYEE_PCN"):
+                db.executemany("update task set issue_source=? where id=?",[(report["source_kind"],i) for i in ids])
             db.execute("update product_change_notice set tasks=?,state='重认证中' where id=?",(js(ids),ident))
         elif operation == "notify":
             require(state=="重认证中","请在影响评估与重认证下发后登记客户通知")
@@ -167,9 +197,9 @@ def register_pcn(app, employee, path):
         supplier = g.user["role"] == "supplier"
         if not employee() and not supplier:
             return jsonify(error="需要员工或供应商身份"),403
-        sql = """select p.*,l.code as source_mes_code from product_change_notice p
-                 left join mes_pcn_link l on l.pcn_id=p.id"""
-        result = rows(g.db,sql+(" where supplier=? and l.code is null" if supplier else "")+" order by updated desc,id",
+        sql = """select p.*,l.code as source_mes_code,s.name as supplier_name from product_change_notice p
+                 left join mes_pcn_link l on l.pcn_id=p.id left join supplier_master s on s.code=p.supplier"""
+        result = rows(g.db,sql+(" where p.supplier=? and l.code is null" if supplier else "")+" order by p.updated desc,p.id",
                       *([g.user["supplier"]] if supplier else []))
         if supplier:
             hide_internal_actors(result,g.user)
@@ -180,6 +210,8 @@ def register_pcn(app, employee, path):
             else:
                 for key in ("assessment","notifications","tasks"):
                     r[key] = json.loads(r[key])
+                r["source_kind"]="MES_PCN" if r["source_mes_code"] else r["assessment"].get("source_kind","UNKNOWN")
+                r["mes_auto"]=bool(r["assessment"].get("mes_auto"))
         return jsonify(records=result,types=TYPES)
 
     @app.get("/api/pcn/<ident>/impact")

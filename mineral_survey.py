@@ -16,6 +16,7 @@ from core import Problem, audit, business_mail_contacts_for, hide_internal_actor
 from erp_catalog import literal_search
 from mineral_excel import parse_report, parse_reference, parse_supplier_codes, export_rows, validate_template
 from mineral_manufacturers import manufacturer_rows
+from mineral_iqc import iqc_status
 from mineral_resources import read_mineral_upload, register_mineral_resources, resources_for_task, resource_visible_to_supplier
 
 KINDS = ("CMRT", "EMRT")
@@ -469,12 +470,12 @@ def register_minerals(app, employee, authorize_account):
             entries = rows(g.db,f"select code,name from supplier_master where active=1 and code in ({marks})",*part)
             contacts = business_mail_contacts_for(g.db,[r["code"] for r in entries]) if include_contacts else None
             for r in entries:
-                info[r["code"]] = {**r,"factories":[],"erp_factories":[]}
+                info[r["code"]] = {**r,"factories":[],"erp_factories":[],"iqc_factories":[]}
                 if contacts is not None:
                     info[r["code"]]["emails"]=[c["email"] for c in contacts.get(r["code"],[]) if c["enabled"]]
             if include_manufacturers:
                 for row in manufacturer_rows(g.db,_today(),codes=[r["code"] for r in entries]):
-                    field="factories" if row["origin"]=="history" else "erp_factories"
+                    field={"history":"factories","erp":"erp_factories","iqc":"iqc_factories"}[row["origin"]]
                     info[row["code"]][field].append(row["name"])
         absent = [c for c in codes if c not in info]
         require(not absent,"以下厂商未登记或已停用："+"、".join(absent[:12]))
@@ -495,7 +496,7 @@ def register_minerals(app, employee, authorize_account):
             matched = rows(g.db,"""select code from supplier_master where active=1 and
                                (lower(code) like ? escape '!' or lower(name) like ? escape '!') order by code limit 50""",
                            literal_search(q),literal_search(q))
-        return jsonify(items=selected_suppliers([r["code"] for r in matched]))
+        return jsonify(items=selected_suppliers([r["code"] for r in matched]),iqc=iqc_status(g.db))
 
     @app.post(prefix+"/import-suppliers")
     def mineral_import_suppliers():
@@ -508,7 +509,7 @@ def register_minerals(app, employee, authorize_account):
         refusal = authorize_account()
         if refusal is not None: return refusal
         staff(True)
-        return jsonify(items=selected_suppliers(codes))
+        return jsonify(items=selected_suppliers(codes),iqc=iqc_status(g.db))
 
     @app.post(prefix+"/tasks")
     def mineral_issue():

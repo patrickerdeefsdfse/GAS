@@ -1,0 +1,11 @@
+[Unit]
+Description=Check up to three new RoHS submissions every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+Unit=env-workbench-issuer.service
+
+[Install]
+WantedBy=timers.target

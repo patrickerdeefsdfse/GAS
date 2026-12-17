@@ -1,0 +1,153 @@
+"""Read-only screening of the *current* certification review. Never signs or returns a task."""
+import json
+from decimal import Decimal, InvalidOperation
+
+from a18_policy import SHA256
+from core import COMPANY, one, rows
+from engineer_report import TITLES, _saved_reading, _unit
+from reports import ROHS_KEYS, rohs_not_detected, test_key
+from supplemental_results import CATALOG
+from supplier_interpretation import report_conclusion_status
+
+
+def _sources(db, ids):
+    # Read only provenance and structured results. The assessment already checks the PDF bytes.
+    result = {}
+    for start in range(0, len(ids), 400):
+        batch = ids[start:start + 400]
+        marks = ",".join("?" for _ in batch)
+        records = rows(db, f"""select e.id,e.kind,e.material,e.revision,e.sha,e.number,r.summary_json,
+            exists(select 1 from evidence_exemption x where x.evidence_id=e.id) as claimed
+            from evidence e left join supplier_report_reading r on r.evidence_id=e.id
+            where e.id in ({marks})""", *batch)
+        result.update((row["id"], row) for row in records)
+    return result
+
+
+def _located(field):
+    return bool(field and field.get("value") is not None and str(field["value"]).strip()
+                and type(field.get("page")) is int and field["page"] > 0)
+
+
+def _reading_issue(source, report):
+    """Missing supplier inputs and discrepancies are checked separately by review_report."""
+    summary = json.loads(source["summary_json"] or "{}")
+    kind = source["kind"]
+    sample = report.get("sample") or ""
+    if (not summary.get("version") or not source["sha"] or summary.get("source_sha") != source["sha"]
+            or summary.get("kind") != kind or summary.get("unread_pages")
+            or (summary.get("sample") or "") != sample
+            or len(summary.get("available_samples") or []) > 1 and sample not in summary["available_samples"]):
+        return "原件识别不完整或样品、版本待确认"
+    fields = summary.get("fields") or {}
+    if not all(_located(fields.get(k)) for k in ("number", "issuer", "issued")):
+        return "原件编号、机构或签发日期待确认"
+    if not sample and not any(_located(fields.get(k)) for k in ("sample_name", "material_name", "sample_model")):
+        return "原件样品待确认"
+    conclusion = (fields.get("conclusion") or {}).get("value")
+    if conclusion and report_conclusion_status(conclusion) != "pass":
+        return "原件结论待核实"
+    spec = summary.get("spec_check") or {}
+    if (spec.get("standard") != "A18" or spec.get("source_sha") != SHA256
+            or spec.get("status") != "checked" or spec.get("hits")):
+        return "原件的 A18 核对尚未通过"
+    required = set(ROHS_KEYS if kind == "TEST" else (row["key"] for row in CATALOG[kind]))
+    observed, nd = set(), set()
+    for row in summary.get("readings") or []:
+        key = test_key(row.get("key") or "")
+        value, issue = _saved_reading(kind, key, row)
+        if (issue or not _located(dict(value=value, page=row.get("page")))
+                or (row.get("sample") or "") != sample or key in observed):
+            return "原件读数、页码或样品待确认"
+        observed.add(key)
+        if rohs_not_detected(key, value) or kind == "HALOGEN" and value == "ND":
+            nd.add(key)
+            continue
+        number = Decimal(str(value))
+        if not number.is_finite() or number < 0 or _unit(row.get("unit")) != "ppm":
+            return "原件读数或单位待确认"
+    if not required or not required <= observed:
+        return "原件检测项不完整"
+    preliminary = summary.get("preliminary") or {}
+    reasons = preliminary.get("reasons") or []
+    # Older parsers sometimes marked a legible ND as missing. Never waive an uncertain detection bound.
+    nd_only = bool(reasons) and all(
+        row.get("reason") in ("unresolved", "no_report_limit") and row.get("key") in nd
+        or row.get("reason") == "incomplete_panel" and row.get("keys") and set(row["keys"]) <= nd
+        for row in reasons)
+    if preliminary.get("status") != "pass" or reasons:
+        if preliminary.get("status") != "pending" or not nd_only:
+            return "原件初判存在待确认项"
+    return None
+
+
+def screen(db, task, assessment, checks, review):
+    """Accept only server-computed review_data for one task. ELIGIBLE is advisory only."""
+    reasons = []
+    cards = review.get("materials") or []
+    if (task.get("state") != "REVIEW" or task.get("kind") == "环保调查"
+            or task.get("id") != review.get("task_id") or not review.get("can_approve")
+            or assessment.get("item") != task.get("item") or assessment.get("supplier") != task.get("supplier")
+            or checks.get("snapshot") or not review.get("round_token")
+            or checks.get("round_token") != review.get("round_token") or not review.get("decision_token")):
+        reasons.append("流程或本轮送审资料待确认")
+    if (review.get("standard") != "A18" or any(b.get("versions") != {COMPANY:"A18"}
+            or b.get("customer") != COMPANY for b in (assessment, checks))):
+        reasons.append("当前审核依据未确认使用公司 A18")
+    details = assessment.get("details") or []
+    if (not cards or len(cards) != review.get("material_count") or cards != checks.get("materials")
+            or not details or {r["material"] for r in details} != {m["material"] for m in cards}):
+        reasons.append("均质材料或判定明细不完整")
+    if (any(b.get("verdict") != "PASS" or b.get("gaps") for b in (assessment, checks))
+            or any(b.get("blocking_reasons") or b.get("review_points") for b in (assessment, review))
+            or any(row.get("verdict") != "PASS" or row.get("missing") or row.get("required_scopes")
+                   or row.get("exemption_issue") for row in details)):
+        reasons.append("A18 存在不符合、缺项或待确认事项")
+    if review.get("exemption_note") or any(r.get("exemption") or r.get("without_exemption") == "FAIL" for r in details):
+        reasons.append("豁免适用性须人工确认")
+    if one(db, "select 1 as found from flow_rectification where subject='task' and ref=? limit 1", str(task["id"])):
+        reasons.append("曾退回整改，须复核整改结果")
+
+    ids = sorted({r["id"] for m in cards for r in m.get("engineer_reports", [])})
+    sources = _sources(db, ids)
+    unverified = set()
+    for card in cards:
+        reports = card.get("engineer_reports") or []
+        if (card.get("verdict") != "PASS" or card.get("issues") or card.get("gaps") or card.get("review_points")
+                or card.get("report_state") != "有效" or (card.get("manual") or {}).get("decision") not in (None, "确认")
+                or not any(r["kind"] == "TEST" and r["id"] == card.get("evidence") for r in reports)):
+            reasons.append("均质材料或 RoHS 报告待核实")
+        for report in reports:
+            eid, kind = report["id"], report["kind"]
+            auth = report.get("third_party") or {}
+            if auth.get("status") not in ("IDENTICAL", "STAMP_VERIFIED") or auth.get("blocking") or auth.get("pending"):
+                unverified.add(eid)
+                if auth.get("status") == "DIFFERENT":
+                    reasons.append("检测报告与机构记录存在差异")
+                elif auth.get("pending") or auth.get("status") == "AWAITING_COMPARISON":
+                    reasons.append("机构原件待比对")
+                else:
+                    reasons.append("尚未验真，需人工核实")
+            if report.get("differences"):
+                reasons.append("填报内容与原件有差异或读数待确认")
+            if (report.get("blockers") or report.get("missing_items") or report.get("negative_conclusion")
+                    or report.get("standard_alerts")):
+                reasons.append("检测报告存在未解决的审核事项")
+            source = sources.get(eid)
+            if (not source or kind not in TITLES or source["kind"] != kind or source["material"] != card["material"]
+                    or source["revision"] != card["revision"] or source["number"] != report.get("number")):
+                reasons.append("报告与本轮材料版本未匹配")
+                continue
+            if source["claimed"]:
+                reasons.append("豁免适用性须人工确认")
+            if not report.get("has_reading"):
+                reasons.append("缺少原件识别结果")
+                continue
+            try:
+                reason = _reading_issue(source, report)
+            except (AttributeError, KeyError, TypeError, ValueError, InvalidOperation):
+                reason = "原件读数无法确认"
+            if reason:
+                reasons.append(reason)
+    return dict(status="MANUAL" if reasons else "ELIGIBLE", reasons=list(dict.fromkeys(reasons)),
+                unverified_count=len(unverified), report_count=len(ids))

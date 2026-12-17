@@ -127,13 +127,37 @@ class MineralResourcesTest(DatabaseCase):
             contacts.assert_not_called()
         result=response.json
         self.assertEqual([r["code"] for r in result["items"]],["000123","B"])
+        self.assertFalse(result["iqc"]["ready"])
         for item in result["items"]:
-            self.assertEqual(set(item),{"code","name","factories","erp_factories"})
+            self.assertEqual(set(item),{"code","name","factories","erp_factories","iqc_factories"})
+            self.assertEqual(item["iqc_factories"],[])
         self.assertEqual((result["total_rows"],result["valid_count"],result["duplicate_count"],result["invalid_count"]),
                          (5,2,1,2))
         self.assertEqual([(r["row"],r["code"]) for r in result["issues"]],[(4,"000123"),(5,"C"),(6,"123")])
         self.assertEqual(self.db.execute("select count(*) from mineral_task").fetchone()[0],0)
         self.assertEqual(self.db.execute("select count(*) from notice").fetchone()[0],0)
+
+    def test_iqc_is_manual_candidate_only_in_search_reverse_and_preview(self):
+        import mineral_iqc as iqc
+        day=iqc._today()
+        iqc.synchronize(self.db,day,{"structuredContent":{"rows":[
+            dict(vendor_code="厂商 000123",manuf_name="原厂 32",create_time=day.isoformat())]}},preview=False)
+        client=self.resource_client()
+        sign_in_fixture(client,self.database,"uploader")
+        base="/api/minerals/suppliers"
+        with patch("mineral_iqc.fetch",side_effect=AssertionError("no online requests")):
+            for response in (client.get(base,query_string={"q":"000123"}),
+                             client.get(base,query_string={"q":"原厂 32","by":"factory"}),
+                             client.post(base+"/preview",json={"codes":"000123"},headers=HEADERS)):
+                self.assertEqual(response.status_code,200)
+                self.assertTrue(response.json["iqc"]["ready"])
+                item,=response.json["items"]
+                self.assertEqual(item["code"],"000123")
+                self.assertEqual(item["iqc_factories"],["原厂 32"])
+                self.assertEqual(item["factories"],[])
+                self.assertEqual(item["erp_factories"],[])
+        self.assertEqual(one(self.db,"select count(*) n from mineral_task")["n"],0)
+        self.assertEqual(one(self.db,"select count(*) n from notice")["n"],0)
 
     def test_manual_preview_limits_input_even_for_repeated_codes(self):
         path="/api/minerals/suppliers/preview"

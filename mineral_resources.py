@@ -15,6 +15,7 @@ from werkzeug.datastructures import FileStorage
 from upload_gateway import TSD, TSD_MESSAGE
 from core import Problem, audit, one, require, rows
 from mineral_excel import MAX_BYTES, MAX_ROWS, _table, read_mineral_upload as validate_upload
+from mineral_iqc import iqc_status
 
 
 class GatewayContentError(Problem):
@@ -281,7 +282,7 @@ def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
         if refusal is not None:
             return refusal
         staff(True)
-        return jsonify(preview(g.db,entries,select))
+        return jsonify(**preview(g.db,entries,select),iqc=iqc_status(g.db))
 
     @app.post("/api/minerals/resources/<ident>/retire")
     def mineral_retire_resource(ident):

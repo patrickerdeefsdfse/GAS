@@ -22,6 +22,42 @@ def _batches(keys):
         yield ",".join("?" for _ in part), part
 
 
+def _capture_verification(db, reports, marks, ids):
+    # Same precedence as report_authenticity.verification_result, in one query per batch.
+    # A seal confirmation is valid only for that particular pair of originals and version.
+    for row in rows(db, f"""select f.id,p.status as comparison,p.version as comparison_version,
+              s.actor as stamp_reviewer,s.confirmed_at as stamp_confirmed_at,s.official_sha,
+              (select status from evidence_verification v where v.evidence_id=f.id and v.sha=f.sha
+               order by case when v.status='UNCONFIRMED' then 1 else 0 end,v.version desc limit 1) as verification,
+              exists(select 1 from evidence_official_pending q where q.evidence_id=f.id and q.sha=f.sha) as pending
+              from evidence f left join evidence_pdf_comparison p on p.evidence_id=f.id and p.sha=f.sha
+              and p.version=(select c.version from evidence_pdf_comparison c
+                 left join evidence_stamp_confirmation t on t.evidence_id=c.evidence_id and t.sha=c.sha
+                  and t.version=c.version and t.official_sha=c.official_sha
+                 where c.evidence_id=f.id and c.sha=f.sha
+                 order by case when c.status='DIFFERENT' and t.confirmed_at is null then 1
+                   when c.status='IDENTICAL' or t.confirmed_at is not null then 2 else 3 end,
+                   c.version desc limit 1)
+              left join evidence_stamp_confirmation s on s.evidence_id=p.evidence_id and s.sha=p.sha
+                  and s.version=p.version and s.official_sha=p.official_sha
+              where f.id in ({marks})""", *ids):
+        report = reports[row.pop("id")]
+        pending = row.pop("pending")
+        manual, raw = row["verification"], row["comparison"]
+        if manual == "MISMATCH" or raw == "DIFFERENT" and not row["stamp_confirmed_at"]:
+            status = "MISMATCH" if manual == "MISMATCH" else "DIFFERENT"
+        elif pending:
+            status = "AWAITING_COMPARISON"
+        elif row["stamp_confirmed_at"]:
+            status = "STAMP_VERIFIED"
+        elif raw == "IDENTICAL":
+            status = raw
+        else:
+            status = manual or raw
+        # Preserve the raw outcome as well as the effective decision at capture time.
+        report.update(row, verification_status=status)
+
+
 def _capture_files(db, materials):
     # Keep only the selected report for each kind, in the order used by core.latest.
     # Binary originals remain in the evidence store. Never fetch their data column.
@@ -46,11 +82,7 @@ def _capture_files(db, materials):
             slots = materials[row.pop("material")]["attachments"]
             slots.setdefault(key,row)
         for row in selected("""f.id,f.kind,f.number,f.filename,f.sha,f.issued,f.expires,f.values_json,
-                    a.sample,b.issuer,b.conclusion,r.supplier_note,l.limits_json,
-                    (select status from evidence_verification v where v.evidence_id=f.id
-                     and v.sha=f.sha order by v.version desc limit 1) as verification,
-                    (select status from evidence_pdf_comparison p where p.evidence_id=f.id
-                     and p.sha=f.sha order by p.version desc limit 1) as comparison""", "evidence",
+                    a.sample,b.issuer,b.conclusion,r.supplier_note,l.limits_json""", "evidence",
                     """left join evidence_sample a on a.evidence_id=f.id
                        left join report_metadata b on b.evidence_id=f.id
                        left join supplier_report_reading r on r.evidence_id=f.id
@@ -66,6 +98,7 @@ def _capture_files(db, materials):
     for mat in materials.values():
         mat["attachments"] = [a for a in mat["attachments"].values() if a["sha"]]
     for marks, ids in _batches(reports):
+        _capture_verification(db, reports, marks, ids)
         for claim in rows(db, f"""select e.evidence_id,e.substance,e.code,e.description,
                      c.basis_sha,c.basis_filename,c.rationale,c.expires,c.customer,c.customer_acceptance,c.approved_by
                      from evidence_exemption e left join rohs_claim_review c

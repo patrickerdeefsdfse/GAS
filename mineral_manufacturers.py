@@ -1,4 +1,4 @@
-"""Recent investigation manufacturers and separately identified ERP suggestions."""
+"""Recent investigation manufacturers and separately identified ERP and IQC suggestions."""
 from datetime import timedelta
 import sqlite3
 
@@ -94,9 +94,19 @@ def manufacturer_rows(db, today, *, codes=None, search=None):
         join registry d on d.maker_code=f.maker_code and d.maker_id=f.maker_id
         where d.enabled=1 and d.first_name=d.last_name and length(d.first_name) between 1 and 180
           and (coalesce(f.maker_name,'')='' or f.maker_name=d.first_name)"""
+    # A vendor may be deactivated, renamed, or cease to be unique after import.
+    # Never attach its cached IQC candidates to another code or a product.
+    iqc = f"""select distinct s.code,i.factory name,'iqc' origin
+        from mineral_iqc_candidate i join supplier_master s on s.code=i.supplier
+        where i.day between ? and ? and s.active=1 and s.source='ERP'
+          and trim(s.name)=i.supplier_name {scope}
+          and (i.matched_by='code' or i.supplier_name not in (
+            select trim(name) from supplier_master where source='ERP' group by trim(name) having count(*)>1))"""
     sql = f"""with eligible as materialized ({eligible}),missing as materialized ({missing}),
-            registry as materialized ({registry}), names as ({history} union all {exact} union all {fallback}) """
-    params = [*bounds, *(codes or ()), *bounds, *(codes or ())]
+            registry as materialized ({registry}), names as ({history} union all {exact} union all {fallback}
+            union all {iqc}) """
+    params = [*bounds, *(codes or ()), *bounds, *(codes or ()),
+              (today-timedelta(days=364)).isoformat(),today.isoformat(),*(codes or ())]
     if search is not None:
         return rows(db,sql+"select distinct code from names where lower(name) like ? escape '!' order by code limit 50",
                     *params,literal_search(search))

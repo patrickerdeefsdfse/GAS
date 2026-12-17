@@ -4,7 +4,13 @@ import {Btn,ErrorText,Table} from './ui';
 
 const actions={submit:'送审',withdraw:'撤回',reject:'驳回',approve:'通过'};
 const verification={MATCH:'核验一致',MISMATCH:'核验不一致',UNCONFIRMED:'待核实',
+  STAMP_VERIFIED:'验真通过（仅加盖章）',AWAITING_COMPARISON:'已取得机构原件，待完成比对',
   IDENTICAL:'原件一致',DIFFERENT:'原件有差异',NOT_OBTAINED:'未取得机构原件'};
+
+function frozenVerification(r){
+  if(r.verification_status)return verification[r.verification_status];
+  return [verification[r.verification],verification[r.comparison]].filter(Boolean).join(' · ');
+}
 
 function FrozenMaterial({material:m,links,expanded}){
   return <details className="admin-content-detail" open={expanded}>
@@ -14,11 +20,17 @@ function FrozenMaterial({material:m,links,expanded}){
     {Object.values(m.reports).map(r=><section key={r.id}>
       <p><strong>{r.kind==='TEST'?'RoHS':r.kind} · {r.number}</strong>　{r.issued} 至 {r.expires}　
         <a href={'/api/evidence/'+r.id} download>下载原件</a></p>
-      <p>{[r.issuer,r.sample,r.conclusion,verification[r.verification],verification[r.comparison],r.supplier_note].filter(Boolean).join(' · ')}</p>
+      <p>{[r.issuer,r.sample,r.conclusion,frozenVerification(r),r.supplier_note].filter(Boolean).join(' · ')}</p>
+      {r.verification_status==='STAMP_VERIFIED'&&<p>
+        {r.stamp_reviewer} · {localMinute(r.stamp_confirmed_at)} 核实 · 第 {r.comparison_version} 次比对{' '}
+        <a href={'/api/evidence/'+r.id+'/authenticity/original?version='+r.comparison_version}
+          target="_blank" rel="noopener noreferrer">查看当时的机构原件</a>
+      </p>}
       {r.exemptions.map(e=><p key={e.substance}>{e.substance} 豁免 {e.code} · {e.description} {e.rationale} {e.approved_by}</p>)}
       <details><summary>报告读数与原件校验码</summary>
         <p>{fmt(decode(r.values_json,{}))}</p>
         <p className="hint" style={{overflowWrap:'anywhere'}}>{r.filename} · SHA-256 {r.sha}</p>
+        {r.official_sha&&<p className="hint" style={{overflowWrap:'anywhere'}}>机构原件 · SHA-256 {r.official_sha}</p>}
       </details>
     </section>)}
     {m.attachments.filter(a=>a.slot!=='primary').map(a=><p key={a.kind+'-'+a.slot}>

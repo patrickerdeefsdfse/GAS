@@ -1,33 +1,48 @@
 import Pager from './Pager';
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {AnnouncementDialog} from './Communications';
 import {api,EMPTY_DISPLAY,localMinute} from './domain';
 import {Btn,ErrorText,Field,Panel,Table,useApp} from './ui';
 
-const headings={code:'PCN 编码',item:'物料编码',supplier_name:'供应商名称',model:'厂家型号',
-  impact:'潜在影响',applied_at:'申请时间',erp_status:'ERP 料号',supply_status:'ERP 供应商',bom_status:'关联项目 / BOM',internal_status:'内部评估'};
+const headings={code:'PCN 编码',item:'物料编码',flow_status:'MES 流程状态',approval_time:'进入审批时间',
+  internal_status:'GPM 评估',trigger_note:'转入说明',vendor:'MES 厂商编码',supplier_name:'供应商名称',
+  model:'厂家型号',impact:'潜在影响',application_time:'申请时间',erp_status:'ERP 料号',
+  supply_status:'ERP 供货匹配',bom_status:'关联项目 / BOM'};
 const columns=Object.keys(headings);
 const fullDescriptions=['变更申请描述(详述变更前差别)','变更申请描述(详述变更后差别)'];
+
+function mesRow(record) {
+  const matches=record.supplier_matches||[];
+  return {...record,approval_time:localMinute(record.approval_at,{alreadyLocal:true})||'未提供',
+    application_time:localMinute(record.applied_at,{alreadyLocal:true}),vendor:record.supplier_code||'未提供',
+    erp_status:record.in_erp_item?'已同步':'待同步',bom_status:record.project_count+' / '+record.bom_count,
+    supply_status:matches.map(s=>s.code+(s.supplies_item?'（有效供货）':'（仅档案匹配）')).join('、')||'暂无匹配',
+    internal_status:record.internal_id?record.internal_id+' · '+record.internal_state:
+      record.trigger_status==='READY'?'待转入':'未转入'};
+}
 
 function PcnDetail({record,onClose,onShowItems,onOpenInternal,canEdit}) {
   const details=record.details||{};
   const [editing,setEditing]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [kind,setKind]=useState(''),[effective,setEffective]=useState(''),[supplier,setSupplier]=useState(''),[plan,setPlan]=useState('');
   const [reason,setReason]=useState(fullDescriptions.map((key,i)=>details[key]&&((i?'变更后':'变更前')+'：'+details[key])).filter(Boolean).join('\n').slice(0,1000));
-  const matches=record.supplier_matches.filter(s=>s.supplies_item);
+  const matches=(record.supplier_matches||[]).filter(s=>s.supplies_item&&(!record.supplier_code||s.code===record.supplier_code));
   async function convert(event){
-    event.preventDefault();if(busy)return;
+    event.preventDefault();if(busy||!matches.some(s=>s.code===supplier))return;
     setBusy(true);setError('');
     try{
       const result=await api('/api/pcn/create',{source_mes_code:record.code,source_changed_at:record.changed_at,item:record.item,kind,effective,
-        reason,customer_plan:plan,supplier:supplier==='all'?'':supplier.slice(5)});
+        reason,customer_plan:plan,supplier});
       onOpenInternal(result.id);
     }catch(e){setError(e.message)}finally{setBusy(false)}
   }
-  const facts=[['物料编码',record.item],['供应商名称',record.supplier_name],['厂家型号',record.model],
-    ['分类代码',record.category],['申请时间',localMinute(record.applied_at,{alreadyLocal:true})]];
-  return <AnnouncementDialog title={'MES 变更详情 · '+record.code} onClose={onClose}
-    footer={<Btn quiet onClick={()=>onShowItems(record.code)}>查看此 PCN 的全部物料</Btn>}>
+  const facts=[['MES 流程状态',record.flow_status],['进入审批时间（北京时间）',record.approval_time],
+    ['物料编码',record.item],['厂家型号',record.model],['MES 厂商编码',record.vendor],
+    ['供应商名称',record.supplier_name],['分类代码',record.category],['申请时间',record.application_time],
+    ['ERP 供货匹配',record.supply_status],['GPM 评估',record.internal_status]];
+  return <AnnouncementDialog title={'MES 变更详情 · '+record.code} onClose={()=>{if(!busy)onClose()}}
+    footer={<Btn quiet disabled={busy} onClick={()=>onShowItems(record.code)}>查看此 PCN 的全部物料</Btn>}>
+    {record.trigger_note&&<p className={record.trigger_status==='WAITING'?'gap-note':'hint'}>{record.trigger_note}</p>}
     <dl className="contact-details">{facts.map(([label,value])=>
       <div key={label}><dt>{label}</dt><dd>{value||EMPTY_DISPLAY}</dd></div>)}</dl>
     <div className="announcement-content">
@@ -35,16 +50,17 @@ function PcnDetail({record,onClose,onShowItems,onOpenInternal,canEdit}) {
         ([label,value])=><section key={label}><h3>{label}</h3><p>{value||EMPTY_DISPLAY}</p></section>)}
       {details['变更相关佐证资料']&&<p className="hint">MES 已登记变更佐证资料，可在原变更单中核对。</p>}
     </div>
-    <p>供应商匹配　{record.supplier_matches.map(s=>s.code+(s.supplies_item?'（有效供货）':'（仅档案匹配）')).join('、')||'暂无匹配'}</p>
     {record.internal_id?<Btn onClick={()=>onOpenInternal(record.internal_id)}>查看 {record.internal_id} · {record.internal_state}</Btn>
       :!record.in_erp_item?<p className="gap-note">该料号尚未由 ERP 同步入库，待 ERP 推入后即可转入评估。</p>
+      :!matches.length?<p className="gap-note">请先核实该料号与厂商的有效供货关系，再转入评估。</p>
       :canEdit&&!editing?<Btn onClick={()=>setEditing(true)}>转入内部 PCN 评估</Btn>:null}
     {editing&&<form className="admin-form" onSubmit={convert}>
+      <p className="hint">仅建立内部评估单。核对变更和供货来源后，须另行确认下发重认证。</p>
       <div className="grid">
         <Field required label="变更类型" value={kind} options={['','人员变更','设备变更','原材料变更','工艺变更','其他变更']} onChange={setKind}/>
         <Field required label="计划生效日" type="date" value={effective} onChange={setEffective}/>
         <Field required label="评估的供货范围" value={supplier} onChange={setSupplier} options={[
-          ['','请选择'],...matches.map(s=>['code:'+s.code,s.code]),['all','此料号的全部有效供货来源']]}/>
+          ['','请选择'],...matches.map(s=>[s.code,s.code+' · '+record.supplier_name])]}/>
         <Field required label="客户通知要求或计划" maxLength={1000} value={plan} onChange={setPlan}/>
       </div>
       <label>变更内容及原因<textarea required maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
@@ -53,7 +69,7 @@ function PcnDetail({record,onClose,onShowItems,onOpenInternal,canEdit}) {
   </AnnouncementDialog>;
 }
 
-export default function MesPcnRecords({onOpenInternal}) {
+export default function MesPcnRecords({onOpenInternal,internalVersion=0,onSynced}) {
   const {data:overview,refresh:refreshOverview}=useApp();
   const canEdit=overview.user.role==='reviewer',pending=new URLSearchParams(location.search).get('mes')==='pending';
   const [query,setQuery]=useState(''),[code,setCode]=useState(''),[page,setPage]=useState(1);
@@ -61,6 +77,7 @@ export default function MesPcnRecords({onOpenInternal}) {
   const [syncing,setSyncing]=useState(false),[syncMessage,setSyncMessage]=useState('');
   const [result,setResult]=useState(null),[version,refresh]=useState(0),[selected,select]=useState(null);
   const url='/api/mes/pcn?'+new URLSearchParams({query:query.trim(),code,page,environmental,erp,linked});
+  const previousSync=useRef(null);
   useEffect(()=>{
     const request=new AbortController();
     const timer=setTimeout(()=>{
@@ -69,12 +86,18 @@ export default function MesPcnRecords({onOpenInternal}) {
       }).catch(error=>{if(!request.signal.aborted)setResult(prev=>({url,version,error,data:prev?.url===url?prev.data:null}));});
     },180);
     return ()=>{clearTimeout(timer);request.abort();};
-  },[url,version]);
+  },[url,version,internalVersion]);
   function showItems(pcnCode) {
     select(null);setCode(pcnCode);setQuery('');setPage(1);setEnv('');setErp('');setLinked('');
   }
   const ready=result?.url===url&&result.version===version;
   const data=result?.url===url?result.data:null,last=data?.last_run;
+  useEffect(()=>{
+    const finished=data?.last_success?.finished_at;
+    if(!finished)return;
+    if(previousSync.current&&previousSync.current!==finished)onSynced?.();
+    previousSync.current=finished;
+  },[data?.last_success?.finished_at,onSynced]);
   useEffect(()=>{
     if(last?.status!=='running')return;
     const id=setTimeout(()=>refresh(v=>v+1),3000);return ()=>clearTimeout(id);
@@ -90,6 +113,7 @@ export default function MesPcnRecords({onOpenInternal}) {
   const filters=[['影响描述关键词',environmental,setEnv,'包含“环保”','不含“环保”'],['ERP 料号',erp,setErp,'已同步','待同步'],
     ['内部评估',linked,setLinked,'已转入','未转入']];
   return <Panel title="MES 供应商变更记录">
+    <p className="hint">按进入“流程审批中”的时间识别新变更。满足条件的单据先进入内部评估，员工确认下发后供应商才会收到重认证任务。</p>
     <div className="toolbar">
       <Field label="查询 MES 变更" type="search" placeholder="PCN 编码、物料编码、供应商或厂家型号"
         value={query} maxLength={256} onChange={value=>{setQuery(value);setPage(1);}}/>
@@ -106,15 +130,11 @@ export default function MesPcnRecords({onOpenInternal}) {
         {data.last_success&&' · 最近成功同步 '+localMinute(data.last_success.finished_at)}</p>
       {last?.status==='failed'&&<p className="gap-note" role="status">最近一次同步失败。{last.message}</p>}
       {last?.status==='running'&&<p className="hint" role="status">正在从 MES 同步。</p>}
-      <Table rows={data.records} cols={columns} columnLabels={headings}
-        compactColumns={['code','item','impact','erp_status','internal_status']} mobileColumns={['code','item','internal_status']}
+      <Table rows={data.records.map(mesRow)} cols={columns} columnLabels={headings}
+        compactColumns={['code','item','flow_status','internal_status','trigger_note']} mobileColumns={['code','item','internal_status']}
         empty={query||code?'没有匹配的 MES 变更记录。':'暂无已同步的 MES 变更记录。'}
-        renderCell={(key,row)=>({
-          applied_at:localMinute(row.applied_at,{alreadyLocal:true}),erp_status:row.in_erp_item?'已同步':'待同步',
-          bom_status:row.project_count+' / '+row.bom_count,supply_status:row.supplier_matches.map(x=>x.code).join('、')||'暂无匹配',
-          internal_status:row.internal_id?row.internal_id+' · '+row.internal_state:'未转入'
-        })[key]}
-        actions={row=><Btn link onClick={()=>select(row)}>查看变更详情</Btn>}/>
+        actions={row=><><Btn link onClick={()=>select(row)}>查看变更详情</Btn>
+          {row.internal_id&&<Btn link onClick={()=>openInternal(row.internal_id)}>查看评估单</Btn>}</>}/>
       {data.total>data.page_size&&<Pager label="MES 变更记录" page={data.page}
         pages={Math.ceil(data.total/data.page_size)} onChange={n=>{select(null);setPage(n);}}/>}
     </>}

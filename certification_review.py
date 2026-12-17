@@ -162,6 +162,8 @@ def review_data(db,task,*,checked=None):
                 return_reason=_supplier_return_reason(materials),
                 decision_token=hashlib.sha256(fingerprint.encode()).hexdigest(),round_token=round_token,
                 material_count=count,materials=materials)
+    from certification_screen import screen
+    review["screen"]=screen(db,task,assessment,checks,review)
     return assessment,checks,review
 
 

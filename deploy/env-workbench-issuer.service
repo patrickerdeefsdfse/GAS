@@ -1,0 +1,25 @@
+[Unit]
+Description=Check approved issuer channels for newly submitted RoHS reports
+After=network-online.target postgresql.service env-workbench.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=envworkbench
+Group=envworkbench
+WorkingDirectory=/opt/env-workbench
+EnvironmentFile=/etc/env-workbench.env
+Environment=TZ=Asia/Shanghai
+ExecCondition=/usr/bin/test -n ${ENV_ISSUER_AFTER_ID}
+ExecStart=/opt/env-workbench/.venv/bin/python -B /opt/env-workbench/report_issuer_worker.py --after-id ${ENV_ISSUER_AFTER_ID}
+TimeoutStartSec=8min
+Nice=10
+CPUQuota=75%
+MemoryMax=1G
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+

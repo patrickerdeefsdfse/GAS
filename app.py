@@ -206,7 +206,7 @@ def app_for(path, ticket=None):
         if request.method == "POST" and not (multipart_report or mineral_binary):
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
-        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "import_components", "stage_material_pdf", "rd_import")
+        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "automatic_issuer_check", "import_components", "stage_material_pdf", "rd_import")
                     or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
@@ -1200,6 +1200,60 @@ def app_for(path, ticket=None):
             return jsonify(result),status
         return jsonify(report_state(g.db,report_id))
 
+    @app.post("/api/evidence/<int:report_id>/authenticity/automatic")
+    def automatic_issuer_check(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司审核员可发起机构查询"),403
+        from report_issuer import run_check
+        from report_comparison import ComparisonUnavailable
+        data=request.get_json()
+        actor=g.user["name"]
+        def still_authorized():
+            return authorize_account() is None and g.user["role"]=="reviewer" and actor==g.user["name"]
+        try:
+            result,status=run_check(g.db,report_id,data.get("sha"),data.get("version"),actor,authorize=still_authorized)
+        except ComparisonUnavailable as exc:
+            return jsonify(error=str(exc)),503
+        except ValueError:
+            return jsonify(error="无法读取原件，请改用机构回执核验。"),400
+        return jsonify(result),status
+
+    @app.get("/api/evidence/<int:report_id>/authenticity/official")
+    def official_issuer_page(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司审核员可查阅机构验真页面"),403
+        from report_issuer import open_url
+        from report_comparison import ComparisonUnavailable
+        try:
+            destination=open_url(g.db,report_id)
+        except ComparisonUnavailable as exc:
+            return jsonify(error=str(exc)),503
+        except ValueError:
+            return jsonify(error="未找到可用的机构链接，请重新扫码"),400
+        return Response(status=302,headers={"Location":destination})
+
+    @app.get("/api/evidence/<int:report_id>/authenticity/original")
+    def issuer_original(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司审核员可核对机构原件"),403
+        version=request.args.get("version","")
+        require(re.fullmatch("[1-9][0-9]{0,8}",version),"请选择比对版本")
+        source=one(g.db,"""select i.data,i.official_sha from evidence_pdf_comparison c
+            join evidence e on e.id=c.evidence_id and e.sha=c.sha
+            join evidence_issuer_pdf i on i.official_sha=c.official_sha
+            where c.evidence_id=? and c.version=?""",report_id,int(version))
+        require(source and hashlib.sha256(source["data"]).hexdigest()==source["official_sha"],"机构原件不可用")
+        return send_file(io.BytesIO(source["data"]),mimetype="application/pdf",
+                         download_name=f"issuer-{report_id}-{version}.pdf",conditional=False)
+
+    @app.post("/api/evidence/<int:report_id>/authenticity/confirm-stamp")
+    def confirm_issuer_stamp(report_id):
+        if not employee() or g.user["role"]!="reviewer":
+            return jsonify(error="仅公司审核员可确认附加盖章"),403
+        from report_authenticity import confirm_stamp
+        result,status=confirm_stamp(g.db,report_id,request.get_json(),g.user["name"])
+        return jsonify(result),status
+
     @app.post("/api/evidence/<int:report_id>/authenticity/qr",defaults={"mode":"qr"})
     @app.post("/api/evidence/<int:report_id>/authenticity/compare",defaults={"mode":"compare"})
     def report_comparison(report_id,mode):
@@ -1208,6 +1262,7 @@ def app_for(path, ticket=None):
         from report_authenticity import comparison_preflight, comparison_submission, note_official_received, rohs_report, save_comparison
         from report_comparison import ComparisonUnavailable, InvalidOfficialPDF, compare_pdfs, find_qr
         from monitoring import record_local_ai
+        actor=g.user["name"]
         data=upload_payload()
         report=rohs_report(g.db,report_id)
         sha=report["sha"]
@@ -1219,8 +1274,7 @@ def app_for(path, ticket=None):
             if official_sha:
                 g.db.commit()
                 g.db.execute("begin immediate")
-                if not one(g.db,"select 1 from account where name=? and credential_version=? and enabled=1 and role='reviewer'",
-                           g.user["name"],session.get("credential_version",1)):
+                if authorize_account() is not None or g.user["role"]!="reviewer" or g.user["name"]!=actor:
                     return jsonify(error="审核权限已变更，请重新登录"),403
                 report=rohs_report(g.db,report_id)
                 if report["sha"]!=sha:
@@ -1258,10 +1312,9 @@ def app_for(path, ticket=None):
         if official:
             record_local_ai(path,"report_compare","local")
         g.db.execute("begin immediate")
-        if not one(g.db,"select 1 from account where name=? and credential_version=? and enabled=1 and role='reviewer'",
-                   g.user["name"],session.get("credential_version",1)):
+        if authorize_account() is not None or g.user["role"]!="reviewer" or g.user["name"]!=actor:
             return jsonify(error="审核权限已变更，请重新登录"),403
-        result,status=save_comparison(g.db,report_id,sha,version,details,official_sha,reference,g.user["name"])
+        result,status=save_comparison(g.db,report_id,sha,version,details,official_sha,reference,g.user["name"],official)
         return jsonify(result),status
 
     def report_guidance(report_id,comparison):

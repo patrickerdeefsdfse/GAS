@@ -37,7 +37,9 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     </Context.Provider>);
 `},bundle:true,write:false,outfile:'mineral.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
 
-const supplier={code:'S1',name:'Synthetic Co',emails:[],factories:['Alpha','Beta','Delta','Echo','Foxtrot'],erp_factories:['Other']};
+const iqc={ready:true,message:'IQC 原厂数据已同步',updated_at:'2026-12-17T06:00:00Z'};
+const supplier={code:'S1',name:'Synthetic Co',emails:[],factories:['Alpha','Beta','Delta','Echo','Foxtrot'],
+  iqc_factories:[' alpha ','Alpha IQC','IQC Only'],erp_factories:['Other','Alpha  IQC','ALPHA']};
 const next={code:'S2',name:'Synthetic Two',emails:[],factories:['Alpha','Other']};
 const tasks=['Alpha','Beta','Gamma'].map((name,index)=>({
   id:String(index+1).repeat(32),title:'Trial',supplier:'S1',supplier_name:supplier.name,year:2026,due:'2027-01-01',
@@ -77,10 +79,10 @@ function reply(route){
     }
     if(routePath==='/suppliers'){
       assert.equal(url.searchParams.get('by'),'factory');
-      if(url.searchParams.get('q')==='Bulk')return ok({items:Array.from({length:13},(_,i)=>({
-        code:'QA-'+(101+i),name:'Synthetic '+(i+1),emails:[],factories:['Bulk'],erp_factories:[],
+      if(url.searchParams.get('q')==='Bulk')return ok({iqc:{ready:false,message:'IQC 数据暂不可用'},items:Array.from({length:13},(_,i)=>({
+        code:'QA-'+(101+i),name:'Synthetic '+(i+1),emails:[],factories:['Bulk'],erp_factories:[],iqc_factories:['Unavailable data'],
       }))});
-      return ok({items:[supplier,next]});
+      return ok({items:[supplier,next],iqc});
     }
     if(routePath==='/resources')return ok({items:[
       {id:'current',kind:'RMAP',version:'new',active:1,filename:'current.xlsx'},
@@ -107,7 +109,7 @@ function reply(route){
       }
     }
     requests.push({path:routePath,body:multipart?req.postDataBuffer().toString():req.postDataJSON()});
-    if(routePath==='/suppliers/preview')return ok({items:[supplier],issues:[{row:3,code:'X',reason:'无匹配记录'}],total_rows:3,duplicate_count:1,invalid_count:1,valid_count:1});
+    if(routePath==='/suppliers/preview')return ok({items:[supplier],iqc,issues:[{row:3,code:'X',reason:'无匹配记录'}],total_rows:3,duplicate_count:1,invalid_count:1,valid_count:1});
     if(routePath==='/resources'&&url.searchParams.get('version')==='encrypted'){
       assert.equal(url.searchParams.get('kind'),'CMRT');
       return route.fulfill({status:422,json:{error:uploadError,code:'company_encrypted_upload',upload_format:'tsd'}});
@@ -184,6 +186,8 @@ async function filteredRecipients(page){
   await page.locator('[name=title]').fill('Synthetic recipient check');
   await button(page,'按原厂查找').click();
   await page.getByLabel('搜索原厂').fill('Bulk');
+  await page.getByText('IQC 数据暂不可用',{exact:true}).waitFor();
+  assert.equal(await page.getByText(/Unavailable data/).count(),0);
   await button(page,'加入本次查询结果').click();
   const selection=page.locator('.min-selected tbody tr');
   const before=requests.length;
@@ -221,6 +225,8 @@ async function employee(page){
   assert.equal(await page.getByText('下载供应商编码模板').getAttribute('href'),'/api/minerals/supplier-template.xlsx');
   await page.locator('input[type=file]').setInputFiles(file);
   await page.getByText('无匹配记录').waitFor();
+  await page.locator('.min-preview').getByText(/IQC 近一年候选 · Alpha IQC、IQC Only/).waitFor();
+  await page.locator('.min-preview').getByText('ERP 候选 · Other',{exact:true}).waitFor();
   assert.equal(requests.length,1);
   await button(page,'加入匹配的供应商').click();
   const selected=page.locator('.min-selected');
@@ -228,14 +234,19 @@ async function employee(page){
   assert.equal(await expanded.getAttribute('open'),null);
   await expanded.locator('summary').click();
   assert.equal(await selected.locator(':checked').count(),5);
+  assert.equal(await selected.locator('input[type=checkbox]').count(),8);
+  assert.ok(!await selected.getByLabel('IQC Only').isChecked());
   assert.ok(!await selected.getByLabel('Other').isChecked());
   await button(page,'按原厂查找').click();
   await page.getByLabel('搜索原厂').fill('Alpha');
+  await page.locator('.min-search-results').getByText(/IQC 近一年候选 · Alpha IQC/).waitFor();
   await button(page,'加入本次查询结果').click();
+  assert.ok(!await selected.getByLabel('Alpha IQC').isChecked());
+  await selected.getByLabel('Alpha IQC').check();
   await button(page,/^下发调查/).click();
   await button(page,'查看调查台账').waitFor();
   assert.deepEqual(requests.at(-1).body.suppliers,[
-    {code:'S1',factories:supplier.factories},{code:'S2',factories:['Alpha']},
+    {code:'S1',factories:[...supplier.factories,'Alpha IQC']},{code:'S2',factories:['Alpha']},
   ]);
   await button(page,'模板与合规清单').click();
   await page.getByText(uploadError,{exact:true}).waitFor();

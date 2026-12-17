@@ -13,19 +13,27 @@ const differenceLabels={
   MISSING_PAGE:'提交件缺页',EXTRA_PAGE:'提交件多页',UNREADABLE:'无法读取页面'
 };
 const differenceColumns={page:'位置',kind:'差异类型',official:'机构原件',submitted:'供应商提交件'};
+const automaticLabels={OFFICIAL_PDF:'已取得机构原件',MANUAL:'需在官网核验',UNAVAILABLE:'暂未取得机构原件',
+  NO_CODE:'未识别到二维码',UNSUPPORTED:'暂不支持该机构自动核验',MULTIPLE:'识别到多个核验入口'};
+// A QR code may contain a private document key. Navigation always goes via
+// the authenticated GPM endpoint and never via raw text decoded by the UI.
+const safeMessage=text=>String(text||'').replace(/https?:\/\/[^\s]+/gi,'（机构链接已隐藏）');
 
-function ComparisonResult({comparison,history}) {
+function ComparisonResult({comparison,history,path}) {
   const status=comparison?.status;
+  const confirmed=comparison?.stamp_confirmed===true;
   const differences=(comparison?.differences||[]).map(item=>({...item,
     page:item.page?('第 '+item.page+' 页'):'整份报告',
     kind:differenceLabels[item.kind]||item.kind
   }));
   const pageCount=comparison?.page_count;
   return <>
-    <p className={'pdf-comparison-result '+(status==='IDENTICAL'?'good':status==='DIFFERENT'?'gap-note':'hint')} role="status">
-      <strong>{statuses[status]||'尚无已完成的比对'}</strong>
-      {' '}{comparison?.summary||(!comparison?'可上传从检测机构取得的 PDF 原件进行比对。':'')}
+    <p className={'pdf-comparison-result '+(status==='IDENTICAL'||confirmed?'good':status==='DIFFERENT'?'gap-note':'hint')} role="status">
+      <strong>{confirmed?'已核实仅加盖章':statuses[status]||'尚无已完成的比对'}</strong>
+      {' '}{confirmed?'本次比对的盖章差异已由审核员确认。':comparison?.summary||(!comparison?'可上传从检测机构取得的 PDF 原件进行比对。':'')}
     </p>
+    {comparison?.has_original&&<p><a href={path+'/original?version='+encodeURIComponent(comparison.version)}
+      target="_blank" rel="noreferrer noopener">打开本次比对的机构原件</a></p>}
     {comparison&&<dl className="pdf-comparison-facts">
       {comparison.reference&&<><dt>机构原件依据</dt><dd>{comparison.reference}</dd></>}
       {pageCount&&<><dt>页数</dt><dd>机构 {pageCount.official} 页 · 供应商 {pageCount.submitted} 页</dd></>}
@@ -42,7 +50,8 @@ function ComparisonResult({comparison,history}) {
       <Table label="自动比对历史记录" cols={['created_at','actor','status','reference']}
         mobileColumns={['created_at','actor','status','reference']}
         columnLabels={{created_at:'记录时间',actor:'核验员工',status:'结果',reference:'机构原件依据'}}
-        rows={history.map(entry=>({...entry,created_at:dateTime(entry.created_at),status:statuses[entry.status]}))}/>
+        rows={history.map(entry=>({...entry,created_at:dateTime(entry.created_at),status:
+          entry.stamp_confirmed||entry.version===comparison?.version&&confirmed?'已核实仅加盖章':statuses[entry.status]}))}/>
     </details>}
   </>;
 }
@@ -52,10 +61,18 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
   const [operation,setOperation]=useState(''),[error,setError]=useState(null),[qr,setQr]=useState(null);
   const [file,setFile]=useState(null),[reference,setReference]=useState(''),[confirmed,setConfirmed]=useState(false);
   const [reason,setReason]=useState('');
-  const busy=disabled||!!operation;
+  const [stampChecked,setStampChecked]=useState(false);
+  const [conflict,setConflict]=useState(false);
+  const {automatic,comparison}=data;
+  const stampCandidate=comparison?.stamp_candidate===true&&!comparison.stamp_confirmed&&
+    comparison.status==='DIFFERENT'&&comparison.detail_complete!==false;
+  const canStamp=stampCandidate&&comparison.has_original&&!!comparison.official_sha&&
+    comparison.version===data.comparison_version&&!!comparison.stamp_pages?.length;
+  const busy=disabled||!!operation||conflict;
   const canCompare=!!file&&!!reference.trim()&&confirmed;
 
   useEffect(()=>()=>active.current?.abort(),[]);
+  useEffect(()=>{setStampChecked(false)},[comparison?.version,comparison?.official_sha,disabled]);
 
   function selectFile(event) {
     if(active.current)return;
@@ -73,7 +90,8 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
   }
 
   async function run(kind,value) {
-    if(disabled||active.current||!data.report.sha)return;
+    if(busy||active.current||!data.report.sha)return;
+    if(kind==='confirm-stamp'&&(!stampChecked||!canStamp))return;
     const request=new AbortController();
     active.current=request;
     setError(null);
@@ -87,28 +105,36 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
         return;
       }
       const body={sha:data.report.sha,version:data.comparison_version};
-      if(kind==='compare'){
+      if(kind==='confirm-stamp'){
+        body.official_sha=comparison.official_sha;
+        body.confirmed=true;
+      }else if(kind==='compare'){
         body.reference=reference.trim();
         body.official_pdf=file;
-      }else{
+      }else if(kind==='unavailable'){
         body.reason=reason.trim();
       }
       if(request.signal.aborted)return;
-      const result=await api(path+'/compare',body,request.signal);
+      const action=kind==='unavailable'?'compare':kind;
+      const result=await api(path+'/'+action,body,request.signal);
       if(request.signal.aborted)return;
+      setStampChecked(false);
+      setConfirmed(false);
       onResult(result);
       if(kind==='compare'){
         setFile(null);
         setReference('');
         setConfirmed(false);
         if(fileInput.current)fileInput.current.value='';
-      }else{
+      }else if(kind==='unavailable'){
         setReason('');
         if(value)value.open=false;
       }
     }catch(cause){
       if(!request.signal.aborted){
-        setError(cause);
+        setStampChecked(false);
+        setError(safeMessage(cause.message));
+        if(cause.status===409)setConflict(true);
         if(kind==='compare'&&(cause.status===400||cause.status===503))onReload();
       }
     }finally{
@@ -117,8 +143,34 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
     }
   }
   return <section className="pdf-comparison" aria-labelledby={label}>
-    <h4 id={label}>机构原件自动比对</h4>
-    <ComparisonResult comparison={data.comparison} history={data.comparison_history}/>
+    <div className="pdf-scan-panel">
+      <div className="toolbar">
+        <button type="button" disabled={busy} onClick={()=>run('automatic')}>
+          {operation==='automatic'?'正在向机构查询…':'一键扫码验真'}</button>
+        {automatic?.can_open&&!conflict&&<a href={path+'/official'} target="_blank" rel="noreferrer noopener">在官网核验本报告</a>}
+      </div>
+      <p className="hint">仅向已支持的检测机构查询二维码信息，不向外部发送供应商 PDF。扫码结果不代表报告内容已核实。</p>
+      {automatic&&<div role="status">
+        <strong>最近一次扫码　{automatic.issuer&&automatic.issuer+' · '}{automaticLabels[automatic.status]||'待核对'}</strong>
+        {automatic.checked_at&&<span>　{dateTime(automatic.checked_at)}</span>}
+        <p>{safeMessage(automatic.message)}</p>
+      </div>}
+      <ErrorText error={error}/>
+      {conflict&&<button type="button" className="quiet" disabled={disabled||!!operation} onClick={()=>{
+        setConfirmed(false);setConflict(false);setError(null);onReload();
+      }}>重新读取比对状态</button>}
+    </div>
+    <h4 id={label}>最近一次机构原件比对</h4>
+    <ComparisonResult comparison={comparison} history={data.comparison_history} path={path}/>
+    {stampCandidate&&<div className="pdf-stamp-check">
+      <strong>疑似仅加盖章，请复核{comparison.stamp_pages?.length?'第 '+comparison.stamp_pages.join('、')+' 页':''}</strong>
+      {canStamp?<><p>请逐页对照供应商和机构原件。如有遮挡、内容差异或无法确认，请保留差异提示。</p>
+        <label className="check"><input type="checkbox" checked={stampChecked} disabled={busy} onChange={e=>setStampChecked(e.target.checked)}/>
+          我已核对两份报告，确认仅加盖供应商印章，未遮挡原文，正文、样品、检测数据和结论均未改变。</label>
+        <button type="button" disabled={busy||!stampChecked} onClick={()=>run('confirm-stamp')}>
+          {operation==='confirm-stamp'?'正在保存确认…':'确认仅加盖章'}</button></>:
+        <p>请取得可核对的机构原件并完成完整比对后再确认。</p>}
+    </div>}
     <div className="pdf-comparison-qr">
       <button type="button" className="quiet" disabled={busy} onClick={()=>run('qr')}>
         {operation==='qr'?'正在读取二维码…':'读取供应商报告二维码'}
@@ -153,11 +205,5 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
         </button></div>
       </form>
     </details>
-    <ErrorText error={error}/>
-    {error?.status===409&&<button type="button" className="quiet" disabled={busy} onClick={()=>{
-      setConfirmed(false);
-      setError(null);
-      onReload();
-    }}>重新读取比对状态</button>}
   </section>;
 }

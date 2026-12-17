@@ -179,6 +179,17 @@ CREATE TABLE IF NOT EXISTS evidence_pdf_comparison(
     official_sha TEXT, reference TEXT NOT NULL, details TEXT NOT NULL,
     actor TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY(evidence_id,sha,version));
+CREATE TABLE IF NOT EXISTS evidence_issuer_lookup(
+    evidence_id BIGINT NOT NULL REFERENCES evidence(id),sha TEXT NOT NULL,attempt INTEGER NOT NULL,
+    status TEXT NOT NULL,message TEXT NOT NULL,issuer TEXT NOT NULL,checked_at TEXT NOT NULL,
+    actor TEXT NOT NULL,link_digest TEXT NOT NULL,PRIMARY KEY(evidence_id,sha,attempt));
+CREATE TABLE IF NOT EXISTS evidence_issuer_pdf(
+    official_sha TEXT PRIMARY KEY, data BYTEA NOT NULL);
+CREATE TABLE IF NOT EXISTS evidence_stamp_confirmation(
+    evidence_id BIGINT NOT NULL,sha TEXT NOT NULL,version INTEGER NOT NULL,official_sha TEXT NOT NULL,
+    actor TEXT NOT NULL,confirmed_at TEXT NOT NULL,PRIMARY KEY(evidence_id,sha,version),
+    FOREIGN KEY(evidence_id,sha,version) REFERENCES evidence_pdf_comparison(evidence_id,sha,version),
+    FOREIGN KEY(official_sha) REFERENCES evidence_issuer_pdf(official_sha));
 CREATE TABLE IF NOT EXISTS evidence_official_pending(
     evidence_id BIGINT NOT NULL REFERENCES evidence(id), sha TEXT NOT NULL, official_sha TEXT NOT NULL,
     reference TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -393,6 +404,11 @@ CREATE INDEX IF NOT EXISTS mineral_task_supplier ON mineral_task(supplier,state,
 CREATE INDEX IF NOT EXISTS mineral_task_state ON mineral_task(state,due);
 CREATE TABLE IF NOT EXISTS mineral_issue_member(task TEXT PRIMARY KEY REFERENCES mineral_task(id), batch_id TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS mineral_issue_batch ON mineral_issue_member(batch_id,task);
+CREATE TABLE IF NOT EXISTS mineral_iqc_candidate(
+ day TEXT NOT NULL, supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, factory TEXT NOT NULL,
+ matched_by TEXT NOT NULL CHECK(matched_by IN ('code','name')), synced_at TEXT NOT NULL,
+ PRIMARY KEY(day,supplier,factory));
+CREATE INDEX IF NOT EXISTS mineral_iqc_supplier ON mineral_iqc_candidate(supplier,day);
 CREATE TABLE IF NOT EXISTS mineral_factory(
  task TEXT NOT NULL REFERENCES mineral_task(id), name TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
  note TEXT NOT NULL DEFAULT '', proof_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(task,name));

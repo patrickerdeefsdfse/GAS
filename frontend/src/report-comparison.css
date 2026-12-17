@@ -9,6 +9,15 @@
 }
 .pdf-comparison .pdf-comparison-result { margin: 8px 0; }
 .pdf-comparison .pdf-comparison-result strong { margin-inline-end: 6px; }
+.pdf-scan-panel,.pdf-stamp-check { padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .6rem; margin-bottom: 1rem; }
+.pdf-scan-panel { background: var(--soft,#edf7f1); }
+.pdf-scan-panel p,.pdf-stamp-check p { margin: .45rem 0; }
+.pdf-stamp-check { background: #fffbef; color: #5f4709; border-color: #e9ce83; }
+.pdf-stamp-check .check { display: flex; gap: .5rem; margin: .65rem 0; align-items: flex-start; }
+.pdf-stamp-check .check input { width: auto; flex: 0 0 auto; margin-top: .25rem; }
+.report-verification-dialog[open] { width:min(54rem,calc(100% - 1rem)); overflow:auto; display:block; }
+.report-verification-dialog .review-advice { margin:0; }
+.report-verification-dialog .review-advice>.toolbar:first-child { position:sticky; top:0; z-index:3; background:#f5f8f6; padding-block:.5rem; }
 .pdf-comparison-facts { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 5px 10px; }
 .pdf-comparison-facts dt { color: var(--muted); }
 .pdf-comparison-facts dd { margin: 0; }

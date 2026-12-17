@@ -5,12 +5,19 @@ import {useSupplierText} from './SupplierLanguage';
 import {Btn,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 
 const initial={kind:'原材料变更',item:'',material:'',effective:'',reason:'',customer_plan:''};
-export default function ChangeNotices({requested}){
+const addedCustomers=assessment=>(assessment?.added_customers??(assessment?.confirmed_customers||[])
+  .filter(c=>!assessment?.customers?.includes(c))).join('、');
+function sourceLabel(row){
+  if(row.source_mes_code)return (row.mes_auto?'MES 自动转入 · ':'MES 手动转入 · ')+row.source_mes_code;
+  return ({SUPPLIER_PCN:'供应商申请',EMPLOYEE_PCN:'员工申请'})[row.source_kind]||'来源待核实';
+}
+export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
   const t=useSupplierText();
   const {data,refresh}=useApp();
   const supplier=data.user.role==='supplier',canEdit=data.user.role==='reviewer';
   const [list,setList]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [form,setForm]=useState(initial),[id,select]=useState(''),[impact,setImpact]=useState(null);
+  const [review,setReview]=useState({kind:'',effective:'',customer_plan:''});
   const [scopeVersion,reloadScope]=useState(0);
   const [impactError,setImpactError]=useState('');
   const flowState=value=>t(value==='已关闭'?'已办结':value);
@@ -20,17 +27,24 @@ export default function ChangeNotices({requested}){
   const catalog=useCatalog('items',{q:form.item},canEdit&&!!form.item.trim());
   const evaluating=!!current&&['待评估','待重认证'].includes(current.state);
   const scope=evaluating?impact:current?.assessment;
-  const scopeChanged=current?.state==='待重认证'&&impact&&['items','projects','customers','sources'].some(
-    key=>JSON.stringify(impact[key])!==JSON.stringify(current.assessment[key]));
+  const needsIssue=current?.state==='待重认证';
+  const scopeChanged=needsIssue&&impact&&['items','projects','customers','sources','mes_fingerprint'].some(
+    key=>JSON.stringify(impact[key])!==JSON.stringify(current.assessment?.[key]));
+  const unsaved=needsIssue&&(note!==(current.assessment?.assessment_note||'')||
+    extra!==addedCustomers(current.assessment)||current.mes_auto&&Object.keys(review).some(k=>review[k]!==current[k]));
+  const blocked=busy||!impact?.sources?.length||!!impact.mes_warning;
+  const opened=useRef(null);
   useEffect(()=>{const ctl=new AbortController();api('/api/pcn',undefined,ctl.signal).then(data=>{
     if(ctl.signal.aborted)return;
-    setList(data);if(requested)select(requested.id);
-  }).catch(e=>{if(!ctl.signal.aborted)setError(e.message)});return ()=>ctl.abort();},[requested]);
-  useEffect(()=>{if(requested&&current?.id===requested.id)detail.current?.focus();},[requested,current?.id,list]);
+    setList(data);
+    if(requested&&opened.current!==requested){opened.current=requested;select(requested.id);}
+  }).catch(e=>{if(!ctl.signal.aborted)setError(e.message)});return ()=>ctl.abort();},[requested,mesVersion]);
+  useEffect(()=>{if(current)detail.current?.focus();},[requested,current?.id]);
   useEffect(()=>{
     const assessed=current?.assessment;
-    const added=assessed?.added_customers??(assessed?.confirmed_customers||[]).filter(c=>!assessed?.customers?.includes(c));
-    setNote(assessed?.assessment_note||'');setExtra(added.join('、'));setReceipt('');setCustomer('');
+    setReview({kind:current?.mes_auto&&current.state==='待评估'?'':current?.kind||'',
+      effective:current?.effective||'',customer_plan:current?.customer_plan||''});
+    setNote(assessed?.assessment_note||'');setExtra(addedCustomers(assessed));setReceipt('');setCustomer('');
   },[id,current?.updated]);
   useEffect(()=>{
     setImpact(null);setImpactError('');
@@ -40,11 +54,12 @@ export default function ChangeNotices({requested}){
       .then(value=>{if(!ctl.signal.aborted)setImpact(value)})
       .catch(e=>{if(!ctl.signal.aborted)setImpactError(e.message)});
     return ()=>ctl.abort();
-  },[id,current?.updated,supplier,evaluating,scopeVersion]);
+  },[id,current?.updated,supplier,evaluating,scopeVersion,mesVersion]);
   async function save(op,payload){
     if(busy)return;
     setBusy(true);setError('');
     try{const result=await api('/api/pcn/'+op,payload);setList(await api('/api/pcn'));select(result.id);
+      if(current?.source_mes_code&&op!=='create')onUpdated?.();
       if(op==='create')setForm(initial);
       if(op==='issue')await refresh();
     }catch(e){setError(e.message);if(op==='issue'||op==='assess')reloadScope(v=>v+1)}finally{setBusy(false)}
@@ -62,24 +77,40 @@ export default function ChangeNotices({requested}){
         <Field required label="客户通知要求或计划" value={form.customer_plan} onChange={v=>field('customer_plan',v)}/></div>
       <button disabled={busy}>{t('提交变更申请')}</button></form></details>}
     <ErrorText error={error}/>
-    <SearchTable rows={list?.records||[]} cols={['id','kind','item','material','effective','state']}
-      columnLabels={{id:'PCN 编号',effective:'计划生效日',state:'办理阶段'}} renderCell={(key,r)=>key==='state'?flowState(r.state):undefined} actions={r=><Btn link onClick={()=>select(r.id)}>{t('查看变更单')}</Btn>}/>
+    <SearchTable rows={supplier?list?.records||[]:(list?.records||[]).map(r=>({...r,origin:sourceLabel(r)}))}
+      cols={['id',...(!supplier?['origin','supplier']:[]),'kind','item','material','effective','state']}
+      columnLabels={{id:'PCN 编号',origin:'流程来源',effective:'计划生效日',state:'办理阶段'}} renderCell={(key,r)=>key==='state'?flowState(r.state):undefined} actions={r=><Btn link disabled={busy} onClick={()=>select(r.id)}>{t('查看变更单')}</Btn>}/>
     {current&&<section className="workspace-detail"><h3 ref={detail} tabIndex={-1}>{id} · {flowState(current.state)}</h3><p>{current.reason}</p>
-      {current.source_mes_code&&<p>来源 MES 变更　{current.source_mes_code} · {current.item}</p>}
-      {!supplier&&<><p>通知要求　{current.customer_plan}</p><h4>关联物料与客户</h4>
+      {!supplier&&<><p>流程来源　{sourceLabel(current)}</p>
+        {current.customer_plan&&<p>通知要求　{current.customer_plan}</p>}
+        {scope?.mes_summary&&<p style={{whiteSpace:'pre-wrap'}}>{scope.mes_summary}</p>}
+        <h4>关联物料与客户</h4>
         {evaluating&&<Btn quiet disabled={busy} onClick={()=>reloadScope(v=>v+1)}>刷新影响范围</Btn>}
-        {scopeChanged&&<p role="status">当前影响范围与上次评估不同。请核对下方最新资料并重新保存影响评估。</p>}
+        {scopeChanged&&<p className="gap-note" role="status">变更资料或影响范围与上次评估不同。请核对最新资料并重新保存影响评估。</p>}
+        {impact?.mes_warning&&<p className="gap-note" role="alert">{impact.mes_warning}</p>}
+        {impact&&!impact.mes_warning&&!impact.sources?.length&&<p className="gap-note">暂无有效供货来源，请核实供货关系后刷新影响范围。</p>}
         {scope?<><p>{scope.items?.join('、')||'暂无关联料号'}</p>
         <p>项目 / BOM　{(scope.projects||[]).map(p=>p.project+' / '+p.bom).join('、')||'暂无关联项目'}</p>
         <p>已有业务记录的客户　{scope.customers?.join('、')||'暂无记录，请在评估时核实'}</p>
         <Table rows={scope.sources||[]} cols={['item','supplier','brand','mpn']}/></>:impactError?<ErrorText error={impactError}/>:<p role="status">{evaluating?'正在读取影响范围…':'尚无影响评估记录。'}</p>}
         {current.assessment?.assessment_note&&<p>评估意见　{current.assessment.assessment_note}</p>}
-        {canEdit&&['待评估','待重认证'].includes(current.state)&&<form className="admin-form" onSubmit={e=>{e.preventDefault();
-          save('assess',{id,note,expected_scope:impact,customers:extra.split(/[,，、\n]/).map(c=>c.trim()).filter(Boolean)})}}>
+        {canEdit&&evaluating&&<form className="admin-form" onSubmit={e=>{e.preventDefault();if(blocked)return;
+          save('assess',{id,note,expected_scope:impact,...(current.mes_auto?review:{}),customers:extra.split(/[,，、\n]/).map(c=>c.trim()).filter(Boolean)})}}>
+          {current.mes_auto&&<div className="grid">
+            <Field label="核实变更类型" required value={review.kind} options={[[ '', '请选择' ],...list.types]} onChange={kind=>setReview({...review,kind})}/>
+            <Field label="核实计划生效日" type="date" required value={review.effective} onChange={effective=>setReview({...review,effective})}/>
+            <Field label="核实客户通知要求或计划" required maxLength={1000} value={review.customer_plan} onChange={customer_plan=>setReview({...review,customer_plan})}/>
+          </div>}
           <Field label="补充受影响客户（多个用顿号分隔）" value={extra} onChange={setExtra}/>
           <Field label="影响评估意见" required value={note} onChange={setNote}/>
-          <button disabled={busy||!impact}>保存影响评估</button></form>}
-        {canEdit&&current.state==='待重认证'&&<Btn disabled={busy||!impact||!!scopeChanged} onClick={()=>save('issue',{id})}>下发重认证任务</Btn>}
+          <button disabled={blocked}>保存影响评估</button></form>}
+        {canEdit&&unsaved&&<p className="gap-note">请先保存评估修改，再下发重认证任务。</p>}
+        {canEdit&&needsIssue&&<Btn disabled={blocked||!!scopeChanged||!!unsaved} onClick={()=>{
+          if(current.source_mes_code&&!window.confirm('确认下发 MES PCN '+current.source_mes_code+' 的变更重认证任务？\n'+
+            impact.sources.map(s=>[s.item,s.supplier,s.brand,s.mpn].join(' / ')).join('\n')+
+            '\n下发后供应商会收到待办，并可能收到邮件。'))return;
+          save('issue',{id});
+        }}>下发重认证任务</Btn>}
         {!!current.tasks?.length&&<p>关联重认证任务　{current.tasks.map(i=>'#'+i).join('、')}</p>}
         {!!current.assessment?.confirmed_customers?.length&&<Table rows={current.assessment.confirmed_customers.map(name=>({customer:name,
           reference:current.notifications?.[name]?.reference||'待通知'}))} cols={['customer','reference']} columnLabels={{reference:'客户通知凭据'}}/>}

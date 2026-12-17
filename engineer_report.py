@@ -34,6 +34,16 @@ def _display(value):
     return str(value)
 
 
+def _sgs_abbreviation(a,b):
+    """A group abbreviation can match a known issuer, never two different branches."""
+    a,b=(" ".join(unicodedata.normalize("NFKC",str(v)).upper().split()) for v in (a,b))
+    if b=="SGS":
+        a,b=b,a
+    return a=="SGS" and bool(re.fullmatch(
+        r"SGS(?:-CSTC STANDARDS TECHNICAL SERVICES(?: \([A-Z ]{2,30}\))? CO\.,? LTD\.?(?: [A-Z ]{2,30} BRANCH)?"
+        r"| TAIWAN LTD\.?(?: (?:台灣|臺灣|台湾)檢驗科技股份有限公司)?)",b))
+
+
 def _saved_reading(kind,key,row):
     value,issue=row.get("value"),row.get("issue") or ""
     raw=row.get("raw")
@@ -58,6 +68,8 @@ def _discrepancies(report, metadata, selected, reading, values):
         if value in (None,""):
             continue
         differs=str(value).strip()!=str(entered).strip() if field=="number" else _value(value)!=_value(entered)
+        if field=="issuer" and _sgs_abbreviation(entered,value):
+            continue
         if field=="conclusion" and (status := report_conclusion_status(value)):
             differs=status!=report_conclusion_status(entered)
         if differs:
