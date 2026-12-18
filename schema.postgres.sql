@@ -227,6 +227,7 @@ CREATE TABLE IF NOT EXISTS supplier_suggestion(
     body TEXT NOT NULL, client_id TEXT NOT NULL, created_at TEXT NOT NULL,
     read_at TEXT, reader TEXT, UNIQUE(supplier,client_id));
 CREATE INDEX IF NOT EXISTS supplier_suggestion_unread ON supplier_suggestion(id) WHERE read_at IS NULL;
+CREATE INDEX IF NOT EXISTS supplier_suggestion_rate ON supplier_suggestion(supplier,created_at);
 CREATE TABLE IF NOT EXISTS supplier_recovery_mailbox(supplier TEXT PRIMARY KEY,email TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS supplier_password_attempt(token TEXT PRIMARY KEY,owner TEXT NOT NULL,at_epoch BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS supplier_password_owner ON supplier_password_attempt(owner,at_epoch);

@@ -1,5 +1,6 @@
 """Read-only screening of the *current* certification review. Never signs or returns a task."""
 import json
+import re
 from decimal import Decimal, InvalidOperation
 
 from a18_policy import SHA256
@@ -7,7 +8,7 @@ from core import COMPANY, one, rows
 from engineer_report import TITLES, _saved_reading, _unit
 from reports import ROHS_KEYS, rohs_not_detected, test_key
 from supplemental_results import CATALOG
-from supplier_interpretation import report_conclusion_status
+from supplier_interpretation import _spec, report_conclusion_status
 
 
 def _sources(db, ids):
@@ -16,7 +17,7 @@ def _sources(db, ids):
     for start in range(0, len(ids), 400):
         batch = ids[start:start + 400]
         marks = ",".join("?" for _ in batch)
-        records = rows(db, f"""select e.id,e.kind,e.material,e.revision,e.sha,e.number,r.summary_json,
+        records = rows(db, f"""select e.id,e.kind,e.material,e.revision,e.sha,e.number,e.values_json,r.summary_json,
             exists(select 1 from evidence_exemption x where x.evidence_id=e.id) as claimed
             from evidence e left join supplier_report_reading r on r.evidence_id=e.id
             where e.id in ({marks})""", *batch)
@@ -52,6 +53,8 @@ def _reading_issue(source, report):
             or spec.get("status") != "checked" or spec.get("hits")):
         return "原件的 A18 核对尚未通过"
     required = set(ROHS_KEYS if kind == "TEST" else (row["key"] for row in CATALOG[kind]))
+    declared = json.loads(source.get("values_json") or "{}")
+    validated = []
     observed, nd = set(), set()
     for row in summary.get("readings") or []:
         key = test_key(row.get("key") or "")
@@ -60,14 +63,31 @@ def _reading_issue(source, report):
                 or (row.get("sample") or "") != sample or key in observed):
             return "原件读数、页码或样品待确认"
         observed.add(key)
+        # Validate both the normalized value and its original dimension *before* treating
+        # a qualitative result as ND. Historical saved readings may have lost the suffix.
+        raw = str(row.get("raw") if row.get("raw") is not None else "").strip()
+        if (_unit(row.get("unit"))!="ppm" or _unit(row.get("source_unit") or row["unit"])!="ppm"
+                or any("g/cm" in _unit(v) for v in (value,raw,declared.get(key)))):
+            return "原件读数或单位待确认"
+        validated.append({**row,"key":key,"value":value,"unit":"ppm",
+                          "cas":"" if kind in ("TEST","HALOGEN") else row.get("cas")})
         if rohs_not_detected(key, value) or kind == "HALOGEN" and value == "ND":
+            if not (rohs_not_detected(key,raw) or kind=="HALOGEN" and raw.upper() in ("ND","N.D.","N.D","未检出")):
+                return "未检出原文或检出限需人工核实"
             nd.add(key)
             continue
         number = Decimal(str(value))
-        if not number.is_finite() or number < 0 or _unit(row.get("unit")) != "ppm":
+        if (type(value) not in (int,float) or not number.is_finite() or number < 0
+                or not re.fullmatch(r"\d+(?:\.\d+)?",raw) or Decimal(raw)!=number):
             return "原件读数或单位待确认"
-    if not required or not required <= observed:
+    if not required or required != observed or summary.get("additional_readings"):
         return "原件检测项不完整"
+    # A signed receipt predating a rule fix can legitimately say "checked". Re-evaluate
+    # current A18 on its immutable readings without rewriting the supplier's archive.
+    if _spec(validated,[],[],"A18")["status"]!="checked":
+        return "按现行 A18 复核原件存在超限、申报或适用范围待确认事项"
+    if kind=="HALOGEN" and len(nd & {"Cl","Br"})==1:
+        return "氯、溴合计含未检出项，需核实合计上限"
     preliminary = summary.get("preliminary") or {}
     reasons = preliminary.get("reasons") or []
     # Older parsers sometimes marked a legible ND as missing. Never waive an uncertain detection bound.

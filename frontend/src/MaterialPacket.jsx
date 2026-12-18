@@ -96,7 +96,7 @@ function ChemicalRow({row,change,remove,resolve,chemicals,remember,index}) {
         value={row.name||''} onChange={e=>change({...row,name:e.target.value})}/>:candidate?.name_zh||'—'}</td>
     <td data-label={t('英文物质名称')}>{known==='/'?'—':candidate?.name_en||'—'}</td>
     <td data-keep="true" data-label={t('成分百分比（%）')}><input data-entry={'percent-'+index} aria-label={t('成分百分比')} value={row.percent??''} onChange={e=>change({...row,percent:e.target.value,percentEdited:true})} type="number" min="0" max="100" step="any"/>
-      {row.originalContent&&<small className="material-origin">{t('原文')} {row.originalContent}</small>}</td>
+      {row.originalContent&&<small className="material-origin">{t('原文')} {row.originalContent==='待核实'?t('待核实'):row.originalContent}</small>}</td>
     <td data-keep={known==='/'?'true':undefined} data-label={t('备注')}>{known==='/'?<label>{mandatory(t('其他成分备注'))}
       <input data-entry={'remark-'+index} value={row.remark||''} required maxLength={500} onChange={e=>change({...row,remark:e.target.value})}/></label>:'—'}</td>
     <td data-keep="true" data-label={t('操作')}><Btn quiet onClick={remove}>移除</Btn></td></tr>;

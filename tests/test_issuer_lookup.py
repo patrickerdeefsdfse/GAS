@@ -92,6 +92,13 @@ class IssuerTests(WorkbenchCase):
             self.post(self.path+"/automatic",dict(self.body,version=1))
             fetch.assert_called_once_with(URL)
 
+    def test_negative_scans_do_not_render_the_pdf_twice(self):
+        from report_issuer import _lookup
+        for web,expected in [(True,"UNSUPPORTED"),(False,"NO_CODE")]:
+            with patch("report_issuer._run_worker",return_value={"links":[],"has_web_code":web}) as worker:
+                self.assertEqual(_lookup(b"pdf")[0],expected)
+                worker.assert_called_once_with("issuer",b"pdf")
+
     def test_inconclusive_result_never_passes(self):
         with patch("report_issuer.issuer_links",return_value=[URL]), patch("report_issuer.retrieve",
                 return_value=("MANUAL","需要官网核对",None)):

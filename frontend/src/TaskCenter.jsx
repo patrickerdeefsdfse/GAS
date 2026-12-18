@@ -352,8 +352,9 @@ export function TaskEvidence({detail, summary=false,readOnly=false}) {
         if(data.user.role==='supplier'&&column==='note'&&row.result==='驳回'&&row.note)
           return <span className="supplier-rejection-reason">{row.note}</span>;
         if(column==='result')return t(english&&row.result==='提交'?'已提交':row.result);
-        if(column==='note'&&row.actor==='系统自动下发'&&row.note==='订单触发')return t(row.note);
-        if(column==='when'||column==='node'||column==='actor'&&row.actor==='系统自动下发')return t(row[column]);
+        if(column==='note'&&(row.actor==='系统自动下发'&&row.note==='订单触发'||
+          ['ERP 自动发起物料认证','ERP 手工发起物料认证'].includes(row.note)||row.note?.startsWith('系统自动通过。')))return t(row.note);
+        if(column==='when'||column==='node'||column==='actor'&&['系统自动下发','GPM自动审核'].includes(row.actor))return t(row[column]);
       }}/></Panel>
     {!!controls.length&&<Panel title="当前供应商采购与交期卡控"><Table rows={controls} cols={['operation','result','reason']}
       columnLabels={{operation:'业务操作',result:'卡控状态',reason:'依据'}}/>

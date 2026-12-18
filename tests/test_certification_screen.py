@@ -14,7 +14,8 @@ from test_workflows import WorkbenchCase
 class CertificationScreenTests(WorkbenchCase):
     def submit_review(self):
         values = dict.fromkeys(ROHS_KEYS, "ND")
-        values.update({"Pb":0, "Cr6+":"Negative"})
+        # A mix of numerical metal results and ND requires a packaging sum bound.
+        values.update({"DIBP":0, "Cr6+":"Negative"})
         fixtures.CertificationDecisionTests.submit(self, values=values, usage_path=[dict(name="普通", qty=1)])
 
     def bind_readings(self, db):
@@ -27,7 +28,7 @@ class CertificationScreenTests(WorkbenchCase):
                        fields={key:dict(value=value, page=1) for key,value in fields.items()},
                        spec_check=dict(standard="A18", source_sha=a18_policy.SHA256, status="checked", hits=[]),
                        preliminary=dict(status="pass", reasons=[]),
-                       readings=[dict(key=k, raw="0.00" if k=="Pb" else "N.D.", value=0.0 if k=="Pb" else "ND",
+                       readings=[dict(key=k, raw="0.00" if k=="DIBP" else "N.D.", value=0.0 if k=="DIBP" else "ND",
                                       unit="mg/kg", page=2) for k in ROHS_KEYS])
         db.execute("insert into supplier_report_reading(evidence_id,summary_json) values(?,?)",
                    (self.report, json.dumps(summary)))

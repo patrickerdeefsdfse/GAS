@@ -46,6 +46,7 @@ class StampReviewFlowTests(WorkbenchCase):
         self.assertEqual(compared["comparison"]["stamp_pages"], [1])
         self.assertNotEqual(compared["verification_result"]["status"], "STAMP_VERIFIED")
         for role in ("vendor", "erp"):
+            self.get(self.path, user=role, status=403)
             self.get(self.path+"/original", {"version": 1}, user=role, status=403)
             self.confirm(compared, user=role, status=403)
         original = self.get(self.path+"/original", {"version": 1})
@@ -53,6 +54,10 @@ class StampReviewFlowTests(WorkbenchCase):
         self.assertEqual(original.data, self.official)
         confirmed = self.confirm(compared)
         self.assertTrue(confirmed["comparison"]["stamp_confirmed"])
+        self.assertEqual(confirmed["comparison"]["stamp_reviewer"],"review")
+        self.assertTrue(confirmed["comparison"]["stamp_confirmed_at"])
+        for key in ("stamp_reviewer","stamp_confirmed_at"):
+            self.assertEqual(confirmed["comparison"][key],confirmed["comparison_history"][0][key])
         self.assertEqual(confirmed["comparison_version"], 1)
         self.assertEqual(len(confirmed["comparison_history"]), 1)
         self.assertEqual(confirmed["verification_result"]["status"], "STAMP_VERIFIED")
@@ -60,6 +65,8 @@ class StampReviewFlowTests(WorkbenchCase):
         saved = self.get(self.path).get_json()
         self.assertEqual(saved["verification_result"]["status"], "STAMP_VERIFIED")
         self.assertTrue(saved["comparison"]["stamp_confirmed"])
+        self.assertEqual(saved["comparison"]["stamp_confirmed_at"],confirmed["comparison"]["stamp_confirmed_at"])
+        self.assertEqual(self.get(self.path,user="vendor",status=403).get_json(),{"error":"仅公司审核员可以查阅和登记机构核验"})
         self.assertEqual(self.get(self.path.removesuffix("/authenticity"), user="vendor").data, self.stamped)
 
     def test_confirmation_rejects_stale_files_and_requires_explicit_consent(self):

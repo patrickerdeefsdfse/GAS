@@ -280,7 +280,7 @@ function Settings({workspace,loading,error,save,children}) {
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
     <Panel title="自动提醒设置">
-      <p className="hint">提醒周期适用于尚未完成的流程和需要更新的报告。发送结果可在待办任务页面查看。</p>
+      <p className="hint">提醒周期适用于尚未完成的流程和需要更新的报告。发送结果可在下方「通知投递记录」查看。</p>
       {(workspace?.reminder_policies||[]).map(policy=><PolicyEditor key={policy.kind} policy={policy} save={save} editable={workspace.can_manage}/>)}
       {workspace&&!workspace.reminder_policies?.length&&<p className="hint">暂无提醒规则。</p>}
     </Panel>

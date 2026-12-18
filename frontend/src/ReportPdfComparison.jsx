@@ -39,6 +39,8 @@ function ComparisonResult({comparison,history,path}) {
       {pageCount&&<><dt>页数</dt><dd>机构 {pageCount.official} 页 · 供应商 {pageCount.submitted} 页</dd></>}
       {comparison.official_sha&&<><dt>机构原件文件指纹</dt><dd><code>{comparison.official_sha}</code></dd></>}
       {comparison.created_at&&<><dt>核对时间</dt><dd>{dateTime(comparison.created_at)} · {comparison.actor}</dd></>}
+      {confirmed&&comparison.stamp_confirmed_at&&<><dt>盖章确认人</dt><dd>{comparison.stamp_reviewer||'—'}</dd>
+        <dt>盖章确认时间</dt><dd>{dateTime(comparison.stamp_confirmed_at)}</dd></>}
     </dl>}
     {differences.length>0&&<div className="pdf-comparison-differences">
       <Table rows={differences} cols={Object.keys(differenceColumns)} mobileColumns={Object.keys(differenceColumns)}
@@ -47,10 +49,12 @@ function ComparisonResult({comparison,history,path}) {
     {comparison?.detail_complete===false&&<p className="gap-note">逐页明细尚未全部核对，请从原件确认部分页面。</p>}
     {history?.length>1&&<details>
       <summary>自动比对历史</summary>
-      <Table label="自动比对历史记录" cols={['created_at','actor','status','reference']}
-        mobileColumns={['created_at','actor','status','reference']}
-        columnLabels={{created_at:'记录时间',actor:'核验员工',status:'结果',reference:'机构原件依据'}}
-        rows={history.map(entry=>({...entry,created_at:dateTime(entry.created_at),status:
+      <Table label="自动比对历史记录" cols={['created_at','actor','status','stamp_reviewer','stamp_confirmed_at','reference']}
+        mobileColumns={['created_at','actor','status','stamp_reviewer','stamp_confirmed_at','reference']}
+        columnLabels={{created_at:'记录时间',actor:'核验员工',status:'结果',reference:'机构原件依据',
+          stamp_reviewer:'盖章确认人',stamp_confirmed_at:'盖章确认时间'}}
+        rows={history.map(entry=>({...entry,created_at:dateTime(entry.created_at),
+          stamp_confirmed_at:entry.stamp_confirmed_at?dateTime(entry.stamp_confirmed_at):'—',status:
           entry.stamp_confirmed||entry.version===comparison?.version&&confirmed?'已核实仅加盖章':statuses[entry.status]}))}/>
     </details>}
   </>;

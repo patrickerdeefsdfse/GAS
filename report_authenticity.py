@@ -22,6 +22,7 @@ def report_state(db, report_id):
                       where evidence_id=? and sha=? order by version desc""",report_id,report["sha"])
     latest = latest_comparison(db, report)
     previous = rows(db, """select p.version,p.status,p.reference,p.actor,p.created_at,
+                           s.actor as stamp_reviewer,s.confirmed_at as stamp_confirmed_at,
                            s.confirmed_at is not null as stamp_confirmed from evidence_pdf_comparison p
                            left join evidence_stamp_confirmation s on s.evidence_id=p.evidence_id
                            and s.sha=p.sha and s.version=p.version and s.official_sha=p.official_sha
@@ -32,9 +33,11 @@ def report_state(db, report_id):
     if latest:
         latest["has_original"]=bool(latest["official_sha"] and one(db,
             "select 1 from evidence_issuer_pdf where official_sha=?",latest["official_sha"]))
-        latest["stamp_confirmed"]=bool(one(db,"""select 1 from evidence_stamp_confirmation
-            where evidence_id=? and sha=? and version=? and official_sha=?""",report_id,report["sha"],
-            latest["version"],latest["official_sha"]))
+        # This reviewer-only response uses the confirmation of this exact comparison.
+        # Never infer the reviewer from the operator who obtained the issuer copy.
+        stamp=next((row for row in previous if row["version"]==latest["version"]),{})
+        latest.update(stamp_confirmed=bool(stamp.get("stamp_confirmed")),
+                      stamp_reviewer=stamp.get("stamp_reviewer"),stamp_confirmed_at=stamp.get("stamp_confirmed_at"))
     return dict(report=report,portals=PORTALS,history=history,status=history[0]["status"] if history else "PENDING",
                 verification_result=verification_result(db,report),automatic=automatic,
                 version=history[0]["version"] if history else 0,

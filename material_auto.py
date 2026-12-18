@@ -73,11 +73,19 @@ ACTOR = "GPM自动审核"
 _CACHE = OrderedDict()
 
 
-def _document(db, report):
+class _NeedsPreview(Exception):
+    """Retry outside the writer transaction with the exact current originals."""
+
+
+def _document(db, report, *, cache_only):
     # checked_reports already revalidated the bytes. Keep only bounded structured results,
     # so the locked recheck does not need to start another PDF reader.
     key = (report["kind"],report["sha"])
-    if key not in _CACHE:
+    if key in _CACHE:
+        _CACHE.move_to_end(key)
+    else:
+        if cache_only:
+            raise _NeedsPreview
         process = subprocess.run([sys.executable,str(Path(__file__).resolve()),"--read",report["kind"]],
                                  input=evidence_bytes(db,report["id"]),stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL,timeout=12,check=False)
@@ -103,8 +111,8 @@ def _identity(m, fields, kind):
         require(_name(fields["material_name"]["value"])==_name(m["name"]),kind+" 原材料名称需核实")
 
 
-def _msds(db,m,report,composition):
-    source = _document(db,report)
+def _msds(db,m,report,composition,*,cache_only):
+    source = _document(db,report,cache_only=cache_only)
     _identity(m,source["identity"],"MSDS")
     require(source["dates"].get("issued",{}).get("value")==report["issued"],"MSDS 生效日期缺失或不一致")
     records = source["records"]
@@ -124,7 +132,7 @@ def _msds(db,m,report,composition):
                 "MSDS 含量为区间、单位不明或与申报占比不一致")
 
 
-def _test(db,m,report):
+def _test(db,m,report,*,cache_only):
     result = review_report(db,report,date.today().isoformat())
     auth = result["third_party"]
     require(auth["status"] in ("IDENTICAL","STAMP_VERIFIED") and not auth["pending"] and not auth["blocking"],
@@ -147,7 +155,7 @@ def _test(db,m,report):
     require(report_conclusion_status(fields.get("conclusion",{}).get("value"))=="pass"
             and (not result["conclusion"] or report_conclusion_status(result["conclusion"])=="pass"),
             "RoHS 报告结论不完整或不一致")
-    document = _document(db,report)
+    document = _document(db,report,cache_only=cache_only)
     require(document["accredited"],"未能从已验真报告确认实验室认可标识")
     _identity(m,document["identity"],"RoHS 原件")
     require(all(0<f["page"]<=document["pages"] for f in fields.values()),"RoHS 原件字段页码需核实")
@@ -166,7 +174,7 @@ def _test(db,m,report):
     return values
 
 
-def _screen(db,m):
+def _screen(db,m,*,cache_only):
     mid,rev = m["id"],m["revision"]
     workflow.material_basics(m)
     require(not one(db,"select 1 from gate where supplier=? and frozen=1",m["supplier"])
@@ -203,7 +211,7 @@ def _screen(db,m):
     require(composition and all(r["ppm"]>0 and workflow.cas_ok(cas) for cas,r in composition.items())
             and sum(Decimal(str(r["ppm"])) for r in composition.values())==1000000,
             "申报 CAS 或成分含量待核实，须合计 100%")
-    values = _test(db,m,reports["TEST"])
+    values = _test(db,m,reports["TEST"],cache_only=cache_only)
     # Even where A18 only requires four metals, never ignore a problematic voluntary result.
     for _,_,_,rule in rules:
         if rule["substances"][0] in ("PBB","PBDE","DEHP","DBP","BBP","DIBP"):
@@ -215,7 +223,7 @@ def _screen(db,m):
                                  {"test":reports["TEST"],"composition":reports["MSDS"]},mid,rev,a17_application=use)
         require(details and all(row["verdict"]=="PASS" and not row.get("required_scopes") for row in details),
                 "A18 检测或成分判据未全部符合，需核对"+use+"用途")
-    _msds(db,m,reports["MSDS"],composition)
+    _msds(db,m,reports["MSDS"],composition,cache_only=cache_only)
     return {k:v["id"] for k,v in reports.items()}
 
 
@@ -228,7 +236,9 @@ def review_material(db, material_id, *, apply=False):
     if not stage or not stage["round_token"] or stage["started_at"] is not None:
         return dict(status="SKIPPED",reasons=["送审轮次不存在或已有员工开始审核"])
     try:
-        evidence = _screen(db,m)
+        evidence = _screen(db,m,cache_only=apply)
+    except _NeedsPreview:
+        return dict(status="SKIPPED",reasons=["当前原件尚未完成预读，等待下轮复核"])
     except Problem as exc:
         return dict(status="MANUAL",reasons=[str(exc)])
     except (ValueError,TypeError,KeyError,AttributeError,InvalidOperation,OSError,subprocess.TimeoutExpired):

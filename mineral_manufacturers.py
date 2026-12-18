@@ -1,5 +1,6 @@
 """Recent investigation manufacturers and separately identified ERP and IQC suggestions."""
 from datetime import timedelta
+import re
 import sqlite3
 
 from core import rows
@@ -56,6 +57,33 @@ def manufacturer_rows(db, today, *, codes=None, search=None):
         where sr.kind='sources' and sr.updated_at>=? and sr.updated_at<?
           and {src('active')}={active} and trim({src('details.manufacturer_code')})<>'' {source_scope}"""
 
+    prefilter = ""
+    extra_params = []
+    if postgres and search is not None:
+        # A search by name must not suppress a second, conflicting name for
+        # the same manufacturer. Narrow only by code, then resolve all names
+        # for those codes and apply the exact pattern after the ambiguity check.
+        # For very short strings a trigram index cannot narrow the search.
+        if (re.search(r"[^\W_]{3}",search) and
+                db.execute("select to_regclass('erp_survey_name_trgm')").fetchone()[0]):
+            prefilter = f""" and {src("details.manufacturer_code")} in (
+                select {maker("manufacturer_code")} from erp_reference m
+                where m.kind='manufacturers' and lower(trim({maker("manufacturer_name")})) like ? escape '!')"""
+            extra_params.append(literal_search(search))
+        # Parse each qualifying JSON record once. Resolve its exact item key
+        # before joining the directory, even when one supplier has many parts.
+        eligible = f"""with source_rows as materialized (
+            select sr.record_key,sr.payload::jsonb as payload
+            from erp_reference sr where sr.kind='sources' and sr.updated_at>=? and sr.updated_at<?
+            and {src("active")}={active} and trim({src("details.manufacturer_code")})<>'' {prefilter}
+        ) select s.code,r.item,sr.record_key,
+                 {src('details.model_code')} model_code,{src('details.model_id')} model_id,
+                 {src('details.manufacturer_code')} maker_code,{src('details.manufacturer_id')} maker_id,
+                 {src('details.manufacturer_name')} maker_name
+            from source_rows sr join lateral (
+                select r.item,r.supplier from relation r where r.active=1 and {pairs} limit 1
+            ) r on true join supplier_master s on s.code=r.supplier and s.active=1 where true {scope}"""
+
     def consistent(a,b):
         return f"(coalesce({a},'')='' or coalesce({b},'')='' or {a}={b})"
 
@@ -105,7 +133,7 @@ def manufacturer_rows(db, today, *, codes=None, search=None):
     sql = f"""with eligible as materialized ({eligible}),missing as materialized ({missing}),
             registry as materialized ({registry}), names as ({history} union all {exact} union all {fallback}
             union all {iqc}) """
-    params = [*bounds, *(codes or ()), *bounds, *(codes or ()),
+    params = [*bounds, *extra_params, *(codes or ()), *bounds, *(codes or ()),
               (today-timedelta(days=364)).isoformat(),today.isoformat(),*(codes or ())]
     if search is not None:
         return rows(db,sql+"select distinct code from names where lower(name) like ? escape '!' order by code limit 50",

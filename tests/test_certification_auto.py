@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import test_certification_screen as fixtures
-from certification_auto import review_one, run
+from certification_auto import review_one, run, run_materials
 from core import connect, one, rows
 from test_workflows import WorkbenchCase
 
@@ -131,6 +131,20 @@ class AutomaticCertificationTests(WorkbenchCase):
         with closing(connect(self.database)) as db, db:
             db.execute("begin immediate")
             self.assert_preserved(db, "SKIPPED")
+
+    def test_busy_writer_defers_unchanged_cursor_for_either_worker(self):
+        self.prepare()
+        class LockWait(Exception):
+            sqlstate="55P03"
+        with TemporaryDirectory() as tmp:
+            cursor=Path(tmp)/"position"
+            cursor.write_text("0",encoding="ascii")
+            with closing(connect(self.database)) as db,db:
+                db.execute("update material set state='REVIEW'")
+            for runner,method in ((run,"certification_auto.review_one"),(run_materials,"material_auto.review_material")):
+                with self.subTest(worker=method),patch(method,side_effect=[dict(status="ELIGIBLE"),LockWait()]):
+                    self.assertEqual(runner(self.database,apply=True,cursor=cursor),{"DEFERRED":1})
+                    self.assertEqual(cursor.read_text("ascii"),"0")
 
     def test_withdrawn_submission_cannot_be_automatically_approved(self):
         self.prepare()

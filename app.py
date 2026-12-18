@@ -554,7 +554,7 @@ def app_for(path, ticket=None):
         db=g.db
         scoped=g.user["role"]=="supplier"
         # IAM browser requests default to the paged catalog even without a query string.
-        slim=employee() and request.args.get("slim","1" if app.config["AUTH_MODE"]=="iam_supplier" else "0")=="1"
+        slim=employee() and (app.config["AUTH_MODE"]=="iam_supplier" or request.args.get("slim")=="1")
         suffix=" where supplier=?" if scoped else ""
         args=[g.user["supplier"]] if scoped else []
         tasks=portal.task_list(db,g.user["supplier"] if scoped else None)
@@ -1191,7 +1191,7 @@ def app_for(path, ticket=None):
     @app.post("/api/report-identity/<int:report_id>")
     def report_identity(report_id):
         if not employee() and g.user["role"]!="supplier":
-            abort(403)
+            return jsonify(error="当前账号无权识别报告信息"),403
         from rohs_identity import read_identity
         try:
             fields=read_identity(g.db,g.user,report_id)

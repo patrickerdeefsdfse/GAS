@@ -19,6 +19,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from core import connect, one, rows
+from database import Postgres
 
 
 _HOST = "platformai.megmeet.com"
@@ -33,6 +34,9 @@ _STATE = "/var/lib/env-workbench-iqc/checkpoint.json"
 _FORMAT = "IQC 响应格式未确认，请先检查字段与完整性。"
 _INCOMPLETE = "IQC 数据可能被截断或包含其他日期，未更新候选。"
 _TIMEOUT = "MES 本日来料查询超时，未更新本日候选。"
+_CHANGED = "ERP 供应商资料已变化，等待重新核对。"
+_ERP_DELAYS = (24, 72, 168, 720)
+_ERP_PENDING = {"供应商无唯一匹配", "供应商名称不符", "供应商已停用或为测试账号"}
 
 
 class IQCError(ValueError):
@@ -411,11 +415,29 @@ def synchronize(db,day,result,*,preview=True):
         keys = set(data[0])
         _check(any(keys.intersection(_FIELDS[n]) for n in ("code","name","vendor"))
                and all(keys.intersection(_FIELDS[n]) for n in ("factory","created")))
-    with db:
-        db.execute("begin" if preview else "begin immediate")
-        masters = rows(db,"select code,name,active from supplier_master where source='ERP'")
+        with db:
+            # One SELECT gives us a consistent snapshot, even if the caller
+            # has already issued a read in the current PostgreSQL transaction.
+            masters = rows(db,"select code,name,active from supplier_master where source='ERP'")
+        # Match the snapshot without holding any transaction or global write lock.
         pairs, skipped = _match(data,day,masters,direct=result.get("source")=="query_iqc")
-        if not preview and pairs:
+    else:
+        pairs, skipped = [],Counter()
+    if not preview and pairs:
+        suppliers = {code:name for code,name,_,_ in pairs}
+        codes = list(suppliers)
+        with db:
+            if isinstance(db,Postgres):
+                db.execute("set local lock_timeout='3s'")
+            db.execute("begin immediate")
+            # A concurrent rename/disable must not bind yesterday's inspection
+            # to today's different supplier. Recheck just the matched ERP keys.
+            for start in range(0,len(codes),500):
+                batch = codes[start:start+500]
+                marks = ",".join("?" for _ in batch)
+                live = rows(db,f"""select code,name from supplier_master where source='ERP'
+                                  and active=1 and code in ({marks})""",*batch)
+                _check(len(live)==len(batch) and all(suppliers[r["code"]]==r["name"].strip() for r in live),_CHANGED)
             stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
             # Missing/unmatched rows must never erase a previously usable day.
             # Keep only the vendor, factory, matching basis and the day of the
@@ -429,8 +451,8 @@ def synchronize(db,day,result,*,preview=True):
                 candidates=len(pairs),written=0 if preview else len(pairs),preview=preview)
 
 
-def _checkpoint(state, completed, retry):
-    progress = dict(completed=sorted(completed),retry=retry)
+def _checkpoint(state, completed, retry, erp_retries):
+    progress = dict(completed=sorted(completed),retry=retry,erp_retries=erp_retries)
     with tempfile.NamedTemporaryFile(dir=state.parent,delete=False) as file:
         file.write(json.dumps(progress).encode())
         file.flush()
@@ -455,11 +477,14 @@ def _backfill(url, count, *, preview):
         window = {d.isoformat() for d in days}
         completed = set(stored["completed"]) & window
         retry = {k:v for k,v in stored["retry"].items() if k in window and k not in completed}
+        attempts = stored.get("erp_retries",{})
+        _check(isinstance(attempts,dict) and all(type(v) is int and 1<=v<=len(_ERP_DELAYS) for v in attempts.values()))
+        erp_retries = {k:v for k,v in attempts.items() if k in retry}
         now = int(time.time())
         queue = [d for d in days if d.isoformat() not in completed and retry.get(d.isoformat(),0)<=now]
         # Always prioritize yesterday. Keep a slot for new days even when
         # several days of missing data need to be checked again.
-        first = [queue.pop(0)] if queue and queue[0]==days[0] else []
+        first = [queue.pop(0)] if count>1 and queue and queue[0]==days[0] else []
         fresh = [d for d in queue if d.isoformat() not in retry]
         due = sorted((d for d in queue if d.isoformat() in retry),key=lambda d:retry[d.isoformat()])
         queue = first + fresh[:1] + due[:1] + fresh[1:] + due[1:]
@@ -477,20 +502,33 @@ def _backfill(url, count, *, preview):
             except IQCError as error:
                 # Only day-specific integrity errors can be skipped. Never
                 # fan out more calls on a connection or authorization failure.
-                if str(error) not in {_FORMAT,_INCOMPLETE,_TIMEOUT}:
+                if str(error) not in {_FORMAT,_INCOMPLETE,_TIMEOUT,_CHANGED}:
                     raise
                 summary = dict(day=key,error=str(error),written=0,preview=preview)
             results.append(summary)
             if not preview:
-                if summary.get("records"):
+                # Explicit null, partial and malformed responses are errors.
+                # Only a valid empty result at least two days old is final.
+                if "error" in summary or (not summary["records"] and day==days[0]):
+                    delay = 6
+                elif _ERP_PENDING.intersection(summary["skip_reasons"]):
+                    # A later ERP sync can complete even a partially matched
+                    # day. Keep only dates and counters, never supplier details.
+                    attempt = min(erp_retries.get(key,0)+1,len(_ERP_DELAYS))
+                    erp_retries[key] = attempt
+                    delay = _ERP_DELAYS[attempt-1]
+                else:
+                    delay = 0
+                if not delay:
                     completed.add(key)
                     retry.pop(key,None)
+                    erp_retries.pop(key,None)
                 else:
-                    delay = 6 if day==days[0] or "error" in summary else 24
                     retry[key] = int(time.time())+delay*3600
                     summary["retry_hours"] = delay
-                _checkpoint(state,completed,retry)
-        return dict(days=results,remaining=len(days)-len(completed),pending_retry=len(retry))
+                _checkpoint(state,completed,retry,erp_retries)
+        return dict(days=results,remaining=len(days)-len(completed),pending_retry=len(retry),
+                    pending_erp=len(erp_retries))
     except OSError:
         raise IQCError("无法读写 IQC 回补进度，请核对服务状态目录权限。") from None
 

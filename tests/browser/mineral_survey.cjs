@@ -234,11 +234,18 @@ async function employee(page){
   const selected=page.locator('.min-selected');
   const expanded=selected.locator('details').first();
   assert.equal(await expanded.getAttribute('open'),null);
+  assert.ok(await button(selected,'取消勾选').isVisible());
   await expanded.locator('summary').click();
   assert.equal(await selected.locator(':checked').count(),5);
   assert.equal(await selected.locator('input[type=checkbox]').count(),8);
   assert.ok(!await selected.getByLabel('IQC Only').isChecked());
   assert.ok(!await selected.getByLabel('Other').isChecked());
+  await selected.getByLabel('IQC Only').check();
+  await selected.getByLabel('Other').check();
+  await button(selected,'取消勾选').click();
+  assert.equal(await selected.locator(':checked').count(),0);
+  await button(selected,'全选近一年原厂').click();
+  assert.equal(await selected.locator(':checked').count(),5);
   await button(page,'按原厂查找').click();
   await page.getByLabel('搜索原厂').fill('Alpha');
   await page.locator('.min-search-results').getByText(/IQC 近一年候选 · Alpha IQC/).waitFor();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rotate daily and weekly backups only after verifying the month's retained snapshot."""
+"""Rotate verified backups. A KEEP file inside any backup pins it indefinitely."""
 import hashlib
 import os
 import re
@@ -10,6 +10,21 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BACKUP_PATTERN = re.compile(r"^backup-(\d{8}T\d{6}Z)-[A-Za-z0-9_-]+$")
+BEIJING = timezone(timedelta(hours=8))
+PINS = {"keep", "pin", "pinned", "hold", "retain", "protected", "do_not_delete", "manual", "permanent"}
+
+
+def _pinned(folder):
+    # Preserve named manual snapshots and either a local KEEP/.keep marker
+    # or a sibling <directory>.keep marker. A marker may be added after backup.
+    suffix = folder.name[24:].lower().replace("-","_")
+    return ("do_not_delete" in suffix or any(word in PINS for word in suffix.split("_"))
+            or any(p.name.lower().lstrip(".").replace("-","_") in PINS for p in folder.iterdir())
+            or any(os.path.lexists(str(folder)+ext) for ext in (".keep",".KEEP",".pin",".hold")))
+
+
+def _day(stamp):
+    return stamp.astimezone(BEIJING).date()
 
 
 def parse_backup_time(name):
@@ -82,7 +97,7 @@ def _files(folder, device, mounts):
                     raise ValueError("Unsupported backup entry")
 
 
-def _verify_month(folder, device, mounts):
+def _manifest(folder, device, mounts):
     # Only the selected retention point is read in full. Never follow a file
     # path from a checksum list unless independently found inside that backup.
     inventory = {p.relative_to(folder).as_posix() for p in _files(folder, device, mounts)}
@@ -102,10 +117,14 @@ def _verify_month(folder, device, mounts):
     if (not required <= hashes.keys() or
             inventory - hashes.keys() - {"status","SHA256SUMS","checks.log","database-contents.txt"}):
         raise ValueError("Incomplete backup checksum list")
-    for name, expected in hashes.items():
+    if any((folder/name).lstat().st_size==0 for name in required):
+        raise ValueError("Empty critical backup file")
+    return hashes
+
+
+def _verify_month(folder, device, mounts):
+    for name, expected in _manifest(folder,device,mounts).items():
         with (folder / name).open("rb") as stream:
-            if name in required and os.fstat(stream.fileno()).st_size == 0:
-                raise ValueError("Empty critical backup file")
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise ValueError("Monthly backup checksum mismatch")
 
@@ -134,6 +153,8 @@ def select_expired(root, *, current=None, now=None, keep_daily=14, keep_weekly=8
         if stamp is None:
             continue
         try:
+            if _pinned(entry):
+                continue
             state = _status(entry)
         except (OSError, ValueError):
             continue
@@ -145,14 +166,20 @@ def select_expired(root, *, current=None, now=None, keep_daily=14, keep_weekly=8
 
     complete.sort(key=lambda item: (item[0], item[1].name), reverse=True)
     kept = set()
-    for _, entry in complete[:max(1, keep_min)]:
-        kept.add(entry)
-    daily_cutoff = now - timedelta(days=max(0, keep_daily))
+    daily_cutoff = _day(now) - timedelta(days=max(0, keep_daily))
+    current_stamp = parse_backup_time(current_resolved.name) if current_resolved else None
+    # The just-created snapshot is already protected separately.
+    today_quota = 1 if current_stamp and _day(current_stamp)==_day(now) else 2
+    daily_counts = {}
     weekly_cutoff = now - timedelta(weeks=max(0, keep_weekly))
     seen_weeks = set()
     for stamp, entry in complete:
-        if stamp >= daily_cutoff:
-            kept.add(entry)
+        day = _day(stamp)
+        if day >= daily_cutoff:
+            quota = today_quota if day==_day(now) else 1
+            if stamp>now or daily_counts.get(day,0)<quota:
+                kept.add(entry)
+                daily_counts[day] = daily_counts.get(day,0)+1
         elif stamp >= weekly_cutoff:
             week_key = stamp.isocalendar()[:2]
             if week_key not in seen_weeks:
@@ -167,6 +194,13 @@ def select_expired(root, *, current=None, now=None, keep_daily=14, keep_weekly=8
                 kept.add(entry)
                 months.add(key)
 
+    # Preserve existing minimum protections outside the daily window, then
+    # top up if there are too few copies after collapsing duplicate days.
+    kept.update(entry for stamp,entry in complete[:max(1,keep_min)] if _day(stamp)<daily_cutoff)
+    for _, entry in complete:
+        if len(kept)>=max(1,keep_min):
+            break
+        kept.add(entry)
     expired = [entry for _, entry in complete if entry not in kept]
     failed_cutoff = now - timedelta(days=max(0, keep_failed_days))
     for stamp, entry in failed:
@@ -188,6 +222,8 @@ def prune(root, *, current=None, now=None, keep_daily=None, keep_weekly=None, ke
         raise ValueError("Unsafe backup root")
     device = root.stat().st_dev
     monthly = os.environ.get("ENV_BACKUP_KEEP_MONTHLY") == "1"
+    now = now or datetime.now(timezone.utc)
+    daily_cutoff = _day(now)-timedelta(days=max(0,keep_daily))
     expired, kept_count = select_expired(
         root, current=current, now=now,
         keep_daily=keep_daily, keep_weekly=keep_weekly, keep_min=keep_min, keep_failed_days=keep_failed_days,
@@ -196,17 +232,20 @@ def prune(root, *, current=None, now=None, keep_daily=None, keep_weekly=None, ke
     groups = {}
     for entry in expired:
         groups.setdefault(entry.name[7:13], []).append(entry)
-    anchors = {}
+    anchors, daily = {}, {}
+    pending = set(expired)
     active = Path(current).resolve() if current else None
     if groups:
         for entry in sorted(root.iterdir(), reverse=True):
             month = entry.name[7:13]
-            if (month not in groups or month in anchors or entry == active or
-                    not parse_backup_time(entry.name) or entry.is_symlink() or not entry.is_dir()):
+            stamp = parse_backup_time(entry.name)
+            if (entry in pending or entry == active or not stamp or entry.is_symlink()
+                    or not entry.is_dir() or entry.resolve().parent!=root):
                 continue
             try:
-                if _status(entry) == "COMPLETE":
-                    anchors[month] = entry
+                if not _pinned(entry) and _status(entry) == "COMPLETE":
+                    anchors.setdefault(month,entry)
+                    daily.setdefault(_day(stamp),entry)
             except (OSError, ValueError):
                 continue
     removed = []
@@ -219,21 +258,35 @@ def prune(root, *, current=None, now=None, keep_daily=None, keep_weekly=None, ke
             # but a real backup always needs a verified, surviving replacement.
             before = {entry: _identity(entry, device, mounts) for entry in entries}
             payload = False
+            verify = set()
             for entry in entries:
+                stamp = parse_backup_time(entry.name)
+                if before[entry][-1]=="COMPLETE" and _day(stamp)>=daily_cutoff:
+                    # A monthly copy is not sufficient to discard a recent
+                    # snapshot. Check the target inventory without reading all
+                    # its payloads, and fully hash the newer copy for this day.
+                    _manifest(entry,device,mounts)
+                    newer = daily.get(_day(stamp))
+                    if newer is None or parse_backup_time(newer.name)<=stamp:
+                        raise ValueError("No newer same-day restore point")
+                    verify.add(newer)
+                    continue
                 for item in _files(entry, device, mounts):
                     if item != entry / "status":
                         payload = True
-            if monthly or payload:
+            if payload or monthly:
                 anchor = anchors.get(month)
                 if anchor is None or anchor in entries:
                     raise ValueError("No protected copy for this month")
+                verify.add(anchor)
+            for anchor in verify:
                 before[anchor] = _identity(anchor, device, mounts)
                 _verify_month(anchor, device, mounts)
             # Verification of a large database can take minutes. Recheck mounts
             # and completion markers immediately before destructive work.
             latest = _mounts()
             for entry, original in before.items():
-                if entry.parent != root or _identity(entry, device, latest) != original:
+                if entry.parent != root or _identity(entry, device, latest) != original or _pinned(entry):
                     raise ValueError("Backup changed during rotation")
         except (OSError, ValueError):
             skipped.append(month)

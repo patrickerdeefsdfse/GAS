@@ -67,6 +67,8 @@ fi
 install -m 644 deploy/env-workbench.service deploy/env-workbench-notifications.service deploy/env-workbench-notifications.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-backup.service deploy/env-workbench-backup.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-mes-pcn.service deploy/env-workbench-mes-pcn.timer /etc/systemd/system/
+install -m 644 deploy/env-workbench-iqc.service deploy/env-workbench-iqc.timer /etc/systemd/system/
+install -m 644 deploy/env-workbench-certification.service deploy/env-workbench-certification.timer /etc/systemd/system/
 site_config="${ENV_NGINX_CONFIG:-deploy/nginx.conf}"
 if [ -z "${ENV_NGINX_CONFIG:-}" ] && [ -f /etc/nginx/sites-available/env-workbench ]; then
     site_config=/etc/nginx/sites-available/env-workbench
@@ -95,6 +97,13 @@ systemctl enable --now env-workbench-notifications.timer
 systemctl enable --now env-workbench-backup.timer
 if grep -q '^ENV_MES_PCN_USER_CODE=.' /etc/env-workbench.env; then
     systemctl enable --now env-workbench-mes-pcn.timer
+fi
+if grep -qx 'ENV_MES_IQC_ENABLED=1' /etc/env-workbench.env; then
+    systemctl enable --now env-workbench-iqc.timer
+fi
+# Installing the timer must not itself enable automatic business approvals.
+if grep -qx 'ENV_CERTIFICATION_AUTO_ENABLED=1' /etc/env-workbench.env; then
+    systemctl enable --now env-workbench-certification.timer
 fi
 systemctl start nginx
 systemctl reload nginx

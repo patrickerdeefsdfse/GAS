@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import hashlib
 
 from core import audit, one, require
+from database import Postgres
 from files import evidence_bytes
 from issuer_transport import approved_url, retrieve
 from report_authenticity import last_lookup, latest_comparison, report_state, rohs_report, save_comparison
@@ -13,8 +14,16 @@ def _digest(link):
     return hashlib.sha256(link.encode("ascii")).hexdigest() if link else ""
 
 
+class _UnsupportedQR(ValueError):
+    pass
+
+
 def issuer_links(submitted):
-    return sorted({link for link in _run_worker("issuer",submitted) if approved_url(link)})
+    result=_run_worker("issuer",submitted)
+    links=sorted({link for link in result["links"] if approved_url(link)})
+    if not links and result["has_web_code"]:
+        raise _UnsupportedQR("未识别到受支持的机构入口，请手动核实。")
+    return links
 
 
 def open_url(db, report_id):
@@ -23,7 +32,10 @@ def open_url(db, report_id):
     require(previous and previous["link_digest"],"请先完成本份原件的扫码查询")
     submitted=evidence_bytes(db,report_id)
     db.commit()
-    links=issuer_links(submitted)
+    try:
+        links=issuer_links(submitted)
+    except _UnsupportedQR:
+        links=[]
     require(len(links)==1 and _digest(links[0])==previous["link_digest"],"二维码已变化，请重新扫码核对")
     return links[0]
 
@@ -31,13 +43,13 @@ def open_url(db, report_id):
 def _lookup(submitted):
     try:
         urls=issuer_links(submitted)
+    except _UnsupportedQR:
+        return "UNSUPPORTED","识别到的二维码不属于已支持的官方查询入口，请人工核对。","","",None
     except ValueError:
         return "MANUAL","无法读取原件，请改用机构回执核验。","","",None
     if len(urls)>1:
         return "MULTIPLE","发现多个机构查询码，请手动确认报告归属。","","",None
     if not urls:
-        if _run_worker("qr",submitted):
-            return "UNSUPPORTED","识别到的二维码不属于已支持的官方查询入口，请人工核对。","","",None
         return "NO_CODE","未识别到可用的机构二维码，请通过机构官方入口核验。","","",None
     url=urls[0]
     status,message,pdf=retrieve(url)
@@ -82,18 +94,35 @@ def run_check(db,report_id,sha,version,actor,*,background=False,authorize=None):
             status,message="UNAVAILABLE","机构原件比对暂未完成，请稍后重试。"
         except ValueError:
             status,message="MANUAL","机构返回的文件无法读取，请在官网核查报告版本。"
-    db.execute("begin immediate")
+    official_sha=hashlib.sha256(official).hexdigest() if details else None
+    staged=bool(details and isinstance(db,Postgres))
+    if staged:
+        # Write the potentially large blob before taking the application lock, in
+        # the same uncommitted transaction. Never wait in the reverse lock order
+        # if an employee is inserting the same file while holding that lock.
+        db.execute("""insert into evidence_issuer_pdf(official_sha,data) values(?,?)
+                      on conflict(official_sha) do nothing""",(official_sha,official))
+        if not one(db,"select pg_try_advisory_xact_lock(27621117) as acquired")["acquired"]:
+            db.rollback()
+            return {"error":"系统正在保存其他资料，请稍后重新核验。"},409
+    else:
+        db.execute("begin immediate")
     if authorize and not authorize():
+        db.rollback()
         return {"error":"审核权限已变化，请重新登录"},403
     if (not _current(db,report_id,sha,version)
             or (last_lookup(db,key) or {}).get("attempt",0)!=attempt
             or (background and not _background_allowed(db,report_id,sha))):
+        db.rollback()
         return stale
     db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,issuer,checked_at,actor,link_digest)
         values(?,?,?,?,?,?,?,?,?)""",(report_id,sha,attempt+1,status,message,issuer,
             datetime.now(timezone.utc).isoformat(timespec="seconds"),actor,digest))
     audit(db,actor,"扫码查询检测机构",dict(evidence_id=report_id,status=status,issuer=issuer,attempt=attempt+1))
     if details:
-        return save_comparison(db,report_id,sha,version,details,hashlib.sha256(official).hexdigest(),
-                               issuer+" 官方二维码原件",actor,official)
+        response=save_comparison(db,report_id,sha,version,details,official_sha,
+                                 issuer+" 官方二维码原件",actor,None if staged else official)
+        if staged and response[1]!=200:
+            db.rollback()
+        return response
     return report_state(db,report_id),200

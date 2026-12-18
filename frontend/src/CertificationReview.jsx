@@ -21,11 +21,15 @@ function useReviewRead(route,version) {
       .catch(error=>{if(!request.signal.aborted)setResponse({key,materials,error});});
     return ()=>request.abort();
   },[route,key,materials]);
-  function reloadChanged(){
+  function reload(){
+    setOutdated(new Set());
     retry(n=>n+1);
+  }
+  function reloadChanged(){
+    reload();
     refresh().catch(()=>{});
   }
-  return {...(response?.key===key&&response.materials===materials?response:null),reload:()=>retry(n=>n+1),outdated,markOutdated,reloadChanged};
+  return {...(response?.key===key&&response.materials===materials?response:null),reload,outdated,markOutdated,reloadChanged};
 }
 
 function approvalHold(review) {

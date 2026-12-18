@@ -279,7 +279,9 @@ def page(db, kind, query, *, manage=False, export=False):
         if export:
             return _export_directory(db,result,query.get("contact","").strip())
     else:
-        reverse = bool(lookup and term)
+        # The catalog includes manual BOMs without an ERP snapshot. Count the
+        # de-duplicated project/BOM set once, preserving empty out-of-range totals.
+        reverse = bool(lookup and term) or kind=="boms"
         if reverse:
             columns += ",count(*) over () as matched_count"
         ordering = ",".join("x."+field for field in order)

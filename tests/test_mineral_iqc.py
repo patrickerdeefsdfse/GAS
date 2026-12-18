@@ -228,6 +228,59 @@ class IQCSuggestions(DatabaseCase):
             self.assertEqual(progress["pending_retry"],0)
             self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],5)
 
+    def test_empty_older_days_complete_but_incomplete_responses_remain_pending(self):
+        path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-empty.json"
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
+                patch("mineral_iqc.fetch",side_effect=[result(),result(),iqc.IQCError(iqc._INCOMPLETE)]), \
+                patch("mineral_iqc.time.sleep"):
+            reply = iqc._backfill(self.database,3,preview=False)
+        state = json.loads(path.read_text())
+        self.assertEqual(state["completed"],[str(self.day-timedelta(days=2))])
+        self.assertEqual(set(state["retry"]),{str(self.day-timedelta(days=n)) for n in (1,3)})
+        self.assertEqual(reply["pending_retry"],2)
+        self.assertIn("error",reply["days"][2])
+
+    def test_erp_retries_preserve_fresh_dates_and_reconcile_partial_days(self):
+        path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-erp.json"
+        yesterday = self.day-timedelta(days=1)
+        def sample(day):
+            if day != yesterday:
+                return result()
+            return result(self.record(vendor_code="001",create_time=str(day)),
+                          self.record(vendor_code="005",create_time=str(day)))
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
+                patch("mineral_iqc.fetch",side_effect=sample),patch("mineral_iqc.time") as clock:
+            clock.time.return_value = 100
+            first = iqc._backfill(self.database,1,preview=False)
+            self.assertEqual(first["pending_erp"],1)
+            self.assertEqual(first["days"][0]["retry_hours"],24)
+            self.assertEqual(first["days"][0]["written"],1)
+            clock.time.return_value += 24*3600
+            fresh = iqc._backfill(self.database,1,preview=False)
+            self.assertEqual(fresh["days"][0]["day"],str(self.day-timedelta(days=2)))
+            second = iqc._backfill(self.database,2,preview=False)
+            self.assertEqual(second["days"][0]["retry_hours"],72)
+            with self.db as db:
+                db.execute("""insert into supplier_master(code,name,address,source,synced_at,active)
+                              values('005','新增供方','','ERP','',1)""")
+            clock.time.return_value += 72*3600
+            resolved = iqc._backfill(self.database,2,preview=False)
+            self.assertEqual(resolved["pending_erp"],0)
+            self.assertIn(str(yesterday),json.loads(path.read_text())["completed"])
+            self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],2)
+
+    def test_supplier_mutation_between_read_and_write_does_not_publish_stale_candidate(self):
+        original = iqc._match
+        def rename(*args,**kw):
+            matched = original(*args,**kw)
+            with self.db as db:
+                db.execute("begin immediate")
+                db.execute("update supplier_master set name='已更名' where code='001'")
+            return matched
+        with patch("mineral_iqc._match",side_effect=rename), self.assertRaisesRegex(iqc.IQCError,"资料已变化"):
+            iqc.synchronize(self.db,self.day,result(self.record(vendor_code="001")),preview=False)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],0)
+
     def test_only_exact_active_unique_matches_never_infer_from_other_supplier(self):
         sample = result(self.record(vendor_code="甲公司"),self.record(vendor_code="001"),
                         self.record(vendor_name="乙公司"),self.record(vendor_name="甲"),

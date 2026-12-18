@@ -1,6 +1,6 @@
 """Supplier-authored feedback. Only staff can list it or mark it as read."""
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from flask import g, jsonify, request
 
@@ -35,10 +35,23 @@ def register_suggestions(app, role_admin):
             if prior["category"] != category or prior["body"] != body:
                 return jsonify(error="本条建议已经提交，请重新打开窗口提交新建议"),409
             return jsonify(id=prior["id"])
+        # The application serializes POSTs. Count accepted submissions only, after
+        # resolving retries, across accounts belonging to this supplier.
+        created = _now()
+        now = datetime.fromisoformat(created)
+        recent = rows(g.db, """select created_at from supplier_suggestion where supplier=? and created_at>?
+                                order by created_at desc limit 20""",vendor,(now-timedelta(days=1)).isoformat())
+        until = []
+        for limit,span in ((5,timedelta(hours=1)),(20,timedelta(days=1))):
+            if len(recent)>=limit:
+                until.append(datetime.fromisoformat(recent[limit-1]["created_at"])+span)
+        if until and max(until)>now:
+            retry = int((max(until)-now).total_seconds())
+            return jsonify(error="建议提交频繁，每家供应商每小时最多 5 条，24 小时内最多 20 条，请稍后再试。"),429,{"Retry-After":str(retry)}
         master = one(g.db,"select name from supplier_master where code=?",vendor)
         name = (master or {}).get("name") or vendor
         g.db.execute("""insert into supplier_suggestion(supplier,supplier_name,category,body,client_id,created_at)
-                        values(?,?,?,?,?,?)""",(vendor,name,category,body,token,_now()))
+                        values(?,?,?,?,?,?)""",(vendor,name,category,body,token,created))
         ident = one(g.db,"select id from supplier_suggestion where supplier=? and client_id=?",vendor,token)["id"]
         audit(g.db,user["name"],"提交供应商建议",dict(id=ident,supplier=vendor,category=category))
         return jsonify(id=ident)

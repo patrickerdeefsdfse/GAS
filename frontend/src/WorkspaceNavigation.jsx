@@ -53,7 +53,7 @@ function GroupMenu({name,items,index,current,navigate,compact,firstContacts}) {
   </section>;
 }
 
-export function Navigation({sections,allowed,current,navigate,openHelp,supplier=false,compact=false,firstContacts=false}) {
+export function Navigation({sections,allowed,current,navigate,openHelp,supplier=false,compact=false,firstContacts=false,closeDrawer}) {
   const t=useSupplierText();
   return <nav className="workbench-nav" aria-label={t(compact?'移动业务导航':'业务导航')}>
     {allowed.includes('工作台')&&<button type="button" aria-current={current==='工作台'?'page':undefined}
@@ -65,7 +65,7 @@ export function Navigation({sections,allowed,current,navigate,openHelp,supplier=
       return items.length>0&&<GroupMenu key={name} name={name} index={index} items={items}
         current={current} navigate={navigate} compact={compact} firstContacts={firstContacts}/>;
     })}
-    {supplier&&!firstContacts&&<SuggestionButton/>}
+    {supplier&&!firstContacts&&<SuggestionButton beforeOpen={closeDrawer}/>}
     {!supplier&&typeof window!=='undefined'&&window.location?.origin==='https://gpm.megmeet.com:7443'&&
       <a className="internal-upload-link" href={'https://gpm.megmeet.com/?page='+encodeURIComponent(current)}
         target="_blank" rel="noopener noreferrer"
@@ -102,7 +102,7 @@ export function MobileMenu({sections,allowed,current,navigate,identity,openHelp,
       <div className="drawer-heading"><h2 id={title}>{t('功能菜单')}</h2>
         <button type="button" className="quiet" onClick={()=>setVisible(false)}>{t('关闭')}</button></div>
       <p className="drawer-identity">{identity}</p>
-      <Navigation sections={sections} current={current} allowed={allowed} compact supplier={supplier} firstContacts={firstContacts} openHelp={openHelp?()=>{
+      <Navigation sections={sections} current={current} allowed={allowed} compact supplier={supplier} firstContacts={firstContacts} closeDrawer={()=>setVisible(false)} openHelp={openHelp?()=>{
         setVisible(false);openHelp(opener.current);
       }:undefined} navigate={name=>{
         setVisible(false);navigate(name);

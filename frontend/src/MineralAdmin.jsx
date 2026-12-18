@@ -103,11 +103,12 @@ function FactorySelect({supplier:s,update}){
         [...s.checked,name]:s.checked.filter(a=>a!==name)})}/>{name}</label>)}</div>;
   }
   const choices=<>{recent.length>0&&<><div className="min-slot-title"><small>近一年调查记录</small>
-      <button type="button" className="link" onClick={()=>update({checked:[...new Set([...s.checked,...recent])]})}>全选近一年原厂</button>
-      <button type="button" className="link" onClick={()=>update({checked:[]})}>取消勾选</button></div>{options(recent)}</>}
+      <button type="button" className="link" onClick={()=>update({checked:[...new Set([...s.checked,...recent])]})}>全选近一年原厂</button></div>{options(recent)}</>}
     {iqc.length>0&&<><small>IQC 近一年候选，请核对后勾选</small>{options(iqc)}</>}
     {erp.length>0&&<><small>ERP 候选，请核对后勾选</small>{options(erp)}</>}</>;
-  return <><div className="min-slot-title"><strong className={!n?'min-warning':''}>{n?'已选 '+n+' 家原厂':'请选择或补充原厂'}</strong></div>
+  return <><div className="min-slot-title"><strong className={!n?'min-warning':''}>{n?'已选 '+n+' 家原厂':'请选择或补充原厂'}</strong>
+    {!!available&&<button type="button" className="link" disabled={!s.checked.length}
+      onClick={()=>update({checked:[]})}>取消勾选</button>}</div>
     {available>4?<details><summary>查看或调整原厂名单（{available} 家）</summary>{choices}</details>:choices}
     {!recent.length&&<small className="hint">近一年没有可用的调查记录。</small>}
     <details open={!available||!!s.manual||undefined}><summary>手工补充原厂</summary>

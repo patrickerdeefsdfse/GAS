@@ -211,12 +211,12 @@ function ItemDetails({code,scope}) {
   const detail=useErpRead(selected?'/api/bom/sources?'+new URLSearchParams({project:selected.project,bom:selected.bom}):null,retry);
   return <div className="erp-item-detail">
     <h3>供货关系 · {code}</h3>
-    {!sources.loading&&!sources.error&&<Table label="供货关系" rows={sources.rows} cols={['supplier','brand','mpn','active','exempt']}
-      {...sources.tableFilters} empty="当前范围内没有该物料的供货关系。"/>}
+    {(!sources.loading&&!sources.error||sources.hasColumns)&&<Table label="供货关系" rows={sources.rows} cols={['supplier','brand','mpn','active','exempt']}
+      {...sources.tableFilters} empty={sources.loading?'正在读取…':sources.error?'读取失败，请重试或清除筛选。':'当前范围内没有该物料的供货关系。'}/>}
     <CatalogControls catalog={sources}/>
     <h3>关联 BOM</h3>
-    {!boms.loading&&!boms.error&&<Table label="关联 BOM" rows={boms.rows} cols={['project','bom','is_parent']}
-      {...boms.tableFilters} columnLabels={{is_parent:'物料位置'}} empty="当前范围内没有关联 BOM。"
+    {(!boms.loading&&!boms.error||boms.hasColumns)&&<Table label="关联 BOM" rows={boms.rows} cols={['project','bom','is_parent']}
+      {...boms.tableFilters} columnLabels={{is_parent:'物料位置'}} empty={boms.loading?'正在读取…':boms.error?'读取失败，请重试或清除筛选。':'当前范围内没有关联 BOM。'}
       renderCell={(key,row)=>key==='is_parent'?(row.is_parent?'母件':'子件'):key==='bom'?
         <Btn link aria-expanded={row===selected} onClick={()=>pick(row===selected?null:row)}>{row.bom}</Btn>:null}/>}
     <CatalogControls catalog={boms}/>

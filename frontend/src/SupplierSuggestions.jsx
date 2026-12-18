@@ -41,7 +41,15 @@ function SuggestionForm({close}){
       await api('/api/supplier/suggestions',{category,body:body.trim(),client_id:key.current});
       setDone(true);
     }catch(err){
-      setError(en?(err.status===409?'This suggestion was already received. Reopen to send another.':'Could not confirm receipt. Please retry.'):err.message);
+      const validation=err.message?.split('；问题编号：')[0];
+      const message=err.status===400?({
+        '请选择建议类别':'Choose a feedback category.',
+        '请重新打开建议窗口':'Reopen the feedback form and try again.',
+      }[validation]||'Enter valid feedback of up to 1,000 characters.'):
+        err.status===409?'This suggestion was already received. Reopen to send another.':
+        err.status===429?'Each supplier can send up to 5 messages per hour and 20 in 24 hours. Please try again later.':
+        'Could not confirm receipt. Please retry.';
+      setError(en?message+(err.requestId?' (Request ID: '+err.requestId+')':''):err.message);
     }finally{setBusy(false);pending.current=false;}
   }
   return <PopUp title={en?'Feedback':'建议和意见'} closeLabel={en?'Close':'关闭'} onClose={close} busy={busy}>
@@ -71,10 +79,10 @@ function SuggestionForm({close}){
   </PopUp>;
 }
 
-export function SuggestionButton(){
+export function SuggestionButton({beforeOpen}){
   const [open,setOpen]=useState(false),en=useContext(SupplierLanguage)==='en';
   return <>
-    <button type="button" className="suggestion-nav" aria-haspopup="dialog" onClick={()=>setOpen(true)}>
+    <button type="button" className="suggestion-nav" aria-haspopup="dialog" onClick={()=>{beforeOpen?.();setOpen(true);}}>
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
         <path d="M5 2.5h10a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-5 3.4v-3.6a3 3 0 0 1-2-2.8v-6a3 3 0 0 1 3-3Z"/><path d="M6 7h8M6 10h5"/>
       </svg>{en?'Feedback':'建议和意见'}

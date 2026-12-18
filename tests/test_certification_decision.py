@@ -202,7 +202,7 @@ class CertificationDecisionTests(WorkbenchCase):
         self.assertEqual(self.act("certification_decision",self.payload(new,"reject"))["state"],"OPEN")
 
     def test_signed_review_is_reusable_and_retains_original_qualifier(self):
-        raw={**dict.fromkeys(ROHS_KEYS,"ND"),"Cr6+":"Negative µg/cm²"}
+        raw={**dict.fromkeys(ROHS_KEYS,"ND"),"Cr6+":"Negative ppm"}
         self.submit(values=raw,usage_path=[{"name":"普通","qty":1}])
         review=self.read()
         self.assertTrue(review["can_approve"],review)
@@ -217,6 +217,21 @@ class CertificationDecisionTests(WorkbenchCase):
         self.assertEqual(historic["materials"][0]["readings"],raw)
         self.assertEqual(historic["employee_decision"]["actor"],"review")
         self.assertTrue(all(row["verdict"]=="PASS" for row in historic["materials"][0]["details"]))
+
+    def test_ordinary_component_label_does_not_waive_more_restrictive_uses(self):
+        self.submit(values={**dict.fromkeys(ROHS_KEYS,"ND"),"Pb":70}, usage_path=[{"name":"普通","qty":1}])
+        review = self.read()
+        self.assertIn("包装"," ".join(review["review_points"]))
+        self.assertIn("电池"," ".join(review["review_points"]))
+        self.assertEqual(review["screen"]["status"],"MANUAL")
+
+    def test_area_negative_cannot_pass_mass_limit_even_after_employee_override(self):
+        self.submit(values={**dict.fromkeys(ROHS_KEYS,"ND"),"Cr6+":"Negative µg/cm²"},
+                    usage_path=[{"name":"普通","qty":1}])
+        review = self.read()
+        self.assertEqual(review["screen"]["status"],"MANUAL")
+        self.assertIn("六价铬原件单位"," ".join(review["blocking_reasons"]))
+        self.assertFalse(self.act("certification_decision",self.payload(review,"approve"))["reusable"])
 
     def test_all_ten_nd_and_non_equivalent_readings(self):
         rules=[("公司","A18","A18",r) for r in a18_policy.company_standard()["rules"]]
@@ -237,7 +252,7 @@ class CertificationDecisionTests(WorkbenchCase):
         self.assertEqual(mixed["reported_readings"]["Pb"],15)
 
     def test_existing_review_form_can_sign_all_nd_without_manual_bounds(self):
-        self.submit(values={**dict.fromkeys(ROHS_KEYS,"ND"),"Cr6+":"Negative µg/cm²"},
+        self.submit(values={**dict.fromkeys(ROHS_KEYS,"ND"),"Cr6+":"Negative ppm"},
                     usage_path=[{"name":"普通","qty":1}])
         token=self.post("/api/reviews/start",{"task_id":self.task}).json["round_token"]
         path=f"/api/tasks/{self.task}/material-checks"

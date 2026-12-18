@@ -1,5 +1,6 @@
 """Supplier feedback HTTP contract, using synthetic accounts only."""
 import json
+from unittest.mock import patch
 from contextlib import closing
 
 from test_workflows import HEADERS, SUPPLIER, WorkbenchCase
@@ -81,7 +82,25 @@ class SupplierSuggestionTests(WorkbenchCase):
         self.assertEqual(self.inbox()["counts"], {"all": 2, "read": 1, "unread": 1})
         self.assertEqual(self.inbox(state="unread")["items"][0]["supplier"], "合成供应商 B")
 
-    def test_search_literals_state_counts_and_pagination(self):
+    def test_hourly_and_daily_limits_exclude_retries_and_other_suppliers(self):
+        with patch("supplier_suggestions._now") as clock:
+            for hour in range(4):
+                clock.return_value=f"2026-12-17T0{hour}:00:00+00:00"
+                for i in range(5):
+                    self.submit(client_id=f"{hour*5+i:032x}")
+                self.submit(client_id=f"{hour*5:032x}")  # Idempotent even when limited.
+                reply=self.clients["vendor"].post(SUBMIT,json=SUGGESTION,headers=HEADERS)
+                self.assertEqual(reply.status_code,429)
+                self.assertEqual(int(reply.headers["Retry-After"]),3600 if hour<3 else 21*3600)
+            self.submit("other")
+            clock.return_value="2026-12-17T23:59:59+00:00"
+            self.submit(status=429)
+            clock.return_value="2026-12-18T00:00:00+00:00"
+            self.submit()
+        self.assertEqual(self.inbox()["total"],22)
+
+    @patch("supplier_suggestions._now",side_effect=[f"2026-12-{17+i//20}T{i%20:02d}:00:00+00:00" for i in range(26)])
+    def test_search_literals_state_counts_and_pagination(self,clock):
         ids = [self.submit(client_id=f"{i:032x}", category="environment", body=f"反馈 Aa!_% {i}")["id"]
                for i in range(21)]
         self.submit(category="other", body="反馈 Aa!_%")

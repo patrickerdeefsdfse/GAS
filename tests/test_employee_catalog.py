@@ -164,7 +164,19 @@ class EmployeeCatalogTest(DatabaseCase):
                 self.assertEqual(default[field],[])
             self.assertTrue(default["catalog_available"]["relations"])
         self.assertEqual(self.client.get(endpoint).json["notices"],full["notices"])
+        for query in ("slim=0", "slim=false", "slim=0&slim=1"):
+            minimal = self.client.get("/api/overview?" + query).json
+            for field in ("items","relations","suppliers","boms","notices"):
+                self.assertEqual(minimal[field],[])
+        self.app.config["AUTH_MODE"]="local"
         self.assertEqual(self.client.get("/api/overview?slim=0").json["notices"],full["notices"])
+
+    def test_integration_cannot_identify_supplier_reports(self):
+        client=self.app.test_client()
+        sign_in_fixture(client,self.database,"machine")
+        response=client.post("/api/report-identity/1",json={},headers={"X-Workbench":"1"})
+        self.assertEqual(response.status_code,403)
+        self.assertTrue(response.json["error"])
 
     def test_supplier_and_machine_cannot_read_staff_catalogs(self):
         for name in ("vendor","machine"):

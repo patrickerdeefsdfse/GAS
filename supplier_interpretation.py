@@ -173,7 +173,20 @@ def _spec(readings,extras,exemptions,version):
     if version!="A18":
         return {"standard":version,"section":None,"status":"unavailable","items_checked":0,"hits":declarations}
     checked = 0
-    for row in [*readings,*extras]:
+    # Apply the signed A18 catalogue's combined limit only to measured, same-sample
+    # Cl and Br. ND is not a numerical zero and different samples are never summed.
+    combined=[]
+    by_sample={}
+    for row in readings:
+        if row.get("key") in ("Cl","Br"):
+            by_sample.setdefault(row.get("sample") or "",[]).append(row)
+    for pair in by_sample.values():
+        if (len(pair)==2 and {r["key"] for r in pair}=={"Cl","Br"} and all(
+                not r.get("issue") and type(r.get("value")) in (int,float) and r["value"]>=0
+                and _MASS.fullmatch(r.get("unit") or "") for r in pair)):
+            combined.append(dict(key="Cl+Br",unit="ppm",page=pair[0].get("page"),
+                                 value=float(sum(Decimal(str(r["value"])) for r in pair))))
+    for row in [*readings,*extras,*combined]:
         value,unit=row.get("value"),row.get("unit") or ""
         if row.get("issue") or value in (None,"NA"):
             continue
@@ -191,17 +204,21 @@ def _spec(readings,extras,exemptions,version):
             return rule.get("ppm") if rule.get("ppm") is not None else rule.get("screen_ppm")
         limits = [r for r in rules if threshold(r) is not None]
         prohibited = [r for r in rules if r["kind"] in {"banned","nd"}]
+        manual = [r for r in rules if r["kind"]=="review"]
         def unqualified(rule):
             words=rule.get("scope","").casefold().strip()
             return words in ("所有","全部","所有用途","所有应用","所有材料","all materials","all applications") or bool(re.fullmatch(r"(其它材料|所有材料|其他材料)\s*all materials",words))
         if prohibited:
             trigger = prohibited[0]
             tag = "pending_scope" if len(rules)>1 or not unqualified(trigger) else ("banned" if trigger["kind"]=="banned" else "over_limit")
-        elif limits:
+        elif limits and any(Decimal(str(value))>Decimal(str(threshold(r))) for r in limits):
             trigger = min(limits,key=lambda r:Decimal(str(threshold(r))))
-            if Decimal(str(value))<=Decimal(str(threshold(trigger))):
-                continue
-            tag = "pending_scope" if len(rules)>1 or trigger["kind"]=="review" or not unqualified(trigger) else "over_limit"
+            # A18 item 7 has a universal ceiling and a separate intentional-addition rule.
+            tag = "pending_scope" if len(rules)>1 or not unqualified(trigger) else "over_limit"
+        elif manual:
+            # Positive detections can require a declaration or a scope decision even below
+            # the ceiling. They are not themselves evidence of a failed measurement.
+            trigger,tag = manual[0],"pending_scope"
         else:
             continue
         hits.append(dict(type=tag,key=row["key"],value=value,unit=unit,page=row.get("page"),limit=threshold(trigger),limit_text=trigger["limit_text"],

@@ -25,7 +25,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   const browser=await chromium.launch({headless:true,channel:process.env.GPM_BROWSER_CHANNEL||undefined});
   try{
     const page=await browser.newPage(),errors=[],decisions=[];
-    let blockers=['MAT-1 送审第 1 版，当前第 2 版，版本已变化','MAT-2 待审核'];
+    let blockers=['MAT-1 送审第 1 版，当前第 2 版，版本已变化','MAT-2 待审核'],briefReads=0;
     page.setDefaultTimeout(5000);
     page.on('pageerror',err=>errors.push(err.message));
     await page.route('**/*',route=>{
@@ -33,7 +33,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       const send=json=>route.fulfill({json});
       if(p==='/api/catalog/supplier-names')return send({names:{S1:'Example'}});
-      if(p==='/api/reviews/ai-brief')return send({status:'unavailable'});
+      if(p==='/api/reviews/ai-brief')return ++briefReads===1
+        ?route.fulfill({status:409,json:{error:'审核资料已更新'}}):send({status:'unavailable'});
       if(p==='/api/action/certification_decision'){
         decisions.push(req.postDataJSON().decision);
         return send({saved:true});
@@ -54,7 +55,14 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.ok(await buttons.nth(2).isEnabled());
     assert.match(await buttons.first().getAttribute('title'),/先审核关联均质材料/);
     blockers=[];
+    // The summary requests AI advice only while the column is in view.
+    await page.setViewportSize({width:3600,height:850});
     await page.evaluate(()=>window.refreshInbox());
+    await page.getByText('审核资料已更新').waitFor();
+    assert.ok(await buttons.nth(0).isDisabled());
+    // The source may be unchanged after a transient conflict. Do not keep
+    // the previous decision token permanently marked as out of date.
+    await page.getByRole('button',{name:'重新读取分析'}).click();
     await page.getByText('需要人工复核').waitFor();
     assert.ok(await buttons.nth(0).isEnabled());
     for(const width of [1536,1024,768,390,320]){

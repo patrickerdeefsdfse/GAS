@@ -44,10 +44,12 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       }
       if(p==='/api/catalog/relations'){
         relations.push(params);
+        if(params.columns)return route.fulfill({status:503,json:{error:'供货筛选失败'}});
         return result([mpn,'MPN-719'].map(model=>({item:code,supplier,supplier_name,brand,mpn:model,active:1,exempt:''})));
       }
       if(p==='/api/catalog/boms'){
         boms.push(params);
+        if(params.columns)return route.fulfill({status:503,json:{error:'BOM 筛选失败'}});
         return result([{project,bom,is_parent:0}]);
       }
       if(p==='/api/bom/sources'){
@@ -83,6 +85,15 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.deepEqual(relations.map(r=>[r.item,r.scope]),[[code,'formal']]);
     assert.deepEqual(boms.map(b=>[b.linked_item,b.scope]),[[code,'formal']]);
     assert.deepEqual(members,[]);
+    for(const [index,error,found] of [[0,'供货筛选失败',mpn],[1,'BOM 筛选失败',bom]]){
+      const detail=page.locator('.erp-item-detail');
+      await detail.locator('table').nth(index).locator('.filter-trigger').first().click();
+      const field=page.locator('.column-search-popup input');
+      await field.fill('TEST');await field.press('Enter');
+      await detail.getByRole('alert').filter({hasText:error}).waitFor();
+      await detail.getByRole('button',{name:'清空列筛选'}).click();
+      await cell(found).waitFor();
+    }
     await page.getByRole('button',{name:bom,exact:true}).click();
     await cell(component).waitFor();
     assert.deepEqual(members.map(m=>[m.project,m.bom]),[[project,bom]]);
@@ -107,7 +118,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       const last=lists.at(-1);
       assert.deepEqual([last.lookup,last.scope,last.links,last.q,last.page],[mode,'formal','1',q,'1']);
     }
-    assert.deepEqual([relations.length,boms.length,members.length],[1,1,1]);
+    // Each expanded list is read once, filtered once, then restored once.
+    assert.deepEqual([relations.length,boms.length,members.length],[3,3,1]);
     assert.deepEqual(errors,[]);
     console.log('ERP item, supply and BOM navigation passed');
   }finally{await browser.close();}

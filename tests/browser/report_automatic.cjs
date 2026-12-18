@@ -74,6 +74,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         writes.push(req.postDataJSON());
         state.verification_result={status:'STAMP_VERIFIED',label:'已核实仅加盖章'};
         state.comparison.stamp_confirmed=true;
+        state.comparison.stamp_reviewer='QA-seal-reviewer';
+        state.comparison.stamp_confirmed_at='2026-12-18T02:07:10+00:00';
         return send(state);
       }
       errors.push(p);
@@ -123,6 +125,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.getByLabel(/我已核对两份报告/).check();
     await confirm.click();
     await page.getByText('已核实仅加盖章',{exact:true}).waitFor();
+    await page.getByText('QA-seal-reviewer',{exact:true}).waitFor();
+    await page.getByText('26-12-18 10:07',{exact:true}).waitFor();
     assert.equal(await confirm.count(),0);
     assert.deepEqual(writes,[{sha,version:0},{sha,version:0},{sha,version:0},{sha,version:1,official_sha,confirmed:true}]);
     const before=reads;

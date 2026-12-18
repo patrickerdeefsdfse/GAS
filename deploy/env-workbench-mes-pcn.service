@@ -10,7 +10,7 @@ Group=envworkbench
 WorkingDirectory=/opt/env-workbench
 EnvironmentFile=/etc/env-workbench.env
 Environment=TZ=Asia/Shanghai
-ExecCondition=/usr/bin/test -n ${ENV_MES_PCN_USER_CODE}
+ExecCondition=/usr/bin/test -n "${ENV_MES_PCN_USER_CODE}"
 ExecStart=/opt/env-workbench/.venv/bin/python -B /opt/env-workbench/mes_pcn_sync.py
 TimeoutStartSec=20min
 UMask=0027

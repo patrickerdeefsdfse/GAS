@@ -25,7 +25,7 @@ import './style.css';
 import './studio.css';
 import './role-readability.css';
 import './workspace-spacing.css';
-import {PasswordInput,RecoveryForm,readSupplierInvitation,clearSupplierFragment} from './SupplierAccess';
+import {PasswordInput,RecoveryForm,readSupplierInvitation,clearSupplierFragment,ContinueInvitation,supplierEntry} from './SupplierAccess';
 
 const endedSessionKey='gpcm-ended-session';
 const Pages=lazy(()=>import('./Pages'));
@@ -114,6 +114,7 @@ function Login({refresh,initialError,access,notice,language,onToggle,invitation,
     <div className="signin-heading"><Brand heading/><LanguageSwitch language={language} onToggle={onToggle}/></div>
     {!access?<><ErrorText error={initialError || '暂时无法读取登录配置，请重新打开页面。'}/>
       <button type="button" onClick={()=>location.reload()}>{t('重新读取登录配置')}</button></>:<>
+    {portal==='employee'&&invitation&&<ContinueInvitation invitation={invitation}/>}
     <div className={separated?'signin-options':undefined}>
     {separated&&portal!=='supplier'&&<section className="login-entry"><h2>{t('公司员工')}</h2><p className="hint">{t('使用公司统一身份认证进入工作台。')}</p>
         {access.iam_configured?<a className="login-iam" href="/api/iam/login">{t('IAM 登录')}</a>:
@@ -128,7 +129,7 @@ function Login({refresh,initialError,access,notice,language,onToggle,invitation,
         </form>
         {separated&&<RecoveryForm mailConfigured={access.supplier_verification_mail_configured} invitation={invitation} clearInvitation={clearInvitation}/>}
       </section>}</div><ErrorText error={error||initialError}/>
-    {portal==='employee'&&<p className="hint"><a href="https://gpm.megmeet.com:7442/" rel="noreferrer">{t('供应商登录')}</a></p>}
+    {portal==='employee'&&!invitation&&<p className="hint"><a href={supplierEntry} rel="noreferrer">{t('供应商登录')}</a></p>}
     {notice&&!error&&!initialError&&<p className="good" role="status">{t(notice)}</p>}
     </>}
   </section></main>;

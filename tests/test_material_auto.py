@@ -73,6 +73,7 @@ class MaterialAutoTests(WorkbenchCase):
 
     def assert_manual(self):
         with closing(connect(self.database)) as db, db:
+            self.assertEqual(review_material(db,MATERIAL)["status"],"MANUAL")
             db.execute("begin immediate")
             result = review_material(db,MATERIAL,apply=True)
             self.assertEqual(result["status"],"MANUAL",result)
@@ -99,6 +100,19 @@ class MaterialAutoTests(WorkbenchCase):
         self.prepare(dehp=150)
         self.assert_manual()
 
+    def test_trace_phthalate_needs_scope_review_even_with_legacy_clean_summary(self):
+        self.prepare(dehp=20)
+        self.assert_manual()
+
+    def test_cache_miss_under_write_lock_defers_without_calling_pdf_reader(self):
+        self.prepare()
+        with closing(connect(self.database)) as db, db, patch("material_auto._CACHE",{}), \
+                patch("material_auto.subprocess.run") as read:
+            db.execute("begin immediate")
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"SKIPPED")
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+            read.assert_not_called()
+
     def test_reading_incomplete_tampered_disputed_or_exemption_requires_human(self):
         self.prepare()
         with closing(connect(self.database)) as db, db:
@@ -117,6 +131,7 @@ class MaterialAutoTests(WorkbenchCase):
     def test_rollback_keeps_reviewer_and_human_takeover_blocks_auto(self):
         self.prepare()
         with closing(connect(self.database)) as db, db:
+            self.assertEqual(review_material(db,MATERIAL)["status"],"ELIGIBLE")
             db.execute("begin immediate")
             before = one(db,"select * from flow_review_stage where subject='material'")
             with patch("material_auto.workflow.apply",side_effect=Problem("无法通过")) as action:

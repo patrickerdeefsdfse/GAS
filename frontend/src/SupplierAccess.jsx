@@ -33,12 +33,33 @@ export function PasswordHelp({mailConfigured=true}) {
 export function readSupplierInvitation(){
   const params=new URLSearchParams(location.hash.slice(1));
   if(!params.has('challenge')&&!params.has('link_token'))return null;
+  if(['account','challenge','purpose','link_token','code'].some(k=>params.getAll(k).length>1))return null;
   const name=params.get('account'),challenge=params.get('challenge'),purpose=params.get('purpose');
   const token=params.get('link_token'),code=params.get('code');
-  if(!name||!challenge||!['activate','recover'].includes(purpose))return null;
+  if(!name?.trim()||name.length>200||/[\u0000-\u001f\u007f]/u.test(name)||!/^[A-Za-z0-9_-]{32}$/.test(challenge||'')
+    ||!['activate','recover'].includes(purpose)||params.has('link_token')&&params.has('code'))return null;
   if(token&&/^[A-Za-z0-9_-]{43}$/.test(token))return {name,challenge,purpose,credential:{link_token:token}};
   if(!token&&/^\d{6}$/.test(code||''))return {name,challenge,purpose,credential:{code}};
   return null;
+}
+
+export const supplierEntry='https://gpm.megmeet.com:7442/';
+
+export function ContinueInvitation({invitation}){
+  const t=useSupplierText();
+  function proceed(){
+    // Only validated invitation fields may cross the port boundary. Never
+    // put a credential in the rendered DOM, query string or web storage.
+    const {name,challenge,purpose,credential}=invitation;
+    const link=document.createElement('a');
+    link.rel='noreferrer noopener';
+    link.href=supplierEntry+'#'+new URLSearchParams({account:name,challenge,purpose,...credential});
+    link.click();
+  }
+  return <section className="login-entry">
+    <p role="status">{t('这是员工登录页。请转到供应商入口，继续激活账号或重置密码。')}</p>
+    <button type="button" onClick={proceed}>{t('转到供应商入口继续设密')}</button>
+  </section>;
 }
 
 export function clearSupplierFragment(){

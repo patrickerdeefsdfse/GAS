@@ -70,12 +70,63 @@ async function checkEntry(browser,port,portal){
   }finally{await page.close();}
 }
 
+async function checkInvitation(browser){
+  const page=await browser.newPage({offline:true});
+  try{
+    const origin='http://127.0.0.1:7443',supplier='https://gpm.megmeet.com:7442';
+    const requests=[],errors=[],challenge='X'.repeat(32),token='Z'.repeat(43);
+    const valid=new URLSearchParams({account:'QA+Vendor',purpose:'activate',challenge,link_token:token});
+    page.setDefaultTimeout(5000);
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.route('**/*',route=>{
+      const req=route.request(),u=new URL(req.url());
+      requests.push([req.url(),req.headers().referer||'',req.postData()]);
+      if(req.method()==='GET'&&[origin,supplier].includes(u.origin)){
+        if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<meta charset="utf-8"><div id="root"></div>'});
+        if(u.pathname==='/api/auth/options')return route.fulfill({json:{mode:'iam_supplier',portal_mode:u.origin===supplier?'supplier':'employee',iam_configured:true}});
+        if(u.pathname==='/api/overview')return route.fulfill({status:401,json:{error:'请登录'}});
+      }
+      errors.push(u.pathname);return route.abort();
+    });
+    async function mount(){
+      await page.addScriptTag({content:files.find(f=>f.path.endsWith('.js')).text});
+      await page.locator('.signin-options').waitFor();
+    }
+    for(const invalid of [valid+'&account=OTHER',valid+'&code=123456',String(valid).replace(challenge,'bad')]){
+      await page.goto(origin+'/?replace='+requests.length+'#'+invalid);await mount();
+      assert.equal(await page.getByText('转到供应商入口继续设密').count(),0);
+      assert.equal(new URL(page.url()).hash,'');
+    }
+    await page.goto(origin+'/?page=Other#'+valid+'&next=https://example.invalid/&unknown=discard');
+    await mount();
+    const proceed=page.getByRole('button',{name:'转到供应商入口继续设密'});
+    await proceed.waitFor();
+    assert.ok(!page.url().includes(token)&&!(await page.content()).includes(token));
+    assert.ok(!await page.evaluate(secret=>[localStorage,sessionStorage].some(s=>JSON.stringify(s).includes(secret)),token));
+    await page.getByRole('button',{name:'English'}).click();
+    await page.getByText(/This is the employee sign-in page/).waitFor();
+    await page.getByRole('button',{name:'Continue to set your supplier password'}).click();
+    await page.waitForURL(url=>url.origin===supplier);
+    const target=new URL(page.url());
+    assert.equal(target.pathname,'/');assert.equal(target.search,'');
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(target.hash.slice(1))),Object.fromEntries(valid));
+    await mount();
+    assert.equal(new URL(page.url()).hash,'');
+    assert.equal(await page.locator('input[readonly]').inputValue(),'QA+Vendor');
+    assert.equal(await page.locator('input[name="code"]').count(),0);
+    assert.equal(await page.locator('input[name="confirmPassword"]').count(),1);
+    assert.ok(!JSON.stringify(requests).includes(token));
+    assert.deepEqual(errors,[]);
+  }finally{await page.close();}
+}
+
 (async()=>{
   const browser=await chromium.launch({headless:true,channel:process.env.GPM_BROWSER_CHANNEL||undefined});
   try{
     await checkEntry(browser,7443,'employee');
     await checkEntry(browser,7442,'supplier');
     await checkEntry(browser,8000);
+    await checkInvitation(browser);
     console.log('Employee, supplier and combined sign-in screens, GPM branding and slim overview passed');
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

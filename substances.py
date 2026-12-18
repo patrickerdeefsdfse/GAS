@@ -159,7 +159,7 @@ def exact_chemical_names(db, term, escaped, limit):
 
 _TOTALS = OrderedDict()
 _TOTALS_LOCK = threading.Lock()
-_TOTAL_TTL = 120
+_TOTAL_TTL = 900  # A changed table identity, DML counters or audit count still invalidates immediately.
 _TOTAL_SQL = "select count(*) as n from chemical where cas<>'/'"
 
 

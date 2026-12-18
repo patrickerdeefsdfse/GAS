@@ -3,7 +3,7 @@ import json
 
 import a18_policy
 import flow_review
-from a17_bounds import cr6_nd_unit, resolve_a17_nd
+from a17_bounds import _unit_kind, cr6_nd_unit, resolve_a17_nd
 from core import (COMPANY, Problem, _link_usage, assess, audit, js, material_rules, one,
                   record_certification, require, rows, save_assessment, standards_for)
 from history import utc_now
@@ -22,6 +22,29 @@ def _pending_text(row):
             return names + " 的现有检出限不足以证明合计值符合 A18 限值。", False
         return names + " 适用合计限值，报告同时含未检出和数值结果，请核对合计上限。", True
     return names + " 缺少可用于此项 A18 判断的结果或适用单位。", False
+
+
+def _chromium_unit(db, test, readings):
+    """Treat an area unit in any original/entered representation as non-mass evidence."""
+    chromium = next((v for k,v in readings.items() if test_key(k)=="Cr6+"),None)
+    if not rohs_not_detected("Cr6+",chromium):
+        return None
+    saved = one(db,"""select r.summary_json,s.sample from supplier_report_reading r
+                     left join evidence_sample s on s.evidence_id=r.evidence_id where r.evidence_id=?""",test["id"])
+    units = {_unit_kind(str(chromium).rsplit(None,1)[-1])}
+    if saved:
+        summary = json.loads(saved["summary_json"] or "{}")
+        if summary.get("source_sha")==test["sha"] and (summary.get("sample") or "")==(saved["sample"] or ""):
+            for r in summary.get("readings",[]):
+                if test_key(r.get("key") or "")=="Cr6+":
+                    units.update(_unit_kind(r.get(k)) for k in ("source_unit","unit"))
+                    for k in ("raw","value"):
+                        words=str(r.get(k) or "").split()
+                        if words:
+                            units.add(_unit_kind(words[-1]))
+    if "area" in units:
+        return "conflict" if "ppm" in units else "area"
+    return "ppm" if "ppm" in units else cr6_nd_unit(db,test,readings)
 
 
 def inspect_material(db, rules, link, reports, prior):
@@ -45,7 +68,8 @@ def inspect_material(db, rules, link, reports, prior):
             blockers.append(str(exc))
     path, _ = _link_usage(link)
     use_names = {step["name"].strip() for step in (path or [])}
-    declared = use_names & set(a18_policy.APPLICATIONS)
+    # A supplier's path label cannot attest that the ordinary-use rules alone apply.
+    declared = use_names & (set(a18_policy.APPLICATIONS)-{"普通"})
     if len(declared) > 1:
         blockers.append("使用位置列出了互相冲突的材料用途，请核实关联。")
     use = next(iter(declared)) if len(declared)==1 else None
@@ -63,9 +87,7 @@ def inspect_material(db, rules, link, reports, prior):
     matches = material_rules(rules,category,values,evidence,mid,rev,
                              a17_application=application,scope_proofs=proofs)
     bounds = json.loads(prior["nd_bounds"]) if prior else {}
-    needs_cr6_unit = (not use or application=="包装") and any(
-        test_key(k)=="Cr6+" and rohs_not_detected("Cr6+",v) for k,v in readings.items())
-    unit = cr6_nd_unit(db,test,readings) if needs_cr6_unit else None
+    unit = _chromium_unit(db,test,readings)
     resolve_a17_nd(matches,readings,bounds,chromium_unit=unit)
     if len(declared)<=1 and (not prior or not declared or prior["application"] in declared):
         a18_policy.apply_documented_exemptions(db,matches,test,category,application,COMPANY,
@@ -74,6 +96,12 @@ def inspect_material(db, rules, link, reports, prior):
         blockers.append("材料类别或用途未能对应到 A18 检测条款。")
     for row in matches:
         row["screened_application"] = application
+        if (unit in ("area","conflict") and "Cr6+" in row["substances"]
+                and row["path"]=="test" and row["op"] in ("<","<=")):
+            if row["verdict"]!="FAIL":
+                row["verdict"]="PENDING"
+            blockers.append("六价铬原件单位与本项质量限值不匹配，需补充对应单位的报告。")
+            continue
         if row["verdict"]=="FAIL":
             names = "、".join(row["substances"])
             measured = row.get("measured")
@@ -83,9 +111,6 @@ def inspect_material(db, rules, link, reports, prior):
                 blockers.append(row["exemption_issue"])
         elif row["verdict"] in ("PENDING","DECLARE"):
             text, manual = _pending_text(row)
-            if (unit in ("area","conflict") and "Cr6+" in row["substances"]
-                    and row["path"]=="test" and row["op"] in ("<","<=")):
-                text, manual = "六价铬原件单位与本项质量限值不匹配，需补充对应单位的报告。", False
             (points if manual else blockers).append(text)
     if not use and test:
         # A component name is not an authoritative end-use declaration. Show any

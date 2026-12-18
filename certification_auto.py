@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import sqlite3
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -13,6 +14,12 @@ from database import connect, postgres
 
 ACTOR = "GPM自动审核"
 BATCH = 25
+
+
+def _lock_timeout(error):
+    return (getattr(error,"sqlstate",None)=="55P03" or
+            isinstance(error,sqlite3.OperationalError) and
+            getattr(error,"sqlite_errorcode",0) & 255 in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED))
 
 
 def review_one(db, task_id, *, apply=False):
@@ -57,6 +64,9 @@ def run_materials(path, *, apply=False, cursor=None):
                 counts[preview["status"]] += 1
             except Exception as error:
                 db.rollback()
+                if _lock_timeout(error):
+                    counts["DEFERRED"] += 1
+                    break  # Keep the last successful cursor. Retry this item next time.
                 counts["ERROR"] += 1
                 print(json.dumps(dict(stage="material",error=type(error).__name__)), flush=True)
             if cursor and apply:
@@ -90,6 +100,9 @@ def run(path, *, apply=False, cursor=None):
                 counts[preview["status"]] += 1
             except Exception as error:
                 db.rollback()
+                if _lock_timeout(error):
+                    counts["DEFERRED"] += 1
+                    break
                 counts["ERROR"] += 1
                 print(json.dumps(dict(task=task["id"], error=type(error).__name__)), flush=True)
             if cursor and apply:

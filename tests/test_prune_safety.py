@@ -18,8 +18,8 @@ class PruneSafetyTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.dict(os.environ, {"ENV_BACKUP_KEEP_MONTHLY": "1"}))
 
-    def snapshot(self, day, split=False, status="COMPLETE"):
-        folder = self.root / ("backup-" + day + "T010000Z-ABC123")
+    def snapshot(self, day, split=False, status="COMPLETE", clock="010000"):
+        folder = self.root / ("backup-" + day + "T" + clock + "Z-ABC123")
         folder.mkdir()
         (folder / "status").write_text(status + "\n", encoding="utf8")
         if status != "COMPLETE":
@@ -128,3 +128,54 @@ class PruneSafetyTests(unittest.TestCase):
         with patch.object(pruner, "_verify_month", side_effect=changed):
             self.assertEqual(self.prune()["skipped_months"], ["202301"])
         self.assertTrue(target.exists())
+
+    def recent(self, current=None, minimum=1):
+        return pruner.prune(self.root,current=current,now=datetime(2026,12,5,8,tzinfo=timezone.utc),
+                            keep_daily=14,keep_weekly=8,keep_min=minimum)
+
+    def test_beijing_daily_rotation_verifies_only_newer_recovery_points(self):
+        prior_day = self.snapshot("20261202",clock="155900")
+        early = self.snapshot("20261202",clock="160000")
+        midday = self.snapshot("20261203",clock="040000")
+        late = self.snapshot("20261203",clock="150000")
+        today = [self.snapshot("20261205",clock=clock) for clock in ("010000","020000","030000")]
+        with patch.object(pruner,"_verify_month",wraps=pruner._verify_month) as verify:
+            result = self.recent(current=today[-1])
+        self.assertEqual(set(result["removed"]),{early.name,midday.name,today[0].name})
+        self.assertEqual({call.args[0] for call in verify.call_args_list},{late,today[1]})
+        self.assertEqual(verify.call_count,2)
+        self.assertTrue(all(p.exists() for p in (prior_day,late,today[1],today[2])))
+        self.assertEqual(self.recent()["removed"],[])
+
+    def test_same_day_manual_pins_and_minimum_copy_floor(self):
+        days = [self.snapshot("20261203",clock=f"{h:02}0000") for h in range(1,8)]
+        (days[0]/"KEEP").touch()
+        (days[1]/".pin").touch()
+        days[2].with_suffix(".keep").touch()
+        manual = days[3].rename(days[3].with_name(days[3].name+"-manual"))
+        self.assertEqual(self.recent(minimum=3)["removed"],[])
+        self.assertEqual(set(self.recent(minimum=2)["removed"]),{days[4].name})
+        self.assertTrue(all(p.exists() for p in (*days[:3],manual,*days[-2:])))
+
+    def test_daily_rotation_rejects_bad_newer_copy_even_with_good_monthly_copy(self):
+        early = self.snapshot("20261203")
+        newest = self.snapshot("20261203",clock="030000")
+        self.snapshot("20261204")
+        (newest/"database.dump").write_bytes(b"damaged")
+        self.assertEqual(self.recent()["skipped_months"],["202612"])
+        self.assertTrue(early.exists() and newest.exists())
+
+    def test_daily_unmanaged_files_and_late_pinning_prevent_removal(self):
+        early = self.snapshot("20261203")
+        self.snapshot("20261203",clock="030000")
+        extra = early/"manual-notes.txt"
+        extra.touch()
+        self.assertEqual(self.recent()["removed"],[])
+        extra.unlink()
+        original=pruner._verify_month
+        def pin(*args):
+            original(*args)
+            (early/"KEEP").touch()
+        with patch.object(pruner,"_verify_month",side_effect=pin):
+            self.assertEqual(self.recent()["removed"],[])
+        self.assertTrue(early.exists())

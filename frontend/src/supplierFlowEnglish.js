@@ -463,6 +463,11 @@ export const flowEnglish = {
   "均质供应商名称": "Homogeneous material supplier",
   "关联物料与使用位置": "Linked items and usage locations",
   "订单触发": "Triggered by purchase order",
+  "ERP 自动发起物料认证": "Material certification initiated automatically by ERP",
+  "ERP 手工发起物料认证": "Material certification initiated manually in ERP",
+  "GPM自动审核": "GPM automatic review",
+  "同编号报告的用途备注不一致，请在原草稿中修正": "The use notes for this report number differ. Correct them in the original draft.",
+  "用途备注仅适用于当前 REACH SVHC 检测清单中的项目": "Use notes only apply to substances on the current REACH SVHC checklist.",
   "合计": "Total",
   "文件摘要": "File checksum",
   "样品": "Sample",
@@ -534,6 +539,10 @@ export const flowEnglish = {
 export function translateFlowMessage(value, t) {
   if (typeof value !== 'string') return value;
   let match;
+  if ((match=/^退出登录未完成。([\s\S]+)$/.exec(value)))return t('退出登录未完成。')+' '+t(match[1]);
+  if ((match=/^(SVHC-\d+) 用途备注$/.exec(value)))return match[1]+' use notes';
+  if ((match=/^系统自动通过。关联的 (\d+) 种均质材料均已通过，(\d+) 份检测报告验真及原件识别核对通过，A18 判定符合，无需豁免。$/.exec(value)))
+    return 'Approved automatically. All linked homogeneous materials passed ('+match[1]+'). The test reports passed authenticity and source document checks ('+match[2]+'). A18 requirements were met without exemptions.';
   if ((match=/^(SVHC-\d+) 超过 0.1%，请说明具体用途及超出原因$/.exec(value)))
     return match[1]+' exceeds 0.1%. Explain its specific use and why it exceeds this level.';
   if ((match=/^(SVHC-\d+) 已填备注，请补充检测结果$/.exec(value)))

@@ -323,6 +323,7 @@ def _qr_link(value):
 
 def _qr(fitz, zxing, pdf, *, issuer_only=False):
     links = []
+    has_web_code = False
     with closing(_open_pdf(fitz, pdf)) as document:
         max_first = min(MAX_QR_FIRST_PAGES,document.page_count)
         last_start = max(max_first,document.page_count - MAX_QR_LAST_PAGES)
@@ -341,6 +342,7 @@ def _qr(fitz, zxing, pdf, *, issuer_only=False):
                     # Only the internal lookup worker receives query parameters.
                     # The public /qr API continues to return host metadata alone.
                     from issuer_transport import approved_url
+                    has_web_code = has_web_code or any(_qr_link(qr.text) for qr in decoded)
                     page_links.update(qr.text for qr in decoded if approved_url(qr.text))
                     if not page_links and decoded:
                         continue
@@ -353,13 +355,13 @@ def _qr(fitz, zxing, pdf, *, issuer_only=False):
                     if address not in links:
                         links.append(address)
                     if len(links)>1:
-                        return links
+                        return dict(links=links,has_web_code=True)
                 continue
             for scheme,host in sorted(page_links):
                 links.append(dict(page=index+1,scheme=scheme,host=host))
                 if len(links) == MAX_QR_RESULTS:
                     return links
-    return links
+    return dict(links=links,has_web_code=has_web_code) if issuer_only else links
 
 
 def _read_pdf():

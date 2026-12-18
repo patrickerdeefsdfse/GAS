@@ -63,7 +63,7 @@ printf 'IN_PROGRESS\n' > "$backup_dir/status"
 # All tables, including the CAS dictionary, must come from one MVCC snapshot.
 # PostgreSQL statistics do not prove that a reused dictionary matches the data.
 runuser -u envworkbench --preserve-environment -- \
-    pg_dump --format=custom --compress=1 "$ENV_DATABASE_URL" > "$backup_dir/database.dump"
+    pg_dump --format=custom --compress=6 "$ENV_DATABASE_URL" > "$backup_dir/database.dump"
 cat > "$backup_dir/RESTORE.txt" <<'RESTORE'
 GPM full snapshot v2 (includes all chemical tables). Keep this directory private.
 Verify SHA256SUMS with sha256sum --check before using this backup.
@@ -143,7 +143,7 @@ save_runtime_file "${ENV_IAM_DIRECTORY_CONFIG_FILE:-/etc/env-workbench-secrets/i
 save_runtime_file "${ENV_COMPANY_MODEL_KEY_FILE:-/etc/env-workbench-secrets/company-gateway.key}" env-workbench-secrets/company-gateway.key
 save_runtime_file "${ENV_COMPANY_MODEL_GUIDE_FILE:-/etc/env-workbench-secrets/company-gateway-guide.json}" env-workbench-secrets/company-gateway-guide.json
 # Preserve the installed units and their overrides, including the report-vision setting.
-for unit in env-workbench.service env-workbench-{backup,notifications,mes-pcn,iam-directory,erp-retry}.{service,timer}; do
+for unit in env-workbench.service env-workbench-{backup,notifications,mes-pcn,iam-directory,erp-retry,issuer,iqc,certification}.{service,timer}; do
     unit_path="/etc/systemd/system/$unit"
     if [ -f "$unit_path" ]; then
         install -D -m 600 "$unit_path" "$backup_dir/systemd/$unit"

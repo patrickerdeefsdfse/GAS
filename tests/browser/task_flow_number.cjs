@@ -10,8 +10,17 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   import SupplierPortal from './SupplierPortal';
   import Pages from './Pages';
   import PriorityTasks from './PriorityTasks';
+  import {TaskEvidence} from './TaskCenter';
+  import {SupplierLanguage,supplierText} from './SupplierLanguage';
   const root=createRoot(document.getElementById('root'));
   let serial=0;
+  window.englishEvidence=flow_records=>root.render(
+    <Context.Provider key={++serial} value={{data:{user:{role:'supplier'},tasks:[],materials:[]}}}>
+      <SupplierLanguage.Provider value="en">
+        <TaskEvidence detail={{flow_records}} summary readOnly/>
+      </SupplierLanguage.Provider>
+    </Context.Provider>);
+  window.englishText=value=>supplierText('en',value);
   window.show=({role,tasks,page})=>{
     const materials=[{id:'MAT-202612180004',name:'均质测试',supplier:'S1',supplier_name:'Example',state:'PUBLISHED'}];
     const data={user:{role,name:'QA',supplier:role==='supplier'?'S1':''},today:'2026-12-18',tasks,materials};
@@ -103,6 +112,22 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     }
     assert.ok(ids.length&&ids.every(s=>s.split(',').every(value=>[String(id),String(legacy.id)].includes(value))));
     assert.deepEqual(writes,[['/api/action/certification_decision',id],['/api/action/receive',id]]);
+    await page.evaluate(()=>window.englishEvidence([
+      {node:'下发任务',result:'发起',note:'ERP 自动发起物料认证'},
+      {node:'下发任务',result:'发起',note:'ERP 手工发起物料认证'},
+      {node:'审核通过',result:'通过',note:'系统自动通过。关联的 2 种均质材料均已通过，3 份检测报告验真及原件识别核对通过，A18 判定符合，无需豁免。'},
+    ]));
+    await page.getByText(/Approved automatically\. All linked homogeneous materials passed \(2\)/).waitFor();
+    for(const word of ['automatically','manually'])await page.getByText('Material certification initiated '+word+' by ERP').or(
+      page.getByText('Material certification initiated '+word+' in ERP')).waitFor();
+    for(const message of ['退出登录未完成。请从供应商入口登录；问题编号：fake-ref1','供应商入口不提供此服务',
+      '请从供应商入口激活账号或重置密码','供应商入口配置不一致，请联系管理员','请从对应的登录入口重新登录',
+      '此入口仅允许供应商登录','会话已结束，请重新登录。','SVHC-253 用途备注','待核实',
+      '同编号报告的用途备注不一致，请在原草稿中修正','用途备注仅适用于当前 REACH SVHC 检测清单中的项目']){
+      const translated=await page.evaluate(text=>window.englishText(text),message);
+      assert.doesNotMatch(translated,/[\u3400-\u9fff]/);
+      if(message.includes('fake-ref1'))assert.ok(translated.includes('fake-ref1'));
+    }
     assert.deepEqual(errors,[]);
     console.log('PN display, legacy filters, CSV, priority navigation and numeric task actions passed');
   }finally{await browser.close();}

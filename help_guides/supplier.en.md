@@ -6,7 +6,9 @@ Use the requirements issued for your supplier code and check the original docume
 
 Keywords: sign in, password, activation, verification code, supplier code, sign out
 
-Open https://gpm.megmeet.com:7443/ and sign in with your ERP supplier code and password. Your account shows only your company's records.
+During the transition, continue to use https://gpm.megmeet.com:7443/ . Enter your ERP supplier code and password and select **Supplier sign-in**. Your account shows only your company's records.
+
+After Megmeet announces the switch, use https://gpm.megmeet.com:7442/ . If an older invitation opens the employee page, select **Continue to set your supplier password**. Keep your invitation link private.
 
 ### Activate or reset
 
@@ -51,6 +53,7 @@ Keywords: home, language, announcements, pending tasks, contacts, training, feed
 
 1. After confirming your contacts for the first time, select **Feedback** in the sidebar. Choose **Platform**, **Environmental management** or **Other**.
 2. Describe the issue or suggestion in up to 1,000 characters and select **Send feedback**. Omit passwords, verification codes and confidential data.
+3. Each supplier can send up to 5 messages per hour and 20 in 24 hours. If you reach the limit, keep the form open and try again later.
 
 ### Before your first certification
 
@@ -91,6 +94,8 @@ Unsubmitted item certifications and surveys show **Pending Submission**. You can
 Keywords: workflow search, status, review, reject, rejection, returned, resubmit, withdraw, history
 
 Open **Certification → Workflow Search** for current and past records. Use **Pending Tasks** to acknowledge a new task.
+
+Material certification numbers such as PN-202612180001 include the date in Beijing time and a daily sequence starting at 0001. Search by PN number or the original numeric ID. Older records without a known issue date keep their original ID.
 
 ### Check the decision
 
@@ -238,7 +243,7 @@ Keywords: conflict minerals, CMRT, EMRT, smelter, manufacturer, CID, corrective 
 
 ### Upload by manufacturer
 
-1. Choose **Pending mineral surveys** on Home or **Respond to surveys** in Pending Tasks.
+1. Select **Pending mineral surveys** on Home or in **Pending Tasks**.
 2. Under **My pending surveys**, find the manufacturer and select **Respond**. Check the year, deadline and requirements, then download the template package.
 3. Upload both CMRT and EMRT workbooks in their respective sections. Each .xlsx file can be up to 20 MB.
 4. Review the alert for any unlisted CMRT IDs. EMRT is collected for information only.

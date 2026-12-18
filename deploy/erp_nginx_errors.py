@@ -26,10 +26,18 @@ CATCHALL = re.compile(r"^(?P<indent>[ \t]*)location[ \t]+/[ \t]*\{[ \t]*\r?\n(?P
 
 
 def render(current):
-    if current.count(BEGIN) == current.count(END) == 1:
-        return current
     if BEGIN in current or END in current:
-        raise ValueError("Incomplete ERP Nginx configuration")
+        # Rebuild the generated block from the current catch-all, including
+        # any new entry-port headers. Never swallow unrelated locations.
+        managed = re.search(r"(?m)^[ \t]*"+re.escape(BEGIN)+r"[ \t]*\r?\n(?P<body>[\s\S]*?)"
+                            r"^[ \t]*"+re.escape(END)+r"[ \t]*(?:\r?\n|\Z)",current)
+        if not managed or current.count(BEGIN)!=1 or current.count(END)!=1:
+            raise ValueError("Incomplete ERP Nginx configuration")
+        locations = [s.strip() for s in managed["body"].splitlines() if s.lstrip().startswith("location ")]
+        expected = [ERP_LOCATION+" {"]+[f"location @env_workbench_erp_{code} {{" for code in HANDLERS]
+        if locations!=expected:
+            raise ValueError("Unexpected location in managed ERP Nginx configuration")
+        current = current[:managed.start()]+current[managed.end():]
     candidates = [m for m in CATCHALL.finditer(current)
                   if re.search(r"^\s*proxy_pass\s+http://127\.0\.0\.1:8765;\s*$",m["body"],re.M)]
     if len(candidates) != 1:
@@ -39,6 +47,8 @@ def render(current):
     # Abort on unfamiliar routing syntax instead of copying rewrites or an interception policy.
     for raw in target["body"].splitlines():
         directive = raw.split("#",1)[0].strip()
+        if re.fullmatch(r"access_log\s+(?:/var/log/nginx/access\.log\s+gpm_path_only|off);",directive):
+            continue
         if directive and not re.fullmatch(r"proxy_(?:pass|set_header|read_timeout|send_timeout|connect_timeout|http_version|buffering|request_buffering)\s+[^;]+;",directive):
             raise ValueError("Unrecognized directive in workbench proxy location")
     indent=target["indent"]

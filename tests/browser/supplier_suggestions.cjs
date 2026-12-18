@@ -49,6 +49,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         const payload=req.postDataJSON();
         posts.push(payload);
         if(posts.length===1)return route.fulfill({status:503,json:{error:'稍后重试'}});
+        if(posts.length===3)return route.fulfill({status:400,json:{error:'请填写有效的建议内容，最多 1000 字',request_id:'QA-400-id'}});
+        if(posts.length===4)return route.fulfill({status:429,json:{error:'建议提交频繁',request_id:'QA-429-id'}});
         rows.push({id:rows.length+1,supplier,supplier_name,created_at,read_at:null,body:payload.body,category:payload.category});
         return send({id:rows.length});
       }
@@ -86,6 +88,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       const trigger=button(page.locator(en?'.mobile-menu-drawer':'aside'),en?'Feedback':'建议和意见');
       await trigger.click();
       await dialog.waitFor();
+      if(en)assert.equal(await page.locator('.mobile-menu-drawer[open]').count(),0);
       assert.ok(await dialog.evaluate(el=>el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth&&
         [el,el.querySelector('.suggestion-content')].every(node=>node.scrollWidth<=node.clientWidth+1)));
       const text=dialog.getByLabel(en?'Your feedback':'建议内容'),submit=button(dialog,en?'Send feedback':'提交建议');
@@ -105,18 +108,25 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         await dialog.getByRole('alert').filter({hasText:'稍后重试'}).waitFor();
         assert.equal((await text.inputValue()).trim(),message);
         await submit.click();
+      }else{
+        for(const error of [/valid feedback.*QA-400-id/,/5 messages per hour and 20 in 24 hours.*QA-429-id/]){
+          await dialog.getByRole('alert').filter({hasText:error}).waitFor();
+          assert.equal((await text.inputValue()).trim(),message);
+          await submit.click();
+        }
       }
       await dialog.getByRole('status').waitFor();
       assert.equal(posts.at(-1).body,message);
       assert.equal(posts.at(-1).category,en?'other':'environment');
       await button(dialog,en?'Done':'完成').click();
       await dialog.waitFor({state:'detached'});
-      assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+      assert.ok(await (en?page.locator('.menu-opener'):trigger).evaluate(el=>el===document.activeElement));
     }
-    assert.equal(posts.length,3);
+    assert.equal(posts.length,5);
     assert.match(posts[0].client_id,/^[0-9a-f]{32}$/);
     assert.deepEqual(posts[0],posts[1]);
     assert.notEqual(posts[1].client_id,posts[2].client_id);
+    assert.deepEqual(posts[2],posts[4]);
     await load('reader');
     assert.equal(await button(page,'供应商建议').count(),0);
     await load('reviewer');
