@@ -2,11 +2,12 @@ import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {useSupplierText} from './SupplierLanguage';
 import {pageTitle,supplierPendingCount,terms} from './domain';
 import {useApp} from './ui';
+import {SuggestionButton} from './SupplierSuggestions';
 
 export const employeeSections=[
   ['认证流程',[terms.taskList,terms.history,'环保调查','冲突矿产调查','变更']],
   ['材料与产品',[terms.materialLibrary,'产品管理','历史报告','物质库','麦米环保标准']],
-  ['供应与接入',['供应商管理','ERP 联调','MCP 插件平台']],
+  ['供应与接入',['供应商管理','供应商建议','ERP 联调','MCP 插件平台']],
   ['系统运维',['培训与知识库','系统管理','研发配置表','系统设置','监控日志']],
 ];
 export const supplierSections=[
@@ -22,7 +23,7 @@ export function Brand({heading=false}) {
   const t=useSupplierText();
   const Tag=heading?'h1':'div';
   const name=t(platformName);
-  return <Tag className="brand"><span className="brand-mark" aria-hidden="true"><i/><i/><i/></span>
+  return <Tag className="brand"><span className="brand-mark" aria-hidden="true">GPM</span>
     <span>{!heading&&name===platformName?<><span className="brand-company">麦格米特绿色产品</span>GPM管理平台</>:name}</span>
   </Tag>;
 }
@@ -64,6 +65,13 @@ export function Navigation({sections,allowed,current,navigate,openHelp,supplier=
       return items.length>0&&<GroupMenu key={name} name={name} index={index} items={items}
         current={current} navigate={navigate} compact={compact} firstContacts={firstContacts}/>;
     })}
+    {supplier&&!firstContacts&&<SuggestionButton/>}
+    {!supplier&&typeof window!=='undefined'&&window.location?.origin==='https://gpm.megmeet.com:7443'&&
+      <a className="internal-upload-link" href={'https://gpm.megmeet.com/?page='+encodeURIComponent(current)}
+        target="_blank" rel="noopener noreferrer"
+        title="仅限公司内网。在新标签页打开当前菜单，再选择文件上传。未保存的表单不会带入。">
+        <span aria-hidden="true">↗</span>内网文件上传 · 443
+      </a>}
     {openHelp&&<button type="button" className="help-nav-link" aria-haspopup="dialog"
       onClick={event=>openHelp(event.currentTarget)}>
       <span className="menu-symbol help-symbol" aria-hidden="true"/>{t('操作手册')}

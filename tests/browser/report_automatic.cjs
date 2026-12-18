@@ -12,7 +12,7 @@ import {EvidenceAuthenticity} from './EvidenceAuthenticity';
 const root=createRoot(document.getElementById('root'));
 let n=0;
 window.show=(role='reviewer',mode='task')=>{
-  const task={id:13,state:'REVIEW'};
+  const task={id:13,state:mode==='closed'?'CLOSED':'REVIEW'};
   const detail={review_stage:{reviewer:mode==='other'?'another':'tester',round_token:'a'}};
   root.render(<Context.Provider key={++n} value={{data:{user:{role,name:'tester'}},refresh:async()=>{}}}>
     {mode==='archive'?<EvidenceAuthenticity id={44} close={()=>{}}/>:
@@ -34,16 +34,17 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const state={report,comparison_version:0,comparison:null,version:0,history:[],comparison_history:[],
       verification_result:{status:'NOT_CHECKED',label:'尚无机构核验记录'}};
     const automatic={issuer:'SGS',status:'MANUAL',can_open:true,message:'请在官网核验',checked_at:'2026-12-17T02:00:00Z'};
-    let reads=0,scans=0,opened=0,release;
+    let reads=0,scans=0,opened=0,release,actor='GPM自动审核';
     const pause=new Promise(resolve=>{release=resolve;});
     await page.route('**/*',async route=>{
       const req=route.request(),p=new URL(req.url()).pathname;
       const send=json=>route.fulfill({json});
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
+      if(p==='/api/tasks/13/material-checks')return send({employee_decision:{decision:'通过',actor,decided_at:automatic.checked_at}});
       if(p==='/api/tasks/13/certification-review'){
         reads++;
         const verified=state.verification_result.status==='STAMP_VERIFIED';
-        return send({task_id:13,decision_token:'v'+reads,summary:'review-'+reads,
+        return send({task_id:13,decision_token:'v'+reads,summary:'review-'+reads,can_approve:true,material_blockers:[],
           screen:{status:verified?'ELIGIBLE':'MANUAL',reasons:verified?[]:['请核查机构原件'],
             unverified_count:verified?0:1,report_count:1},
           materials:[{material:'QA',name:'fixture',evidence:44,number:'QA-R1',engineer_reports:[{
@@ -127,7 +128,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const before=reads;
     await close.click();
     await page.getByText('review-'+(before+1),{exact:true}).waitFor();
-    await page.getByText(/预审通过 · 待签核/).first().waitFor();
+    await page.getByText('符合自动审核条件').waitFor();
     assert.equal(await button('通过').isEnabled(),true);
     await page.getByText('查看检测读数与依据').click();
     await page.getByText('已核实仅加盖章',{exact:true}).waitFor();
@@ -142,7 +143,14 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await show('supplier','archive');
     await scan.waitFor({state:'hidden'});
     assert.equal(opened,4);
-    assert.deepEqual(decisions,[],'预审状态变化不能代替员工签核');
+    for(const [name,kind] of [['GPM自动审核','自动审核'],['QA-reviewer','人工审核']]){
+      actor=name;
+      await show('reviewer','closed');
+      await page.getByText('查看材料核对结论与报告').click();
+      await page.getByText(kind+' 通过',{exact:true}).waitFor();
+      assert.ok((await page.locator('.cert-review').innerText()).includes(name));
+    }
+    assert.deepEqual(decisions,[],'浏览器只展示审核状态，不能代替服务端自动结案');
     assert.deepEqual(errors,[]);
     console.log('Passed automatic issuer lookup, conflict refresh, stamp confirmation, reviewer permissions and decision refresh');
   }finally{await browser.close();}

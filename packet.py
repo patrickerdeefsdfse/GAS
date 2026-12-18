@@ -35,7 +35,10 @@ def draft_form(raw):
     limits={"number":1000,"issued":10,"expires":10,"issuer":200,"conclusion":500,"sample":32,"part":200,"sample_proof":64}
     require(isinstance(reports,dict) and set(reports).issubset(REPORT_KINDS),"材料草稿的报告类别无效")
     for kind,report in reports.items():
-        require(isinstance(report,dict) and set(report)<=limits.keys()|{"reading","supplier_note"},"材料草稿的报告字段无效")
+        require(isinstance(report,dict) and set(report)<=limits.keys()|{"reading","supplier_note","use_notes"},"材料草稿的报告字段无效")
+        if "use_notes" in report:
+            from supplemental_results import use_notes_for
+            report["use_notes"]=use_notes_for(kind,report["use_notes"])
         if "reading" in report:
             from supplier_interpretation import validate_envelope
             validate_envelope(report["reading"])
@@ -205,18 +208,30 @@ def amend_draft_report(db, current, correction, actor):
     """Correct metadata in the unsubmitted revision while retaining its stored original."""
     from portal import material_review_events
 
-    fields = {"kind", "evidence_id", "source_sha", "number", "issued", "expires", "issuer", "conclusion","supplier_note"}
+    fields = {"kind", "evidence_id", "source_sha", "number", "issued", "expires", "issuer", "conclusion","supplier_note","use_notes"}
     require(isinstance(correction,dict) and set(correction) <= fields
             and correction.get("kind") in REPORT_KINDS and type(correction.get("evidence_id")) is int,
             "报告草稿信息格式无效")
     material, revision, kind = current["id"], current["revision"], correction["kind"]
-    require(not any(event["action"]=="提交审核" and event["revision"] in (None,revision)
+    # Only explanations may be corrected on return. Earlier rounds have immutable snapshots.
+    notes_only=kind=="REACH" and set(correction)=={"kind","source_sha","evidence_id","use_notes"}
+    require(notes_only or not any(event["action"]=="提交审核" and event["revision"] in (None,revision)
                     for event in material_review_events(db,material)),
             "当前版本已提交过审核。补充新报告请上传对应 PDF 原件。")
     report = latest(db,material,revision).get(kind)
     require(report and report["id"]==correction["evidence_id"] and report["sha"]
             and report["sha"]==correction.get("source_sha"),"已保存的报告原件已变更，请重新打开档案核对")
     evidence_bytes(db,report["id"])
+    if "use_notes" in correction:
+        from supplemental_results import read_use_notes, use_notes_for, save_use_notes
+        notes=use_notes_for(kind,correction["use_notes"],json.loads(report["values_json"] or "{}"))
+        previous_notes=read_use_notes(db,report["id"])
+        if notes!=previous_notes:
+            save_use_notes(db,report["id"],notes)
+            audit(db,actor,"修正 REACH 物质用途备注",dict(material=material,revision=revision,
+                    evidence=report["id"],before=previous_notes,after=notes))
+        if notes_only:
+            return
     issued = day(string(correction,"issued"))
     if "supplier_note" in correction:
         from supplier_interpretation import save

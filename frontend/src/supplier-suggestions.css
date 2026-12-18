@@ -1,0 +1,27 @@
+.workbench-nav button.suggestion-nav {color:var(--primary);font-weight:650;}
+.suggestion-nav svg {flex:none;}
+dialog.suggestion-box {width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 32px);}
+.suggestion-box .suggestion-content {padding:18px 21px;overflow:auto;overflow-wrap:anywhere;}
+.suggestion-box fieldset {margin:0 0 16px;padding:0;border:0;min-width:0;}
+.suggestion-box legend {font-weight:600;padding:0;margin-bottom:7px;}
+.suggestion-choices,.suggestion-end,.suggestion-filter {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.suggestion-choices label {display:inline-flex;flex-direction:row;align-items:center;gap:6px;width:auto;min-height:36px;padding:5px 10px;border:1px solid var(--line);border-radius:7px;cursor:pointer;}
+.suggestion-choices input {width:15px;min-height:0;height:15px;margin:0;accent-color:var(--primary);}
+.suggestion-choices label:has(:checked) {border-color:var(--primary);background:#edf7f2;color:#14583e;}
+.suggestion-box textarea {display:block;width:100%;margin-top:7px;min-height:116px;max-height:34vh;line-height:1.65;resize:vertical;}
+.suggestion-foot {font-size:.88rem;color:#53695d;margin:6px 0 14px;display:flex;align-items:baseline;justify-content:space-between;gap:10px;}
+.suggestion-foot span+span {white-space:nowrap;font-variant-numeric:tabular-nums;}
+.suggestion-end {justify-content:flex-end;margin-top:16px;}
+.suggestion-filter {margin:16px 0;padding-bottom:10px;border-bottom:1px solid var(--line);}
+.suggestion-filter button[aria-pressed=false] {background:transparent;color:#485d52;border-color:var(--line);}
+.suggestion-filter strong {padding-left:4px;font-variant-numeric:tabular-nums;}
+.suggestion-inbox .toolbar input {flex:1 1 270px;max-width:440px;}
+.suggestion-inbox .toolbar select {width:auto;}
+.suggestion-new {color:var(--primary);}
+.suggestion-excerpt {display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:100%;}
+.suggestion-body {padding:14px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;background:#f2f7f4;border-radius:6px;}
+@media(max-width:520px) {
+  .suggestion-box .suggestion-content {padding:14px;}
+  .suggestion-choices label {padding:4px 7px;}
+  .suggestion-inbox .toolbar input {max-width:none;}
+}

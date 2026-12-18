@@ -5,6 +5,10 @@ import {Panel,SupplierIdentity} from './ui';
 import {base,kinds,post,useOperation,useQuery} from './mineralUi';
 import {localMinute} from './domain';
 
+const uploadHint='普通文件可直接上传。企业加密文件请在授权电脑上通过公司安全网关上传。'+
+  (typeof window!=='undefined'&&window.location?.origin==='https://gpm.megmeet.com:7443'
+    ?'若仅开通 443，请先点左侧「内网文件上传 · 443」，在新页面重新选择文件。':'');
+
 export function Feedback({value}){
   return value?<p className={value.error?'error':'hint'} role={value.error?'alert':'status'}>{value.text}</p>:null;
 }
@@ -192,7 +196,7 @@ function NewSurvey({today,onIssued}){
               <button type="button" className="link" onClick={clearPreview}>清空输入</button></div></>:
           <><label>上传名单，预览匹配结果<input type="file" accept=".xlsx" onChange={importList}/></label>
             <a href={base+'/supplier-template.xlsx'} download>下载供应商编码模板</a>
-            <p className="hint">请上传已解密、可直接打开的文件。也可手动输入编码。</p></>}</div>
+            <p className="hint">{uploadHint}也可手动输入编码。</p></>}</div>
       </div>
       {term&&<div className="min-search-results"><IqcStatus iqc={lookup.data?.iqc}/>
         {lookup.error?<p role="alert">{lookup.error}</p>:!lookup.data?'正在查询…':!matches.length?'没有匹配的供应商。':
@@ -255,7 +259,7 @@ function Resources(){
       <button type="submit" disabled={busy||wrongPdf}>{busy?'处理中…':kind==='RMAP'?'更新合规清单':'发布版本'}</button></div>
     {likelyList&&<p className="min-warning" role="status">这个文件可能是合规冶炼厂清单。若包含 CID 和 RMAP 状态，请将资料类型改为「合规冶炼厂清单」。若确为 {kind} 模板，可继续发布。</p>}
     {wrongPdf&&<p className="min-warning" role="alert">PDF 仅适用于「填写指南」。请选择 XLSX 文件或改回「填写指南」。</p>}
-    <small>请上传已解密、可直接打开的文件。</small>
+    <small>{uploadHint}</small>
     {kind==='RMAP'&&<p className="min-warning">清单需含 CID 和 RMAP 状态。确认发布后，系统将仅重新比对已提交的 CMRT 报告。如发现新增的不合规冶炼厂，将向相关供应商发送整改邮件。</p>}
     <Feedback value={feedback}/></form>
     {resource.error?<p role="alert">{resource.error}</p>:!resource.data?<p>正在加载资料…</p>:

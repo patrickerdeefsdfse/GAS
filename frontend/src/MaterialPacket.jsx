@@ -5,7 +5,7 @@ import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
 import {api,decode,localMinute,percentFromPpm,terms} from './domain';
 import {Btn,ErrorText,Field,Group,useApp} from './ui';
 import {classes,testItems as rohsItems} from './RohsForm';
-import SupplementalResults from './SupplementalResults';
+import SupplementalResults,{svhcNoteIssues} from './SupplementalResults';
 import SupplierReportDraft from './SupplierReportDraft';
 import {changeMsdsSource,exactPercent,mergeMsdsComponents,restoreMsdsComponent} from './msdsComponents';
 import {AdditionalFiles,IngredientImport,currentSupplements,pdfIssue,stagePdf,useAutoDraft} from './MaterialIntake';
@@ -175,6 +175,13 @@ function changedReportFields(kind,record,current) {
   });
 }
 
+function changedUseNotes(record,current) {
+  if(!record.use_notes)return false;
+  const original=current?.use_notes||{};
+  return [...new Set([...Object.keys(original),...Object.keys(record.use_notes)])]
+    .some(key=>(record.use_notes[key]||'').trim()!==(original[key]||'').trim());
+}
+
 async function readReport(kind,record,values,current,submit) {
   const {file,pending,number,issued,expires,issuer,conclusion}=record;
   if(pending&&!submit)return null;
@@ -188,6 +195,7 @@ async function readReport(kind,record,values,current,submit) {
   if(expires&&(expires<issued||cap&&expires>cap)) throw Error('请核对 '+reportTitles[kind]+' 的有效期。');
   const source=file?{staged_pdf:await stagePdf(file)}:{draft_source_sha:pending.sha};
   return {kind,...source,issued,expires,values,
+    ...(kind==='REACH'&&record.use_notes?{use_notes:record.use_notes}:{}),
     ...(kind!=='MSDS'&&record.reading?{reading:record.reading}:{}),...(kind!=='MSDS'&&record.supplier_note?{supplier_note:record.supplier_note}:{}),
     ...(kind!=='MSDS'?{number:number.trim(),issuer:issuer?.trim()||''}:{}),
     ...(kind==='HALOGEN'||kind==='REACH'?{conclusion:conclusion?.trim()||''}:{}),...(record.sample?{sample:record.sample}:{}),
@@ -313,6 +321,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
   useEffect(()=>{active.current=true;return ()=>{active.current=false;};},[]);
   const modelQueue=useRef(Promise.resolve());
   const [reportKind,setReportKind]=useState(initialReportKind);
+  const reachRef=useRef(null);
   const errorRef=useRef(null);
   useEffect(()=>{if(error)errorRef.current?.scrollIntoView({block:'nearest'});},[error]);
   const [lookups,setLookups]=useState({});
@@ -392,6 +401,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       if(kind==='HALOGEN'||kind==='REACH'){
         if(value.file){
           const replacing=Boolean(old.file||old.pending);
+          if(kind==='REACH'&&(replacing||currentFor(kind)))value={...value,use_notes:undefined};
           const editedAssays={...old.editedAssays};
           if(replacing)for(const key of Object.keys(old.bulkAssays||{}))delete editedAssays[key];
           const manual=Object.fromEntries(Object.entries(old.assays||{}).filter(([key])=>editedAssays[key]));
@@ -453,6 +463,15 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
         if(fillBlanks)bulk[key]=true;else delete bulk[key];
       }
       return {...previous,[kind]:{...state,assays,editedAssays:edited,bulkAssays:bulk,autoAssays:automatic,unknownAssays:unknown}};
+    });
+  }
+  function editNote(key,text) {
+    setProof(previous=>{
+      const state=previous.REACH;
+      const use_notes={...(state.use_notes??(!state.file&&!state.pending?currentFor('REACH')?.use_notes:{}))};
+      if(text)use_notes[key]=text;
+      else delete use_notes[key];
+      return {...previous,REACH:{...state,use_notes}};
     });
   }
   function applyFields(kind,fields,confirmedMsdsDate=false) {
@@ -520,7 +539,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
     const renewalRequired=m.revision>1&&initialReportKind===kind&&['REACH','HALOGEN'].includes(kind);
     if(!reportPresent(kind)){
       if(['MSDS','TEST'].includes(kind)||renewalRequired||changedReportFields(kind,rec,existing)||
-        Object.values(rec.assays||{}).some(v=>String(v).trim())||currentSupplements(kind,fileHistory,fileChanges).length)add('file','请上传主件');
+        Object.values(rec.assays||{}).some(v=>String(v).trim())||changedUseNotes(rec,existing)||currentSupplements(kind,fileHistory,fileChanges).length)add('file','请上传主件');
       continue;
     }
     if(rec.checking||rec.analyzing)add('file','正在识别报告，请稍候');
@@ -530,6 +549,13 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
     if(!issued||issued>data.today||src&&existing&&issued<existing.issued)add('issued','请核对生效日期');
     if(expires&&(expires<issued||expires<data.today||reportYears[kind]&&expires>expiryLimit(kind,issued)))add('expires','报告已过期或期限无效');
     if(kind==='TEST'&&src&&rec.sampleCount>1&&!rec.sample)add('file','请选择本次申报的 RoHS 样品列');
+    if(kind==='REACH'&&supplierForm){
+      const values=src?rec.assays:decode(existing?.values_json,{});
+      const notes=rec.use_notes??(src?{}:existing?.use_notes);
+      for(const {key,field} of svhcNoteIssues(values,notes)){
+        add(field+'-'+key,key+(field==='note'?' 超过 0.1%，请说明具体用途及超出原因':' 已填备注，请补充检测结果'));
+      }
+    }
   }
   for(const [key,label] of rohsItems){
     try{rohsValues({[key]:tests[key]},false);if(reportPresent('TEST')&&!String(tests[key]??'').trim())throw Error();}
@@ -547,6 +573,11 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
   if(returned&&!correctionNote.trim())issue(0,'correction','请填写本次整改说明');
   function goToIssue(item) {
     if(item.kind&&item.kind!=='MSDS')setReportKind(item.kind);
+    if(item.key.startsWith('REACH-note-')||item.key.startsWith('REACH-result-')){
+      const [,field,...parts]=item.key.split('-');
+      reachRef.current?.locate(parts.join('-'),field);
+      return;
+    }
     requestAnimationFrame(()=>{
       const field=formRef.current?.querySelector('[data-entry="'+item.key+'"]');
       if(field){field.scrollIntoView({block:'center'});field.focus({preventScroll:true});}
@@ -559,6 +590,8 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
     if(!root||!checkingForm)return;
     const touched=new Map();
     for(const item of JSON.parse(issueKey)){
+      // REACH rows move across search results and pages. Their errors are rendered by the table.
+      if(item.key.startsWith('REACH-note-')||item.key.startsWith('REACH-result-'))continue;
       const field=root.querySelector('[data-entry="'+item.key+'"]');
       if(!field)continue;
       if(touched.has(field)){touched.get(field).note.append(' '+item.text);continue;}
@@ -618,14 +651,19 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
         if(!submit&&record.file&&data.user.role==='supplier') {
           attachments.push({upload:{kind,staged_pdf:await stagePdf(record.file)}});continue;
         }
-        if(submit&&current&&!record.file&&!record.pending&&changedReportFields(kind,record,current)) {
+        const savedReport=submit&&current&&!record.file&&!record.pending;
+        const noteChange=savedReport&&kind==='REACH'&&changedUseNotes(record,current)?{use_notes:record.use_notes}:null;
+        if(savedReport&&changedReportFields(kind,record,current)) {
           const alreadySubmitted=detail.review_events?.some(event=>event.action==='提交审核'&&(event.revision==null||event.revision===m.revision));
           if(data.user.role!=='supplier'||m.state!=='DRAFT'||alreadySubmitted||!current.sha) {
             throw Error(reportTitles[kind]+' 的原件已进入审核记录。更新报告信息时请上传对应原件。');
           }
           const correction=Object.fromEntries(reportFields(kind).map(key=>[key,(record[key]??current[key]??'').trim()]));
-          attachments.push({correction:{kind,evidence_id:current.id,source_sha:current.sha,...correction,
+          attachments.push({correction:{kind,evidence_id:current.id,source_sha:current.sha,...correction,...noteChange,
             ...(record.supplier_note!==undefined?{supplier_note:record.supplier_note}:{})}});continue;
+        }
+        if(noteChange) {
+          attachments.push({correction:{kind,evidence_id:current.id,source_sha:current.sha,...noteChange}});continue;
         }
         attachments.push({document:await readReport(kind,record,kind==='TEST'?values:record.assays||{},current,submit)});
       }
@@ -680,7 +718,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
           edited_tests:[...editedTests.current],raw_material_change:rawChange,...(!supplierForm&&{claim_details:details}),correction_note:correctionNote,
           claims:Object.fromEntries(Object.entries(claims).filter(([,value])=>value)),
           reports:Object.fromEntries(Object.entries(proof).map(([kind,record])=>[kind,
-            Object.fromEntries([...reportFields(kind),'supplier_note','reading',...(kind==='TEST'?['sample','sample_proof']:kind==='MSDS'?['part']:[])].filter(key=>record[key]!==undefined).map(key=>[key,record[key]]))])),
+            Object.fromEntries([...reportFields(kind),'supplier_note','reading',...(kind==='TEST'?['sample','sample_proof']:kind==='MSDS'?['part']:kind==='REACH'?['use_notes']:[])].filter(key=>record[key]!==undefined).map(key=>[key,record[key]]))])),
         }}:{}),
         ...(m.revision?{revision:m.revision}:{}),submit});
       await scratch.clear();
@@ -843,6 +881,8 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
               onChecked={()=>setProof(prev=>({...prev,[kind]:{...prev[kind],checking:false}}))}/>}
           </ReportInputs>
           <SupplementalResults kind={kind} values={editingResults?proof[kind].assays??{}:decode(saved.values_json,{})}
+            ref={kind==='REACH'?reachRef:null} notes={proof[kind].use_notes??(!editingResults?saved.use_notes:{})}
+            onNote={kind==='REACH'&&(editingResults||supplierForm)?editNote:undefined}
             readings={decode(proof[kind].reading?.data,{})?.readings||(!editingResults&&saved?.supplier_reading?.readings)||[]}
             fillBlankND={supplierForm&&editingResults?keys=>editAssays(kind,Object.fromEntries(keys.map(key=>[key,'ND'])),true):undefined}
             change={editingResults?values=>editAssays(kind,values):undefined}/>

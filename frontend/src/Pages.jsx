@@ -505,36 +505,59 @@ function SuppliersPage() {
   </>;
 }
 
-function SettingsPage() {
+function DeliveryNotices() {
   const {data,open} = useApp();
   const [checking,setChecking]=useState(false),[mail,setMail]=useState('');
+  const [records,setRecords]=useState(null),[error,setError]=useState(null);
+  const [loading,setLoading]=useState(true),[attempt,retry]=useState(0);
+  useEffect(()=>{
+    const request=new AbortController();
+    setLoading(true);setError(null);
+    api('/api/admin/notice-deliveries',undefined,request.signal)
+      .then(result=>{if(!request.signal.aborted)setRecords(result.notices);})
+      .catch(err=>{if(!request.signal.aborted)setError(err);})
+      .finally(()=>{if(!request.signal.aborted)setLoading(false);});
+    return ()=>request.abort();
+  },[data,attempt]);
   async function checkMail(){
     setChecking(true);
     try{await api('/api/admin/mail-check',{});setMail('邮件服务器连接与认证自检通过。')}
     catch(err){setMail(err.message)}finally{setChecking(false)}
   }
-  const notices=(data.notices||[]).map(n=>({...n,
+  const notices=(records||[]).map(n=>({...n,
     problem:n.status==='缺联系人'?'缺联系人':(/收件地址|邮件地址格式/.test(n.last_error||''))?'地址拒收':
       ['待重试','投递失败','待核实'].includes(n.status)?'邮件通道异常':'—'}));
+  return <Panel title="通知投递记录">
+    <div className="actions">
+      <Btn quiet disabled={loading} onClick={()=>retry(n=>n+1)}>{loading?'正在读取投递记录…':error?'重试读取投递记录':'刷新投递记录'}</Btn>
+      {data.user.role==='reviewer'&&<Btn quiet disabled={checking} onClick={checkMail}>{checking?'正在自检…':'邮件通道连接自检'}</Btn>}
+    </div>
+    {mail&&<p role="status">{mail}</p>}
+    <ErrorText error={error}/>
+    {error&&records&&<p className="hint">刷新失败，下方保留上次读取的投递记录。</p>}
+    {records&&<SearchTable rows={notices} cols={['kind','ref','supplier','recipient','status','problem']} columnLabels={{problem:'异常分类'}} filters={{problem:['缺联系人','地址拒收','邮件通道异常']}}
+      actions={r=>r.supplier&&r.status==='缺联系人'&&can(data,'contact')?<Btn link onClick={()=>open('action',{action:'contact',supplier:r.supplier})}>补录联系人</Btn>:r.attempts?<Btn link onClick={()=>open('result',{title:'通知投递记录',result:{
+        '投递次数':r.attempts,'下次重试':dateTime(r.retry_at),'成功时间':dateTime(r.sent_at),'异常信息':r.last_error
+      }})}>查看详情</Btn>:null}/>}
+  </Panel>;
+}
+
+function SettingsPage() {
+  const {data} = useApp();
   return <>
     <Actions names={['sla','template','survey_type']}/>
     <Panel title="任务下发后的办理期限"><Table rows={data.sla} cols={['kind','days']}/></Panel>
     <Panel title="受控判据版本"><Table rows={data.rules} cols={['customer','version','anchor','active']}/></Panel>
     <TemplateLibrary/>
     <Panel title="采购与交期卡控"><Actions names={['gate_check','freeze','exception','remind']}/></Panel>
-    <Panel title="通知投递记录">
-      {data.user.role==='reviewer'&&<Btn quiet disabled={checking} onClick={checkMail}>{checking?'正在自检…':'邮件通道连接自检'}</Btn>}
-      {mail&&<p role="status">{mail}</p>}
-      <SearchTable rows={notices} cols={['kind','ref','supplier','recipient','status','problem']} columnLabels={{problem:'异常分类'}} filters={{problem:['缺联系人','地址拒收','邮件通道异常']}}
-      actions={r=>r.supplier&&r.status==='缺联系人'&&can(data,'contact')?<Btn link onClick={()=>open('action',{action:'contact',supplier:r.supplier})}>补录联系人</Btn>:r.attempts?<Btn link onClick={()=>open('result',{title:'通知投递记录',result:{
-        '投递次数':r.attempts,'下次重试':dateTime(r.retry_at),'成功时间':dateTime(r.sent_at),'异常信息':r.last_error
-      }})}>查看详情</Btn>:null}/></Panel>
+    <DeliveryNotices key={data.user.name}/>
     <Panel title="物料供应与交易关系"><CatalogTable kind="relations" cols={['item','supplier','mpn','brand','active','exempt']}/></Panel>
     <AuditRegister/>
   </>;
 }
 
 import LearningCenter from './LearningCenter';
+import {SuggestionInbox} from './SupplierSuggestions';
 const sections = {'培训与知识库':LearningCenter,'认证任务':TaskPage,'待办任务':TaskPage,'材料与报告':MaterialPage,'均质库':MaterialPage,
   'CAS 影响范围':CasPage,'物质库':CasPage,'变更重认证':ChangesPage,'变更':ChangesPage,
   '判定与交付':DeliveryPage,'产品管理':DeliveryPage,'供应商资料':SuppliersPage,'业务配置':SettingsPage,
@@ -546,6 +569,7 @@ export default function Pages({page}) {
   if(data.user.role==='integration'&&!Array.isArray(data.materials))return <p>当前账号用于系统接口对接。查看员工工作台请使用员工账号登录。</p>;
   if (!navigationPages(data.user.role,data.user.mcp_platform).includes(page)) return <TaskPage/>;
   if (page==='研发配置表') return <RdConfig/>;
+  if (page==='供应商建议') return <SuggestionInbox/>;
   if (page==='历史报告') return <LegacyReports/>;
   if (page==='冲突矿产调查') return <MineralInvestigations/>;
   if (page==='流程查询') return <TaskPage history/>;

@@ -143,16 +143,41 @@ class EmployeeCatalogTest(DatabaseCase):
             self.assertEqual(self.client.get(url,query_string={"target_q":term}).status_code,400)
         self.assertEqual(self.client.get(url+"?target_q=X&target_q=Y").status_code,400)
 
+    def test_notice_deliveries_load_on_demand_and_iam_defaults_to_slim(self):
+        endpoint="/api/admin/notice-deliveries"
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into notice(kind,ref,recipient,status) values(?,?,?,?)",
+                           [("新公告",str(i)+"@QA-S","qa@example.invalid","待重试") for i in range(1,203)])
+            db.execute("""insert into notice_delivery(notice_id,attempts,last_error)
+                          select id,2,'邮件通道异常' from notice where ref='202@QA-S'""")
+        full=self.client.get("/api/overview").json
+        self.assertEqual(len(full["items"]),42)
+        self.assertEqual(len(full["notices"]),200)
+        self.assertEqual(full["notices"][0]["supplier"],"QA-S")
+        self.assertEqual(full["notices"][0]["attempts"],2)
+        self.assertEqual(self.client.get(endpoint).json["notices"],full["notices"])
+        with patch("notification_worker.notice_owners",side_effect=AssertionError("overview loaded delivery records")):
+            self.assertEqual(self.client.get("/api/overview?slim=1").json["notices"],[])
+            self.app.config["AUTH_MODE"]="iam_supplier"
+            default=self.client.get("/api/overview").json
+            for field in ("items","relations","suppliers","boms","notices"):
+                self.assertEqual(default[field],[])
+            self.assertTrue(default["catalog_available"]["relations"])
+        self.assertEqual(self.client.get(endpoint).json["notices"],full["notices"])
+        self.assertEqual(self.client.get("/api/overview?slim=0").json["notices"],full["notices"])
+
     def test_supplier_and_machine_cannot_read_staff_catalogs(self):
         for name in ("vendor","machine"):
             client=self.app.test_client()
             sign_in_fixture(client,self.database,name)
+            self.assertEqual(client.get("/api/admin/notice-deliveries").status_code,403)
             for kind in ("items","suppliers","active-supplier-codes","contacts","role-contacts"):
                 self.assertEqual(client.get("/api/catalog/"+kind).status_code,403)
             if name=="vendor":
                 result=client.get("/api/overview?slim=1").json
                 self.assertEqual([s["code"] for s in result["suppliers"]],["QA-S"])
                 self.assertNotIn("catalog_available",result)
+                self.assertNotIn("notices",result)
 
     def test_employee_supplier_names_are_exact_and_business_rows_are_scoped(self):
         endpoint="/api/catalog/supplier-names"

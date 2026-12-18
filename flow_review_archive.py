@@ -97,6 +97,8 @@ def _capture_files(db, materials):
             reports[row["id"]] = current[row["kind"]] = row
     for mat in materials.values():
         mat["attachments"] = [a for a in mat["attachments"].values() if a["sha"]]
+    from supplemental_results import attach_use_notes
+    attach_use_notes(db,reports.values())
     for marks, ids in _batches(reports):
         _capture_verification(db, reports, marks, ids)
         for claim in rows(db, f"""select e.evidence_id,e.substance,e.code,e.description,
@@ -181,6 +183,25 @@ def history(db, record, user, *, archive_id=None):
         return dict(events=rows(db,"select "+_FIELDS+_LOOKUP+" order by id desc",*scope))
     require(type(archive_id) is int and 0 < archive_id < 2**63, "归档编号无效")
     return _verified(one(db,"select "+_FIELDS+",snapshot"+_LOOKUP+" and id=?",*scope,archive_id))
+
+
+def submitted_material_versions(db, task):
+    """Bind every placement to the supplier's latest signed task submission."""
+    event = one(db, "select "+_FIELDS+",snapshot"+_LOOKUP+" and action='submit' order by id desc limit 1",
+                *_scope(task))
+    snapshot = _verified(event)["snapshot"]
+    record = snapshot["record"]
+    submission = one(db, "select submitted_at from task_submission where task_id=?", task["id"])
+    require(submission and submission["submitted_at"] and record.get("submitted_at")==submission["submitted_at"]
+            and record["id"]==task["id"] and record["item"]==task["item"]
+            and record["supplier"]==task["supplier"], "归档与本轮送审记录不一致")
+    versions = {}
+    for link in snapshot["links"]:
+        material = snapshot["materials"][link["material"]]
+        require(link["item"]==task["item"] and material["supplier"]==task["supplier"]
+                and material["id"]==link["material"], "归档与本轮均质材料不一致")
+        versions[(link["id"],link["material"])] = material["revision"]
+    return versions
 
 
 def closed_links(db, task):

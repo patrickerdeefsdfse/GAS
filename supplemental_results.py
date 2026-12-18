@@ -15,6 +15,59 @@ def values_for(kind, raw):
     return readings(raw, "test", allow_blank=True)
 
 
+def use_notes_for(kind, raw, values=None):
+    """Drafts can have unfilled readings. Saved explanations belong to a measured row."""
+    require(kind=="REACH" and isinstance(raw,dict) and raw.keys()<=KEYS["REACH"],
+            "用途备注仅适用于当前 REACH SVHC 检测清单中的项目")
+    notes={}
+    for key,text in raw.items():
+        require(isinstance(text,str) and len(text)<=500 and
+                all(c.isprintable() or c in "\t\n\r" or c=="\u3000" for c in text),
+                f"{key} 备注应为不超过 500 字的文字")
+        if text.strip():
+            require(values is None or key in values,f"请先填写 {key} 的检测结果，再填写用途备注")
+            notes[key]=text.strip()
+    return notes
+
+
+def read_use_notes(db, evidence_id):
+    from core import one
+    row=one(db,"select use_notes from evidence_reach_use where evidence_id=?",evidence_id)
+    return json.loads(row["use_notes"]) if row else {}
+
+
+def attach_use_notes(db, reports):
+    from core import rows
+    reach={r["id"]:r for r in reports if r["kind"]=="REACH"}
+    ids=list(reach)
+    for index in range(0,len(ids),400):
+        batch=ids[index:index+400]
+        marks=",".join("?" for _ in batch)
+        for row in rows(db,f"select evidence_id,use_notes from evidence_reach_use where evidence_id in ({marks})",*batch):
+            reach[row["evidence_id"]]["use_notes"]=json.loads(row["use_notes"])
+
+
+def save_use_notes(db, evidence_id, notes):
+    from core import js
+    db.execute("""insert into evidence_reach_use(evidence_id,use_notes) values(?,?)
+        on conflict(evidence_id) do update set use_notes=excluded.use_notes""", (evidence_id,js(notes)))
+
+
+def require_use_notes(db, report):
+    """Apply only to the currently selected REACH report at supplier submission."""
+    values=json.loads(report["values_json"] or "{}")
+    notes=read_use_notes(db,report["id"])
+    missing=[]
+    for key,value in values.items():
+        # values_for has already normalized quantitative entries to ppm and left ND/NA as strings.
+        if key not in KEYS["REACH"] or not isinstance(value,(float,int)) or value<=1000:
+            continue
+        text=notes.get(key,"")
+        if not any(c.isalpha() for c in text) or text.upper() in {"ND","NA","N/A","无","不适用"}:
+            missing.append(key)
+    require(not missing,"REACH SVHC 超过 0.1%（1000 ppm），请逐项备注超出原因和物质具体用途："+"、".join(missing))
+
+
 _CAS = re.compile(r"(?<!\d)\d{2,7}-\d\d-\d(?!\d)")
 _PPM = re.compile(r"\b(?:mg\s*/\s*kg|ppm)\b", re.I)
 MASS_PERCENT = re.compile(r"(?:wt\.?\s*%|(?:mass|weight)\s*%|(?:w/w|m/m)\s*%|%\s*(?:\(\s*(?:w/w|m/m)\s*\)|w/w|m/m|by\s+(?:weight|mass))|质量(?:百分比|分数)\s*[%％]?|重量百分比)",re.I)

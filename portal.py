@@ -12,7 +12,7 @@ from reports import effective_expiry
 import flow_review
 
 
-TASK_QUERY = """select t.*,i.description as item_name,v.name as supplier_name,
+TASK_QUERY = """select t.*,n.flow_no,i.description as item_name,v.name as supplier_name,
                        case when t.kind='环保调查' then coalesce(nullif(trim(b.title),''),nullif(trim(t.reason),'')) end as survey_title,
                        b.prompt as survey_prompt,
                        case when t.kind='环保调查' then coalesce(s.survey_response,reply.response) end as survey_response,
@@ -24,6 +24,7 @@ TASK_QUERY = """select t.*,i.description as item_name,v.name as supplier_name,
                        st.round_token,{review_fields},
                        coalesce(cert.approved_at,final.closed_at) as structure_approved_at
                 from task t left join supplier_master v on v.code=t.supplier left join item i on i.code=t.item left join survey_task s on s.task_id=t.id
+                left join task_flow_number n on n.task_id=t.id
                 left join survey_batch b on b.id=s.batch_id
                 left join survey_reply_submission reply on reply.task_id=s.task_id and reply.round_number=(
                     select max(rs.round_number) from survey_reply_submission rs where rs.task_id=s.task_id)
@@ -310,6 +311,51 @@ def task_evidence_context(db, task):
                 report_caption="当前关联材料的报告",evidence_source="current")
 
 
+def material_approval_blockers(db, task, links=None):
+    """Hard prerequisites, independent of the employee's A18 judgement."""
+    from flow_review_archive import submitted_material_versions
+    from core import Problem
+    item = task["item"] or "未填写"
+    if links is None:
+        links = catalog_links(db, task["item"], task["supplier"])["links"]
+    blockers = []
+    submitted = None
+    # Old local fixtures can close an OPEN task without a submission. Real
+    # reviews must still match the placements and revisions originally sent.
+    if task["state"] == "REVIEW":
+        try:
+            submitted = submitted_material_versions(db, task)
+        except (Problem, KeyError, TypeError, json.JSONDecodeError):
+            blockers.append(f"料号 {item} 无法核实本轮均质材料送审归档，请退回供应商重新送审")
+    if not links and not submitted:
+        blockers.append(f"料号 {item} 缺少本供应商的均质材料关联，请退回供应商补充")
+    for link in links:
+        mid, rev = link["material"], link["revision"]
+        prefix = f"料号 {item} 的均质材料 {mid}"
+        label = f"{prefix}（第 {rev} 版）"
+        if submitted is not None:
+            sent = submitted.pop((link["id"], mid), None)
+            if sent is None:
+                blockers.append(label+"不在本轮送审关联中，请退回供应商重新送审")
+                continue
+            if sent != rev:
+                blockers.append(f"{prefix}（送审第 {sent} 版，当前第 {rev} 版）版本已变化，请退回供应商重新送审")
+                continue
+        if link["state"] == "REVIEW":
+            blockers.append(label+"待审核，请先审核通过该均质材料")
+        elif link["state"] != "PUBLISHED":
+            blockers.append(label+"尚未提交或已被驳回，请供应商补正并重新送审")
+        elif rev <= 0 or link["valid_revision"] != rev:
+            blockers.append(label+"的关联版本未确认或不一致，请先复核使用位置和材料版本")
+    for (_, mid), rev in (submitted or {}).items():
+        blockers.append(f"料号 {item} 本轮的均质材料 {mid}（第 {rev} 版）关联缺失或供应商不符，请退回重新送审")
+    return list(dict.fromkeys(blockers))
+
+
+def require_material_approval(blockers):
+    require(not blockers, "请先审核通过本轮全部均质材料。"+"；".join(blockers[:3]))
+
+
 def first_stage_basis(db, task, customer):
     import hashlib
     from core import certification_basis, valid_certification_reports
@@ -428,6 +474,10 @@ def task_material_checks(db, task, customer, assessment=None, *, report_analysis
     outcome="PENDING" if task["state"]=="REVIEW" and not complete and assessment["verdict"]=="PASS" else assessment["verdict"]
     result={"materials":list(by_material.values()),"verdict":outcome,"gaps":assessment["gaps"],
             "customer":assessment["customer"],"versions":assessment["versions"],"snapshot":bool(closed),"round_token":round_token}
+    if task["state"]=="REVIEW":
+        result["material_blockers"]=material_approval_blockers(db,task,links)
+        if result["material_blockers"] and result["verdict"]=="PASS":
+            result["verdict"]="PENDING"
     if report_analysis:
         result["structure_basis"]=hashlib.sha256(js(links).encode()).hexdigest()
     return result
@@ -443,6 +493,8 @@ def save_material_decision(db,task,customer,user,data):
     require(card and card["basis"]==data.get("basis"),"材料或规则已变化，请刷新后重新核对")
     decision=data.get("decision")
     require(decision in ("确认","需补正"),"请选择材料核对结论")
+    if decision=="确认":
+        require_material_approval(checks["material_blockers"])
     note=data.get("note","")
     require(isinstance(note,str) and len(note)<=2000 and (decision=="确认" or note.strip()),"请填写补正说明（不超过 2000 字）")
     require(decision!="确认" or card["verdict"]=="PASS","本材料仍有缺项或不符合标准，请核对或记录需补正")

@@ -26,11 +26,11 @@
 
 审核员可在材料档案对应报告的「真伪核验」查看官方入口，手动登记查询回执或出具方书面回复。核验历史绑定上传原件指纹，记录与机构信息一致、不一致及暂无法核实三种结果。外部核验由审核员主动办理，系统仅保存人工记录。MSDS 核对会在质量基准明确时将同一 CAS 的申报含量与原件区间比较。
 
-RoHS 验真支持一键扫码、机构回执及 PDF 比对。扫码仅允许预先配置的 SGS 和华测 HTTPS 查询路径，不发送供应商 PDF，不跟随跳转。机构返回网页、连接失败或需要人工验证时保留待核实状态。机构原件按文件指纹去重保存，结果与供应商原件版本绑定。只有完整比对后符合附加印章条件的报告可以由员工确认。比对依赖 PyMuPDF 和 zxing-cpp，印章提示另需 Pillow。A18 预审只给出分流依据，不代替员工签核。
+RoHS 验真支持一键扫码、机构回执及 PDF 比对。扫码仅允许预先配置的 SGS 和华测 HTTPS 查询路径，不发送供应商 PDF，不跟随跳转。机构返回网页、连接失败或需要人工验证时保留待核实状态。机构原件按文件指纹去重保存，结果与供应商原件版本绑定。只有完整比对后符合附加印章条件的报告可以由员工确认。比对依赖 PyMuPDF 和 zxing-cpp，印章提示另需 Pillow。A18 自动审核先检查均质材料，再检查其关联的物料认证。只有本轮全部均质材料及版本已通过、检测报告验真和读数核对通过、无豁免和待确认问题时才自动结案。员工已开始办理的任务不会被自动接管。
 
 启用 `deploy/env-workbench-issuer.timer` 前，在同名 service 的本机 drop-in 中将 `ENV_ISSUER_AFTER_ID` 设为启用前的最大 evidence.id。仅处理新送审的非测试 RoHS 报告，每次最多 3 份。用 `report_issuer_worker.py --after-id 编号 --preview` 检查范围，保留首次配置的编号。
 
-冲突矿产中的 IQC 候选独立于 ERP 和 BOM。将只读凭据保存为 `/etc/env-workbench-secrets/iqc-mcp-key`，仅允许管理员和服务账号读取。使用服务环境执行 `mineral_iqc.py --date YYYY-MM-DD --inspect` 核实返回字段，再用 `--preview` 核对计数，确认后用 `--apply` 导入单日候选。不得将来料异常记录视为完整的供货关系。员工勾选后才用于调查。
+冲突矿产中的 IQC 候选独立于 ERP 和 BOM。启用 `ENV_MES_IQC_ENABLED=1` 后，使用已授权的 GPM MES 查询身份及相同查询标识调用 `query_iqc`，按送检日完整分页。只在 ERP 供应商编码与名称均匹配时记录厂家。通过 `env-workbench-iqc.timer` 每轮最多补 3 个完整日，回补进度保存在服务状态目录。未启用该直连方式时可使用 MCP。将只读凭据保存为 `/etc/env-workbench-secrets/iqc-mcp-key`，仅允许管理员和服务账号读取。使用服务环境执行 `mineral_iqc.py --date YYYY-MM-DD --inspect` 核实返回字段，再用 `--preview` 核对计数，确认后用 `--apply` 导入单日候选。来料检验只提供候选原厂。员工勾选后才用于调查。
 
 当前正式环境的员工和供应商都从 `https://gpm.megmeet.com:7443/` 进入。IAM 只登记一个回调地址 `https://gpm.megmeet.com:7443/api/iam/callback`。员工登录请求如从 443 发起，会先切换到 7443 再申请授权。
 
@@ -156,7 +156,7 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 - 在服务器 `/etc/env-workbench.env` 中设置 `ENV_ERP_V1_AUTH=direct` 并重启工作台服务。开启后，能够访问 GAS 的服务端均可直接调用已发布的 ERP v1 业务接口。Nginx 将实际来源地址交给应用，用于记录调用日志。
 - 供应商确认收到需求后，可下载并填报。认证在补齐材料和使用重量后单独提交审核，调查由供应商回复后单独审核，调查逾期不参与采购冻结。
 - 均质库保留历版原件。RoHS 录入固定十项，允许 ND、NA 和数值，ND/NA 按适用规则留待确认。RoHS 和 MSDS 分别按生效日起最多一年和五年计算有效期。原件在工作台内按 PDF 文字层和表格读取，纯扫描件由经办人查看原件填写。审核依据以确认的样品、正式适用标准和发布版本为准。
-- 「麦米环保标准」提供现行 A18 原文和历史 A17 原文。物料认证第一阶段仅按 A18 分析本轮关联材料的用途、报告和适用条款。负责该任务的审核员可在待办列表查看摘要后直接通过或驳回。审核员在系统提示存在阻断问题时仍可通过本次任务，系统保留原判定和审核记录，此结论仅对本次任务有效。均质材料入库审核检查材料资料、成分和报告，后续查询和交付引用有效的认证结果。CAS 字典可按 CAS 号和物质名称查询。公司员工通过 IAM 登录后可新增条目。系统检查 CAS 校验位和重复名称，保留来源和操作日志。审核员可导入小批量 CSV，必填 `cas,name`，可选 `source,source_ref`。公共名录可用 `import_cas_labels.py --missing-chinese-only` 预检中文名增量，通过后加 `--apply` 导入。
+- 「麦米环保标准」提供现行 A18 原文和历史 A17 原文。物料认证第一阶段仅按 A18 分析本轮关联材料的用途、报告和适用条款。负责该任务的审核员可在待办列表查看摘要后直接通过或驳回。已通过全部关联均质材料校验后，审核员可就其他判断项进行人工复核，系统保留原判定和审核记录。均质材料入库审核检查材料资料、成分和报告，后续查询和交付引用有效的认证结果。CAS 字典可按 CAS 号和物质名称查询。公司员工通过 IAM 登录后可新增条目。系统检查 CAS 校验位和重复名称，保留来源和操作日志。审核员可导入小批量 CSV，必填 `cas,name`，可选 `source,source_ref`。公共名录可用 `import_cas_labels.py --missing-chinese-only` 预检中文名增量，通过后加 `--apply` 导入。
 - 批量 CAS 源为 [PubChem Compound Extras](https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/)。`prepare_cas_pubchem.py` 根据官方校验文件准备批量 CSV。`import_cas_pubchem.py` 通过 PostgreSQL COPY 载入包含来源的快照，保留已有条目。同一 CAS 对应多个 CID 时保留备选映射并提示核对。`deploy/cas-search-postgres.sql` 用于安装批量查询索引。可分别导入明确 CAS 标注和提交方同义词中校验通过的 CAS，快照编号应包括来源、日期和校验值。
 - CAS 字典显示全库总数并逐页读取。`prepare_cas_titles.py` 从通过官方 MD5 校验的 `CID-Title.gz` 取出字典对应的 CID 标题。`import_cas_names.py --origin titles` 按原 CAS 对应的 CID 回填名称并保存来源。跨快照的多 CID 记录保留待核对状态，已有人工名称及别名保留。若已导入提交方同义名称，官方标题会优先用于没有冲突的条目。
 - PLM/TC 或其他变更源向 `/api/action/change` 提交事件。EW/DSH 可通过 `mcp_adapter.py` 的四个只读工具查询料号、材料、CAS 影响范围和判定。部署时配置 `ENV_WORKBENCH_URL`、`ENV_WORKBENCH_USER`、`ENV_WORKBENCH_PASSWORD`；账号宜用 `reader`，远程地址使用 HTTPS。
@@ -168,7 +168,9 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 
 浏览器通过原生 `multipart/form-data` 上传文件，每份文件只发一次。请求地址包含 `filename` 和 `size`，由浏览器生成表单边界。员工上传名单或发布资料时，表单只含 `file`，资料类型 `kind` 和版本 `version` 随发布地址传入。供应商填报仍在表单中提交原厂、报告类型和替换信息。
 
-文件上传始终使用当前页面的域名和端口。从 `https://gpm.megmeet.com:7443` 登录后，文件也走 7443，无跨端口探测和自动重传。请使用公司允许上传、已解密且可直接打开的文件。若服务器仍收到公司加密格式的文件，会返回 HTTP 422 并停止处理。员工导入名单也可选「手动输入编码」，每行一家，最多 2000 行，预览后再加入待发名单。
+上传使用当前页面的域名和端口。IAM 登录继续使用 `https://gpm.megmeet.com:7443`。若公司网关仅授权 443，员工可在公司内网点「内网文件上传 · 443」，在 `https://gpm.megmeet.com/` 新标签页重新选择文件。只带入菜单名称，未保存的表单及文件不转移。原页面仍走 7443，不跨端口提交或自动重传。
+
+网关是否提供可读内容取决于终端及公司安全策略。服务端按实际收到的字节数校验大小，仍为公司加密格式时返回 HTTP 422 并停止处理。员工导入名单也可选「手动输入编码」，每行一家，最多 2000 行，预览后再加入待发名单。
 
 本地执行 `node tests/browser/mineral_gateway.cjs` 可检查请求格式及失败后是否重复传输。执行 `node tests/browser/mineral_survey.cjs` 可在离线浏览器中检查员工发布和供应商填报提示。两项测试都使用模拟数据，实际解密效果需在授权设备上用无敏感内容的测试文件验证。
 
@@ -179,3 +181,10 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 - 正式环境使用本机 PostgreSQL 和服务账号，通过 Unix 套接字连接。先在事务外运行 `deploy/erp_retry_index.sql`，再安装同目录下的 `env-workbench-erp-retry.service` 和 `env-workbench-erp-retry.timer`，由 systemd 每小时第 17 分钟启动。
 - 在「供应与接入 → ERP 联调」按批次查看逐行回执。运维可查看 `journalctl -u env-workbench-erp-retry.service`。applied 为实际写入数，skipped 为归并的重复行，held 含未满足条件的资料和未下发的流程。errors 大于零时检查失败行，保留原报文。
 - 暂停后续自动补齐可停用该 timer。禁止用全量重放命令代替此任务，以免对外发送历史认证。
+
+## 审核与入口运维
+
+- `env-workbench-certification.timer` 每轮先查最多 12 项待审均质，再查最多 25 项物料。验真、成分和 A18 等任一证据不足就留给人工。使用服务环境运行 `certification_auto.py` 可只读预览，加 `--apply` 由独立服务在写锁下复核，保留审核身份和归档。停用计时器可暂停自动审核。
+- 物料流程使用 PN-加北京时间日期和每日流水号。保留原 task.id 和 ERP 回执字段。备份要包含 task_flow_number、task_flow_counter、rd_review_rotation、supplier_suggestion 及 evidence_reach_use。
+- 员工用 7443 和现有 IAM 回调。供应商专用入口需将 HTTPS 7442 转到 62 的 7442 监听，并在各代理位置覆盖 X-GPM-Entry-Port 为实际监听端口。应用只绑定回环地址。供应商入口使用独立签名和 Cookie，禁止 IAM、ERP 及非供应商账号。
+- 外网映射验收前保持兼容，旧入口与邮件继续可用。外网验收完成后将服务环境 ENV_GPM_SPLIT_PORTS 设为 1 并重新加载服务环境，通知和激活邮件切换 7442，旧入口仅留员工及既有集成接口。已发出的旧激活邮件如已过期，供应商可到 7442 自助申请新验证码。重新打开兼容模式可恢复原入口。

@@ -31,12 +31,16 @@ const errors=[],posts=[];
     page.setDefaultTimeout(5000);
     page.on('pageerror',e=>{errors.push(e.message);console.error(e)});
     let state,material,review_stage,source,canApprove=true;
+    const blocked='料号 QA-part 的均质材料 '+current.id+'（第 2 版）待审核，请先审核通过该均质材料';
     await page.route('**/*',route=>{
       const req=route.request(),url=new URL(req.url()),p=url.pathname;
       const reply=json=>route.fulfill({json});
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/tasks/100')return reply({task,review_stage:{round_token:'parent-round'},evidence_source:source,links:[{...row,state}]});
-      if(p==='/api/tasks/100/certification-review')return reply({task_id:100,materials:[],summary:'QA'});
+      if(p==='/api/tasks/100/certification-review')return reply({task_id:100,materials:[],decision_token:'qa-'+state,
+        can_approve:state==='PUBLISHED',material_blockers:state==='PUBLISHED'?[]:[blocked],
+        summary:'建议通过',screen:{status:'ELIGIBLE'}});
+      if(p==='/api/reviews/ai-brief')return reply({status:'unavailable'});
       if(p==='/api/material'&&url.searchParams.get('material')===current.id)return reply({
         material,review_stage,review_token:'material-snapshot',items:[{item:task.item}],reports:[{id:88,revision:2,kind:'TEST'}]});
       if(req.method()==='POST')posts.push([p,req.postDataJSON()]);
@@ -52,6 +56,7 @@ const errors=[],posts=[];
     await page.addStyleTag({content:files.find(f=>f.path.endsWith('css')).text});
     await page.addScriptTag({content:files.find(f=>f.path.endsWith('js')).text});
     const actions=page.locator('.linked-material-actions');
+    const parent=page.getByRole('region',{name:'物料审核'});
     const btn=(locator,name)=>locator.getByRole('button',{name,exact:true});
     const dlg=page.getByRole('dialog');
     async function load(options={},kind='current'){
@@ -66,6 +71,10 @@ const errors=[],posts=[];
     }
     await load({},'certification_snapshot');assert.equal(await actions.getByRole('button').count(),1);
     await load();
+    await parent.getByText(blocked).waitFor();
+    assert.ok(await btn(parent,'通过').isDisabled());
+    assert.ok(await btn(parent,'驳回').isEnabled());
+    assert.doesNotMatch(await parent.innerText(),/建议通过|符合自动审核条件/);
     for(const bad of [{...current,revision:1},{...current,supplier:'QA-other'}]){
       material=bad;await btn(actions,'通过').click();
       await dlg.getByText(/材料版本、送审批次/).waitFor();await btn(dlg,'取消').click();
@@ -84,12 +93,16 @@ const errors=[],posts=[];
     canApprove=true;
     await btn(dlg,'确认通过').click();await page.getByText(/第 2 版已通过/).waitFor();
     await page.getByRole('cell',{name:'通过',exact:true}).waitFor();
+    await parent.getByText('符合自动审核条件').waitFor();
+    assert.ok(await btn(parent,'通过').isEnabled());
     await load();
     review_stage=stage;
     await btn(actions,'驳回').click();await btn(dlg,'确认驳回').waitFor();
     await dlg.locator('textarea').fill('   ');assert.ok(await btn(dlg,'确认驳回').isDisabled());
     await dlg.locator('textarea').fill('请补充清晰报告');await btn(dlg,'确认驳回').click();
     await page.getByText(/第 2 版已驳回/).waitFor();await actions.waitFor();
+    await parent.getByText(blocked).waitFor();
+    assert.ok(await btn(parent,'通过').isDisabled());
     const payload={material:current.id,revision:2,expected_round:current.review_round};
     const start=['/api/reviews/start',payload];
     const approval=['/api/action/approve',{...payload,review_token:'material-snapshot'}];

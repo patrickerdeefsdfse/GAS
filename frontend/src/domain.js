@@ -14,6 +14,12 @@ export const terms = {
   subpart:'子部件名称',materialCount:'材料数量',unitWeight:'均质材料单个重量',totalWeight:'均质材料使用总重量',weightUnit:'重量单位',surveyTheme:'环保调查主题',
 };
 
+// A PN is the business reference only. Routes and writes still take the numeric task id.
+export function taskFlowNumber(task,prefix='') {
+  if(task?.kind!=='环保调查'&&task?.flow_no)return task.flow_no;
+  return prefix&&task?.id!=null?prefix+task.id:task?.id;
+}
+
 export function isSupplierPending(record) {
   return record.state==='OPEN'||record.state==='DRAFT';
 }
@@ -138,7 +144,7 @@ export const exportFields={item:'物料编码',description:'物料描述',projec
   test_values:'实测物质及数值（ppm）',report:'测试报告编号',msds:'成分报告编号',surveys:'符合性调查',pfas_survey:'PFAS 调查登记状态'};
 
 
-export const pages=['工作台','待办任务','流程查询','均质库','产品管理','历史报告','供应商管理','麦米环保标准','物质库','环保调查','冲突矿产调查','变更','ERP 联调','MCP 插件平台','系统管理','研发配置表','系统设置','监控日志','培训与知识库'];
+export const pages=['工作台','待办任务','流程查询','均质库','产品管理','历史报告','供应商管理','供应商建议','麦米环保标准','物质库','环保调查','冲突矿产调查','变更','ERP 联调','MCP 插件平台','系统管理','研发配置表','系统设置','监控日志','培训与知识库'];
 export function pageTitle(page) {
   if(page==='创建均质') return terms.newMaterial;
   if(page==='工作台') return '首页';
@@ -147,7 +153,7 @@ export function pageTitle(page) {
 export function navigationPages(role,mcpPlatform=false) {
   if(role==='integration') return ['产品管理','物质库'];
   const employee=['reader','reviewer'].includes(role);
-  return pages.filter(page=>(page!=='研发配置表'||role==='reviewer')&&(page!=='历史报告'||employee)&&(page!=='ERP 联调'||employee)&&(page!=='MCP 插件平台'||employee&&mcpPlatform===true));
+  return pages.filter(page=>(!['研发配置表','供应商建议'].includes(page)||role==='reviewer')&&(page!=='历史报告'||employee)&&(page!=='ERP 联调'||employee)&&(page!=='MCP 插件平台'||employee&&mcpPlatform===true));
 }
 export function can(data,action) {
   if(action==='chemical') return data.can_add_chemical===true;

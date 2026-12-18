@@ -1,0 +1,11 @@
+[Unit]
+Description=Update manufacturer candidates from authorized MES incoming inspections
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=15min
+AccuracySec=12s
+Unit=env-workbench-iqc.service
+
+[Install]
+WantedBy=timers.target

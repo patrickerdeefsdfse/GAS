@@ -119,7 +119,7 @@ def simple_certification_assessment(db,task,round_token,*,checked=None):
 
 def decide(db,data,user):
     from certification_review import review_data
-    from portal import admin_action, task_for
+    from portal import admin_action, require_material_approval, task_for
     require(user["role"]=="reviewer","仅员工审核员可办理物料认证")
     require(type(data.get("task")) is int,"请选择物料认证任务")
     require(data.get("customer") in (None,"",COMPANY),"物料认证仅适用公司 A18 规范")
@@ -132,6 +132,8 @@ def decide(db,data,user):
     note = data.get("note","")
     require(isinstance(note,str) and len(note)<=1000,"审核意见最多 1000 字")
     assessment, checks, review = review_data(db,task)
+    if data["decision"]=="approve":
+        require_material_approval(review["material_blockers"])
     require(review["decision_token"]==data.get("basis"),"报告、规范或送审资料已变化，请刷新后重新查看分析")
     active = flow_review.start_review(db,task,data,user)
     if data["decision"]=="reject":
@@ -140,21 +142,33 @@ def decide(db,data,user):
             expected_round=active["round_token"],rectification={"target":"其他资料","category":"其他",
             "checklist":[reason[i:i+400] for i in range(0,len(reason),400)]}),user,None)
     require(review["can_approve"],"请等待供应商签收并提交本次物料认证")
+    return _finish(db,task,assessment,checks,review,user["name"],note)
+
+
+def _finish(db, task, assessment, checks, review, actor, note, *, automatic=False):
+    """Persist a server-verified decision under the same transaction as the evidence checks."""
+    require(review["can_approve"] and not review.get("material_blockers"), "请先审核通过本轮全部均质材料")
+    if automatic:
+        require(review["screen"]["status"]=="ELIGIBLE" and not review["screen"]["reasons"]
+                and not review["blocking_reasons"] and not review["review_points"]
+                and assessment["verdict"]==checks["verdict"]=="PASS","仅允许自动通过完整无异常的认证")
     accepted_at = utc_now()
     override = bool(review["blocking_reasons"])
-    resolution = dict(actor=user["name"],decided_at=accepted_at,decision="通过",note=note.strip(),
+    resolution = dict(actor=actor,decided_at=accepted_at,decision="通过",note=note.strip(),
                       decision_token=review["decision_token"],override=override,
                       blocking_reasons=review["blocking_reasons"],review_points=review["review_points"])
+    if automatic:
+        resolution.update(automatic=True, policy="A18", screen=review["screen"])
     checks = {**checks,"snapshot":True,"round_token":None,"automated_verdict":checks["verdict"],
               "verdict":"PASS","employee_decision":resolution}
     assessment.update(automated_verdict=assessment["verdict"],first_stage_checks=checks,employee_decision=resolution)
     if not override:
         # A normal sign-off can resolve review-only declarations for later use.
         assessment["details"]=[{**row,"automated_verdict":row["verdict"],"verdict":"PASS",
-                                "resolution":"员工整单复核","reviewer":user["name"]}
+                                "resolution":"员工整单复核","reviewer":actor}
                                if row["verdict"] in ("PENDING","DECLARE") else row for row in assessment["details"]]
         assessment["verdict"]="PASS"
-    save_assessment(db,assessment,user["name"])
+    save_assessment(db,assessment,actor)
     # A decision despite adverse findings is signed for this task only.
     reusable = not override and record_certification(db,task,assessment)
     if not reusable:
@@ -163,10 +177,10 @@ def decide(db,data,user):
             task["item"],task["supplier"])
         db.execute("insert into task_final_material_checks(task_id,result,structure,closed_at) values(?,?,?,?)",
                    (task["id"],js(checks),js(structure),accepted_at))
-    flow_review.capture(db,task,"approve",user["name"],note=note,assessment=assessment,reusable=reusable)
+    flow_review.capture(db,task,"approve",actor,note=note,assessment=assessment,reusable=reusable)
     flow_review.clear_stage(db,task)
     db.execute("update task set state='CLOSED' where id=?",(task["id"],))
-    audit(db,user["name"],"close",dict(task=task["id"],approval_versions=assessment["versions"],
+    audit(db,actor,"close",dict(task=task["id"],approval_versions=assessment["versions"],
           reason=note.strip() or ("审核员人工通过本次物料认证" if override else ""),
           override=override,automated_verdict=checks["automated_verdict"],assessment=assessment["assessment"],
           decision_token=review["decision_token"]))

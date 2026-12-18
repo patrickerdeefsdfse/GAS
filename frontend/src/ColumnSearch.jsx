@@ -35,6 +35,7 @@ export function searchText(row,key,english) {
   const raw=row[key], formatted=fmt(raw);
   const label=String(tableDateValue(key,formatted));
   const values=[formatted,label];
+  if(key==='flow_id'&&row.id!=null&&row.id!==raw)values.push(row.id);
   if(supplierKeys.includes(key)&&row.supplier_name)values.push(row.supplier_name);
   if(english)values.push(supplierText('en',label));
   if(key==='active'||typeof raw==='boolean')values.push(english?(raw?'Yes':'No'):(raw?'是':'否'));

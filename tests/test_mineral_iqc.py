@@ -3,6 +3,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
 from io import BytesIO, StringIO
 import json
+import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +42,7 @@ class Response(BytesIO):
 class IQCTransport(unittest.TestCase):
     def setUp(self):
         self.day = iqc._today()
+        self.enterContext(patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"0"}))
         self.https = self.enterContext(patch("mineral_iqc.http.client.HTTPSConnection"))
         self.enterContext(patch("mineral_iqc._secret",return_value="never-log-this"))
 
@@ -87,6 +90,70 @@ class IQCTransport(unittest.TestCase):
         self.https.assert_not_called()
 
 
+def inspection(day, number, total, **updates):
+    return {"组织":"ORG","检验编号":number,"送检时间":f"{day} 09:01:02",
+            "供应商名称":"甲公司","供应商代码":"001","厂家":"原厂A","总条数":total,
+            "原供应商":"不可替代供应商","采购员":"不得输出","品牌":"不采信品牌",**updates}
+
+
+class MESInspectionTransport(unittest.TestCase):
+    def setUp(self):
+        self.day = iqc._today()-timedelta(days=1)
+        self.enterContext(patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_PCN_USER_CODE":"synthetic"}))
+        self.enterContext(patch("mes_pcn_sync.query_path",return_value="/mock/iqc"))
+        self.http = self.enterContext(patch("mineral_iqc.http.client.HTTPConnection"))
+        self.wait = self.enterContext(patch("mineral_iqc.time.sleep"))
+        self.enterContext(patch("mineral_iqc._MES_PAGE",2))
+
+    @staticmethod
+    def response(data, code=0, status=200):
+        res = BytesIO(json.dumps({"code":code,"message":"private response","ObjectData":data}).encode())
+        res.status = status
+        return res
+
+    def test_fixed_query_authorized_identity_pagination_and_midnight_boundary(self):
+        tomorrow = self.day+timedelta(days=1)
+        self.http.return_value.getresponse.side_effect = [
+            self.response([inspection(self.day,"A",3),inspection(self.day,"B","3")]),
+            self.response([inspection(tomorrow,"C",3,送检时间=f"{tomorrow} 00:00:00")])]
+        data = iqc.records(iqc.fetch(self.day))
+        self.assertEqual(len(data),2)
+        self.assertEqual(set(data[0]),{"供应商名称","供应商代码","厂家","送检时间"})
+        self.wait.assert_called_once_with(0.5)
+        for page,call in enumerate(self.http.return_value.request.call_args_list,1):
+            self.assertEqual(call.args[:2],("POST","/mock/iqc"))
+            self.assertEqual(json.loads(call.args[2]),dict(user_code="synthetic",module="query_iqc",
+                filters=[dict(field="receive_date",operator="between",value=[str(self.day),str(tomorrow)])],
+                page=page,page_size=2))
+
+    def test_never_accept_partial_duplicate_unauthorized_or_unbounded_records(self):
+        row = inspection(self.day,"A",3)
+        first = [row,inspection(self.day,"B",3)]
+        for bad in (None, [], [row], [inspection(self.day,"C",4)], [inspection(self.day,"C",3,厂家="a",送检时间="")],
+                    [inspection(self.day+timedelta(days=1),"C",3)]):
+            self.http.return_value.getresponse.side_effect = [self.response(first),self.response(bad)]
+            with self.assertRaises(iqc.IQCError):
+                iqc.fetch(self.day)
+        for response in (self.response([],code=400),self.response([],status=302),self.response([row])):
+            self.http.return_value.getresponse.side_effect = [response]
+            with self.assertRaises(iqc.IQCError) as error:
+                iqc.fetch(self.day)
+            self.assertNotIn("private response",str(error.exception))
+        self.http.reset_mock()
+        with patch.dict(os.environ,{"ENV_MES_PCN_USER_CODE":""}),self.assertRaises(iqc.IQCError):
+            iqc.fetch(self.day)
+        self.http.assert_not_called()
+
+    def test_empty_is_retryable_but_null_is_an_integrity_error(self):
+        omitted = BytesIO(b'{"code":0}')
+        omitted.status = 200
+        self.http.return_value.getresponse.side_effect = [omitted,self.response([]),self.response(None)]
+        for _ in range(2):
+            self.assertEqual(iqc.records(iqc.fetch(self.day)),[])
+        with self.assertRaises(iqc.IQCError):
+            iqc.fetch(self.day)
+
+
 class IQCSuggestions(DatabaseCase):
     def setUp(self):
         super().setUp()
@@ -102,6 +169,64 @@ class IQCSuggestions(DatabaseCase):
 
     def record(self,**kwargs):
         return dict({"manuf_name":"芯片厂","create_time":str(self.day)},**kwargs)
+
+    def test_direct_mes_needs_both_erp_code_and_name_and_explicit_manufacturer(self):
+        sample = result(inspection(self.day,"A",7),inspection(self.day,"B",7,供应商代码=""),
+                        inspection(self.day,"C",7,供应商代码="1"),inspection(self.day,"D",7,供应商名称="乙公司"),
+                        inspection(self.day,"E",7,厂家=""),inspection(self.day,"F",7,供应商代码="004",供应商名称="停用公司"),
+                        inspection(self.day,"G",7,供应商代码=1))
+        counts = iqc.synchronize(self.db,self.day,{**sample,"source":"query_iqc"},preview=False)
+        self.assertEqual((counts["written"],counts["skipped"],len(counts["skip_reasons"])),(1,6,6))
+        self.assertEqual(rows(self.db,"select supplier,factory from mineral_iqc_candidate"),
+                         [{"supplier":"001","factory":"原厂A"}])
+        self.assertNotIn("甲公司",str(counts))
+        self.assertNotIn("不得输出",str(counts))
+
+    def test_backfill_resumes_after_last_committed_day_and_preview_does_not_advance(self):
+        path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-checkpoint.json"
+        day1, day2 = self.day-timedelta(days=1), self.day-timedelta(days=2)
+        def sample(day):
+            return result(self.record(vendor_code="001",create_time=str(day)))
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
+                patch("mineral_iqc.fetch") as fetch,patch("mineral_iqc.time.sleep"):
+            fetch.side_effect = [sample(day1),iqc.IQCError("模拟中断")]
+            with self.assertRaises(iqc.IQCError):
+                iqc._backfill(self.database,2,preview=False)
+            self.assertEqual(json.loads(path.read_text())["completed"],[str(day1)])
+            fetch.side_effect = sample
+            preview = iqc._backfill(self.database,1,preview=True)
+            self.assertEqual(preview["days"][0]["day"],str(day2))
+            self.assertEqual(json.loads(path.read_text())["completed"],[str(day1)])
+            iqc._backfill(self.database,1,preview=False)
+            self.assertEqual(json.loads(path.read_text())["completed"],[str(day2),str(day1)])
+            self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],2)
+            with self.assertRaises(iqc.IQCError):
+                iqc._backfill(self.database,8,preview=False)
+
+    def test_backfill_defers_empty_and_invalid_days_and_prioritizes_yesterday(self):
+        path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-retry.json"
+        yesterday, day2, day3, day4, day5 = [self.day-timedelta(days=i) for i in range(1,6)]
+        def sample(day):
+            return result(self.record(vendor_code="001",create_time=str(day)))
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path),
+                                    "ENV_DATABASE_URL":str(self.database)}), \
+                patch("mineral_iqc.fetch") as fetch,patch("mineral_iqc.time.sleep"), \
+                patch("mineral_iqc.time.time",return_value=1000) as clock:
+            fetch.side_effect = [result(),iqc.IQCError(iqc._INCOMPLETE),sample(day3)]
+            with redirect_stdout(StringIO()) as output:
+                self.assertEqual(iqc.main(["--backfill","3","--apply"]),1)
+            progress = json.loads(output.getvalue())
+            self.assertEqual(progress["pending_retry"],2)
+            self.assertEqual(progress["days"][1]["error"],iqc._INCOMPLETE)
+            self.assertEqual(json.loads(path.read_text())["completed"],[str(day3)])
+            fetch.side_effect = sample
+            progress = iqc._backfill(self.database,1,preview=False)
+            self.assertEqual(progress["days"][0]["day"],str(day4))
+            clock.return_value += 6*3600
+            progress = iqc._backfill(self.database,3,preview=False)
+            self.assertEqual([r["day"] for r in progress["days"]],list(map(str,[yesterday,day5,day2])))
+            self.assertEqual(progress["pending_retry"],0)
+            self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],5)
 
     def test_only_exact_active_unique_matches_never_infer_from_other_supplier(self):
         sample = result(self.record(vendor_code="甲公司"),self.record(vendor_code="001"),

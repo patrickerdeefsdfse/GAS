@@ -6,11 +6,11 @@ import a18_policy
 from app import account
 from core import connect, material_rules
 from reports import ROHS_KEYS
-from test_workflows import MATERIAL, WorkbenchCase, sign_in_fixture
+from test_workflows import ITEM, MATERIAL, SUPPLIER, WorkbenchCase, sign_in_fixture
 
 
 class CertificationDecisionTests(WorkbenchCase):
-    def submit(self, pb=1, usage_path=None, values=None):
+    def submit(self, pb=1, usage_path=None, values=None, *, pending=False):
         self.task=self.setup_material()
         self.act("standard",a18_policy.company_standard())
         self.act("chemical",{"cas":"7732-18-5","name":"合成测试用水"})
@@ -18,8 +18,11 @@ class CertificationDecisionTests(WorkbenchCase):
         self.upload("MSDS","SYNTHETIC-SIMPLE-MSDS")
         self.report=self.upload("TEST","SYNTHETIC-SIMPLE-ROHS",values or {**dict.fromkeys(ROHS_KEYS,1),"Pb":pb})
         self.act("submit",{"material":MATERIAL},"vendor")
-        self.act("approve",{"material":MATERIAL})
-        self.act("link",self.link(path=usage_path),"vendor")
+        if pending:
+            self.act("link",{**self.link(path=[{"name":"普通","qty":1}]),"task":self.task},"vendor")
+        else:
+            self.act("approve",{"material":MATERIAL})
+            self.act("link",self.link(path=usage_path),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
         self.act("task_submit",{"task_id":self.task},"vendor")
@@ -30,6 +33,82 @@ class CertificationDecisionTests(WorkbenchCase):
     def payload(self,review,choice):
         return {"task":self.task,"decision":choice,"expected_round":review["round_token"],
                 "basis":review["decision_token"]}
+
+    def blocked(self, text):
+        review = self.read()
+        self.assertFalse(review["can_approve"])
+        self.assertIn(text, " ".join(review["material_blockers"]))
+        self.assertEqual(review["screen"]["status"], "MANUAL")
+        listing = self.get("/api/tasks/certification-reviews", {"ids":str(self.task)}).json["reviews"][str(self.task)]
+        self.assertEqual(listing["material_blockers"], review["material_blockers"])
+        self.assertFalse(listing["can_approve"])
+        data = {**self.payload(listing,"approve"),"override":True,"note":"尝试人工通过"}
+        self.assertIn(text, self.act("certification_decision",data,status=400)["error"])
+        self.assertIn(text, self.act("close",{"task":self.task},status=400)["error"])
+        self.assertEqual(self.get(f"/api/tasks/{self.task}").json["task"]["state"],"REVIEW")
+        return review
+
+    def test_pending_material_cannot_be_overridden_and_approval_requires_fresh_basis(self):
+        self.submit(pending=True)
+        before = self.blocked("待审核")
+        for token in (ITEM, MATERIAL, "第 1 版"):
+            self.assertIn(token, before["material_blockers"][0])
+        self.act("approve",{"material":MATERIAL})
+        after = self.read()
+        self.assertEqual(after["material_blockers"],[])
+        self.assertTrue(after["can_approve"])
+        self.act("certification_decision",self.payload(before,"approve"),status=400)
+        self.assertEqual(self.act("certification_decision",self.payload(after,"approve"))["state"], "CLOSED")
+
+    def test_rejected_material_allows_return_but_not_confirmation(self):
+        self.submit(pending=True)
+        self.act("reject",{"material":MATERIAL,"reason":"请补齐原件"})
+        review = self.blocked("驳回")
+        stage = self.post("/api/reviews/start",{"task_id":self.task}).json
+        path = f"/api/tasks/{self.task}/material-checks"
+        checks = self.get(path).json
+        form = {"material":MATERIAL,"expected_round":stage["round_token"],"basis":checks["materials"][0]["basis"]}
+        self.assertIn("均质材料",self.post(path,{**form,"decision":"确认"},status=400).json["error"])
+        self.post(path,{**form,"decision":"需补正","note":"补充原件"})
+        self.assertEqual(self.act("certification_decision",self.payload(self.read(),"reject"))["state"],"OPEN")
+
+    def test_only_current_supplier_and_original_placements_can_be_signed(self):
+        self.submit()
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into material(id,supplier,state,revision) values(?,?,'REVIEW',1)",("M-OTHER","其他供应商"))
+            db.execute("""insert into link(item,material,path,quantity,weight,unit,valid_revision)
+                          values(?,?,'[]',1,1,'g',1)""",(ITEM,"M-OTHER"))
+        self.assertTrue(self.read()["can_approve"])
+        with closing(connect(self.database)) as db,db:
+            db.execute("update link set valid_revision=0 where material=?",(MATERIAL,))
+        self.blocked("关联版本")
+        with closing(connect(self.database)) as db,db:
+            db.execute("update material set revision=2 where id=?",(MATERIAL,))
+            db.execute("update link set valid_revision=2 where material=?",(MATERIAL,))
+        self.blocked("送审第 1 版，当前第 2 版")
+        with closing(connect(self.database)) as db,db:
+            db.execute("update material set supplier=? where id=?",("其他供应商",MATERIAL))
+        self.blocked("关联缺失或供应商不符")
+
+    def test_one_missing_of_two_submitted_placements_blocks_all_approval_paths(self):
+        self.submit()
+        self.act("task_edit",{"task_id":self.task},"vendor")
+        second = self.act("link",self.link(path=[{"name":"支架","qty":1}]),"vendor")
+        self.act("task_submit",{"task_id":self.task},"vendor")
+        self.assertTrue(self.read()["can_approve"])
+        with closing(connect(self.database)) as db,db:
+            db.execute("delete from link where id=?",(second["link_id"],))
+        self.blocked("关联缺失")
+        token = self.post("/api/reviews/start",{"task_id":self.task}).json["round_token"]
+        checks = self.get(f"/api/tasks/{self.task}/material-checks").json
+        data = {"task":self.task,"revision":1,"material":MATERIAL,"customer":"公司",
+                "a17_application":"普通","a17_review_note":"原件已核实","expected_round":token,
+                "expected_versions":checks["versions"],"basis":checks["materials"][0]["basis"]}
+        self.assertIn("关联缺失",self.act("a17_review",data,status=400)["error"])
+        with closing(connect(self.database)) as db,db:
+            db.execute("delete from flow_review_archive where subject='task' and ref=? and supplier=?",
+                       (str(self.task),SUPPLIER))
+        self.blocked("送审归档")
 
     def test_employee_can_approve_despite_packaging_limit_with_automated_finding_on_record(self):
         self.submit(pb=100,usage_path=[{"name":"包装","qty":1}])

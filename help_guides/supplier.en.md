@@ -39,13 +39,18 @@ Your first sign-in opens **Account**. **Confirm the three contacts after saving 
 
 ## Home, announcements and language
 
-Keywords: home, language, announcements, pending tasks, contacts, training
+Keywords: home, language, announcements, pending tasks, contacts, training, feedback, suggestions
 
 ### Find work on Home
 
 - Open **Pending Tasks** for the full list or choose a task under **Priority Tasks**.
 - Select **Material Library Reports to Update** to find reports due for renewal.
 - The language button at the top right switches between English and Chinese. The platform remembers your choice.
+
+### Send feedback
+
+1. After confirming your contacts for the first time, select **Feedback** in the sidebar. Choose **Platform**, **Environmental management** or **Other**.
+2. Describe the issue or suggestion in up to 1,000 characters and select **Send feedback**. Omit passwords, verification codes and confidential data.
 
 ### Before your first certification
 
@@ -163,6 +168,7 @@ Keywords: RoHS, ten results, PDF, report number, sample, laboratory, date, ND, N
 - Check the unit column. Use ppm for nine RoHS items. For chromium(VI), choose ppm or µg/cm² as printed.
 - Enter NA for untested or inapplicable items. Select **Fill blank results with ND** only if the report confirms every remaining item was undetected in this sample.
 - Above 100 ppm for Cd or 1,000 ppm for another RoHS item, check the exemption on that row. Contact the reviewer if no clause applies.
+- For each REACH SVHC result above 1,000 ppm (0.1%), enter the substance's specific use and why it exceeds this level in **Notes (use and reason)**. Select **Go to missing notes** to find incomplete rows.
 
 > On RoHS, halogen and REACH reports, ND fills blanks on every page, including hidden search results. Existing readings, zero, ND and NA stay unchanged.
 

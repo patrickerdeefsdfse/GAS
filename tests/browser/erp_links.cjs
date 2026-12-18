@@ -1,0 +1,114 @@
+// Offline ERP navigation: item links are fetched on demand, and scoped to the selected data set.
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {chromium}=require('playwright');
+const {buildSync}=require('../../frontend/node_modules/esbuild');
+const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'../../frontend/src'),contents:`
+  import React from 'react';
+  import {createRoot} from 'react-dom/client';
+  import {Context} from './ui';
+  import ErpConsole from './ErpConsole';
+  import './style.css';
+  import './studio.css';
+  import './role-readability.css';
+  import './workspace-spacing.css';
+  const data={user:{name:'QA',role:'reviewer'},tasks:[],materials:[]};
+  createRoot(document.getElementById('root')).render(
+    <Context.Provider value={{data,refresh:async()=>{}}}><ErpConsole/></Context.Provider>);
+`},bundle:true,write:false,outfile:'test.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
+
+(async()=>{
+  const browser=await chromium.launch({headless:true,channel:process.env.GPM_BROWSER_CHANNEL||undefined});
+  try{
+    const page=await browser.newPage({viewport:{width:1440,height:900}});
+    page.setDefaultTimeout(5000);
+    const errors=[],lists=[],relations=[],boms=[],members=[];
+    const code='R009+15',supplier='005001',supplier_name='示例电子有限公司',brand='TestBrand',mpn='MPN-718';
+    const project='示例工程 A & B',bom='BOM-42/1',component='COMPONENT-001';
+    const item={code,description:'贴片电阻',relation_count:2,bom_count:1};
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.context().setOffline(true);
+    await page.route('**/*',route=>{
+      const req=route.request(),url=new URL(req.url()),p=url.pathname,params=Object.fromEntries(url.searchParams);
+      const send=json=>route.fulfill({json});
+      const result=rows=>send({rows,total:rows.length,page:1,limit:20});
+      if(p==='/api/catalog/supplier-names'&&req.method()==='POST')return send({names:{[supplier]:supplier_name}});
+      if(req.method()!=='GET'){errors.push(req.method()+' '+p);return route.abort();}
+      if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
+      if(p==='/api/erp-console')return send({batches:[]});
+      if(p==='/api/catalog/items'){
+        lists.push(params);
+        if(params.scope==='demo')return result([{code:'QA-SAMPLE',description:'演示件',relation_count:0,bom_count:0}]);
+        const match=params.lookup==='relation'?supplier_name:params.lookup==='bom'?bom:code;
+        return result(!params.q||match.includes(params.q)?[item]:[]);
+      }
+      if(p==='/api/catalog/relations'){
+        relations.push(params);
+        return result([mpn,'MPN-719'].map(model=>({item:code,supplier,supplier_name,brand,mpn:model,active:1,exempt:''})));
+      }
+      if(p==='/api/catalog/boms'){
+        boms.push(params);
+        return result([{project,bom,is_parent:0}]);
+      }
+      if(p==='/api/bom/sources'){
+        members.push(params);
+        return send({items:[{item:component,description:'子件',supplier,options:[{supplier}]}]});
+      }
+      errors.push(p);
+      return route.abort();
+    });
+    await page.goto('http://127.0.0.1/');
+    await page.addStyleTag({content:files.find(f=>f.path.endsWith('.css')).text});
+    await page.addScriptTag({content:files.find(f=>f.path.endsWith('.js')).text});
+    const tabs=page.getByRole('group',{name:'ERP 联调数据类别'});
+    const scope=page.getByRole('combobox',{name:'数据范围'});
+    const heading='物料与供货、BOM';
+    const cell=text=>page.locator('tbody').getByText(text,{exact:true}).first();
+    await scope.selectOption('formal');
+    for(const name of ['物料','供货关系','BOM'])assert.equal(await tabs.getByRole('button',{name,exact:true}).count(),0);
+    await tabs.getByRole('button',{name:heading,exact:true}).click();
+    await cell(code).waitFor();
+    const first=lists[0];
+    assert.deepEqual([first.scope,first.links,first.q,first.page,first.limit],['formal','1','','1','20']);
+    const row=page.getByRole('row').filter({hasText:code});
+    for(const value of [item.description,'2','1'])await row.getByText(value,{exact:true}).waitFor();
+    assert.equal(await page.getByRole('columnheader',{name:'操作'}).count(),0);
+    assert.deepEqual([relations,boms,members],[[],[],[]]);
+    const toggle=page.getByRole('button',{name:code});
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    await toggle.click();
+    for(const value of [supplier,supplier_name,brand,mpn,'MPN-719',project,bom])await cell(value).waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    assert.equal(await toggle.evaluate(el=>el.closest('tr').nextElementSibling.querySelectorAll('table').length),2);
+    assert.deepEqual(relations.map(r=>[r.item,r.scope]),[[code,'formal']]);
+    assert.deepEqual(boms.map(b=>[b.linked_item,b.scope]),[[code,'formal']]);
+    assert.deepEqual(members,[]);
+    await page.getByRole('button',{name:bom,exact:true}).click();
+    await cell(component).waitFor();
+    assert.deepEqual(members.map(m=>[m.project,m.bom]),[[project,bom]]);
+    await scope.selectOption('demo');
+    await cell('QA-SAMPLE').waitFor();
+    for(const value of [code,supplier_name,bom,component])assert.equal(await page.getByText(value,{exact:true}).count(),0);
+    assert.equal(lists.at(-1).scope,'demo');
+    await scope.selectOption('formal');
+    await cell(code).waitFor();
+
+    const lookup=page.getByRole('combobox',{name:'查找方式'});
+    const search=page.getByRole('searchbox');
+    for(const [mode,q] of [['relation',supplier_name],['bom',bom]]){
+      await lookup.selectOption(mode);
+      const received=page.waitForResponse(response=>{
+        const url=new URL(response.url());
+        return url.pathname==='/api/catalog/items'&&url.searchParams.get('q')===q;
+      });
+      await search.fill(q);
+      await received;
+      await cell(code).waitFor();
+      const last=lists.at(-1);
+      assert.deepEqual([last.lookup,last.scope,last.links,last.q,last.page],[mode,'formal','1',q,'1']);
+    }
+    assert.deepEqual([relations.length,boms.length,members.length],[1,1,1]);
+    assert.deepEqual(errors,[]);
+    console.log('ERP item, supply and BOM navigation passed');
+  }finally{await browser.close();}
+})().catch(err=>{console.error(err);process.exitCode=1;});

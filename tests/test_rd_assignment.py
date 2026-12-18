@@ -54,7 +54,8 @@ class AssignmentTests(WorkbenchCase):
         return task
 
     def test_review_claim_requires_owner_but_withdrawal_stays_open_until_claimed(self):
-        self.publish()
+        self.submit_material()
+        self.act("approve",{"material":MATERIAL},FIRST)
         self.act("link",self.link(weight=3,unit="g"),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
@@ -89,7 +90,7 @@ class AssignmentTests(WorkbenchCase):
 
     def test_late_links_and_unlink_only_reassign_unclaimed_material(self):
         self.submit_material()
-        self.assertIsNone(self.material_stage()["reviewer"])
+        self.assertEqual(self.material_stage()["reviewer"],FIRST)
         self.act("link",{**self.link(PATH),"task":self.task},"vendor")
         self.assertEqual(self.material_stage()["reviewer"],FIRST)
         self.assertFalse(self.material_stage("vendor")["under_review"])
@@ -98,7 +99,7 @@ class AssignmentTests(WorkbenchCase):
         other=self.second_order()
         extra={**self.link(PATH),"item":PART,"task":other}
         link=self.act("link",extra,"vendor")
-        self.assertIsNone(self.material_stage()["reviewer"])
+        self.assertEqual(self.material_stage()["reviewer"],FIRST)
         self.act("task_material_detach",{"task_id":other,"link_id":link["link_id"]},"vendor")
         self.assertEqual(self.material_stage()["reviewer"],FIRST)
         self.post("/api/reviews/start",{"material":MATERIAL,"revision":1},FIRST)
@@ -112,11 +113,11 @@ class AssignmentTests(WorkbenchCase):
         self.post("/api/reviews/start",{"material":MATERIAL,"revision":1},SECOND)
         self.assertEqual(self.material_stage()["reviewer"],SECOND)
 
-    def test_batch_requires_unique_owner_and_draft_submits_by_current_links(self):
+    def test_batch_preserves_rotation_unless_current_links_agree(self):
         other=self.second_order()
         self.submit_material()
         self.act("batch_link",{"tasks":[self.task,other],"entries":[self.link(PATH)]},"vendor")
-        self.assertIsNone(self.material_stage()["reviewer"])
+        self.assertEqual(self.material_stage()["reviewer"],FIRST)
         self.post("/api/reviews/withdraw",{"material":MATERIAL,"revision":1},"vendor")
         with closing(connect(self.database)) as db,db:
             db.execute("update rd_category set owner=? where code='2002'",(FIRST[4:],))
@@ -126,15 +127,15 @@ class AssignmentTests(WorkbenchCase):
         with closing(connect(self.database)) as db,db:
             db.execute("update rd_category set owner=null where code='2002'")
         self.act("submit",{"material":MATERIAL},"vendor")
-        self.assertIsNone(self.material_stage()["reviewer"])
+        self.assertEqual(self.material_stage()["reviewer"],SECOND)
 
-    def test_change_recertification_routes_but_unscoped_and_legacy_tasks_do_not(self):
+    def test_change_recertification_routes_and_fallback_excludes_surveys_and_disabled_users(self):
         with closing(connect(self.database)) as db,db:
             old=one(db,"select * from task where id=?",self.task)
             old["state"]="REVIEW"
             legacy=flow_review.start_review(db,old,{},{"name":"review","role":"reviewer"})
             self.assertEqual(legacy["reviewer"],"review")
-            for subject,item,wanted in (("变更重认证",ITEM,FIRST),("首次认证","UNMATCHED",None),
+            for subject,item,wanted in (("变更重认证",ITEM,FIRST),("首次认证","UNMATCHED",FIRST),
                                         ("环保调查",None,None)):
                 record=dict(id=self.task+1,kind=subject,item=item)
                 flow_review.resubmit(db,record,{})
@@ -143,4 +144,4 @@ class AssignmentTests(WorkbenchCase):
             db.execute("update account set enabled=0 where name=?",(FIRST,))
             record=dict(id=self.task+1,kind="首次认证",item=ITEM)
             flow_review.resubmit(db,record,{})
-            self.assertIsNone(flow_review.stage(db,record)["reviewer"])
+            self.assertEqual(flow_review.stage(db,record)["reviewer"],SECOND)

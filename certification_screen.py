@@ -84,7 +84,20 @@ def _reading_issue(source, report):
 def screen(db, task, assessment, checks, review):
     """Accept only server-computed review_data for one task. ELIGIBLE is advisory only."""
     reasons = []
+    # A disabled supplier, a frozen account or an ambiguous source needs a human.
+    sources = one(db, """select count(*) n from relation r
+        where r.item=? and r.supplier=? and r.active=1 and coalesce(r.exempt,'')=''
+          and (?='' or r.brand=?) and (?='' or r.mpn=?)
+          and not exists(select 1 from gate g where g.supplier=r.supplier and g.frozen=1)
+          and not exists(select 1 from supplier_master s where s.code=r.supplier and s.active=0)""",
+        task["item"], task["supplier"], task["brand"] or "", task["brand"], task["mpn"] or "", task["mpn"])
+    if sources["n"] != 1:
+        reasons.append("请核对供货关系及供应商状态")
+    if one(db, "select 1 as claimed from flow_review_stage where subject='task' and ref=? and started_at is not null",str(task["id"])):
+        reasons.append("员工已开始办理，保留人工审核")
     cards = review.get("materials") or []
+    if review.get("material_blockers") or checks.get("material_blockers"):
+        reasons.append("本轮均质材料尚未全部审核通过或关联版本已变化")
     if (task.get("state") != "REVIEW" or task.get("kind") == "环保调查"
             or task.get("id") != review.get("task_id") or not review.get("can_approve")
             or assessment.get("item") != task.get("item") or assessment.get("supplier") != task.get("supplier")

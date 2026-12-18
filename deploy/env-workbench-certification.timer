@@ -1,0 +1,11 @@
+[Unit]
+Description=Review current GPM material and item certifications
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=2min
+AccuracySec=12s
+Unit=env-workbench-certification.service
+
+[Install]
+WantedBy=timers.target

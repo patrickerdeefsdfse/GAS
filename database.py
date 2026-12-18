@@ -281,6 +281,10 @@ def migrate(db, is_postgres):
                                                "issue_source": "TEXT NOT NULL DEFAULT 'recorded'"}})
         backfill_task_dates(db)
         db.execute("insert into workbench_migration(name) values(?)", (task_migration,))
+    if "task_flow_numbers_v1" not in applied:
+        from task_number import backfill_task_numbers
+        backfill_task_numbers(db)
+        db.execute("insert into workbench_migration(name) values('task_flow_numbers_v1')")
     if monitor_migration not in applied:
         add_columns(db, is_postgres, {"request_log": {"peer": "TEXT NOT NULL DEFAULT ''"}})
         db.execute("insert into workbench_migration(name) values(?)", (monitor_migration,))

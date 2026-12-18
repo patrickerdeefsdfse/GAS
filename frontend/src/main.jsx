@@ -11,7 +11,7 @@ import './admin-portal.css';
 import './supplier-portal.css';
 import './help-window.css';
 import {createRoot} from 'react-dom/client';
-import {api,fmt,forms,localMinute,navigationPages,pages,pageTitle,terms} from './domain';
+import {api,fmt,forms,localMinute,navigationPages,pages,pageTitle,terms,taskFlowNumber} from './domain';
 import {Btn,Context,ErrorText,Field,Result,useApp} from './ui';
 import ActionForm,{TemplateDetail} from './ActionForm';
 import MaterialPacket from './MaterialPacket';
@@ -109,16 +109,17 @@ function Login({refresh,initialError,access,notice,language,onToggle,invitation,
     }
     catch(err){if(err.status===428)setRotate(true);setError(err.message)}finally{working(false)}
   }
-  return <main id="login"><section className={'signin'+(separated?' signin-separated':'')}>
+  const portal=access?.portal_mode;
+  return <main id="login"><section className={'signin'+(separated?' signin-separated':'')+(portal?' signin-single':'')}>
     <div className="signin-heading"><Brand heading/><LanguageSwitch language={language} onToggle={onToggle}/></div>
     {!access?<><ErrorText error={initialError || '暂时无法读取登录配置，请重新打开页面。'}/>
       <button type="button" onClick={()=>location.reload()}>{t('重新读取登录配置')}</button></>:<>
     <div className={separated?'signin-options':undefined}>
-    {separated&&<section className="login-entry"><h2>{t('公司员工')}</h2><p className="hint">{t('使用公司统一身份认证进入工作台。')}</p>
+    {separated&&portal!=='supplier'&&<section className="login-entry"><h2>{t('公司员工')}</h2><p className="hint">{t('使用公司统一身份认证进入工作台。')}</p>
         {access.iam_configured?<a className="login-iam" href="/api/iam/login">{t('IAM 登录')}</a>:
           <><button type="button" disabled>{t('IAM 登录（待配置）')}</button><p className="hint" role="status">{t('公司 IAM 接入待配置，请联系系统管理员。')}</p></>}
       </section>}
-      <section className={separated?'login-entry supplier-entry':undefined}>
+      {portal!=='employee'&&<section className={separated?'login-entry supplier-entry':undefined}>
         {separated&&<><h2>{t('供应商')}</h2><p className="hint">{t('使用本厂的厂商代码和已开通的密码。')}</p></>}<form id="loginForm" onSubmit={login}>
           <label>{t(separated?'厂商代码':'账号')}<input name="name" required autoComplete="username"/></label>
           <PasswordInput name="password" label="密码" autoComplete="current-password"/>
@@ -126,7 +127,8 @@ function Login({refresh,initialError,access,notice,language,onToggle,invitation,
           <button disabled={busy}>{t(busy?'正在登录…':separated?'供应商登录':'登录')}</button>
         </form>
         {separated&&<RecoveryForm mailConfigured={access.supplier_verification_mail_configured} invitation={invitation} clearInvitation={clearInvitation}/>}
-      </section></div><ErrorText error={error||initialError}/>
+      </section>}</div><ErrorText error={error||initialError}/>
+    {portal==='employee'&&<p className="hint"><a href="https://gpm.megmeet.com:7442/" rel="noreferrer">{t('供应商登录')}</a></p>}
     {notice&&!error&&!initialError&&<p className="good" role="status">{t(notice)}</p>}
     </>}
   </section></main>;
@@ -176,7 +178,7 @@ function Dialog({view,openHelp}) {
     return ()=>controller.abort();
   },[query,props.detail]);
   const titles={action:t(forms[props.action]?.[0]),template:props.record?.customer+' · 模板 '+props.record?.version,
-    task:t(terms.workflow)+' · '+props.task?.id,link:t(terms.linkSection),
+    task:t(terms.workflow)+' · '+taskFlowNumber(props.task),link:t(terms.linkSection),
     item:props.item+' · '+t(terms.itemBreakdown),material:props.historyRevision?
       (props.historyName||props.material)+' · '+(t('历史版本 {n}').replace('{n}',props.historyRevision)):
       (detail?.material?.name||props.material)+' · '+t(terms.materialArchive),

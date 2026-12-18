@@ -1,0 +1,253 @@
+"""Conservative, local-only A18 screen of one submitted homogeneous material revision."""
+from collections import OrderedDict
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from unicodedata import normalize
+
+
+def _read_pdf(kind):
+    """Extract only the evidence needed here, in a resource-limited process."""
+    if sys.platform != "win32":
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (384*1024**2,)*2)
+        resource.setrlimit(resource.RLIMIT_CPU, (9,9))
+    from files import MAX_REPORT_BYTES
+    from msds_dates import read_dates
+    from msds_review import _extract
+    from pypdf import PdfReader
+    from reports import _image_only_page
+    from rohs_identity import text_identity
+
+    pdf = PdfReader(BytesIO(sys.stdin.buffer.read(MAX_REPORT_BYTES+1)),strict=True)
+    if pdf.is_encrypted or not 1<=len(pdf.pages)<=60:
+        return
+    pages = []
+    size = 0
+    for i,page in enumerate(pdf.pages,1):
+        if _image_only_page(page) or page.get("/Annots") or list(page.cropbox)!=list(page.mediabox):
+            return
+        text = page.extract_text(extraction_mode="layout",layout_mode_space_vertically=False) or ""
+        size += len(text)
+        if size>500000 or not text.strip() or "\ufffd" in text:
+            return
+        counts = re.findall(r"(?:Page\s*|第\s*)(\d+)\s*(?:of|/|页\s*[,，]?\s*共)\s*(\d+)",text,re.I)
+        if not counts or any((int(a),int(b))!=(i,len(pdf.pages)) for a,b in counts):
+            return
+        pages.append((i,text,text))
+    result = dict(identity=text_identity(pages),pages=len(pages))
+    if kind=="MSDS":
+        result.update(dates=read_dates(pages),records=_extract([(i,text) for i,text,_ in pages]))
+    else:
+        text = "\n".join(p[1] for p in pages)
+        result["accredited"] = bool(re.search(r"\bISO\s*/\s*IEC\s*17025\b",text,re.I)
+                                    and re.search(r"\bCNAS\s+L\d{3,8}\b",text,re.I)
+                                    and not re.search(r"not accredited|未[获通]过?认可|不在认可范围",text,re.I))
+    print(json.dumps(result,ensure_ascii=True))
+
+
+if __name__=="__main__" and sys.argv[1:] in (["--read","MSDS"],["--read","TEST"]):
+    _read_pdf(sys.argv[2])
+    sys.exit(0)
+
+
+import a17_policy
+import a18_policy
+import flow_review
+import flow_review_archive
+from certification_screen import _reading_issue, _sources
+from core import COMPANY, Problem, checked_reports, material_rules, one, require, rows, rule_detail, standards_for
+from engineer_report import _unit, review_report
+from files import evidence_bytes
+from reports import ROHS_KEYS, rohs_not_detected, test_key
+from supplier_interpretation import report_conclusion_status
+import workflow
+
+
+ACTOR = "GPM自动审核"
+_CACHE = OrderedDict()
+
+
+def _document(db, report):
+    # checked_reports already revalidated the bytes. Keep only bounded structured results,
+    # so the locked recheck does not need to start another PDF reader.
+    key = (report["kind"],report["sha"])
+    if key not in _CACHE:
+        process = subprocess.run([sys.executable,str(Path(__file__).resolve()),"--read",report["kind"]],
+                                 input=evidence_bytes(db,report["id"]),stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL,timeout=12,check=False)
+        require(not process.returncode and 0<len(process.stdout)<=131072,
+                report["kind"]+" 原件页码、完整性或文字层需人工核实")
+        _CACHE[key] = json.loads(process.stdout)
+        if len(_CACHE)>64:
+            _CACHE.popitem(last=False)
+    return _CACHE[key]
+
+
+def _name(value):
+    return re.sub(r"[\s()\-‐‑–—]","",normalize("NFKC",value or "").casefold())
+
+
+def _identity(m, fields, kind):
+    for key, label, wanted in (("supplier_name","均质供应商",m["maker"]),("sample_model","型号",m["model"]),
+                               ("sample_name","名称",m["name"])):
+        value = fields.get(key) or (fields.get("material_name") if key=="sample_name" else None) or {}
+        require(_name(wanted) and _name(value.get("value"))==_name(wanted) and value.get("page")==1,
+                kind+" 的"+label+"缺失或与填报不一致")
+    if fields.get("material_name"):
+        require(_name(fields["material_name"]["value"])==_name(m["name"]),kind+" 原材料名称需核实")
+
+
+def _msds(db,m,report,composition):
+    source = _document(db,report)
+    _identity(m,source["identity"],"MSDS")
+    require(source["dates"].get("issued",{}).get("value")==report["issued"],"MSDS 生效日期缺失或不一致")
+    records = source["records"]
+    require(0<len(records)<100 and len(records)==len(composition),"MSDS 成分明细不完整或条数不一致")
+    seen = set()
+    for row in records:
+        cas = row["cas"]
+        require(not row["issues"] and not row["component_table"] and row["mass_basis"]
+                and not row.get("non_mass_basis") and not row.get("component"),"MSDS 成分或质量基准需核实")
+        require(workflow.cas_ok(cas) and cas not in seen and cas in composition,"MSDS 成分 CAS 缺失、重复或不一致")
+        seen.add(cas)
+        declared = composition[cas]
+        require(_name(row["name"]) and _name(row["name"]) in
+                {_name(declared[k]) for k in ("name","name_zh","name_en")}, "MSDS 物质名称与 CAS 主数据不一致")
+        percent = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%(?:\s*(?:w/w|m/m))?",row["content"],re.I)
+        require(percent and Decimal(percent[1])*10000==Decimal(str(declared["ppm"])),
+                "MSDS 含量为区间、单位不明或与申报占比不一致")
+
+
+def _test(db,m,report):
+    result = review_report(db,report,date.today().isoformat())
+    auth = result["third_party"]
+    require(auth["status"] in ("IDENTICAL","STAMP_VERIFIED") and not auth["pending"] and not auth["blocking"],
+            "RoHS 尚未与机构原件核验一致")
+    original = _sources(db,[report["id"]])[report["id"]]
+    require(not original["claimed"],"涉及豁免条款，须人工核实")
+    require(result["has_reading"] and not result["differences"] and not result["missing_items"]
+            and not result["blockers"] and not result["needs_note"] and not result["remarks"],
+            "RoHS 识别不完整、存在差异或需核实的说明")
+    issue = _reading_issue(original,result)
+    require(not issue,issue)
+    summary = json.loads(original["summary_json"])
+    require(not summary.get("additional_readings") and len(summary.get("available_samples") or [])<=1,
+            "多样品或附加检测项需人工核对")
+    fields = summary["fields"]
+    _identity(m,fields,"RoHS 识别")
+    require(_name(fields["issuer"]["value"]) and _name(fields["issuer"]["value"])!=_name(m["maker"]),
+            "检测机构与制造商相同或无法辨别，需人工核实")
+    # RoHS has no overall result input on the supplier form. The original must explicitly pass.
+    require(report_conclusion_status(fields.get("conclusion",{}).get("value"))=="pass"
+            and (not result["conclusion"] or report_conclusion_status(result["conclusion"])=="pass"),
+            "RoHS 报告结论不完整或不一致")
+    document = _document(db,report)
+    require(document["accredited"],"未能从已验真报告确认实验室认可标识")
+    _identity(m,document["identity"],"RoHS 原件")
+    require(all(0<f["page"]<=document["pages"] for f in fields.values()),"RoHS 原件字段页码需核实")
+    values = json.loads(report["values_json"])
+    require(set(values)==set(ROHS_KEYS) and len(summary["readings"])==len(ROHS_KEYS),"RoHS 十项未完整对应")
+    for reading in summary["readings"]:
+        key = test_key(reading["key"])
+        require(reading["page"]<=document["pages"] and _unit(reading.get("unit"))=="ppm"
+                and _unit(reading.get("source_unit") or reading["unit"])=="ppm","RoHS 结果页码或单位不明确")
+        raw = str(reading.get("raw") or "").strip()
+        if rohs_not_detected(key,values[key]):
+            require(rohs_not_detected(key,raw),"RoHS 未检出原文需核实")
+        else:
+            require(re.fullmatch(r"\d+(?:\.\d+)?",raw) and Decimal(raw)==Decimal(str(values[key])),
+                    "RoHS 原始读数与填报不符或有未确认限定符")
+    return values
+
+
+def _screen(db,m):
+    mid,rev = m["id"],m["revision"]
+    workflow.material_basics(m)
+    require(not one(db,"select 1 from gate where supplier=? and frozen=1",m["supplier"])
+            and not one(db,"select 1 from supplier_master where code=? and active=0",m["supplier"]),
+            "供应商已冻结或停用")
+    require(not one(db,"select 1 from flow_rectification where subject='material' and ref=?",flow_review.subject(m)[1]),
+            "本轮涉及整改，需人工核实")
+    rules,versions,gaps = standards_for(db,COMPANY)
+    require(not gaps and versions=={COMPANY:"A18"} and [r[3] for r in rules]==a18_policy.company_standard()["rules"],
+            "公司 A18 受控判据不完整")
+    require(a17_policy._key(m["class"]) in ("金属","不锈钢","玻璃","陶瓷","玻璃陶瓷","塑胶","橡胶"),
+            "该类别的适用范围或最终测试形态需人工核对")
+    event = one(db,"""select * from flow_review_archive where subject='material' and ref=? and supplier=?
+                      order by id desc limit 1""",mid,m["supplier"])
+    submitted = flow_review_archive._verified(event)["snapshot"]["materials"][mid]
+    require(event["action"]=="submit" and event["revision"]==rev and submitted["state"]=="REVIEW",
+            "本轮供应商送审归档缺失")
+    current = flow_review_archive._contents(db,m)["materials"][mid]
+    for key in ("id","name","maker","model","class","revision","supplier","composition","attachments","surveys"):
+        require(current[key]==submitted[key],"送审后的材料或附件已变化")
+    require(not current["surveys"] and set(current["reports"])==set(submitted["reports"])=={"TEST","MSDS"}
+            and all(f["slot"]=="primary" for f in current["attachments"]),
+            "补充报告、专项要求或报告缺件须人工核实")
+    for kind,record in current["reports"].items():
+        require(all(record.get(k)==submitted["reports"][kind].get(k)
+                    for k in ("id","sha","number","issued","expires","values_json","issuer","conclusion","sample","exemptions")),
+                "本轮报告或申报内容已变更")
+    reports,issues = checked_reports(db,mid,rev,{})
+    require(not issues,"；".join(issues))
+    workflow.check_optional_reports(db,mid,rev)
+    composition = {row["cas"]:row for row in rows(db,"""select c.cas,c.ppm,k.name,l.name_zh,l.name_en
+                   from composition c join chemical k on k.cas=c.cas left join chemical_labels l on l.cas=c.cas
+                   where c.material=? and c.revision=?""",mid,rev)}
+    require(composition and all(r["ppm"]>0 and workflow.cas_ok(cas) for cas,r in composition.items())
+            and sum(Decimal(str(r["ppm"])) for r in composition.values())==1000000,
+            "申报 CAS 或成分含量待核实，须合计 100%")
+    values = _test(db,m,reports["TEST"])
+    # Even where A18 only requires four metals, never ignore a problematic voluntary result.
+    for _,_,_,rule in rules:
+        if rule["substances"][0] in ("PBB","PBDE","DEHP","DBP","BBP","DIBP"):
+            require(rule_detail(rule,values,reports["TEST"],accept_rohs_nd=True)["verdict"]=="PASS",
+                    "RoHS 十项中存在超限或需核实的读数："+rule["substances"][0])
+    # A standalone material has no guaranteed end use. All candidate A18 uses must pass.
+    for use in a18_policy.applications_for(m["class"]):
+        details = material_rules(rules,m["class"],{"test":values,"composition":{k:v["ppm"] for k,v in composition.items()}},
+                                 {"test":reports["TEST"],"composition":reports["MSDS"]},mid,rev,a17_application=use)
+        require(details and all(row["verdict"]=="PASS" and not row.get("required_scopes") for row in details),
+                "A18 检测或成分判据未全部符合，需核对"+use+"用途")
+    _msds(db,m,reports["MSDS"],composition)
+    return {k:v["id"] for k,v in reports.items()}
+
+
+def review_material(db, material_id, *, apply=False):
+    """The applying caller holds the application write lock. Never approve against a prior preview."""
+    m = one(db,"select * from material where id=? and state='REVIEW'",material_id)
+    if not m:
+        return dict(status="SKIPPED",reasons=["材料不在待审核状态"])
+    stage = flow_review.stage(db,m)
+    if not stage or not stage["round_token"] or stage["started_at"] is not None:
+        return dict(status="SKIPPED",reasons=["送审轮次不存在或已有员工开始审核"])
+    try:
+        evidence = _screen(db,m)
+    except Problem as exc:
+        return dict(status="MANUAL",reasons=[str(exc)])
+    except (ValueError,TypeError,KeyError,AttributeError,InvalidOperation,OSError,subprocess.TimeoutExpired):
+        return dict(status="MANUAL",reasons=["原件或识别数据无法完整核实"])
+    if not apply:
+        return dict(status="ELIGIBLE",reasons=[])
+    db.execute("savepoint material_auto_publish")
+    try:
+        moved = db.execute("""update flow_review_stage set reviewer=? where subject=? and ref=? and round_token=?
+                               and started_at is null""",(ACTOR,*flow_review.subject(m),stage["round_token"]))
+        require(moved.rowcount==1,"送审批次已变化")
+        workflow.apply(db,"approve",dict(material=material_id,revision=m["revision"],expected_round=stage["round_token"],
+                       automatic=True,policy="A18",evidence=evidence,previous_reviewer=stage["reviewer"]),
+                       dict(role="reviewer",name=ACTOR,supplier=""))
+    except Exception as exc:
+        db.execute("rollback to savepoint material_auto_publish")
+        if isinstance(exc,Problem):
+            return dict(status="MANUAL",reasons=[str(exc)])
+        raise
+    finally:
+        db.execute("release savepoint material_auto_publish")
+    return dict(status="PUBLISHED",reasons=[])

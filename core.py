@@ -208,6 +208,9 @@ def task_new(db, item, supplier, kind, reason, d):
     task_id = db.execute("""insert into task(item,supplier,kind,mpn,brand,order_no,line,reason,issued,due)
                             values(?,?,?,?,?,?,?,?,?,?)""", (item, supplier, kind, mpn, brand,
                             d.get("order_no"), d.get("line"), reason,issued.isoformat(),due.isoformat())).lastrowid
+    if kind != "环保调查":
+        from task_number import assign_task_number
+        assign_task_number(db, task_id)
     notify(db, "任务下发", task_id, supplier)
     return task_id
 

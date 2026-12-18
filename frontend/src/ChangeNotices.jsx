@@ -1,6 +1,6 @@
 import React,{useEffect,useId,useRef,useState} from 'react';
 import {useCatalog} from './Catalog';
-import {api} from './domain';
+import {api,taskFlowNumber} from './domain';
 import {useSupplierText} from './SupplierLanguage';
 import {Btn,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 
@@ -23,6 +23,7 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
   const flowState=value=>t(value==='已关闭'?'已办结':value);
   const [note,setNote]=useState(''),[extra,setExtra]=useState(''),[customer,setCustomer]=useState(''),[receipt,setReceipt]=useState('');
   const current=list?.records.find(r=>r.id===id);
+  const taskNumbers=current?.tasks?.length&&new Map((data.tasks||[]).map(task=>[String(task.id),taskFlowNumber(task,'#')]));
   const itemList=useId(),detail=useRef(null);
   const catalog=useCatalog('items',{q:form.item},canEdit&&!!form.item.trim());
   const evaluating=!!current&&['待评估','待重认证'].includes(current.state);
@@ -111,7 +112,7 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
             '\n下发后供应商会收到待办，并可能收到邮件。'))return;
           save('issue',{id});
         }}>下发重认证任务</Btn>}
-        {!!current.tasks?.length&&<p>关联重认证任务　{current.tasks.map(i=>'#'+i).join('、')}</p>}
+        {!!current.tasks?.length&&<p>关联重认证任务　{current.tasks.map(i=>taskNumbers.get(String(i))||'#'+i).join('、')}</p>}
         {!!current.assessment?.confirmed_customers?.length&&<Table rows={current.assessment.confirmed_customers.map(name=>({customer:name,
           reference:current.notifications?.[name]?.reference||'待通知'}))} cols={['customer','reference']} columnLabels={{reference:'客户通知凭据'}}/>}
         {canEdit&&current.state==='重认证中'&&<>{!!current.assessment?.confirmed_customers?.length&&<form className="admin-form" onSubmit={e=>{e.preventDefault();save('notify',{id,customer,reference:receipt})}}>

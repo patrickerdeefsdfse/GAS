@@ -23,6 +23,7 @@ from upload_gateway import check_upload, upload_payload, upload_route
 from flask import Flask, Response, g, jsonify, request, send_file, session
 from werkzeug.exceptions import HTTPException
 from auth_sessions import LIFETIME_SECONDS, new_session, revoke_session, session_is_active
+from portal_ports import check_entry, portal_mode, register_portals, role_allowed
 from core import (ROOT, COMPANY, Problem, assess, audit, bom_sources, catalog_links, connect, hide_internal_actors, initialize, js, one, require, rows, string)
 from workflow import apply, get_material
 from delivery import impact, package, spreadsheet
@@ -131,7 +132,12 @@ def app_for(path, ticket=None):
                       SESSION_REFRESH_EACH_REQUEST=False)
     if app.config["AUTH_MODE"] not in ("local","iam_supplier"):
         raise RuntimeError("ENV_AUTH_MODE 配置无效")
+    register_portals(app)
     initialize(path)
+    from flow_review import assign_pending_reviewers
+    with closing(connect(path)) as db, db:
+        db.execute("begin immediate")
+        assign_pending_reviewers(db)
     from iam_auth import active_employee, register_iam
     register_iam(app, path)
     from erp_v2_http import register_erp_v2
@@ -168,6 +174,9 @@ def app_for(path, ticket=None):
     @app.before_request
     def before():
         start_request()
+        refusal = check_entry()
+        if refusal is not None:
+            return refusal
         if request.blueprint == "erp_v2" or (request.endpoint is None and request.path.startswith("/api/erp/v2/")):
             return  # v2 validates its own service token, independent of browser sessions and v1 mode.
         if request.endpoint in ("legacy_sync", "erp_get_token"):
@@ -224,6 +233,9 @@ def app_for(path, ticket=None):
             if session.get("name"):
                 session.clear()
             return jsonify(error="请登录"),401
+        if not role_allowed(user["role"]):
+            session.clear()
+            return jsonify(error="请从对应的登录入口重新登录"),401
         production = app.config["AUTH_MODE"] == "iam_supplier"
         if (production or session.get("sid")) and not session_is_active(g.db,user["name"],session.get("sid")):
             session.clear()
@@ -370,10 +382,12 @@ def app_for(path, ticket=None):
     @app.get("/api/auth/options")
     def auth_options():
         from iam_auth import get_iam_options
-        options=get_iam_options()
+        mode=portal_mode()
+        options=get_iam_options() if mode!="supplier" else {}
         return jsonify(mode=app.config["AUTH_MODE"],iam_configured=bool(options.get("configured")),
-                       supplier_verification_mail_configured=verification_mail_configured(),
-                       iam_login_url="/api/iam/login",iam_message=options.get("message",""))
+                       supplier_verification_mail_configured=mode!="employee" and verification_mail_configured(),
+                       iam_login_url="/api/iam/login" if mode!="supplier" else "",iam_message=options.get("message",""),
+                       **({"portal_mode":mode} if mode else {}))
 
     @app.get("/api/monitoring")
     def monitoring_log():
@@ -393,13 +407,17 @@ def app_for(path, ticket=None):
     @app.post("/api/login")
     def login():
         d=request.get_json()
+        if portal_mode()=="employee" and d.get("entry")=="supplier":
+            return jsonify(error="请从供应商入口登录"),403
         if "ticket" in d:
+            if portal_mode()=="supplier":
+                return jsonify(error="此入口仅允许供应商登录"),403
             require(app.config["AUTH_MODE"]=="local","公司员工请通过 IAM 登录")
             exp=tickets.pop(d["ticket"],0)
             require(exp>time.monotonic() and request.remote_addr in ("127.0.0.1","::1"),"本机登录链接已失效")
             name="本机试用"
-            row=one(g.db,"select credential_version from account where name=? and enabled=1",name)
-            require(row,"本机试用账号不可用")
+            row=one(g.db,"select credential_version,role from account where name=? and enabled=1",name)
+            require(row and role_allowed(row["role"]),"本机试用账号不可用")
         else:
             name, password = d.get("name",""), d.get("password","")
             require(isinstance(name,str) and "\x00" not in name and isinstance(password,str) and 0<len(name)<=200,
@@ -425,7 +443,7 @@ def app_for(path, ticket=None):
             if not 0<len(password)<=1024:
                 return jsonify(error=failure_tip),401
             digest=hashlib.pbkdf2_hmac("sha256",password.encode(),bytes(row["salt"]) if row else bytes(16),310000)
-            if not row or not hmac.compare_digest(bytes(row["digest"]),digest) or not row["enabled"]:
+            if not row or not hmac.compare_digest(bytes(row["digest"]),digest) or not row["enabled"] or not role_allowed(row["role"]):
                 return jsonify(error=failure_tip),401
             if app.config["AUTH_MODE"]=="iam_supplier":
                 supplier_entry=row["role"]=="supplier" and row["name"]==row["supplier"]
@@ -516,13 +534,27 @@ def app_for(path, ticket=None):
         result=detail(g.db,string(request.args,"supplier"))
         return jsonify(result) if result else (jsonify(error="未找到该供应商"),404)
 
+    def delivery_notices(db):
+        from notification_worker import notice_owners
+        notices=rows(db,"""select n.*,d.attempts,d.retry_at,d.sent_at,d.last_error from notice n
+                           left join notice_delivery d on d.notice_id=n.id order by n.id desc limit 200""")
+        notice_owners(db,notices)
+        return notices
+
+    @app.get("/api/admin/notice-deliveries")
+    def read_notice_deliveries():
+        if not employee() or g.erp_scope:
+            return jsonify(error="仅公司员工可查看通知投递记录"),403
+        return jsonify(notices=delivery_notices(g.db))
+
     @app.get("/api/overview")
     def overview():
         if g.erp_scope or app.config["AUTH_MODE"]=="iam_supplier" and session.get("auth_method")=="service":
             return jsonify(user=g.user,today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat())
         db=g.db
         scoped=g.user["role"]=="supplier"
-        slim=employee() and request.args.get("slim")=="1"
+        # IAM browser requests default to the paged catalog even without a query string.
+        slim=employee() and request.args.get("slim","1" if app.config["AUTH_MODE"]=="iam_supplier" else "0")=="1"
         suffix=" where supplier=?" if scoped else ""
         args=[g.user["supplier"]] if scoped else []
         tasks=portal.task_list(db,g.user["supplier"] if scoped else None)
@@ -592,13 +624,9 @@ def app_for(path, ticket=None):
                 order_events=recent_events(db,("order",)),change_events=recent_events(db,("change","revision")),
                 rules=rows(db,"select customer,version,anchor,active,rules from standard order by active desc,customer,version"),sla=rows(db,"select * from sla"),
                 templates=published_templates(db),
-                notices=rows(db,"""select n.*,d.attempts,d.retry_at,d.sent_at,d.last_error from notice n
-                                   left join notice_delivery d on d.notice_id=n.id order by n.id desc limit 200"""),
+                notices=[] if slim else delivery_notices(db),
                 audits=rows(db,"select id,created,actor,action from audit order by id desc limit 80"),
                 assessments=rows(db,"select id,item,customer,created,verdict from assessment order by id desc limit 200"))
-        if out.get("notices"):
-            from notification_worker import notice_owners
-            notice_owners(db,out["notices"])
         return jsonify(out)
 
     def report_sample_proof(source_sha, sample):
@@ -672,6 +700,8 @@ def app_for(path, ticket=None):
 
     from iam_directory import register_iam_directory
     register_iam_directory(app,role_admin)
+    from supplier_suggestions import register_suggestions
+    register_suggestions(app,role_admin)
     from rd_config import register_rd_config
     register_rd_config(app,role_admin,authorize_account)
     from erp_pending_review import register_pending_review
@@ -1600,6 +1630,8 @@ def app_for(path, ticket=None):
                  "events":[e for e in events if e["revision"]==rev]}
                 for rev in sorted(discarded,reverse=True)]
         files=retained(files)
+        from supplemental_results import attach_use_notes
+        attach_use_notes(g.db,files)
         from reports import add_library_status, effective_expiry
         from supplier_interpretation import saved_summary
         from substances import material_components

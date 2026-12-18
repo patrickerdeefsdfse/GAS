@@ -1,0 +1,127 @@
+"""Synthetic PDF pairs and review records. No network access or production material."""
+import base64
+from contextlib import closing
+from datetime import date
+import json
+from unittest.mock import patch
+
+import a18_policy
+from core import Problem, connect, one
+from material_auto import ACTOR, review_material
+from reports import ROHS_KEYS, max_expiry
+from test_workflows import MATERIAL, SUPPLIER, WorkbenchCase
+from test_supplier_draft import text_pdf
+
+
+class MaterialAutoTests(WorkbenchCase):
+    def prepare(self, *, content="100%", model="CU101", verified=True, accreditation=True, dehp="ND"):
+        self.act("standard", a18_policy.company_standard())
+        self.act("chemical", {"cas":"7440-50-8", "name":"Copper"})
+        self.act("material", {"material":MATERIAL, "name":"Copper", "class":"metal", "maker":"Demo Metals",
+                              "model":"CU101", "supplier":SUPPLIER}, "vendor")
+        self.act("composition", {"material":MATERIAL, "cas":"7440-50-8", "ppm":1000000}, "vendor")
+        today = date.today().isoformat()
+        cover = ["Page 1 of 1", "Product name: Copper", "Model: CU101", "Supplier: Demo Metals", "Issue date: "+today]
+        msds = [x.replace("CU101",model) for x in cover] + [
+            "3. Composition / information on ingredients", "Chemical name      CAS number   Content (wt %)",
+            "Copper             7440-50-8    "+content, "4. First aid measures"]
+        values = dict.fromkeys(ROHS_KEYS,"ND")
+        values["DEHP"] = dehp
+        test = cover+["Test Report No.: SYNTHETIC-R","Testing Laboratory: Synthetic Labs",
+                     "ISO/IEC 17025   CNAS L12345" if accreditation else "No accreditation",
+                     "Conclusion: Pass"]+[f"{k}: {v} ppm" for k,v in values.items()]
+        for kind,lines,number in [("TEST",test,"SYNTHETIC-R"),("MSDS",msds,"SYNTHETIC-S")]:
+            eid = self.act("evidence", {"material":MATERIAL, "kind":kind, "number":number, "filename":number+".pdf",
+                "data":base64.b64encode(text_pdf(lines)).decode(), "issued":today, "expires":max_expiry(kind,today),
+                "values": values if kind=="TEST" else {}}, "vendor")["id"]
+            if kind=="TEST":
+                self.report = eid
+        with closing(connect(self.database)) as db, db:
+            row = one(db, "select * from evidence where id=?", self.report)
+            db.execute("""insert into report_metadata(evidence_id,issuer,conclusion) values(?,?,?)
+                on conflict(evidence_id) do update set issuer=excluded.issuer,conclusion=excluded.conclusion""",
+                       (self.report, "Synthetic Labs", "Pass"))
+            fields = dict(number=row["number"], issued=today, issuer="Synthetic Labs", sample_name="Copper",
+                          sample_model="CU101", supplier_name="Demo Metals", conclusion="Pass")
+            self.summary = dict(version="1.5", source_sha=row["sha"], kind="TEST", sample="", available_samples=[],
+                fields={key:dict(value=value,page=1) for key,value in fields.items()},
+                spec_check=dict(standard="A18", source_sha=a18_policy.SHA256, status="checked", hits=[]),
+                preliminary=dict(status="pass", reasons=[]),
+                readings=[dict(key=k,raw=str(v),value=v,unit="ppm",page=1) for k,v in values.items()])
+            db.execute("insert into supplier_report_reading(evidence_id,summary_json) values(?,?)",
+                       (self.report,json.dumps(self.summary)))
+            if verified:
+                db.execute("""insert into evidence_pdf_comparison(evidence_id,sha,version,status,official_sha,
+                    reference,details,actor,created_at) select id,sha,1,'IDENTICAL',sha,'测试回执','{}','review',
+                    '2026-12-17' from evidence where id=?""",(self.report,))
+        self.act("submit", {"material":MATERIAL}, "vendor")
+
+    def test_verified_pair_preview_publish_and_repeat(self):
+        self.prepare()
+        with closing(connect(self.database)) as db, db:
+            db.execute("begin immediate")
+            count = one(db, "select count(*) as n from notice")
+            self.assertEqual(review_material(db,MATERIAL), dict(status="ELIGIBLE",reasons=[]))
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+            self.assertEqual(review_material(db,MATERIAL,apply=True), dict(status="PUBLISHED",reasons=[]))
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"], "SKIPPED")
+            self.assertTrue(one(db,"select 1 from material_revision where material=?",MATERIAL))
+            self.assertTrue(one(db,"select 1 from flow_review_archive where action='approve' and actor=?",ACTOR))
+            self.assertTrue(one(db,"select 1 from audit where action='approve' and actor=?",ACTOR))
+            self.assertFalse(one(db,"select 1 from account where name=?",ACTOR))
+            self.assertEqual(count,one(db, "select count(*) as n from notice"))
+
+    def assert_manual(self):
+        with closing(connect(self.database)) as db, db:
+            db.execute("begin immediate")
+            result = review_material(db,MATERIAL,apply=True)
+            self.assertEqual(result["status"],"MANUAL",result)
+            self.assertTrue(result["reasons"])
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+
+    def test_unverified_requires_human(self):
+        self.prepare(verified=False)
+        self.assert_manual()
+
+    def test_msds_range_requires_human(self):
+        self.prepare(content="90% - 100%")
+        self.assert_manual()
+
+    def test_msds_different_model_requires_human(self):
+        self.prepare(model="CU102")
+        self.assert_manual()
+
+    def test_missing_accreditation_requires_human(self):
+        self.prepare(accreditation=False)
+        self.assert_manual()
+
+    def test_excess_optional_phthalate_on_metal_never_passes(self):
+        self.prepare(dehp=150)
+        self.assert_manual()
+
+    def test_reading_incomplete_tampered_disputed_or_exemption_requires_human(self):
+        self.prepare()
+        with closing(connect(self.database)) as db, db:
+            s = self.summary
+            for update in (dict(source_sha="stale"),dict(unread_pages=[1]),
+                        dict(readings=s["readings"][:-1]),
+                        dict(fields={k:v for k,v in s["fields"].items() if k!="conclusion"}),
+                        dict(readings=[dict(r,value=5000) if r["key"]=="Pb" else r for r in s["readings"]]),
+                        dict(fields={**s["fields"],"sample_model":dict(value="OTHER",page=1)}),
+                        dict(spec_check={**s["spec_check"],"hits":[dict(type="exemption")]})):
+                with self.subTest(changed=list(update)):
+                    db.execute("update supplier_report_reading set summary_json=? where evidence_id=?",
+                               (json.dumps({**s,**update}),self.report))
+                    self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"MANUAL")
+
+    def test_rollback_keeps_reviewer_and_human_takeover_blocks_auto(self):
+        self.prepare()
+        with closing(connect(self.database)) as db, db:
+            db.execute("begin immediate")
+            before = one(db,"select * from flow_review_stage where subject='material'")
+            with patch("material_auto.workflow.apply",side_effect=Problem("无法通过")) as action:
+                self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"MANUAL")
+                action.assert_called_once()
+            self.assertEqual(before,one(db,"select * from flow_review_stage where subject='material'"))
+            db.execute("update flow_review_stage set started_at=? where subject='material'",("2026-12-18",))
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"SKIPPED")

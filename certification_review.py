@@ -139,7 +139,8 @@ def review_data(db,task,*,checked=None):
         issues.insert(0,"公司 A18 审核标准当前不可用，请联系标准维护人员")
     if not materials and not issues:
         issues.append("请先关联本次认证的均质材料和报告")
-    issues,points=_unique(issues),_unique(points)
+    material_blockers=checks["material_blockers"]
+    issues,points=_unique(material_blockers+issues),_unique(points)
     count=len(materials)
     verdict="FAIL" if issues else "PENDING" if points else "PASS"
     checks.update(materials=materials,verdict=verdict)
@@ -154,11 +155,13 @@ def review_data(db,task,*,checked=None):
     exemption_note=_excerpt(used,2)
     if len(used)>2:
         exemption_note+=f"；另有 {len(used)-2} 种材料沿用了豁免，详见材料分析"
-    summary=_display_text(count,issues,points,rohs_note)
+    summary=("请先审核通过本轮全部均质材料。"+_excerpt(material_blockers,2)
+             if material_blockers else _display_text(count,issues,points,rohs_note))
     if exemption_note:
         summary+=exemption_note+"。"
     review=dict(task_id=task["id"],standard="A18",rohs_result_note=rohs_note,exemption_note=exemption_note,summary=summary,
-                can_approve=submitted,blocking_reasons=issues,review_points=points,
+                can_approve=submitted and not material_blockers,material_blockers=material_blockers,
+                blocking_reasons=issues,review_points=points,
                 return_reason=_supplier_return_reason(materials),
                 decision_token=hashlib.sha256(fingerprint.encode()).hexdigest(),round_token=round_token,
                 material_count=count,materials=materials)

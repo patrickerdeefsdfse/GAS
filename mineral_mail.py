@@ -1,6 +1,7 @@
 """Resolve live supplier mineral notices and schedule deadline reminders."""
 from datetime import date, datetime, timedelta, timezone
 import json
+import os
 from urllib.parse import urlencode
 
 from core import business_mail_contacts_for, notify, one, rows
@@ -14,7 +15,8 @@ OVERDUE = "矿产调查逾期催办"
 PLAN_DUE="矿产调查移除计划到期提醒"
 PLAN_LATE="矿产调查移除计划逾期催办"
 KINDS = (ISSUED, RETURNED, CORRECTION, DUE, OVERDUE, PLAN_DUE, PLAN_LATE)
-PORTAL = "https://gpm.megmeet.com:7443/"
+PORTAL = ("https://gpm.megmeet.com:7442/" if os.environ.get("ENV_GPM_SPLIT_PORTS")=="1"
+          else "https://gpm.megmeet.com:7443/")
 ALL_TASKS = """select t.*,s.name supplier_name,coalesce(nullif(t.correction_due,''),t.due) deadline
           from mineral_task t join supplier_master s on s.code=t.supplier and s.active=1
           """

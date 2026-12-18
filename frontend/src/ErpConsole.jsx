@@ -1,5 +1,5 @@
 import Pager from './Pager';
-import {CatalogTable} from './Catalog';
+import {CatalogControls,CatalogTable,useCatalog} from './Catalog';
 import ErpPendingReview from './ErpPendingReview';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,decode,terms} from './domain';
@@ -7,7 +7,7 @@ import {Btn,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 
 const coreKinds={suppliers:'供应商',items:'物料',sources:'供货关系',bom:'BOM',orders:'订单事件'};
 const kinds={...coreKinds,manufacturers:'制造商及型号',processes:'供货工艺关系'};
-const views={batches:'批次回执',legacy:'旧接口收件箱',...coreKinds};
+const views={batches:'批次回执',legacy:'旧接口收件箱',suppliers:'供应商',items:'物料与供货、BOM',orders:'订单事件'};
 const statuses={APPLIED:'已写入',PROCESSED:'全部处理完成',PARTIAL:'部分失败',ERROR:'处理失败',
   OPEN:'已关联认证流程',REUSED:'复用已有认证',SKIPPED:'已跳过',PENDING:'已收件，待处理'};
 const catalogKeys={manufacturers:['item','manufacturer_code','model_code'],
@@ -156,9 +156,6 @@ function batchRow(batch) {
 function overviewRows(data,view) {
   switch(view) {
     case 'suppliers':return (data.suppliers||[]).map(row=>withScope({...row,supplier_code:row.code},sampleKey(row.code)));
-    case 'items':return (data.items||[]).map(row=>withScope({...row,item:row.code},sampleKey(row.code)));
-    case 'sources':return (data.relations||[]).map(row=>withScope(row,sampleKey(row.item,row.supplier)));
-    case 'bom':return (data.boms||[]).map(row=>withScope(row,sampleKey(row.project,row.bom)));
     case 'orders':return (data.order_events||[]).map(event=>{
       const payload=decode(event.payload,{}),result=decode(event.result,{});
       return withScope({...payload,event_id:event.id,occurred_at:event.occurred_at,
@@ -170,8 +167,7 @@ function overviewRows(data,view) {
 }
 
 const overviewColumns={suppliers:['supplier_code','name','active','address','source','synced_at'],
-  items:['item','description'],sources:['item','supplier','mpn','brand','active','exempt'],
-  bom:['project','bom'],orders:['order_no','line','item','supplier','mpn','brand','outcome','task','reason','event_id','occurred_at']};
+  orders:['order_no','line','item','supplier','mpn','brand','outcome','task','reason','event_id','occurred_at']};
 const mobileOverview={...overviewColumns,suppliers:['supplier_code','name','active','address'],
   orders:['order_no','line','item','supplier','outcome','task','reason']};
 
@@ -207,6 +203,55 @@ function BomDetails({loaded}) {
   </>;
 }
 
+function ItemDetails({code,scope}) {
+  const sources=useCatalog('relations',{scope,item:code});
+  const boms=useCatalog('boms',{scope,linked_item:code});
+  const [picked,pick]=useState(null),[retry,setRetry]=useState(0);
+  const selected=boms.rows.find(r=>r.project===picked?.project&&r.bom===picked?.bom);
+  const detail=useErpRead(selected?'/api/bom/sources?'+new URLSearchParams({project:selected.project,bom:selected.bom}):null,retry);
+  return <div className="erp-item-detail">
+    <h3>供货关系 · {code}</h3>
+    {!sources.loading&&!sources.error&&<Table label="供货关系" rows={sources.rows} cols={['supplier','brand','mpn','active','exempt']}
+      {...sources.tableFilters} empty="当前范围内没有该物料的供货关系。"/>}
+    <CatalogControls catalog={sources}/>
+    <h3>关联 BOM</h3>
+    {!boms.loading&&!boms.error&&<Table label="关联 BOM" rows={boms.rows} cols={['project','bom','is_parent']}
+      {...boms.tableFilters} columnLabels={{is_parent:'物料位置'}} empty="当前范围内没有关联 BOM。"
+      renderCell={(key,row)=>key==='is_parent'?(row.is_parent?'母件':'子件'):key==='bom'?
+        <Btn link aria-expanded={row===selected} onClick={()=>pick(row===selected?null:row)}>{row.bom}</Btn>:null}/>}
+    <CatalogControls catalog={boms}/>
+    {selected&&<section aria-label="BOM 成员">
+      <div className="toolbar"><h3>{selected.project} · {selected.bom} 成员</h3>
+        <Btn quiet onClick={()=>pick(null)}>收起成员</Btn></div>
+      <BomDetails loaded={detail}/>
+      {detail.error&&<Btn quiet onClick={()=>setRetry(n=>n+1)}>重试读取</Btn>}
+    </section>}
+  </div>;
+}
+
+const lookups=[['item','物料编码或名称'],['relation','供应商、品牌或厂家型号'],['bom','项目或 BOM 编号']];
+function ItemLinks({scope}){
+  const [lookup,setLookup]=useState('item'),[q,setQ]=useState(''),[expanded,expand]=useState(null);
+  const catalog=useCatalog('items',{scope,links:1,q,...(lookup==='item'?{}:{lookup})});
+  const rows=catalog.rows.map(r=>withScope(r,sampleKey(r.code)));
+  const headers={code:'物料编码',description:'物料描述',relation_count:'供货关系',bom_count:'关联 BOM',data_scope:'数据范围'};
+  return <>
+    <div className="toolbar monitor-filters erp-item-query">
+      <Field label="查找方式" value={lookup} options={lookups} onChange={v=>{setLookup(v);setQ('');expand(null);}}/>
+      <Field type="search" label="搜索" placeholder={lookups.find(([id])=>id===lookup)[1]}
+        maxLength={100} value={q} onChange={v=>{setQ(v);expand(null);}}/>
+      <span className="hint">点料号展开供货关系和 BOM，再点 BOM 编号查看成员。</span>
+    </div>
+    {(!catalog.loading&&!catalog.error||catalog.hasColumns)&&<Table label="物料与供货、BOM" cols={Object.keys(headers)}
+      columnLabels={headers} rows={rows} {...catalog.tableFilters}
+      empty={catalog.loading?'正在读取…':'当前范围内没有匹配的物料。'}
+      renderCell={(key,row)=>key==='code'?<button type="button" className="link erp-item-toggle"
+        aria-expanded={expanded===row.code} onClick={()=>expand(expanded===row.code?null:row.code)}>{row.code}</button>:null}
+      rowDetail={row=>expanded===row.code&&<ItemDetails key={row.code} code={row.code} scope={scope}/>}/>}
+    <CatalogControls catalog={catalog}/>
+  </>;
+}
+
 function CatalogRecord({loaded}) {
   if(loaded.loading) return <p className="hint" role="status">正在读取 ERP 同步资料…</p>;
   if(loaded.error) return <ErrorText error={loaded.error}/>;
@@ -220,7 +265,7 @@ function CatalogRecord({loaded}) {
 }
 
 export default function ErpConsole() {
-  const {data,refresh,open,navigate}=useApp();
+  const {data,refresh,navigate}=useApp();
   const [view,setView]=useState('batches'),[scope,setScope]=useState('demo'),[selection,select]=useState(null);
   const [receiptKind,setReceiptKind]=useState('suppliers'),[receiptId,setReceiptId]=useState('');
   const [referenceUrl,setReferenceUrl]=useState(null);
@@ -229,7 +274,7 @@ export default function ErpConsole() {
   const batches=useErpRead(view==='batches'?'/api/erp-console':null,version);
   const detailUrl=selection&& (view==='batches'
     ? '/api/erp-console?'+new URLSearchParams({kind:selection.kind,batch_id:selection.batch_id})
-    : view==='legacy'?legacyUrl(selection):'/api/bom/sources?'+new URLSearchParams({project:selection.project,bom:selection.bom}));
+    : legacyUrl(selection));
   const detail=useErpRead(detailUrl,version);
   const reference=useErpRead(referenceUrl,version);
 
@@ -265,15 +310,13 @@ export default function ErpConsole() {
   }
   let rowAction;
   if(view==='batches'||view==='legacy') rowAction=row=><Btn link onClick={()=>select(row)}>查看逐行回执</Btn>;
-  if(view==='bom') rowAction=row=><Btn link onClick={()=>select(row)}>查看 BOM 成员</Btn>;
-  if(view==='items') rowAction=row=><Btn link onClick={()=>open('item',{item:row.item})}>查看物料拆分</Btn>;
   if(view==='orders') rowAction=flowAction;
   const batchColumns=['batch_id','batch_kind','outcome','row_count','result_counts','received_at'];
-  const columns=view==='legacy'?legacyColumns:[...(view==='batches'?batchColumns:overviewColumns[view]),'data_scope'];
-  const mobileColumns=view==='legacy'?legacyColumns:[...(view==='batches'?batchColumns:mobileOverview[view]),'data_scope'];
+  const columns=view==='legacy'?legacyColumns:[...(view==='batches'?batchColumns:overviewColumns[view]||[]),'data_scope'];
+  const mobileColumns=view==='legacy'?legacyColumns:[...(view==='batches'?batchColumns:mobileOverview[view]||[]),'data_scope'];
   const selectionLabel=selection&&(view==='batches'?`批次 ${selection.batch_id}`:
-    view==='legacy'?`消息 ${selection.message_id}`:`BOM ${selection.bom}`);
-  const masterCatalog={items:'items',bom:'boms',suppliers:'suppliers',sources:'relations'}[view];
+    `消息 ${selection.message_id}`);
+  const masterCatalog=view==='suppliers'?'suppliers':null;
   const listState=view==='batches'?batches:{};
 
   return <>
@@ -299,7 +342,7 @@ export default function ErpConsole() {
       <Panel title={selectionLabel}>
         <div className="actions"><Btn quiet onClick={()=>select(null)}>关闭详情</Btn></div>
         {view==='batches'?<ReceiptDetails loaded={detail} selection={selection} onReference={openReference} flowAction={flowAction}/>:
-          view==='legacy'?<LegacyDetails loaded={detail} detailUrl={detailUrl} version={version}/>:<BomDetails loaded={detail}/>}
+          <LegacyDetails loaded={detail} detailUrl={detailUrl} version={version}/>}
         {referenceUrl&&<><h3>ERP 同步资料</h3><CatalogRecord loaded={reference}/></>}
         {detail.error&&<Btn quiet onClick={()=>setVersion(value=>value+1)}>重试读取</Btn>}
       </Panel>
@@ -308,7 +351,7 @@ export default function ErpConsole() {
       {view==='batches'&&<p className="hint">显示最近 100 个接收批次。逐行回执可核对失败原因与触发的任务。</p>}
       {view==='legacy'&&<p className="hint">查看旧接口的来件、逐行处理情况及原始报文。接收成功只表示报文已保存，待处理的行尚未进入业务流程。</p>}
       {view==='orders'&&<p className="hint">订单事件记录接收时的处理结果。点击「查看流程」可核对当前流程状态。</p>}
-      {view==='legacy'?<LegacyInbox version={version} select={select}/>:listState.loading?<p className="hint" role="status">正在读取 ERP 记录…</p>:
+      {view==='items'?<ItemLinks key={scope+':'+version} scope={scope}/>:view==='legacy'?<LegacyInbox version={version} select={select}/>:listState.loading?<p className="hint" role="status">正在读取 ERP 记录…</p>:
         listState.error?<><ErrorText error={listState.error}/><Btn quiet onClick={()=>setVersion(value=>value+1)}>重试读取</Btn></>:
           masterCatalog?<CatalogTable key={view+':'+scope} kind={masterCatalog} filters={{scope}}
             prepare={records=>overviewRows({[masterCatalog]:records},view)} cols={columns} mobileColumns={mobileColumns}

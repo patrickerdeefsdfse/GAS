@@ -1,5 +1,5 @@
 import React,{useContext,useRef,useState} from 'react';
-import {api,localMinute,reportLibraryStatus,terms} from './domain';
+import {api,localMinute,reportLibraryStatus,taskFlowNumber,terms} from './domain';
 import {Btn,Panel,SearchTable,useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import {statusName} from './TaskCenter';
@@ -17,12 +17,12 @@ function BulkAssociations({task,materials}) {
   const sources=[...new Set(materials.flatMap(m=>(m.linked_items||[]).map(i=>i.code)))].filter(item=>item!==task.item);
   const historical=data.tasks.filter(r=>r.supplier===task.supplier&&r.structure_approved_at&&r.id!==task.id);
   const match=(text,search)=>String(text).toLowerCase().includes(search.trim().toLowerCase());
-  const visible=targets.filter(r=>match([r.item,r.description,r.item_name].join(' '),itemQuery));
+  const visible=targets.filter(r=>match([r.item,r.description,r.item_name,r.id,taskFlowNumber(r)].join(' '),itemQuery));
   const byId=new Map(targets.map(row=>[row.id,row]));
   const recipients=[task,...extra.map(id=>byId.get(id)||{id})];
   const hidden=extra.length-visible.filter(row=>extra.includes(row.id)).length;
   const stale=extra.some(id=>!byId.has(id));
-  const label=r=>[r.item||w('已不可选','No longer available'),r.mpn,'#'+r.id].filter(Boolean).join(' · ');
+  const label=r=>[r.item||w('已不可选','No longer available'),r.mpn,taskFlowNumber(r,'#')].filter(Boolean).join(' · ');
   const remove=id=>setExtra(previous=>previous.filter(value=>value!==id));
   function update(id,field,value){choose(prev=>({...prev,[id]:{...prev[id],[field]:value}}));}
   function toggle(row){
@@ -37,7 +37,8 @@ function BulkAssociations({task,materials}) {
       setMessage(t('请选择来源，或为所选材料填写子部件名称和正数重量。'));return;
     }
     const sourceText=mode==='select'?w('已选均质材料 '+entries.length+' 种',entries.length+' selected material(s)'):
-      mode==='history'?w('复制历史流程 #','Copy from workflow #')+source:w('复制来源料号 ','Copy from item ')+source;
+      mode==='history'?w('复制历史流程 ','Copy from workflow ')+taskFlowNumber(historical.find(r=>String(r.id)===source)||{id:source},'#'):
+        w('复制来源料号 ','Copy from item ')+source;
     const question=w('确认关联到以下 '+tasks.length+' 个任务？','Link to these '+tasks.length+' tasks?');
     const summary=recipients.slice(0,8).map(label).join('\n')+(tasks.length>8?w('\n其余任务请核对页面清单。','\nSee the full list on the page.'):'');
     if(!window.confirm([question,sourceText,hidden?w('另选的任务中有 '+hidden+' 个未在当前搜索结果显示。',hidden+' additional selection(s) are outside the current search results.'):'',summary].filter(Boolean).join('\n')))return;
@@ -53,7 +54,7 @@ function BulkAssociations({task,materials}) {
       <option value="select">{t('按均质名称或型号多选')}</option><option value="history">{t('从历史结案单据复制结构')}</option><option value="copy">{t('从其他物料复制结构')}</option></select></label>
     {mode==='history'?<label>{t('历史结案单据')}<select value={source} onChange={e=>setSource(e.target.value)}>
       <option value="">{t(historical.length?'请选择':'暂无已保存结构的结案单据')}</option>
-      {historical.map(row=><option key={row.id} value={row.id}>#{row.id} · {row.item} · {row.mpn||'—'} · {localMinute(row.structure_approved_at)}</option>)}</select></label>:
+      {historical.map(row=><option key={row.id} value={row.id}>{taskFlowNumber(row,'#')} · {row.item} · {row.mpn||'—'} · {localMinute(row.structure_approved_at)}</option>)}</select></label>:
       mode==='copy'?<label>{t('结构来源料号')}<select value={source} onChange={e=>setSource(e.target.value)}><option value="">{t('请选择')}</option>
       {sources.map(item=><option key={item}>{item}</option>)}</select></label>:<>
       <label>{t('搜索均质材料')}<input value={query} onChange={e=>search(e.target.value)} placeholder={t('编码、名称或型号')}/></label>

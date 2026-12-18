@@ -3,7 +3,7 @@ import {useCatalog,CatalogControls} from './Catalog';
 import {certificationOrigin,statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
-import {api, associationUsage, can, decode, fmt, localMinute as dayTime, terms} from './domain';
+import {api, associationUsage, can, decode, fmt, localMinute as dayTime, taskFlowNumber, terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import './admin-portal.css';
 import SupplierContactDirectory from './SupplierContactDirectory';
@@ -528,12 +528,12 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
     {message&&<p className="good" role="status">{message}</p>}
     <ErrorText error={error}/>
     {error&&<Btn quiet onClick={()=>reload(n=>n+1)}>重新读取流程</Btn>}
-    {!detail&&!error&&<p role="status">正在读取流程 {task.id}…</p>}
+    {!detail&&!error&&<p role="status">正在读取流程 {taskFlowNumber(task)}…</p>}
     {detail&&<>
       {record.kind!=='环保调查'&&<>
         <Panel title="流程基本信息">
           <dl className="supplier-facts cert-task-facts">
-            <div><dt>{terms.flowNumber}</dt><dd>{record.id}</dd></div>
+            <div><dt>{terms.flowNumber}</dt><dd>{taskFlowNumber(record)}</dd></div>
             <div><dt>物料编码</dt><dd>{fmt(record.item)}</dd></div>
             <div><dt>物料名称</dt><dd>{fmt(detail.description||record.item_name)}</dd></div>
             <div><dt>供应商</dt><dd><SupplierIdentity code={record.supplier} name={record.supplier_name}/></dd></div>
@@ -825,8 +825,9 @@ export function ManualIssue() {
     <form className="admin-inline-fields" onSubmit={e=>form.submit(e,async()=>{
       const result=await api('/api/admin/manual_issue',{item:item.trim(),supplier:selected.supplier,mpn:selected.mpn,brand:selected.brand,reason:reason.trim()});
       setReason('');
-      await refresh();
-      return result.existing?`已有待办任务 ${result.task_id}。`:`任务 ${result.task_id} 已下发。`;
+      const updated=await refresh();
+      const number=result.flow_no||taskFlowNumber(updated?.tasks?.find(task=>task.id===result.task_id))||result.task_id;
+      return result.existing?`已有待办任务 ${number}。`:`任务 ${number} 已下发。`;
     })}>
       <Field label="物料编码" value={item} onChange={value=>{setItem(value);setSource('');}} list={itemId} required/>
       <datalist id={itemId}>{itemOptions.rows.map(i=><option key={i.code} value={i.code}>{i.description}</option>)}</datalist>

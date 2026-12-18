@@ -1,5 +1,5 @@
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {api,fmt,localMinute} from './domain';
+import {api,fmt,localMinute,taskFlowNumber} from './domain';
 import {Btn,ErrorText,Table,useApp} from './ui';
 import {Rectification,ReviewOwner} from './FlowReview';
 import EngineerReportReview from './EngineerReportReview';
@@ -11,29 +11,38 @@ function useReviewRead(route,version) {
   const [outdated,setOutdated]=useState(()=>new Set());
   const markOutdated=useCallback(basis=>setOutdated(previous=>
     previous.has(basis)?previous:new Set([...previous,basis])),[]);
-  const {refresh}=useApp();
+  const {refresh,data:{materials}}=useApp();
   const key=JSON.stringify([route,version,attempt]);
   useEffect(()=>{
     if(!route)return;
     const request=new AbortController();
     api(route,undefined,request.signal)
-      .then(data=>{if(!request.signal.aborted)setResponse({key,data});})
-      .catch(error=>{if(!request.signal.aborted)setResponse({key,error});});
+      .then(data=>{if(!request.signal.aborted)setResponse({key,materials,data});})
+      .catch(error=>{if(!request.signal.aborted)setResponse({key,materials,error});});
     return ()=>request.abort();
-  },[route,key]);
+  },[route,key,materials]);
   function reloadChanged(){
     retry(n=>n+1);
     refresh().catch(()=>{});
   }
-  return {...(response?.key===key?response:null),reload:()=>retry(n=>n+1),outdated,markOutdated,reloadChanged};
+  return {...(response?.key===key&&response.materials===materials?response:null),reload:()=>retry(n=>n+1),outdated,markOutdated,reloadChanged};
 }
 
-function ModelSummary({review,outdated,markOutdated,reloadChanged}) {
+function approvalHold(review) {
+  if(!review)return '';
+  if(!Array.isArray(review.material_blockers))return '未能确认关联均质材料的审核状态，请刷新后重试。';
+  if(review.material_blockers.length)return '请先审核关联均质材料，全部通过后再审物料。';
+  if(review.can_approve!==true)return '请先核对供应商本轮签收和送审记录。';
+  return '';
+}
+
+function ModelSummary({review,outdated,markOutdated,reloadChanged,compact=false}) {
   const element=useRef(null);
   const [brief,setBrief]=useState(null);
   const basis=review.decision_token,task=review.task_id;
+  const hold=approvalHold(review);
   useEffect(()=>{
-    if(!basis||!task||outdated)return;
+    if(!basis||!task||outdated||hold)return;
     const request=new AbortController();
     let timer,inView=!window.IntersectionObserver,loading=false,finished=false,polls=0;
     async function read(){
@@ -66,18 +75,27 @@ function ModelSummary({review,outdated,markOutdated,reloadChanged}) {
     if(observer)observer.observe(element.current);else read();
     document.addEventListener('visibilitychange',read);
     return ()=>{request.abort();clearTimeout(timer);observer?.disconnect();document.removeEventListener('visibilitychange',read);};
-  },[task,basis,outdated,markOutdated]);
+  },[task,basis,outdated,hold,markOutdated]);
   if(outdated)return <span className="cert-analysis" role="status">
     <strong>审核资料已更新</strong><span>重新读取后可办理本轮审核。</span>
     <Btn link onClick={reloadChanged}>重新读取分析</Btn>
   </span>;
+  if(hold){
+    const blockers=Array.isArray(review.material_blockers)?review.material_blockers:[];
+    return <span className="cert-analysis">
+      <strong className="cert-blocker">{hold}</strong>
+      {(compact?blockers.slice(0,1):blockers).map((reason,i)=><span key={i}>{reason}</span>)}
+      {compact&&blockers.length>1&&<small>共 {blockers.length} 项待处理，请查看资料。</small>}
+      {!compact&&<Btn link onClick={reloadChanged}>重新核对审核状态</Btn>}
+    </span>;
+  }
   const current=brief?.basis===basis?brief:null;
   const finding=review.blocking_reasons?.[0];
   const attention=!finding&&review.review_points?.[0];
   return <span className="cert-analysis" ref={element}>
     {review.screen&&<span className="cert-screen">
       <strong className={review.screen.status==='ELIGIBLE'?'good':'cert-blocker'}>
-        {review.screen.status==='ELIGIBLE'?'预审通过 · 待签核':'需要人工复核'}
+        {review.screen.status==='ELIGIBLE'?'符合自动审核条件':'需要人工复核'}
       </strong>
       {review.screen.unverified_count>0&&<small>未验真 {review.screen.unverified_count} 份</small>}
       {review.screen.reasons?.length>0&&<small>{review.screen.reasons.slice(0,2).join(' · ')}</small>}
@@ -92,12 +110,13 @@ function ModelSummary({review,outdated,markOutdated,reloadChanged}) {
   </span>;
 }
 
-export function DecisionButtons({review,done,reload}) {
+export function DecisionButtons({review,flowNumber,done,reload}) {
   const {refresh}=useApp();
   const locked=useRef(false);
+  const hold=approvalHold(review);
   const [busy,setBusy]=useState(''),[error,setError]=useState('');
   async function submit(decision){
-    if(locked.current||!review?.decision_token)return;
+    if(locked.current||!review?.decision_token||(decision==='approve'&&hold))return;
     locked.current=true;setBusy(decision);setError('');
     try{
       await api('/api/action/certification_decision',{
@@ -109,12 +128,12 @@ export function DecisionButtons({review,done,reload}) {
       refresh().catch(()=>{});
       return;
     }
-    let message='流程 '+review.task_id+(decision==='approve'?' 已通过。':' 已驳回，供应商可查看原因并补件重提。');
+    let message='流程 '+(flowNumber||review.task_id)+(decision==='approve'?' 已通过。':' 已驳回，供应商可查看原因并补件重提。');
     try{await refresh();}catch{message+=' 当前列表刷新失败，请刷新页面查看最新状态。';}
     done(message);
   }
   return <span className="cert-decisions">
-    <button type="button" disabled={!!busy||!review?.decision_token}
+    <button type="button" disabled={!!busy||!review?.decision_token||!!hold} title={hold||undefined}
       onClick={()=>submit('approve')}>{busy==='approve'?'正在通过…':'通过'}</button>
     <button type="button" className="review-reject" disabled={!!busy||!review?.decision_token}
       onClick={()=>submit('reject')}>{busy==='reject'?'正在驳回…':'驳回'}</button>
@@ -123,20 +142,20 @@ export function DecisionButtons({review,done,reload}) {
 }
 
 export function CertificationTable({rows,renderCell,actions,...tableProps}) {
-  const ids=rows.map(row=>row.flow_id);
+  const ids=rows.map(row=>row.id);
   const version=JSON.stringify(rows.map(row=>[row.round_token,row.submitted_at,row.current_reviewer]));
   const route=ids.length?'/api/tasks/certification-reviews?ids='+ids.join(','):'';
   const {data,error,reload,outdated,markOutdated,reloadChanged}=useReviewRead(route,version);
   return <>
     {error&&<div className="actions"><ErrorText error={error}/><Btn quiet onClick={reload}>重新读取分析</Btn></div>}
     <Table {...tableProps} rows={rows} actions={row=>{
-      const current=data?.reviews?.[row.flow_id];
+      const current=data?.reviews?.[row.id];
       return actions(row,outdated.has(current?.decision_token)?null:current,reload);
     }}
       renderCell={(column,row)=>{
         if(column!=='certification_analysis')return renderCell(column,row);
-        const review=data?.reviews?.[row.flow_id];
-        if(review)return <ModelSummary key={row.flow_id} review={review} outdated={outdated.has(review.decision_token)}
+        const review=data?.reviews?.[row.id];
+        if(review)return <ModelSummary compact key={row.id} review={review} outdated={outdated.has(review.decision_token)}
           markOutdated={markOutdated} reloadChanged={reloadChanged}/>;
         return <span className="hint">{error?'分析读取失败':data?'流程状态已更新，请刷新列表':'正在读取报告分析…'}</span>;
       }}/>
@@ -218,7 +237,7 @@ function RecordedDecision({review}) {
   const advice={FAIL:'建议暂缓通过',PENDING:'建议复核',PASS:'建议通过'}[review.automated_verdict];
   const findings=[...(decision.blocking_reasons||[]),...(decision.review_points||[])];
   return <>
-    <p><strong>人工审核　{decision.decision}</strong>　{decision.actor}　{localMinute(decision.decided_at)}　{standard}</p>
+    <p><strong>{decision.actor==='GPM自动审核'?'自动审核':'人工审核'}　{decision.decision}</strong>　{decision.actor}　{localMinute(decision.decided_at)}　{standard}</p>
     {advice&&<p>当时的系统意见　{advice}{findings.length>0&&'。'+findings[0]}</p>}
     {advice&&findings.length>1&&<details className="cert-disclosure"><summary>其他审核提示（{findings.length-1}）</summary>
       <ul className="cert-gaps">{findings.slice(1).map(text=><li key={text}>{text}</li>)}</ul></details>}
@@ -265,7 +284,7 @@ export default function CertificationReview({task,detail,readOnly,done}) {
       {checking?<p role="status">核验结束后将重新读取审核依据。</p>:
         review?<ModelSummary review={review} outdated={stale} markOutdated={markOutdated} reloadChanged={reloadChanged}/>:!error&&<p role="status">正在读取报告分析…</p>}
       <ReviewOwner stage={owner}/>
-      {mayAct&&<DecisionButtons review={stale||checking?null:review} done={done} reload={reload}/>}
+      {mayAct&&<DecisionButtons review={stale||checking?null:review} flowNumber={taskFlowNumber(task)} done={done} reload={reload}/>}
     </section>}
     {!pending&&<details className="cert-disclosure" onToggle={e=>{if(e.target===e.currentTarget)setShowHistory(e.currentTarget.open);}}>
       <summary>查看材料核对结论与报告</summary>

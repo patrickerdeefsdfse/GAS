@@ -2,7 +2,7 @@ import SupplierFilePicker from './SupplierFilePicker';
 import React, {useEffect, useRef, useState} from 'react';
 const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import {Rectification} from './FlowReview';
-import {api, associationUsage, decode, fmt, isSupplierPending, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, supplierPendingCount, terms} from './domain';
+import {api, associationUsage, decode, fmt, isSupplierPending, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, supplierPendingCount, taskFlowNumber, terms} from './domain';
 import {Actions, Btn, Chip, ErrorText, Panel, SearchTable, Table, useApp} from './ui';
 import {TaskMaterials} from './Archive';
 import TaskCenter, {expiryText, statusName, taskFlowType, TaskEvidence} from './TaskCenter';
@@ -173,11 +173,11 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
       t('已删除材料关联。'));
   }
 
-  return <section ref={detailHeading} className="workspace-detail" tabIndex={-1} aria-label={t(terms.workflow)+' · '+id}>
+  return <section ref={detailHeading} className="workspace-detail" tabIndex={-1} aria-label={t(terms.workflow)+' · '+taskFlowNumber(record)}>
     <div className="supplier-task-toolbar"><Btn quiet onClick={()=>done()}>返回流程列表</Btn></div>
     <Panel title={record.survey_title || record.item || terms.workflow}>
       <dl className="supplier-facts">
-        <div><dt>{t(terms.flowNumber)}</dt><dd>{id}</dd></div>
+        <div><dt>{t(terms.flowNumber)}</dt><dd>{taskFlowNumber(record)}</dd></div>
         <div><dt>{t(terms.flowType)}</dt><dd>{t(type)}</dd></div>
         <div><dt>{t(terms.flowStatus)}</dt><dd>{t(statusName(record))}</dd></div>
         <div><dt>{t(terms.flowIssued)}</dt><dd>{fmt(dateTime(record.issued))}</dd></div>

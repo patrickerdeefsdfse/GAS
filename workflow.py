@@ -48,13 +48,17 @@ def material_review_token(db, material):
         "claim_reviews": rows(db,"""select c.* from rohs_claim_review c join evidence e on c.evidence_id=e.id
                 where e.material=? and e.revision=? order by c.evidence_id,c.substance""",mid,rev),
     }
+    if reach:=contents["reports"].get("REACH"):
+        from supplemental_results import read_use_notes
+        if notes:=read_use_notes(db,reach["id"]):
+            contents["reach_use_notes"]=notes
     if any(part["cas"]=="/" for part in contents["components"]):
         if others:=other_component_lines(db,mid,rev):
             contents["other_components"]=others
     return hashlib.sha256(js(contents).encode("utf-8")).hexdigest()
 
 
-def check_optional_reports(db, material, revision):
+def check_optional_reports(db, material, revision, *, submitting=False):
     required = {row["kind"] for row in rows(db,"""select distinct f.kind from material_file_version f
         where f.material=? and f.revision=? and f.slot<>'primary' and f.sha<>'' and not exists (
         select 1 from material_file_version n where n.material=f.material and n.revision=f.revision
@@ -72,6 +76,9 @@ def check_optional_reports(db, material, revision):
             require(report and report["issued"] and report["issued"]<=today
                     and (not report["expires"] or report["expires"]>=today),"请上传有效的"+label+"主件")
             evidence_bytes(db,report["id"])
+            if submitting and kind=="REACH":
+                from supplemental_results import require_use_notes
+                require_use_notes(db,report)
 
 
 def owned(supplier, user):
@@ -329,6 +336,10 @@ def supplier_revision(db, m, d, actor):
                           from evidence where id=?""", (new_rev, report["id"]))
             db.execute("""insert into report_metadata(evidence_id,issuer,conclusion)
                           select ?,issuer,conclusion from report_metadata where evidence_id=?""",(copied.lastrowid,report["id"]))
+            if kind=="REACH":
+                db.execute("""insert into evidence_reach_use(evidence_id,use_notes)
+                              select ?,use_notes from evidence_reach_use where evidence_id=?""",
+                           (copied.lastrowid,report["id"]))
             db.execute("""insert into supplier_report_reading(evidence_id,summary_json,supplier_note)
                           select ?,summary_json,supplier_note from supplier_report_reading where evidence_id=?""",
                        (copied.lastrowid, report["id"]))
@@ -640,6 +651,8 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                 standards_for(db,COMPANY)[1].get(COMPANY)!="A18","物料认证仅适用公司 A18 规范")
         if user.get("require_task_submission"):
             require(standards_for(db,COMPANY)[1].get(COMPANY)=="A18","公司 A18 规范尚未启用")
+        from portal import material_approval_blockers, require_material_approval
+        require_material_approval(material_approval_blockers(db,t))
         checks=None
         if standards_for(db,customer)[1].get(COMPANY) in a18_policy.CONTROLLED_VERSIONS:
             from portal import first_stage_basis
@@ -778,7 +791,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         require(changed.rowcount==1,"材料状态已变化，请刷新档案")
         flow_review.clear_stage(db,m)
     elif action=="a17_review":
-        from portal import task_material_checks
+        from portal import require_material_approval, task_material_checks
         task=one(db,"select * from task where id=?",d.get("task")) if type(d.get("task")) is int else None
         require(task and task["state"]=="REVIEW" and task["kind"]!="环保调查","物料认证规范仅用于待审物料认证的第一阶段")
         active=flow_review.check_round(db,task,d,actor)
@@ -796,6 +809,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         require(customer==COMPANY or not user.get("require_task_submission") and versions.get(COMPANY)!="A18",
                 "物料认证仅适用公司 A18 规范")
         checks=task_material_checks(db,task,customer)
+        require_material_approval(checks["material_blockers"])
         card=next((row for row in checks["materials"] if row["material"]==m["id"]),None)
         require(card and card["basis"]==d.get("basis"),"材料、关联或判断依据已变化，请刷新认证流程")
         reports,issues=checked_reports(db,m["id"],m["revision"],{})
@@ -842,7 +856,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                     if pending:
                         recorded={r["substance"]:r["code"] for r in rows(db,"select substance,code from evidence_exemption where evidence_id=?",reports["TEST"]["id"])}
                         require(recorded==pending,"草稿选择的豁免条款与 RoHS 报告不一致，请重新确认条款后提交")
-                check_optional_reports(db,mid,rev)
+                check_optional_reports(db,mid,rev,submitting=action=="submit")
                 if action=="submit" and user.get("require_rohs10"):
                     from packet import fixed_rohs
                     fixed_rohs(json.loads(reports["TEST"]["values_json"]),m["class"])
@@ -935,6 +949,9 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                 values = values_for(kind,values)
             else:
                 values = readings(values, "test")
+            if "use_notes" in d:
+                from supplemental_results import use_notes_for, read_use_notes, save_use_notes
+                notes=use_notes_for(kind,d["use_notes"],values)
             if kind=="TEST" and user.get("require_rohs10"):
                 from packet import fixed_rohs
                 values = fixed_rohs(values,m["class"],all_ten=True)
@@ -960,6 +977,8 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                 require((issued,expires,filename,digest,values)==(previous["issued"],previous["expires"],
                         previous["filename"],previous["sha"],json.loads(previous["values_json"] or "{}")),
                         "本修订已存同编号报告，请另用报告编号或发起新修订")
+                if "use_notes" in d:
+                    require(read_use_notes(db,previous["id"])==notes,"同编号报告的用途备注不一致，请在原草稿中修正")
                 if kind=="TEST" and "exemptions" in d:
                     claimed={r["substance"]:r["code"] for r in rows(db,"select substance,code from evidence_exemption where evidence_id=?",previous["id"])}
                     require(claimed==d["exemptions"],"同编号报告的豁免条款不一致，请核对原记录")
@@ -983,6 +1002,8 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                 stored_digest = archived_sha or store_file(db, data)
                 result["id"] = db.execute("""insert into evidence(material,revision,kind,number,issued,expires,filename,sha,data,values_json)
                          values(?,?,?,?,?,?,?,?,?,?)""",(*mr,kind,report_number,issued,expires,filename,stored_digest,b"",values_json)).lastrowid
+                if "use_notes" in d and notes:
+                    save_use_notes(db,result["id"],notes)
                 if kind=="TEST":
                     save_policy(db,result["id"],m["class"],values,d.get("exemptions",{}))
                     if "claim_details" in d:

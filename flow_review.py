@@ -75,10 +75,56 @@ def _linked_reviewers(db, materials):
     return {mid:owners.pop() if len(owners)==1 else None for mid,owners in groups.items()}
 
 
-def _route_audit(db, record, reviewer, previous=None):
+def _route_audit(db, record, reviewer, previous=None, *, rotated=False):
     detail = ({"task_id":record["id"], "item":record["item"]} if "kind" in record else
               {"material":record["id"], "revision":record["revision"]})
+    if rotated:
+        detail["assignment"] = "轮流分派"
     audit(db, "系统自动下发", "研发配置自动分派", dict(detail, reviewer=reviewer, previous_reviewer=previous))
+
+
+def _assignments(db, records, *, team=None, existing=None):
+    """Prefer a single category owner. Never rotate a pending review on a repeated link edit."""
+    from rd_config import eligible_owners, reviewers_for_items, rotate_reviewers
+    materials = [m["id"] for m in records if "kind" not in m]
+    linked = {}
+    for start in range(0,len(materials),400):
+        linked.update(_linked_reviewers(db,materials[start:start+400]))
+    tasks = reviewers_for_items(db,[t["item"] for t in records if "kind" in t and t.get("item")])
+    owners = []
+    for record in records:
+        owner = tasks.get(record.get("item")) if "kind" in record else linked.get(record["id"])
+        if not owner and existing:
+            owner = existing.get(subject(record)[1])
+        owners.append(owner)
+    missing = owners.count(None)
+    if missing and team is None:
+        team = eligible_owners(db)
+    rotation = iter(rotate_reviewers(db,team,missing))
+    return [(record,owner or next(rotation,None),not owner) for record,owner in zip(records,owners)]
+
+
+def assign_pending_reviewers(db):
+    """Backfill only open, unclaimed certification rounds under the caller's write lock."""
+    from rd_config import eligible_owners
+    team = eligible_owners(db)
+    if not team:
+        return 0
+    reserved = {(r["subject"],r["ref"]) for r in db.execute("""select subject,ref from flow_review_stage
+                where coalesce(reviewer,'')<>'' or started_at is not null""")}
+    tasks = rows(db,"""select id,item,kind from task where state='REVIEW' and kind<>'环保调查' order by id""")
+    materials = rows(db,"select id,revision from material where state='REVIEW' order by id")
+    waiting = [record for record in tasks+materials if subject(record) not in reserved]
+    count = 0
+    for record,reviewer,rotated in _assignments(db,waiting,team=team):
+        result = db.execute("""insert into flow_review_stage(subject,ref,round_token,reviewer) values(?,?,?,?)
+            on conflict(subject,ref) do update set reviewer=excluded.reviewer
+            where flow_review_stage.started_at is null and coalesce(flow_review_stage.reviewer,'')=''""",
+            (*subject(record),utc_now(),reviewer))
+        if result.rowcount:
+            count += 1
+            _route_audit(db,record,reviewer,rotated=rotated)
+    return count
 
 
 def sync_linked_reviewers(db, materials):
@@ -88,35 +134,31 @@ def sync_linked_reviewers(db, materials):
         return
     marks = ",".join("?" for _ in waiting)
     stages = rows(db, f"""select ref,reviewer,round_token from flow_review_stage where subject='material'
-                        and started_at is null and ref in ({marks})""",*waiting)
+                        and started_at is null and ref in ({marks}) order by ref""",*waiting)
     if not stages:
         return
-    assigned = _linked_reviewers(db,[waiting[s["ref"]]["id"] for s in stages])
-    for active in stages:
-        material = waiting[active["ref"]]
-        reviewer = assigned[material["id"]]
+    assigned = _assignments(db,[waiting[s["ref"]] for s in stages],
+                            existing={s["ref"]:s["reviewer"] or None for s in stages})
+    for active,(material,reviewer,rotated) in zip(stages,assigned):
         if active["reviewer"] == reviewer:
             continue
         result = db.execute("""update flow_review_stage set reviewer=?
                                where subject='material' and ref=? and round_token=? and started_at is null""",
                             (reviewer,active["ref"],active["round_token"]))
         if result.rowcount:
-            _route_audit(db, material, reviewer, active["reviewer"])
+            _route_audit(db, material, reviewer, active["reviewer"],rotated=rotated)
 
 
 def set_submitted(db, record, *, route=False):
     reviewer = None
-    if route:
-        if "kind" not in record:
-            reviewer = _linked_reviewers(db,[record["id"]])[record["id"]]
-        elif record.get("item") and record["kind"] != "环保调查":
-            from rd_config import reviewer_for_item
-            reviewer = reviewer_for_item(db,record["item"])
+    rotated = False
+    if route and record.get("kind") != "环保调查":
+        _,reviewer,rotated = _assignments(db,[record])[0]
     db.execute("""insert into flow_review_stage(subject,ref,round_token,reviewer) values(?,?,?,?)
                   on conflict(subject,ref) do update set round_token=excluded.round_token,
                   reviewer=excluded.reviewer,started_at=null""", (*subject(record), utc_now(), reviewer))
     if reviewer:
-        _route_audit(db, record, reviewer)
+        _route_audit(db, record, reviewer,rotated=rotated)
 
 
 def clear_stage(db, record):
@@ -189,6 +231,10 @@ def material_fields(db, m):
         fields[prefix+"结论"] = metadata.get("conclusion")
         for k,v in json.loads(report["values_json"] or "{}").items():
             fields[prefix+k+("" if str(v).endswith(" µg/cm²") else " (ppm)")] = v
+        if kind=="REACH":
+            from supplemental_results import read_use_notes
+            for key,note in read_use_notes(db,report["id"]).items():
+                fields[prefix+key+" 用途备注"]=note
         for row in rows(db,"select substance,code from evidence_exemption where evidence_id=?",report["id"]):
             fields[prefix+row["substance"]+" 豁免"] = row["code"]
         for row in rows(db,"select substance,basis_sha,rationale,expires,customer,customer_acceptance from rohs_claim_review where evidence_id=?",report["id"]):

@@ -1,0 +1,26 @@
+[Unit]
+Description=Review current GPM material and item certifications
+After=postgresql.service env-workbench.service network-online.target
+
+[Service]
+Type=oneshot
+User=envworkbench
+Group=envworkbench
+WorkingDirectory=/opt/env-workbench
+EnvironmentFile=/etc/env-workbench.env
+Environment=TZ=Asia/Shanghai
+StateDirectory=env-workbench-certification
+StateDirectoryMode=0700
+ExecStart=/opt/env-workbench/.venv/bin/python -B /opt/env-workbench/certification_auto.py --apply
+TimeoutStartSec=5min
+Nice=10
+CPUQuota=75%
+MemoryMax=1G
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost

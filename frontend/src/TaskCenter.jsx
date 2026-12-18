@@ -1,5 +1,5 @@
 import React, {useContext,useEffect,useState} from 'react';
-import {api,EMPTY_DISPLAY,isBlankValue,isSupplierPending,localMinute,reportLibraryStatus,terms} from './domain';
+import {api,EMPTY_DISPLAY,isBlankValue,isSupplierPending,localMinute,reportLibraryStatus,taskFlowNumber,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import {CertificationTable,DecisionButtons} from './CertificationReview';
@@ -104,7 +104,7 @@ function asTask(task,today,reports,t,supplierView,english) {
   const status=statusName(task);
   const active=['OPEN','REVIEW'].includes(task.state);
   const reportLines=task.kind!=='环保调查'&&task.state!=='CLOSED'?reports:undefined;
-  return {...task,flow_id:task.id,flow_type:taskFlowType(task),
+  return {...task,flow_id:taskFlowNumber(task),flow_type:taskFlowType(task),
     cert_origin:supplierView?'':certificationOrigin(task),
     brand:task.kind==='环保调查'?'':task.brand,mpn:task.kind==='环保调查'?'':task.mpn,
     report_status:task.kind==='环保调查'?t('不适用'):task.state==='CLOSED'?t('见结案报告记录'):
@@ -274,7 +274,7 @@ export default function TaskCenter({history=false, renderTask}) {
       const {actionable,reason}=staffReviewAccess(row,data.user);
       const readOnly=data.user.role!=='reviewer'||(row.state==='REVIEW'&&!actionable);
       if(certificationInbox)return <span className="cert-list-actions">
-        {actionable&&<DecisionButtons key={row.id+'|'+(row.round_token||'')} review={review} done={setNotice} reload={reload}/>}
+        {actionable&&<DecisionButtons key={row.id+'|'+(row.round_token||'')} review={review} flowNumber={row.flow_id} done={setNotice} reload={reload}/>}
         {!actionable&&reason&&<small>{reason}</small>}
         <Btn link onClick={()=>view(row,readOnly)}>查看资料</Btn>
       </span>;
@@ -302,7 +302,7 @@ export default function TaskCenter({history=false, renderTask}) {
     <Panel title={history?'全部流程':group}>
       <SearchTable key={history?'history':group} rows={shown} cols={cols} resultTable={certificationInbox?CertificationTable:Table}
         pageSizes={certificationInbox?[10,20,30]:undefined}
-        searchColumns={[...cols,'flow_name','material_model',...(!supplier?['supplier_name']:[])]} columnLabels={labels}
+        searchColumns={[...cols,'id','flow_name','material_model',...(!supplier?['supplier_name']:[])]} columnLabels={labels}
         defaultColumns={certificationInbox?['flow_id','cert_origin','item','item_name','supplier','certification_analysis','due']:
           staffInbox?['flow_id','status_name',materialList?'material_model':surveyList?'survey_title':'item',...(!materialList&&!surveyList?['item_name']:[]),'supplier','submitted_at','due','current_handler']:undefined}
         mobileColumns={certificationInbox?['flow_id','cert_origin','item_name','supplier','certification_analysis']:mobileColumns}

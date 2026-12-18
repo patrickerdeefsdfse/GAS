@@ -70,6 +70,7 @@ server {
     include /opt/env-workbench/deploy/nginx_static_assets.conf;
     location = /api/iam/login {
         proxy_pass http://127.0.0.1:8765;
+        proxy_set_header X-GPM-Entry-Port $server_port;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -79,6 +80,7 @@ server {
     location = /api/iam/callback {
         access_log off;
         proxy_pass http://127.0.0.1:8765;
+        proxy_set_header X-GPM-Entry-Port $server_port;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -88,6 +90,7 @@ server {
     location / {
         access_log /var/log/nginx/access.log gpm_path_only;
         proxy_pass http://127.0.0.1:8765;
+        proxy_set_header X-GPM-Entry-Port $server_port;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
@@ -98,6 +101,9 @@ server {
 NGINX
 if grep -Fqx '    listen 10.4.56.62:7443 ssl;' "$staging/previous-nginx.conf"; then
     sed -i '/^    listen 443 ssl;$/a\    listen 10.4.56.62:7443 ssl;' "$site"
+fi
+if grep -Fqx '    listen 10.4.56.62:7442 ssl;' "$staging/previous-nginx.conf"; then
+    sed -i '/^    listen 443 ssl;$/a\    listen 10.4.56.62:7442 ssl;' "$site"
 fi
 sed -i "s|__TLS_DIRECTORY__|$staging|g" "$site"
 # Keep the ERP gateway responses when rotating the certificate.

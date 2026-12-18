@@ -59,7 +59,7 @@ function CategoryList({data,edit,focusOwner,clearOwner}){
       <button type="button" className="quiet" onClick={()=>edit('import')}>导入分工表</button>
       <a href={base+'/export.xlsx'} download>导出 Excel</a>
     </div>
-    <p className="hint">先按 ERP 分类匹配，缺少分类代码时再用料号匹配。{shared>0&&'有 '+shared+' 个代码需结合分类名称判断。'}无法确定唯一负责人时，任务保留在公共待办。</p>
+    <p className="hint">先按 ERP 分类匹配，缺少分类代码时再用料号匹配。{shared>0&&'有 '+shared+' 个代码需结合分类名称判断。'}未匹配到唯一负责人的认证待办，由可办理的负责人轮流分担。无人可办理时保留在公共待办。</p>
     {focusOwner&&<div className="rd-scope">正在查看 {nameOf(focusOwner)} 负责的类别
       <button className="link" type="button" onClick={clearOwner}>查看全部类别</button></div>}
     <SearchTable key={focusOwner?.employee} rows={focusOwner?rows.filter(r=>r.owner===focusOwner.employee):rows}
@@ -172,7 +172,7 @@ function Editor({action,row,data,close,saved}){
           <Field label={action==='delete_owner'?'交接给':'负责人'} value={owner} required={needsChoice} onChange={setOwner}
             options={[...(needsChoice?[['','请选择处理方式']]:[]),[needsChoice?'-':'','暂不分配'],...choices]}/>
           {(owner==='-'||(!owner&&!needsChoice))&&<small>类别将保留，暂时没有负责人。</small>}
-          {owner&&owner!=='-'&&!data.owners.find(p=>p.employee===owner)?.available&&<p className="gap-note">此负责人未启用，任务会留在公共待办。</p>}
+          {owner&&owner!=='-'&&!data.owners.find(p=>p.employee===owner)?.available&&<p className="gap-note">此负责人未启用。新任务会在可办理的负责人中轮流分配。</p>}
         </>}
         {action==='import'&&<>
           <p><a href={base+'/export.xlsx'} download>下载当前分工表作为模板</a></p>
@@ -189,7 +189,8 @@ function Editor({action,row,data,close,saved}){
           <Field label="物料编码" value={item} required onChange={v=>{setItem(v);setMatch(null);setError(null);}}/>
           <small>仅查看当前分派结果，不会创建或转交任务。</small>
           {match&&<div role="status" className="rd-result">
-            <strong>{match.assigned?match.display_name+' · '+match.owner:'公共待办'}</strong>
+            <strong>{match.assigned?match.display_name+' · '+match.owner:
+              data.owners.some(p=>p.available)?'送审时轮流分配':'公共待办'}</strong>
             <p>分类代码　{fmt(match.code)}　分类名称　{fmt(match.category)}</p>
             <p>{[match.source,match.message].filter(Boolean).join(' · ')}</p>
           </div>}

@@ -2,6 +2,7 @@ import React,{useState} from 'react';
 import {api} from './domain';
 import {ErrorText} from './ui';
 import {EvidenceAuthenticity} from './EvidenceAuthenticity';
+import {SvhcReviewNotes} from './SupplementalResults';
 
 const kinds={TEST:'RoHS',HALOGEN:'卤素',REACH:'REACH'};
 const initialStates={pass:'按原件初筛符合',pending:'有项目待核实',conditional:'附条件符合',fail:'初筛不符合'};
@@ -33,6 +34,7 @@ function ReportReview({report,task,material,basis,customer,editable,refresh,onVe
         {onVerify&&report.id&&<>　<button type="button" className="quiet" onClick={()=>onVerify(report.id)}>核验此报告</button></>}</dd>
       <dt>审核建议</dt><dd>{report.suggestion}{report.blockers.length>0?' · '+report.blockers.join('，'):''}</dd>
     </dl>
+    <SvhcReviewNotes report={report}/>
     <details><summary>查看审核依据</summary>
       <p><a href={'/api/evidence/'+report.id+'?inline=1'} target="_blank" rel="noreferrer">打开供应商原件</a>
         {report.sample&&'　样品 '+report.sample}{report.conclusion&&'　报告自身结论 '+report.conclusion}</p>

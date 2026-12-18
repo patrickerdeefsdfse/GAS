@@ -10,7 +10,7 @@ async function test(){
   global.window={location:new URL('https://gpm.megmeet.com:7443/')};
   const bundle='data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64');
   const {post}=await import(bundle);
-  const encrypted='请上传已解密、可直接打开的文件。';
+  const encrypted='服务器收到的仍是公司加密文件，IP-guard 尚未放行可读内容。';
   const blocked=()=>Response.json({error:encrypted,code:'company_encrypted_upload',upload_format:'tsd'},{status:422});
   const xlsx=new File(['synthetic data'],'A B + 测试.xlsx');
   const pdf=new File(['synthetic guide'],'调查指南 + 1.pdf');

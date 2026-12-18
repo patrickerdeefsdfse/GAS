@@ -68,7 +68,7 @@ function useLanguageChange(english,clear) {
   },[english,clear]);
 }
 
-export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFiltersChange,filterColumns,headerFilters=true,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty='暂无数据',label,renderCell,onScopeChange}) {
+export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFiltersChange,filterColumns,headerFilters=true,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty='暂无数据',label,renderCell,rowDetail,onScopeChange}) {
   const t=useSupplierText();
   const title=useContext(PanelContext),surface=useRef(null),body=useRef(null);
   const user=useContext(Context)?.data?.user,account=user?.name||'guest';
@@ -154,7 +154,9 @@ export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFilt
         <thead role="rowgroup"><tr role="row">{visible.map(c=><th key={c} data-field={c} data-keep={c==='select'||undefined} scope="col" role="columnheader">{filterable.includes(c)?
           <span className="filter-heading"><span className="heading-label">{header(c)}</span><ColumnButton label={header(c)} active={!!criteria[c]} open={button=>edit({key:c,button})}/></span>:header(c)}</th>)}
           {(actions||!!hidden.length)&&<th scope="col" role="columnheader" className="sticky-actions">{t('操作')}</th>}</tr></thead>
-        <tbody role="rowgroup">{rows.map((row,i)=><tr role="row" key={i} className={row.delta&&row.delta!=='相同'?'changed':''}>
+        <tbody role="rowgroup">{rows.map((row,i)=>{
+          const detail=rowDetail?.(row);
+          return <React.Fragment key={i}><tr role="row" className={row.delta&&row.delta!=='相同'?'changed':''}>
           {visible.map(c=><td role="cell" key={c}>
             <span className="mobile-cell-label" aria-hidden="true">{header(c)}</span>
             <span className="table-value">{renderCell?.(c,row)??(named&&supplierKeys.includes(c)&&row[c]?
@@ -163,7 +165,10 @@ export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFilt
             {!!hidden.length&&<details className="row-more"><summary>{t('更多')}</summary><dl>{hidden.map(c=><React.Fragment key={c}>
               <dt>{header(c)}</dt><dd>{renderCell?.(c,row)??(named&&supplierKeys.includes(c)&&row[c]?
               <SupplierIdentity code={row[c]} name={row.supplier_name}/>:cell(c,row[c],t))}</dd></React.Fragment>)}</dl></details>}</td>}
-        </tr>)}</tbody>
+        </tr>
+        {detail&&<tr role="row" className="expanded-record"><td data-keep="true" role="cell"
+          colSpan={visible.length+(actions||hidden.length?1:0)}>{detail}</td></tr>}
+        </React.Fragment>;})}</tbody>
       </FlexibleTable>
     </div>
   </>;

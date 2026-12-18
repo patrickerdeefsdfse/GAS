@@ -18,7 +18,7 @@ import mineral_mail
 LOG = logging.getLogger(__name__)
 SHANGHAI = timezone(timedelta(hours=8))
 PLATFORM_NAME = "麦格米特绿色产品GPM管理平台"
-SUPPLIER_PORTAL_URL = "https://gpm.megmeet.com:7443/"
+SUPPLIER_PORTAL_URL = mineral_mail.PORTAL
 
 
 class SendFailure(Exception):
@@ -201,7 +201,8 @@ def notice_owners(db,notices):
                 notice["supplier"]=found["supplier"]
 
 
-OPEN_TASK_SQL = """select t.*,b.title as survey_title from task t left join survey_task s on s.task_id=t.id
+OPEN_TASK_SQL = """select t.*,n.flow_no,b.title as survey_title from task t left join survey_task s on s.task_id=t.id
+                   left join task_flow_number n on n.task_id=t.id
                    left join survey_batch b on b.id=s.batch_id where t.state='OPEN'
                    and not exists(select 1 from supplier_master m where m.code=t.supplier and m.active=0)"""
 
@@ -262,7 +263,8 @@ def source(db, notice, today, *, tasks=None, reports=None, task_policy=None, min
                 return None
             action = f"截止日期 {task['due']}。请在平台办理任务。"
         subject = f"环保调查《{task['survey_title']}》" if task["survey_title"] else f"料号 {task['item']} 的{task['kind']}"
-        return task["supplier"], f"{task['supplier']}，{subject}任务 #{ref}。{action}"
+        flow = f"流程编号 {task['flow_no']}。" if task.get("flow_no") else ""
+        return task["supplier"], f"{task['supplier']}，{subject}任务 #{ref}。{flow}{action}"
     if kind == "报告更新":
         if reports is None:
             policy = reminder_policy(db,"report")

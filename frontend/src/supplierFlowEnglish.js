@@ -534,6 +534,16 @@ export const flowEnglish = {
 export function translateFlowMessage(value, t) {
   if (typeof value !== 'string') return value;
   let match;
+  if ((match=/^(SVHC-\d+) 超过 0.1%，请说明具体用途及超出原因$/.exec(value)))
+    return match[1]+' exceeds 0.1%. Explain its specific use and why it exceeds this level.';
+  if ((match=/^(SVHC-\d+) 已填备注，请补充检测结果$/.exec(value)))
+    return 'Enter the result for '+match[1]+' to go with the note.';
+  if ((match=/^REACH SVHC 超过 0.1%（1000 ppm），请逐项备注超出原因和物质具体用途：(.+)$/.exec(value)))
+    return 'Above 0.1% (1,000 ppm), explain the use and reason for each substance. Check '+match[1].split('、').join(', ')+'.';
+  if ((match=/^请先填写 (SVHC-\d+) 的检测结果，再填写用途备注$/.exec(value)))
+    return 'Enter a result for '+match[1]+' before adding a note.';
+  if ((match=/^(SVHC-\d+) 备注应为不超过 500 字的文字$/.exec(value)))
+    return 'Limit the note for '+match[1]+' to 500 characters.';
   if ((match=/^第 (\d+) 行 CAS 号 (\d{2,7}-\d{2}-\d) 与第 (\d+) 行重复，请合并两行或更正 CAS 号。$/.exec(value)))
     return 'Row '+match[1]+' repeats CAS '+match[2]+' from row '+match[3]+'. Merge the two rows or correct the CAS number.';
   if ((match=/^(MSDS 文件|RoHS 测试报告|卤素报告|REACH 报告) · (.+)$/.exec(value)))return t(match[1])+' · '+t(match[2]);

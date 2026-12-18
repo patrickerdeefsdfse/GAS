@@ -26,7 +26,9 @@ function message(error,lang){
   if(error?.code==='company_encrypted_upload'||error?.uploadFormat==='tsd'||
      (error?.status===422&&/IP-?guard|TSD|加密|解密/i.test(text))||
      /仍为密文|仍是密文|文件已加密|文件仍.*加密|未能.*解密|未解密|加密文件|加密原件/.test(text)){
-    const hint=lang==='en'?'Please upload a decrypted file that opens directly.':'请上传已解密、可直接打开的文件。';
+    const hint=lang==='en'?
+      'The file is still encrypted. Ask IT to check the security gateway permissions for this computer and GPM. Once authorized, upload the original file again.':
+      '收到的文件仍是密文。请联系 IT 核对本机和 GPM 的网关解密授权，放行后重新上传原文件。';
     return hint+(error?.requestId?(lang==='en'?' Request ID: ':' 问题编号 ')+error.requestId:'');
   }
   if(lang!=='en')return text;

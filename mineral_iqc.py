@@ -1,4 +1,4 @@
-"""Read a single Beijing day of IQC records into the survey picker, never the BOM.
+"""Read Beijing days of IQC records into the survey picker, never the BOM.
 
 Only the standalone command can contact MES. The web app reads its local cache.
 Pass --inspect to inspect field names, --preview to match, --apply to publish.
@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tempfile
 import time
 from zoneinfo import ZoneInfo
 
@@ -27,8 +28,11 @@ _VERSION = "2025-03-26"
 _KEY = Path("/etc/env-workbench-secrets/iqc-mcp-key")
 _LIMIT = 4 * 1024 * 1024
 _MAX_RECORDS = 10000
+_MES_PAGE = 50
+_STATE = "/var/lib/env-workbench-iqc/checkpoint.json"
 _FORMAT = "IQC 响应格式未确认，请先检查字段与完整性。"
 _INCOMPLETE = "IQC 数据可能被截断或包含其他日期，未更新候选。"
+_TIMEOUT = "MES 本日来料查询超时，未更新本日候选。"
 
 
 class IQCError(ValueError):
@@ -59,7 +63,7 @@ def iqc_status(db):
         return dict(ready=False,updated_at="",
                     message="IQC 暂无已核对的近一年原厂数据，请使用调查记录、ERP 候选或手工补充。")
     return dict(ready=True,updated_at=row["stamp"],
-                message=f"IQC 原厂候选来自近一年内 {row['days']} 天的异常记录，仅供核对，不代表全部供货原厂。")
+                message=f"IQC 原厂候选来自近一年内 {row['days']} 天的来料检验记录，仅供核对，不代表全部供货原厂。")
 
 
 def _secret():
@@ -113,9 +117,82 @@ def _response(res):
     raise IQCError(_INCOMPLETE)
 
 
+def _mes_page(path, user, day, page):
+    """Use only the fixed, internal MES endpoint. No redirects or proxy discovery."""
+    from mes_pcn_sync import _HOST as mes_host
+    body = dict(module="query_iqc", user_code=user, page=page, page_size=_MES_PAGE, filters=[
+        dict(field="receive_date", operator="between", value=[day.isoformat(), (day+timedelta(days=1)).isoformat()])])
+    try:
+        with closing(http.client.HTTPConnection(mes_host,9080,timeout=30)) as conn:
+            conn.request("POST",path,json.dumps(body).encode(),{"Content-Type":"application/json"})
+            with conn.getresponse() as response:
+                _check(response.status==200,"MES 来料查询失败，请检查服务状态。")
+                raw = response.read(_LIMIT+1)
+    except (OSError,http.client.HTTPException):
+        raise IQCError("MES 来料查询连接未完成，请稍后再试。") from None
+    _check(len(raw)<=_LIMIT,_INCOMPLETE)
+    payload = _json(raw)
+    _check(isinstance(payload,dict) and type(payload.get("code")) is int and payload["code"]==0,
+           "MES 来料查询未成功，请核对授权与接口状态。")
+    # An empty day may omit ObjectData. A literal null or a missing page
+    # within a non-empty day is not a confirmed empty result.
+    batch = payload.get("ObjectData", [])
+    _check(isinstance(batch,list) and len(batch)<=_MES_PAGE,_INCOMPLETE)
+    return batch
+
+
+def _mes_day(day):
+    from mes_pcn_sync import query_path, SyncError
+    user = os.environ.get("ENV_MES_PCN_USER_CODE","").strip()
+    _check(user and user.isprintable() and len(user)<=100,"请配置已获 MES 来料查询授权的系统身份。")
+    try:
+        path = query_path()
+    except SyncError:
+        raise IQCError("请检查 MES 查询配置。") from None
+    # A new day is published only after all pages reconcile. Never store or
+    # print personnel, lot, inspection details, brands or the original vendor.
+    data, seen, total = [], set(), None
+    deadline = time.monotonic()+720
+    names = ("供应商代码","供应商名称","厂家","送检时间")
+    for page in range(1, (_MAX_RECORDS+_MES_PAGE-1)//_MES_PAGE+1):
+        if page>1:
+            time.sleep(0.5)
+        _check(time.monotonic()<deadline,_TIMEOUT)
+        batch = _mes_page(path,user,day,page)
+        if not batch and page==1:
+            break
+        _check(batch and isinstance(batch[0],dict),_INCOMPLETE)
+        if total is None:
+            raw_total = batch[0].get("总条数")
+            _check(re.fullmatch(r"[0-9]{1,8}",str(raw_total)) and 1<=int(raw_total)<=_MAX_RECORDS,_INCOMPLETE)
+            total = int(raw_total)
+        _check(len(batch)==min(_MES_PAGE,total-len(seen)),_INCOMPLETE)
+        for row in batch:
+            _check(isinstance(row,dict) and all(k in row for k in names))
+            _total(row.get("总条数"),total)
+            identity = (row.get("组织"),row.get("检验编号"))
+            _check(isinstance(identity[0], (str,int,type(None))) and isinstance(identity[1],str)
+                   and identity[1].strip() and identity not in seen,_INCOMPLETE)
+            seen.add(identity)
+            # Some deployments include midnight of the next day in BETWEEN.
+            # Count that row for pagination but publish only [day, next day).
+            current = {k:row[k] for k in names}
+            stamp = _received_at(current)
+            if stamp.date()==day+timedelta(days=1) and stamp.time()==datetime.min.time():
+                continue
+            _check(stamp.date()==day,_INCOMPLETE)
+            data.append(current)
+        if len(seen)==total:
+            break
+    _check(len(seen)==(total or 0),_INCOMPLETE)
+    return {"structuredContent":data,"source":"query_iqc"}
+
+
 def fetch(day):
-    """Fixed TLS destination only. No redirects, environment proxies or dynamic tools."""
+    """Use either the explicitly authorized MES interface or the original TLS MCP."""
     _day(day)
+    if os.environ.get("ENV_MES_IQC_ENABLED")=="1":
+        return _mes_day(day)
     headers = {"X-MCP-Key":_secret(),"Content-Type":"application/json",
                "Accept":"application/json, text/event-stream"}
 
@@ -160,7 +237,7 @@ _FIELDS = {
     "vendor": ("vendor_code",),
     "name": ("vendor_name","supplier_name","供应商名称","供应商全称","供应商","厂商名称"),
     "factory": ("manuf_name","manufacturer_name","原厂名称","制造商名称","生产厂家","厂家名称","原厂","厂家","制造商"),
-    "created": ("create_time","created_at","创建时间","创建日期","建单时间"),
+    "created": ("create_time","created_at","创建时间","创建日期","建单时间","送检时间"),
     "total": ("总条数","total","total_count","总记录数"),
 }
 _LABELS = {label for labels in _FIELDS.values() for label in labels}
@@ -253,7 +330,7 @@ def _field(row, key):
     return values[0] if values else ""
 
 
-def _identity(row, day):
+def _received_at(row):
     created = _field(row,"created")
     _check(re.fullmatch(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?)?",created))
     try:
@@ -262,7 +339,10 @@ def _identity(row, day):
             dt = dt.astimezone(ZoneInfo("Asia/Shanghai"))
     except (ValueError,OverflowError):
         raise IQCError(_FORMAT) from None
-    _check(dt.date()==day,_INCOMPLETE)
+    return dt
+
+
+def _identity(row):
     code,name,vendor,factory = (_field(row,k) for k in ("code","name","vendor","factory"))
     if (not factory or len(factory)>180 or factory.casefold() in {
             "无","未获取","未知","不详","-","—","/","n/a","none","null","unknown","待确认","na"}
@@ -271,38 +351,52 @@ def _identity(row, day):
     return code,name,vendor,factory
 
 
-def _match(data, day, masters):
+def _match(data, day, masters, *, direct=False):
     by_code = {r["code"]:r for r in masters}
     counts = Counter(r["name"].strip() for r in masters)
     names = {r["name"].strip():r for r in masters if counts[r["name"].strip()]==1}
-    matched, skipped = {},0
+    matched, skipped = {},Counter()
     for row in data:
-        record = _identity(row,day)
+        _check(_received_at(row).date()==day,_INCOMPLETE)
+        try:
+            record = _identity(row)
+        except IQCError:
+            if not direct:
+                raise
+            skipped["供应商或厂家信息格式异常"] += 1
+            continue
         if not record:
-            skipped += 1
+            skipped["无有效厂家"] += 1
             continue
         code,name,vendor,factory = record
+        if direct and (not code or not name):
+            skipped["缺供应商代码或名称"] += 1
+            continue
         # Never reinterpret an unmatched explicit code as a name. Ambiguous
         # vendor_code must match an exact ERP identifier OR a unique full name.
         if vendor:
             if vendor in by_code and vendor not in counts:
                 if code and code!=vendor:
-                    skipped += 1
+                    skipped["供应商代码冲突"] += 1
                     continue
                 code = vendor
             elif vendor in counts and vendor not in by_code:
                 if name and name!=vendor:
-                    skipped += 1
+                    skipped["供应商名称冲突"] += 1
                     continue
                 name = vendor
             else:
-                skipped += 1
+                skipped["供应商无唯一匹配"] += 1
                 continue
         supplier = by_code.get(code) if code else names.get(name)
-        if (not supplier or not supplier["active"] or not supplier["name"].strip()
-                or (name and name!=supplier["name"].strip())
-                or supplier["code"].upper().startswith(("TEST-","QA-"))):
-            skipped += 1
+        if not supplier:
+            skipped["供应商无唯一匹配"] += 1
+            continue
+        if not supplier["active"] or supplier["code"].upper().startswith(("TEST-","QA-")):
+            skipped["供应商已停用或为测试账号"] += 1
+            continue
+        if not supplier["name"].strip() or (name and name!=supplier["name"].strip()):
+            skipped["供应商名称不符"] += 1
             continue
         key = (supplier["code"],factory.casefold())
         if code or key not in matched:
@@ -320,7 +414,7 @@ def synchronize(db,day,result,*,preview=True):
     with db:
         db.execute("begin" if preview else "begin immediate")
         masters = rows(db,"select code,name,active from supplier_master where source='ERP'")
-        pairs, skipped = _match(data,day,masters)
+        pairs, skipped = _match(data,day,masters,direct=result.get("source")=="query_iqc")
         if not preview and pairs:
             stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
             # Missing/unmatched rows must never erase a previously usable day.
@@ -331,22 +425,95 @@ def synchronize(db,day,result,*,preview=True):
                               supplier_name=excluded.supplier_name,matched_by=excluded.matched_by,
                               synced_at=excluded.synced_at""",
                            [(day.isoformat(),*pair,stamp) for pair in pairs])
-    return dict(day=day.isoformat(),records=len(data),skipped=skipped,
+    return dict(day=day.isoformat(),records=len(data),skipped=sum(skipped.values()),skip_reasons=dict(skipped),
                 candidates=len(pairs),written=0 if preview else len(pairs),preview=preview)
+
+
+def _checkpoint(state, completed, retry):
+    progress = dict(completed=sorted(completed),retry=retry)
+    with tempfile.NamedTemporaryFile(dir=state.parent,delete=False) as file:
+        file.write(json.dumps(progress).encode())
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(file.name,state)
+
+
+def _backfill(url, count, *, preview):
+    """Newest completed days first. Resume only after each day's database commit."""
+    _check(os.environ.get("ENV_MES_IQC_ENABLED")=="1","按日回补需要启用 MES 来料查询。")
+    _check(1<=count<=7,"每次只能补齐 1 至 7 个完整自然日。")
+    state = Path(os.environ.get("ENV_MES_IQC_STATE_FILE",_STATE))
+    today = _today()
+    days = [today-timedelta(days=i) for i in range(1,365)]
+    try:
+        stored = _json(state.read_bytes()) if state.exists() else []
+        if isinstance(stored,list):
+            stored = dict(completed=stored,retry={})
+        _check(isinstance(stored,dict) and isinstance(stored.get("completed"),list)
+               and all(isinstance(s,str) for s in stored["completed"])
+               and isinstance(stored.get("retry"),dict) and all(type(v) is int for v in stored["retry"].values()))
+        window = {d.isoformat() for d in days}
+        completed = set(stored["completed"]) & window
+        retry = {k:v for k,v in stored["retry"].items() if k in window and k not in completed}
+        now = int(time.time())
+        queue = [d for d in days if d.isoformat() not in completed and retry.get(d.isoformat(),0)<=now]
+        # Always prioritize yesterday. Keep a slot for new days even when
+        # several days of missing data need to be checked again.
+        first = [queue.pop(0)] if queue and queue[0]==days[0] else []
+        fresh = [d for d in queue if d.isoformat() not in retry]
+        due = sorted((d for d in queue if d.isoformat() in retry),key=lambda d:retry[d.isoformat()])
+        queue = first + fresh[:1] + due[:1] + fresh[1:] + due[1:]
+        if not preview:
+            state.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        results = []
+        for day in queue[:count]:
+            if results:
+                time.sleep(1)
+            key = day.isoformat()
+            try:
+                result = fetch(day)
+                with closing(connect(url)) as db:
+                    summary = synchronize(db,day,result,preview=preview)
+            except IQCError as error:
+                # Only day-specific integrity errors can be skipped. Never
+                # fan out more calls on a connection or authorization failure.
+                if str(error) not in {_FORMAT,_INCOMPLETE,_TIMEOUT}:
+                    raise
+                summary = dict(day=key,error=str(error),written=0,preview=preview)
+            results.append(summary)
+            if not preview:
+                if summary.get("records"):
+                    completed.add(key)
+                    retry.pop(key,None)
+                else:
+                    delay = 6 if day==days[0] or "error" in summary else 24
+                    retry[key] = int(time.time())+delay*3600
+                    summary["retry_hours"] = delay
+                _checkpoint(state,completed,retry)
+        return dict(days=results,remaining=len(days)-len(completed),pending_retry=len(retry))
+    except OSError:
+        raise IQCError("无法读写 IQC 回补进度，请核对服务状态目录权限。") from None
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--date",required=True,type=date.fromisoformat)
+    window = parser.add_mutually_exclusive_group(required=True)
+    window.add_argument("--date",type=date.fromisoformat)
+    window.add_argument("--backfill",type=int,help="read 1–7 missing complete days, most recent first")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inspect",action="store_true",help="recognized field names only")
     mode.add_argument("--preview",action="store_true",help="match against ERP, never write")
     mode.add_argument("--apply",action="store_true",help="upsert verified IQC candidates only")
     args = parser.parse_args(argv)
     try:
-        _day(args.date)
         url = os.environ.get("ENV_DATABASE_URL")
         _check(args.inspect or url,"请配置当前环境的数据库。")
+        if args.backfill is not None:
+            _check(not args.inspect,"检查字段请指定单个日期。")
+            progress = _backfill(url,args.backfill,preview=args.preview)
+            print(json.dumps(progress,ensure_ascii=False))
+            return int(any("error" in day for day in progress["days"]))
+        _day(args.date)
         result = fetch(args.date)
         if args.inspect:
             labels = {k for row in records(result) for k in row}

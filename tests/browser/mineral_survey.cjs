@@ -46,7 +46,9 @@ const tasks=['Alpha','Beta','Gamma'].map((name,index)=>({
   state:'OPEN',factories:[name],can_submit:index<2,
 }));
 const file={name:'模板 A.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('synthetic-workbook')};
-const uploadError='请上传已解密、可直接打开的文件。';
+const uploadHint='普通文件可直接上传。企业加密文件请在授权电脑上通过公司安全网关上传。';
+const protectedFile='服务器收到的仍是公司加密文件，IP-guard 尚未放行可读内容。';
+const uploadError='收到的文件仍是密文。请联系 IT 核对本机和 GPM 的网关解密授权，放行后重新上传原文件。';
 const requests=[];
 let detail,filter,dismissNext=false,lastConfirmation='';
 let releaseReplacement;
@@ -112,7 +114,7 @@ function reply(route){
     if(routePath==='/suppliers/preview')return ok({items:[supplier],iqc,issues:[{row:3,code:'X',reason:'无匹配记录'}],total_rows:3,duplicate_count:1,invalid_count:1,valid_count:1});
     if(routePath==='/resources'&&url.searchParams.get('version')==='encrypted'){
       assert.equal(url.searchParams.get('kind'),'CMRT');
-      return route.fulfill({status:422,json:{error:uploadError,code:'company_encrypted_upload',upload_format:'tsd'}});
+      return route.fulfill({status:422,json:{error:protectedFile,code:'company_encrypted_upload',upload_format:'tsd',request_id:'qa-mineral-upload-01'}});
     }
     if(routePath==='/tasks')return ok({count:6});
     if(routePath==='/resources/old/retire'||routePath==='/resources/template/retire'||routePath==='/resources')return ok({ok:true});
@@ -152,7 +154,7 @@ function reply(route){
     }
     if(routePath==='/tasks/'+tasks[2].id+'/upload'){
       const wrongKind=requests.at(-1).body.includes('EMRT');
-      return route.fulfill({status:wrongKind?400:422,json:{error:wrongKind?'工作簿声明的报告类型与当前 CMRT / EMRT 上传栏不一致':uploadError}});
+      return route.fulfill({status:wrongKind?400:422,json:{error:wrongKind?'工作簿声明的报告类型与当前 CMRT / EMRT 上传栏不一致':protectedFile}});
     }
   }
   throw Error(routePath);
@@ -221,7 +223,7 @@ async function employee(page){
   assert.equal(filter,'REVIEW');
   await button(page,'发起调查').click();
   await page.locator('[name=title]').fill('Test survey');
-  await page.getByText(uploadError,{exact:false}).waitFor();
+  await page.getByText(uploadHint+'也可手动输入编码。',{exact:true}).waitFor();
   assert.equal(await page.getByText('下载供应商编码模板').getAttribute('href'),'/api/minerals/supplier-template.xlsx');
   await page.locator('input[type=file]').setInputFiles(file);
   await page.getByText('无匹配记录').waitFor();
@@ -249,7 +251,7 @@ async function employee(page){
     {code:'S1',factories:[...supplier.factories,'Alpha IQC']},{code:'S2',factories:['Alpha']},
   ]);
   await button(page,'模板与合规清单').click();
-  await page.getByText(uploadError,{exact:true}).waitFor();
+  await page.getByText(uploadHint,{exact:true}).waitFor();
   await button(page.locator('tr').filter({hasText:'emrt.xlsx'}),'删除当前版').waitFor();
   assert.equal(await button(page,'删除当前版').count(),1);
   await button(page,'删除当前版').click();
@@ -262,7 +264,7 @@ async function employee(page){
   await page.locator('input[type=file]').setInputFiles(file);
   const priorUploads=requests.length;
   await button(page,'发布版本').click();
-  await page.getByRole('alert').filter({hasText:uploadError}).waitFor();
+  await page.getByRole('alert').filter({hasText:uploadError+' 问题编号 qa-mineral-upload-01'}).waitFor();
   assert.equal(requests.length,priorUploads+1);
   await page.locator('[name=version]').fill('test');
   await button(page,'发布版本').click();
@@ -464,7 +466,7 @@ async function respond(page,en){
   assert.equal(await pack.getAttribute('href'),'/api/minerals/tasks/'+tasks[2].id+'/resources.zip');
   assert.ok(await pack.evaluate(a=>a.hasAttribute('download')));
   await page.locator('.min-slot input[type=file]').first().setInputFiles(file);
-  await page.getByRole('alert').filter({hasText:en?'Please upload a decrypted file':uploadError}).waitFor();
+  await page.getByRole('alert').filter({hasText:en?'The file is still encrypted. Ask IT to check the security gateway permissions':uploadError}).waitFor();
   assert.equal(requests.at(-1).path,'/tasks/'+tasks[2].id+'/upload');
   assert.match(requests.at(-1).body,/name="factory"\s+Gamma/);
   assert.match(requests.at(-1).body,/name="kind"\s+CMRT/);

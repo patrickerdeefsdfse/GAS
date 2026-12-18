@@ -187,7 +187,7 @@ function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
     {data.user.role!=='supplier'&&<Panel title="发布时关联物料与使用位置"><LinkedItemTable links={snapshot.links} flowQuery={flowQuery}/></Panel>}
     <MaterialComposition components={detail.composition.filter(r=>r.revision===revision)}/>
     <RohsResults report={reports.find(r=>r.kind==='TEST')} historical/>
-    {reports.filter(r=>['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})}/></Panel>)}
+    {reports.filter(r=>['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})} notes={r.use_notes}/></Panel>)}
     <ReviewEvents events={events}/>
     <Panel title="本版报告原件"><Table rows={reports.map(reportRow)}
       cols={['kind','number','issuer','issued','expires',...(reports.some(r=>r.conclusion)?['conclusion']:[]),'filename']}
@@ -358,7 +358,7 @@ function RelatedMaterial({detail,revision}) {
     <p className="document-summary"><strong>{detail.material.id}</strong>{t('第 '+revision+' 版')}</p>
     <RohsResults report={test} compact/>
     <Panel title="RoHS 测试报告"><SummaryReport report={test}/></Panel>
-    {supplemental.map(report=><Panel key={report.kind} title={fmt(report.kind)}><SummaryReport report={report}/><SupplementalResults kind={report.kind} values={decode(report.values_json,{})}/></Panel>)}
+    {supplemental.map(report=><Panel key={report.kind} title={fmt(report.kind)}><SummaryReport report={report}/><SupplementalResults kind={report.kind} values={decode(report.values_json,{})} notes={report.use_notes}/></Panel>)}
     <MaterialComposition components={detail.composition.filter(row=>row.revision===revision)}/>
     <Panel title={terms.msds}><SummaryReport report={msds}/></Panel>
   </>;
@@ -531,7 +531,7 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
     <RohsResults report={comparison?.kind==='TEST'?compared:currentTest} collapsible={compact} comparison={comparison?.kind==='TEST'?comparison:null}
       reading={reading?.kind==='TEST'} reportError={reportError?.kind==='TEST'?reportError.message:null}
       startReturn={startReturn} comparisonRef={rohsResult}/>
-    {detail.reports.filter(r=>r.revision===m.revision&&['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} collapsible={compact} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})}/></Panel>)}
+    {detail.reports.filter(r=>r.revision===m.revision&&['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} collapsible={compact} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})} notes={r.use_notes}/></Panel>)}
     <ReviewEvents events={detail.review_events||[]} compact={compact}/>
     {role==='reviewer'&&<ReviewArchive key={mid+'-'+m.revision} reference={{material:mid,revision:m.revision}}/>}
     {role!=='supplier'&&Object.keys(currentTest?.exemptions||{}).length>0&&<Panel title="RoHS 豁免适用性审核">

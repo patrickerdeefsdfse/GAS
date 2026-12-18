@@ -158,12 +158,17 @@ def review_report(db,report,today):
         for reason in prelim_reasons)
     check_initial=(preliminary.get("status") in ("conditional","fail") or preliminary.get("status")=="pending" and not nd_only)
     actionable=bool(negative or findings or spec.get("hits") or has_reading and (missing or check_initial))
+    notes={}
+    if kind=="REACH":
+        from supplemental_results import read_use_notes
+        notes=read_use_notes(db,report["id"])
     return dict(id=report["id"],kind=kind,number=report.get("number"),sample=selected.get("sample") or reading.get("sample"),
                 conclusion=metadata.get("conclusion"),interpretation_note=reading.get("remark_text") or "",
                 supplier_note=reading.get("supplier_note") or "",remarks=reasons,third_party=verified,differences=findings,
                 missing_items=missing,coverage_total=len(required),preliminary=reading.get("preliminary"),
                 standard_alerts=spec.get("hits") or [],has_reading=has_reading,blockers=blockers,needs_note=actionable,
                 **({"negative_conclusion":negative} if negative else {}),
+                **({"use_notes":notes,"values":{k:(values or {}).get(k) for k in notes}} if notes else {}),
                 suggestion="补交有效报告" if blockers and verified["status"]!="AWAITING_COMPARISON" else
                            "完成机构原件比对" if blockers else "人工核对" if actionable or missing or not has_reading else "核对后可接收")
 
@@ -177,6 +182,10 @@ def verify_fingerprint(db,links):
         metadata=one(db,"select issuer,conclusion from report_metadata where evidence_id=?",eid)
         sample=one(db,"select sample from evidence_sample where evidence_id=?",eid)
         stamp.append([eid,metadata,sample,read_saved(db,eid),verification_result(db,r)])
+        if r["kind"]=="REACH":
+            from supplemental_results import read_use_notes
+            if notes:=read_use_notes(db,eid):
+                stamp[-1].append(notes)
     return hashlib.sha256(js(stamp).encode()).hexdigest()
 
 

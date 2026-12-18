@@ -2,8 +2,9 @@
 import json
 from itertools import islice
 
-from core import Problem, one, rows, require
+from core import Problem, one, rows, require, string
 from database import Postgres
+from erp_legacy_bom import PROJECT as LEGACY_BOM_PROJECT
 
 # References are not address book entries. Only account managers can consult
 # them, and only while this exact ERP company still lacks a registered contact.
@@ -104,12 +105,60 @@ def displayed_sync_time(db):
     return f"case when length(x.synced_at)=10 then substr(x.synced_at,3) else coalesce({local},x.synced_at) end"
 
 
+def _scope_filter(kind, scope, alias):
+    if scope == "all":
+        return "1=1"
+    demo = " or ".join(f"substr({alias}.{key},1,3)='QA-'" for key in CATALOGS[kind][4])
+    return ("" if scope == "demo" else "not ") + "(" + demo + ")"
+
+
+def _bom_links(codes, scope):
+    """Use bom(item) and the (project,bom,item) key before grouping the requested items."""
+    marks = ",".join("?" for _ in codes)
+    sql = f"""select b.code,b.project,b.bom,max(b.is_parent) as is_parent from (
+        select item as code,project,bom,0 as is_parent from bom where item in ({marks})
+        union all
+        select bom as code,project,bom,1 as is_parent from bom where project=? and bom in ({marks})
+    ) b where {_scope_filter("boms", scope, "b")} group by b.code,b.project,b.bom"""
+    return sql, (*codes, LEGACY_BOM_PROJECT, *codes)
+
+
+def _item_counts(db, records, scope):
+    by_code = {row["code"]: row for row in records}
+    for record in records:
+        record.update(relation_count=0, bom_count=0)
+    marks = ",".join("?" for _ in by_code)
+    for row in rows(db, f"""select r.item,count(*) n from relation r where r.item in ({marks})
+            and {_scope_filter("relations", scope, "r")} group by r.item""", *by_code):
+        by_code[row["item"]]["relation_count"] = row["n"]
+    links, params = _bom_links(by_code, scope)
+    for row in rows(db, f"select code,count(*) n from ({links}) linked group by code", *params):
+        by_code[row["code"]]["bom_count"] = row["n"]
+
+
 def page(db, kind, query, *, manage=False, export=False):
     require(kind in CATALOGS, "目录类型无效")
     require(not export or (kind=="suppliers" and manage), "需要供应商账号管理权限")
     require("activity" not in query or (kind=="suppliers" and manage),"需要供应商账号管理权限")
     require("contact_state" not in query or (kind=="suppliers" and manage),"需要供应商账号管理权限")
-    source, columns, fields, order, demo_keys = CATALOGS[kind]
+    source, columns, fields, order, _ = CATALOGS[kind]
+    scope = query.get("scope", "all")
+    require(scope in ("all", "demo", "formal"), "数据范围无效")
+    if hasattr(query, "getlist"):
+        require(all(len(query.getlist(k)) <= 1 for k in ("links", "lookup", "linked_item")), "关联查询参数重复")
+    require("links" not in query or (kind == "items" and query["links"] in ("0", "1")), "物料关联参数无效")
+    links = query.get("links") == "1"
+    lookup = query.get("lookup", "")
+    require(not lookup or (links and lookup in ("relation", "bom")), "物料反查方式无效")
+    clauses, params = [], []
+    if "linked_item" in query:
+        require(kind == "boms", "当前目录不支持关联物料筛选")
+        item = string(query, "linked_item")
+        require(item.isprintable(), "物料编码无效")
+        linked, link_params = _bom_links([item], scope)
+        source = f"({linked}) x"
+        columns = "x.project,x.bom,x.is_parent"
+        params.extend(link_params)
     contacts = REGISTERED_CONTACTS + (((REFERENCE_CONTACTS,"job"),) if manage else ())
     if kind=="directory-contacts":
         source = """(select id,supplier,name,job,email,phone,'普通联系人' as origin from contact
@@ -129,7 +178,6 @@ def page(db, kind, query, *, manage=False, export=False):
     except (ValueError, TypeError):
         raise Problem("页码或每页条数无效") from None
     require(1 <= number <= 100000000 and 1 <= limit <= 100, "页码或每页条数无效")
-    clauses, params = [], []
     if query.get("directory")=="management":
         # Restrict only the employee management screen, before totals, activity and export.
         # ERP master records and the recipient pickers keep the complete supplier catalog.
@@ -143,8 +191,23 @@ def page(db, kind, query, *, manage=False, export=False):
         params.extend([pattern] * len(names))
         return "(" + " or ".join(f"lower({name}) like ? escape '!'" for name in names) + ")"
 
-    if query.get("q", "").strip():
-        clauses.append(match(query["q"].strip(), search_fields.values()))
+    term = query.get("q", "").strip()
+    if lookup and term:
+        require(len(term) <= 200 and term.isprintable(), "反查关键词最多 200 字")
+        if lookup == "relation":
+            fields = ("r.supplier", "sm.name", "r.brand", "r.mpn")
+            clauses.append(f"""x.code in (select r.item from relation r
+                left join supplier_master sm on sm.code=r.supplier
+                where {_scope_filter("relations", scope, "r")} and {match(term, fields)})""")
+        else:
+            # Search the project/number once, then include members and legacy parents.
+            clauses.append(f"""x.code in (with matched as (
+                select b.item,b.project,b.bom from bom b where {_scope_filter("boms", scope, "b")}
+                and {match(term, ("b.project", "b.bom"))})
+                select item from matched union all select bom from matched where project=?)""")
+            params.append(LEGACY_BOM_PROJECT)
+    elif term:
+        clauses.append(match(term, search_fields.values()))
     if "target_q" in query:
         require(kind=="suppliers", "当前目录不支持供应商筛选")
         clause, args = survey_targets(query)
@@ -172,11 +235,8 @@ def page(db, kind, query, *, manage=False, export=False):
                 clauses.append(match(text, [displayed_sync_time(db)]))
             else:
                 clauses.append(match(text, [search_fields[key]]))
-    scope = query.get("scope", "all")
-    require(scope in ("all", "demo", "formal"), "数据范围无效")
-    if scope != "all":
-        demo = " or ".join(f"substr(x.{key},1,3)='QA-'" for key in demo_keys)
-        clauses.append(("" if scope == "demo" else "not ") + "(" + demo + ")")
+    if scope != "all" and "linked_item" not in query:
+        clauses.append(_scope_filter(kind, scope, "x"))
     if kind == "relations" and "item" in query:
         clauses.append("x.item=?")
         params.append(query["item"])
@@ -219,10 +279,20 @@ def page(db, kind, query, *, manage=False, export=False):
         if export:
             return _export_directory(db,result,query.get("contact","").strip())
     else:
-        total = one(db, f"select count(*) n from {source}{where}", *params)["n"]
+        reverse = bool(lookup and term)
+        if reverse:
+            columns += ",count(*) over () as matched_count"
         ordering = ",".join("x."+field for field in order)
         data = rows(db, f"select {columns} from {source}{where} order by {ordering} limit ? offset ?",
                 *params, limit, (number-1)*limit)
+        if reverse and (data or number == 1):
+            total = data[0]["matched_count"] if data else 0
+            for row in data:
+                del row["matched_count"]
+        else:
+            total = one(db, f"select count(*) n from {source}{where}", *params)["n"]
+        if links and data:
+            _item_counts(db, data, scope)
         result=dict(rows=data,total=total)
     if kind=="suppliers" and query.get("directory") in ("1","management") and result["rows"]:
         _directory(db,result["rows"],query.get("contact","").strip(),manage)

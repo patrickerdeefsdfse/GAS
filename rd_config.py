@@ -1,5 +1,6 @@
 """Editable category routing for supplier certification submissions."""
 from collections import defaultdict
+from bisect import bisect_right
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -20,6 +21,24 @@ def _directory(db):
 def _owners(db, directory):
     return {r["employee"]:directory.get(r["employee"]) or r["display_name"]
             for r in db.execute("select employee,display_name from rd_owner order by employee")}
+
+
+def eligible_owners(db):
+    """The registered team, once per person regardless of their number of rules."""
+    team = {r["employee"] for r in db.execute("select employee from rd_owner")}
+    return sorted("iam:"+code for code in team.intersection(_directory(db))) if team else []
+
+
+def rotate_reviewers(db, team, count):
+    """Advance only for actual fallback assignments, inside the application write lock."""
+    if not team or not count:
+        return []
+    previous = db.execute("select last_reviewer from rd_review_rotation where singleton=1").fetchone()
+    start = bisect_right(team, previous["last_reviewer"]) if previous else 0
+    selected = [team[(start+i) % len(team)] for i in range(count)]
+    db.execute("""insert into rd_review_rotation(singleton,last_reviewer) values(1,?)
+                  on conflict(singleton) do update set last_reviewer=excluded.last_reviewer""", (selected[-1],))
+    return selected
 
 
 def _erp_category(details, item, rules):
@@ -54,6 +73,7 @@ def _matches(db, items):
         rules[rule["code"]][rule["category"]] = rule["owner"] or ""
     directory = _directory(db)
     owners = _owners(db,directory)
+    fallback = "送审时由可用负责人轮流办理" if owners.keys() & directory.keys() else "暂无可用负责人，保留在公共待办"
     meta = {}
     for start in range(0,len(items),400):
         keys = {reference_key(i):i for i in items[start:start+400]}
@@ -66,7 +86,7 @@ def _matches(db, items):
         group = rules.get(code,{})
         person = ""
         if not group:
-            message = "没有对应分工，保留在公共待办"
+            message = "没有对应分工，"+fallback
         elif category in group:
             person = group[category]
             message = "分类代码和名称匹配"
@@ -76,11 +96,11 @@ def _matches(db, items):
                 category = next(iter(group))
             message = "该分类代码的负责人唯一"
         else:
-            message = "同一代码有多项分工，分类名称未匹配，保留在公共待办"
+            message = "同一代码有多项分工，分类名称未匹配，"+fallback
         if group and not person and (category in group or len(set(group.values()))==1):
-            message = "该类别尚未分配负责人，保留在公共待办"
+            message = "该类别尚未分配负责人，"+fallback
         if person and person not in directory:
-            message = "负责人账号未启用，保留在公共待办"
+            message = "负责人账号未启用，"+fallback
         result[item] = dict(item=item,code=code,category=category,source=source,message=message,
                             owner=person,display_name=owners.get(person,""),assigned=bool(person and person in directory))
     return result
@@ -241,6 +261,7 @@ def import_assignments(db, parsed, snapshot, apply):
 
 
 def register_rd_config(app,role_admin,authorize_account):
+    from flow_review import assign_pending_reviewers
     prefix = "/api/admin/rd-config"
 
     def staff():
@@ -259,6 +280,7 @@ def register_rd_config(app,role_admin,authorize_account):
             data = request.get_json()
             detail = _edit(g.db,data,checked(data.get("revision")))
             audit(g.db,g.user["name"],"维护研发配置表",detail)
+            assign_pending_reviewers(g.db)
         return jsonify(_snapshot(g.db))
 
     @app.get(prefix+"/match")
@@ -297,4 +319,5 @@ def register_rd_config(app,role_admin,authorize_account):
         if apply=="0":
             return jsonify(summary)
         audit(g.db,g.user["name"],"导入研发配置表",summary)
+        assign_pending_reviewers(g.db)
         return jsonify(_snapshot(g.db))

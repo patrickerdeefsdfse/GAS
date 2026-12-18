@@ -111,6 +111,8 @@ CREATE TABLE IF NOT EXISTS composition_other_line(
  remark TEXT NOT NULL, PRIMARY KEY(material,revision,line_no),
  FOREIGN KEY(material,revision,cas) REFERENCES composition(material,revision,cas) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY,material TEXT REFERENCES material,revision INTEGER,kind TEXT,number TEXT,issued TEXT,expires TEXT, filename TEXT,sha TEXT,data BLOB,values_json TEXT,UNIQUE(material,revision,kind,number));
+CREATE TABLE IF NOT EXISTS evidence_reach_use(
+    evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), use_notes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS link(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,material TEXT REFERENCES material,path TEXT, quantity REAL,weight REAL,unit TEXT, valid_revision INTEGER NOT NULL,UNIQUE(item,material,path));
 CREATE INDEX IF NOT EXISTS link_material ON link(material);
 CREATE TABLE IF NOT EXISTS material_revision(material TEXT NOT NULL REFERENCES material(id),revision INTEGER NOT NULL,
@@ -217,6 +219,12 @@ CREATE TABLE IF NOT EXISTS task_material_decision(task_id INTEGER NOT NULL REFER
 CREATE TABLE IF NOT EXISTS announcement(id INTEGER PRIMARY KEY, title TEXT NOT NULL, content TEXT NOT NULL,
     author TEXT NOT NULL, updated_at TEXT NOT NULL, published_at TEXT);
 CREATE TABLE IF NOT EXISTS supplier_contact_check(supplier TEXT PRIMARY KEY, confirmed_on TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS supplier_suggestion(
+    id INTEGER PRIMARY KEY, supplier TEXT NOT NULL, supplier_name TEXT NOT NULL,
+    category TEXT NOT NULL CHECK(category IN ('platform','environment','other')),
+    body TEXT NOT NULL, client_id TEXT NOT NULL, created_at TEXT NOT NULL,
+    read_at TEXT, reader TEXT, UNIQUE(supplier,client_id));
+CREATE INDEX IF NOT EXISTS supplier_suggestion_unread ON supplier_suggestion(id) WHERE read_at IS NULL;
 CREATE TABLE IF NOT EXISTS supplier_recovery_mailbox(supplier TEXT PRIMARY KEY,email TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS supplier_password_attempt(token TEXT PRIMARY KEY,owner TEXT NOT NULL,at_epoch BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS supplier_password_owner ON supplier_password_attempt(owner,at_epoch);
@@ -469,3 +477,9 @@ CREATE TABLE IF NOT EXISTS iam_directory_checkpoint (
 );
 INSERT INTO iam_directory_checkpoint(singleton,watermark_ms) VALUES (1,0)
     ON CONFLICT(singleton) DO NOTHING;
+CREATE TABLE IF NOT EXISTS rd_review_rotation(
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1), last_reviewer TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_flow_counter(
+    business_day TEXT PRIMARY KEY, last_number INTEGER NOT NULL CHECK (last_number>0));
+CREATE TABLE IF NOT EXISTS task_flow_number(
+    task_id INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE, flow_no TEXT NOT NULL UNIQUE);

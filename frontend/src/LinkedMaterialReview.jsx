@@ -1,5 +1,5 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {api} from './domain';
+import {api,taskFlowNumber} from './domain';
 import {Btn,ErrorText,useApp} from './ui';
 import {ReviewOwner,useReviewClaim} from './FlowReview';
 
@@ -67,14 +67,14 @@ export function LinkedMaterialDecision({intent,task,close,done}) {
     }catch(err){
       fail(err.message);saving.current=false;working(false);return;
     }
-    done('均质材料「'+(row.name||material)+'」第 '+revision+' 版已'+(reject?'驳回':'通过')+'。物料单仍需单独审核。');
+    done('均质材料「'+(row.name||material)+'」第 '+revision+' 版已'+(reject?'驳回':'通过')+'。请在下方查看物料审核状态。');
   }
   return <dialog ref={dialog} className="linked-material-dialog" aria-labelledby="linked-decision-title"
       onCancel={e=>{e.preventDefault();if(!saving.current)close()}}>
     <form onSubmit={submit}>
       <h2 id="linked-decision-title">{reject?'驳回':'通过'}均质材料 · 第 {revision} 版</h2>
       <strong>{row.name} · {material}</strong>
-      <p>本次只审核该版均质材料，其他引用此版本的物料也会显示该结果。物料单 #{task.id} 仍需单独审核。</p>
+      <p>本次只审核该版均质材料，其他引用此版本的物料也会显示该结果。关联均质材料全部通过后，物料单 {taskFlowNumber(task,'#')} 才能通过审核。</p>
       {!loaded&&!error&&<p role="status">正在核对材料版本和审核人…</p>}
       <ReviewOwner stage={stage}/>
       {loaded&&available&&<div className="actions">

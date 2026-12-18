@@ -1,6 +1,7 @@
 import React,{useState} from 'react';
 import {api,associationUsage,decode,fmt,localMinute} from './domain';
 import {Btn,ErrorText,Table} from './ui';
+import {SvhcReviewNotes} from './SupplementalResults';
 
 const actions={submit:'送审',withdraw:'撤回',reject:'驳回',approve:'通过'};
 const verification={MATCH:'核验一致',MISMATCH:'核验不一致',UNCONFIRMED:'待核实',
@@ -21,6 +22,7 @@ function FrozenMaterial({material:m,links,expanded}){
       <p><strong>{r.kind==='TEST'?'RoHS':r.kind} · {r.number}</strong>　{r.issued} 至 {r.expires}　
         <a href={'/api/evidence/'+r.id} download>下载原件</a></p>
       <p>{[r.issuer,r.sample,r.conclusion,frozenVerification(r),r.supplier_note].filter(Boolean).join(' · ')}</p>
+      <SvhcReviewNotes report={r}/>
       {r.verification_status==='STAMP_VERIFIED'&&<p>
         {r.stamp_reviewer} · {localMinute(r.stamp_confirmed_at)} 核实 · 第 {r.comparison_version} 次比对{' '}
         <a href={'/api/evidence/'+r.id+'/authenticity/original?version='+r.comparison_version}
