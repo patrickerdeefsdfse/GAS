@@ -114,6 +114,30 @@ class MineralResourcesTest(DatabaseCase):
             self.assertNotIn("emails",row)
         self.assertIn("MES",result.json["issues"][0]["reason"])
 
+    def test_receipts_without_manufacturers_and_disabled_suppliers_remain_visible(self):
+        import mineral_iqc as iqc
+        day=iqc._today()
+        raw=dict(source="query_iqc",structuredContent=[
+            {"供应商代码":code,"供应商名称":"厂商 "+code,"厂家":factory,"送检时间":str(day)}
+            for code,factory in (("000123",None),("B","未获取"),("C","厂丙"),("UNKNOWN","—"),("QA-1","厂丁"))])
+        for _ in range(2):
+            iqc.synchronize(self.db,day,raw,preview=False)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_unmatched")["n"],4)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],0)
+        response=self.client.post("/api/minerals/suppliers/preview",data={"file":(BytesIO(self.workbook()),"名单.xlsx")})
+        self.assertEqual(response.status_code,200,response.json)
+        items={row["code"]:row for row in response.json["items"]}
+        self.assertEqual(set(items),{"000123","B","C","UNKNOWN"})
+        for code in ("000123","B"):
+            self.assertFalse(items[code]["pending"])
+            self.assertEqual(items[code]["iqc_factories"],[])
+        for code in ("C","UNKNOWN"):
+            self.assertTrue(items[code]["pending"])
+            self.assertNotIn("emails",items[code])
+        self.assertEqual(items["C"]["iqc_factories"],["厂丙"])
+        self.assertEqual(items["UNKNOWN"]["iqc_factories"],[])
+        self.assertEqual(one(self.db,"select count(*) n from notice")["n"],0)
+
     def test_gateway_size_is_advisory_and_body_is_verified(self):
         data=self.workbook()
         def upload(blob,name="表.xlsx",original=None,**extra):

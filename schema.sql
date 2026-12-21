@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS supplier_directory_supplement(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS supplier_supplement_email ON supplier_directory_supplement(lower(email)) WHERE email<>'';
 CREATE UNIQUE INDEX IF NOT EXISTS supplier_supplement_phone ON supplier_directory_supplement(phone) WHERE phone<>'';
+CREATE TABLE IF NOT EXISTS supplier_directory_conflict(
+    supplier TEXT NOT NULL, supplier_name TEXT NOT NULL,
+    field TEXT NOT NULL CHECK(field IN ('email','phone')),
+    contact_value TEXT NOT NULL CHECK(contact_value<>''), batch TEXT NOT NULL,
+    PRIMARY KEY(supplier,field,contact_value,supplier_name)
+);
 CREATE TABLE IF NOT EXISTS supplier_reference_contact(
     supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
     batch TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '旧系统',

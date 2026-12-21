@@ -40,6 +40,11 @@ window.show=(language,detail)=>root.render(
       const url=new URL(route.request().url());
       if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(url.pathname==='/api/material-policy')return route.fulfill({json:{clauses:[]}});
+      if(url.pathname==='/api/chemicals' && route.request().method()==='GET' && url.searchParams.get('resolve')==='1'){
+        const cas=url.searchParams.get('q');
+        const found=[...bare,...composition].filter(row=>row.cas===cas);
+        if(found.length===1)return route.fulfill({json:{chemicals:found,exact_cas:[cas]}});
+      }
       if(url.pathname==='/api/supplier/report-draft'){
         if(url.searchParams.get('filename')==='bare.pdf'){
           if(!route.request().postDataBuffer()?.includes('vision_auto'))

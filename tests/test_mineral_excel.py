@@ -3,6 +3,7 @@ from io import BytesIO
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
@@ -164,6 +165,42 @@ class MineralExcelTests(unittest.TestCase):
             parse_report(raw,"CMRT")
         ref.append(["Nickel","another","Ambiguous","FRANCE","CID000007"])
         self.assertEqual(parse_report(workbook_bytes(wb),"EMRT")[0]["name"],"")
+
+    def test_missing_cid_formula_cache_is_not_a_silent_partial_success(self):
+        for cid_formula, cell in ((['="CID000001"'], "A4"), (["=OtherSheet!A1"], "A4"),
+                                  ([None, "Mica", None, "Demo", None, '="CID000001"'], "F4")):
+            raw = report("EMRT", [["CID000009", "Cobalt"], cid_formula])
+            with self.subTest(cell=cell), self.assertRaisesRegex(
+                    Problem, rf"Smelter List.*{cell}.*xl/worksheets/sheet3\.xml.*重新计算.*粘贴为值"):
+                parse_report(raw, "EMRT")
+        raw = table("CMRT_冶炼厂清单", [["金属", "CID", "冶炼厂名称"], ["Tin", "CID000001"],
+                                      [None, "=B2"]])
+        with self.assertRaisesRegex(Problem, "冶炼厂清单.*B3.*sheet1"):
+            parse_report(raw, "CMRT")
+
+    def test_cached_id_and_prefilled_blank_formula_rows_are_accepted(self):
+        rows = [["CID000009", "Cobalt"], ['="CID000001"'], [None, "Mica", "Not listed"]]
+        rows.extend([[None] for _ in range(100)])
+        for number, row in enumerate(rows, 3):
+            row.extend([None] * (5 - len(row)))
+            row.append(f'=IF(A{number}="","",A{number})')
+        raw = report("EMRT", rows)
+        # Simulate saved Excel results without calculating any formula.
+        buf = BytesIO()
+        with ZipFile(BytesIO(raw)) as src, ZipFile(buf, "w") as out:
+            for entry in src.infolist():
+                part = src.read(entry)
+                if entry.filename == "xl/worksheets/sheet3.xml":
+                    # openpyxl emits either <v/> or <v></v> depending on its XML backend.
+                    sheet = ET.fromstring(part)
+                    cell = sheet.find(".//{*}c[@r='A4']")
+                    self.assertEqual(cell.findtext("{*}f"), '"CID000001"')
+                    cell.set("t", "str")
+                    cell.find("{*}v").text = "CID000001"
+                    part = ET.tostring(sheet, encoding="utf-8")
+                out.writestr(entry, part)
+        self.assertEqual([r["cid"] for r in parse_report(buf.getvalue(), "EMRT")],
+                         ["CID000009", "CID000001", ""])
 
     def test_report_uses_declared_facilities_only_and_keeps_missing_ids(self):
         data = report("CMRT", [

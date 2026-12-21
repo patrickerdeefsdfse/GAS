@@ -40,7 +40,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       const req=route.request(),p=new URL(req.url()).pathname;
       const send=json=>route.fulfill({json});
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
-      if(p==='/api/tasks/13/material-checks')return send({employee_decision:{decision:'通过',actor,decided_at:automatic.checked_at}});
+      if(p==='/api/tasks/13/material-checks')return send({employee_decision:{decision:'通过',actor,automatic:actor==='GPM自动审核',decided_at:automatic.checked_at}});
       if(p==='/api/tasks/13/certification-review'){
         reads++;
         const verified=state.verification_result.status==='STAMP_VERIFIED';
@@ -151,8 +151,17 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       actor=name;
       await show('reviewer','closed');
       await page.getByText('查看材料核对结论与报告').click();
-      await page.getByText(kind+' 通过',{exact:true}).waitFor();
-      assert.ok((await page.locator('.cert-review').innerText()).includes(name));
+      const decision=page.locator('.cert-review strong').filter({hasText:kind});
+      await decision.waitFor();
+      assert.match(await decision.innerText(),/通过/);
+      const badge=decision.locator('.gpm-automatic-review');
+      if(name==='GPM自动审核'){
+        assert.equal(await badge.getAttribute('title'),name);
+        assert.match(await badge.textContent(),/AI.*自动审核/);
+      }else{
+        assert.equal(await badge.count(),0);
+        assert.ok((await decision.innerText()).includes(name));
+      }
     }
     assert.deepEqual(decisions,[],'浏览器只展示审核状态，不能代替服务端自动结案');
     assert.deepEqual(errors,[]);

@@ -38,6 +38,7 @@ _CHANGED = "ERP 供应商资料已变化，等待重新核对。"
 _ERP_DELAYS = (24, 72, 168, 720)
 _DAY_DELAYS = (6, 24, 72)
 _ERP_PENDING = {"供应商无唯一匹配", "供应商名称不符", "供应商已停用或为测试账号"}
+NO_FACTORY = "无有效厂家"
 
 
 class IQCError(ValueError):
@@ -179,7 +180,7 @@ def _mes_day(day):
     data, seen, total = [], {}, None
     deadline = time.monotonic()+720
     retried = False
-    names = ("供应商代码","供应商名称","厂家","送检时间")
+    names = ("供应商代码","供应商名称","送检时间")
     for page in range(1, (_MAX_RECORDS+_MES_PAGE-1)//_MES_PAGE+1):
         if page>1:
             time.sleep(0.5)
@@ -229,6 +230,9 @@ def _mes_day(day):
             # Some deployments include midnight of the next day in BETWEEN.
             # Count that row for pagination but publish only [day, next day).
             current = {k:row[k] for k in names}
+            # MES can omit a null manufacturer. A brand or original vendor
+            # is not a substitute. Keep the receipt for manual verification.
+            current["厂家"] = row.get("厂家")
             try:
                 stamp = _received_at(current)
             except IQCError:
@@ -398,12 +402,18 @@ def _received_at(row):
     return dt
 
 
-def _identity(row):
-    code,name,vendor,factory = (_field(row,k) for k in ("code","name","vendor","factory"))
+def _identity(row, *, direct=False):
+    code,name,vendor = (_field(row,k) for k in ("code","name","vendor"))
+    try:
+        factory = _field(row,"factory")
+    except IQCError:
+        if not direct:
+            raise
+        factory = ""
     if (not factory or len(factory)>180 or factory.casefold() in {
             "无","未获取","未知","不详","-","—","/","n/a","none","null","unknown","待确认","na"}
             or factory.startswith(("=","@","+","-")) or factory.upper().startswith(("QA-","TEST-"))):
-        return None
+        factory = ""
     return code,name,vendor,factory
 
 
@@ -415,18 +425,23 @@ def _match(data, day, masters, *, direct=False):
     for row in data:
         _check(_received_at(row).date()==day,_INCOMPLETE)
         try:
-            record = _identity(row)
+            code,name,vendor,factory = _identity(row,direct=direct)
         except IQCError:
             if not direct:
                 raise
             skipped["供应商或厂家信息格式异常"] += 1
             continue
-        if not record:
-            skipped["无有效厂家"] += 1
-            continue
-        code,name,vendor,factory = record
         if direct and (not code or not name):
             skipped["缺供应商代码或名称"] += 1
+            continue
+        # An explicit MES receipt is still evidence of delivery when no
+        # manufacturer was supplied. Never manufacture an identity from an
+        # ambiguous vendor field or put placeholders into the factory picker.
+        explicit = (direct and code and name and not vendor and len(code)<=160 and len(name)<=300
+                    and not code.upper().startswith(("TEST-","QA-","=","+","-","@"))
+                    and not name.startswith(("=","+","-","@")))
+        if not factory and not explicit:
+            skipped[NO_FACTORY] += 1
             continue
         # Never reinterpret an unmatched explicit code as a name. Ambiguous
         # vendor_code must match an exact ERP identifier OR a unique full name.
@@ -446,21 +461,19 @@ def _match(data, day, masters, *, direct=False):
                 continue
         supplier = by_code.get(code) if code else names.get(name)
         if supplier and (not supplier["active"] or supplier["code"].upper().startswith(("TEST-","QA-"))):
-            skipped["供应商已停用或为测试账号"] += 1
-            continue
-        if not supplier or not supplier["name"].strip() or (name and name!=supplier["name"].strip()):
+            reason = "供应商已停用或为测试账号"
+        elif not supplier or not supplier["name"].strip() or (name and name!=supplier["name"].strip()):
             reason = "供应商名称不符" if supplier else "供应商无唯一匹配"
-            skipped[reason] += 1
-            # Retain explicit identities from verified multi-page MES days for
-            # staff review only. Never infer a recipient from a partial match.
-            if (direct and code and name and len(code)<=160 and len(name)<=300
-                    and not code.upper().startswith(("TEST-","QA-","=","+","-","@"))
-                    and not name.startswith(("=","+","-","@"))):
-                unmatched[(code,name,factory.casefold())] = (code,name,factory,reason)
+        elif not factory:
+            reason = NO_FACTORY
+        else:
+            key = (supplier["code"],factory.casefold())
+            if code or key not in matched:
+                matched[key] = (supplier["code"],supplier["name"].strip(),factory,"code" if code else "name")
             continue
-        key = (supplier["code"],factory.casefold())
-        if code or key not in matched:
-            matched[key] = (supplier["code"],supplier["name"].strip(),factory,"code" if code else "name")
+        skipped[reason] += 1
+        if explicit:
+            unmatched[(code,name,factory.casefold())] = (code,name,factory,reason)
     return list(matched.values()),list(unmatched.values()),skipped
 
 
@@ -469,18 +482,20 @@ def synchronize(db,day,result,*,preview=True):
     data = records(result)
     if data:
         keys = set(data[0])
+        direct = result.get("source")=="query_iqc"
         _check(any(keys.intersection(_FIELDS[n]) for n in ("code","name","vendor"))
-               and all(keys.intersection(_FIELDS[n]) for n in ("factory","created")))
+               and keys.intersection(_FIELDS["created"]) and (direct or keys.intersection(_FIELDS["factory"])))
         with db:
             # One SELECT gives us a consistent snapshot, even if the caller
             # has already issued a read in the current PostgreSQL transaction.
             masters = rows(db,"select code,name,active from supplier_master where source='ERP'")
         # Match the snapshot without holding any transaction or global write lock.
-        pairs, unmatched, skipped = _match(data,day,masters,direct=result.get("source")=="query_iqc")
+        pairs, unmatched, skipped = _match(data,day,masters,direct=direct)
     else:
         pairs, unmatched, skipped = [],[],Counter()
     if not preview and (pairs or unmatched):
         suppliers = {code:name for code,name,_,_ in pairs}
+        suppliers.update((code,name) for code,name,_,reason in unmatched if reason==NO_FACTORY)
         codes = list(suppliers)
         with db:
             if isinstance(db,Postgres):
@@ -520,7 +535,7 @@ def synchronize(db,day,result,*,preview=True):
 
 def _checkpoint(state, completed, retry, erp_retries, day_failures):
     progress = dict(completed=sorted(completed),retry=retry,erp_retries=erp_retries,
-                    day_failures=day_failures,unmatched_version=1)
+                    day_failures=day_failures,unmatched_version=2)
     with tempfile.NamedTemporaryFile(dir=state.parent,delete=False) as file:
         file.write(json.dumps(progress).encode())
         file.flush()
@@ -551,9 +566,12 @@ def _backfill(url, count, *, preview):
         failures = stored.get("day_failures",{})
         _check(isinstance(failures,dict) and all(type(v) is int and 1<=v<=len(_DAY_DELAYS) for v in failures.values()))
         day_failures = {k:v for k,v in failures.items() if k in retry}
-        # Older checkpoints retained no explicit unmatched names. Revisit
-        # only affected dates, once, under the normal batch and rate limits.
-        if not stored.get("unmatched_version"):
+        # Before v2 a day could be marked complete after discarding receipts
+        # without a factory. Revisit once using the normal batch limit. Never
+        # reset the backoff for failed pages or erase already cached evidence.
+        if stored.get("unmatched_version") in (None,1):
+            retry.update((day,0) for day in completed)
+            completed.clear()
             for k in erp_retries:
                 if k not in day_failures:
                     retry[k] = 0

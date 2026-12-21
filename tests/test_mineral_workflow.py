@@ -447,6 +447,29 @@ class MineralWorkflowTests(DatabaseCase):
             db.execute("update supplier_master set name='Changed' where code='T-MIN-A'")
         self.post("/tasks",request,code=400)
 
+    def test_missing_factory_requires_manual_input_and_exact_live_recipient(self):
+        import mineral_iqc as iqc
+        from mineral_resources import iqc_recipients
+        day=iqc._today()
+        with closing(connect(self.database)) as db,db:
+            raw=dict(source="query_iqc",structuredContent=[
+                {"供应商代码":"T-MIN-A","供应商名称":"T-MIN-A","厂家":"","送检时间":str(day)}])
+            iqc.synchronize(db,day,raw,preview=False)
+            item=iqc_recipients(db,["T-MIN-A"],day)["T-MIN-A"]
+            self.assertEqual(item["iqc_factories"],[])
+            self.assertFalse(item["pending"])
+        entry={"code":"T-MIN-A","iqc_name":"T-MIN-A","factories":[]}
+        request={"title":"IQC","suppliers":[entry]}
+        self.post("/tasks",request,code=400)
+        entry["factories"]=["手工核实原厂"]
+        self.assertEqual(self.post("/tasks",request)["count"],1)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update supplier_master set active=0 where code='T-MIN-A'")
+        self.post("/tasks",request,code=400)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update supplier_master set active=1,name='Other' where code='T-MIN-A'")
+        self.post("/tasks",request,code=400)
+
     def test_withdraw_current_list_pauses_cmrt_until_replacement(self):
         doc=self.reference("Current","Conformant")["id"]
         path=self.issue()

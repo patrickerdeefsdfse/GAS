@@ -1,10 +1,10 @@
 // Interpret only explicit mass concentrations in the source table and the same material scope.
-const bound=/^(>=|<=|≥|≤|>|<)?\s*(\d+(?:\.\d+)?)\s*(%\s*(?:\(?[wm]\s*\/\s*[wm]\)?|wt)?|wt\s*%|mg\s*\/\s*kg|ppm)?$/i;
+const bound=/^(>=|<=|≥|≤|>|<)?\s*(\d+(?:\.\d+)?)\s*(%\s*(?:\(?[wm]\s*\/\s*[wm]\)?|wt\.?)?|wt\.?\s*%|mg\s*\/\s*kg|ppm)?$/i;
 
 function endpoint(raw){
-  const match=bound.exec(raw.trim());
+  const match=bound.exec(raw.normalize('NFKC').trim());
   if(!match)return null;
-  return {op:match[1]||'',value:Number(match[2]),unit:(match[3]||'').replace(/[\s()]/g,'').toLowerCase()};
+  return {op:match[1]||'',value:Number(match[2]),unit:(match[3]||'').replace(/[\s().]/g,'').toLowerCase()};
 }
 
 function scale(unit,massBasis){
@@ -14,6 +14,7 @@ function scale(unit,massBasis){
 }
 
 export function compareMsdsContent(row,ppm){
+  if(row.non_mass_basis)return {manual:true,text:'请核对原件含量单位和质量基准'};
   if(row.component_table||row.component)return {manual:true,text:'请确认报告部件和申报均质材料的对应关系'};
   if(typeof ppm!=='number'||!Number.isFinite(ppm)||ppm<0||ppm>1_000_000||!row.content)return null;
   const fields=row.content.split(/\s*(?:[-–—至到~]|\bto\b)\s*/i);

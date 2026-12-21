@@ -8,8 +8,10 @@ from erp_legacy_bom import PROJECT as LEGACY_BOM_PROJECT
 
 # References are not address book entries. Only account managers can consult
 # them, and only while this exact ERP company still lacks a registered contact.
-REFERENCE_CONTACTS = """(
-    select r.supplier,r.name,r.email,r.phone,r.origin || '待核实' as job
+_MASKED_REFERENCES = """(
+    select source.supplier,source.supplier_name,source.name,source.origin,
+        case when ce.supplier is null then source.email else '' end as email,
+        case when cp.supplier is null then source.phone else '' end as phone
     from (
         select supplier,supplier_name,name,email,phone,origin from supplier_reference_contact old_ref
         where not exists (select 1 from supplier_directory_supplement newer
@@ -19,10 +21,20 @@ REFERENCE_CONTACTS = """(
               and (old_ref.email='' or lower(old_ref.email)=lower(newer.email)))
         union all
         select supplier,supplier_name,name,email,phone,origin from supplier_directory_supplement
-    ) r join supplier_master m on m.code=r.supplier
+    ) source
+    left join supplier_directory_conflict ce on ce.supplier=source.supplier and ce.field='email'
+        and ce.contact_value=source.email and ce.supplier_name=source.supplier_name
+    left join supplier_directory_conflict cp on cp.supplier=source.supplier and cp.field='phone'
+        and cp.contact_value=source.phone and cp.supplier_name=source.supplier_name
+)"""
+# Search, counts, details and exports can only see the remaining reference fields.
+REFERENCE_CONTACTS = f"""(
+    select r.supplier,r.name,r.email,r.phone,r.origin || '待核实' as job
+    from {_MASKED_REFERENCES} r join supplier_master m on m.code=r.supplier
     where m.source='ERP' and m.active=1 and m.name=r.supplier_name
       and not exists(select 1 from contact a where a.supplier=r.supplier)
       and not exists(select 1 from supplier_role_contact b where b.supplier=r.supplier)
+      and (r.phone<>'' or r.email<>'')
       and (r.phone='' or r.phone not in (
           select phone from contact where phone is not null union all
           select phone from supplier_role_contact where phone is not null))

@@ -14,6 +14,9 @@ test('employee review respects both original range endpoints and equivalent mass
 
 test('ambiguity and component scope stay with the human reviewer',()=>{
   assert.equal(compareMsdsContent({content:'3%'},3).manual,true);
+  assert.equal(compareMsdsContent({content:'4 wt.%'},40000).mismatch,false);
+  assert.equal(compareMsdsContent({content:'４％ (m/m)'},40000).mismatch,false);
+  assert.equal(compareMsdsContent({content:'4 wt.%',non_mass_basis:true},40000).manual,true);
   assert.equal(compareMsdsContent({content:'2% v/v'},3),null);
   assert.equal(compareMsdsContent({content:'1 mg/kg',component_table:true},1).manual,true);
   assert.equal(compareMsdsContent({content:'1 mg/kg',component:'Coating'},1).manual,true);

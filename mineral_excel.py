@@ -257,7 +257,39 @@ def _columns(row, reference=False):
     return found
 
 
-def _table(sheet, required, cell_objects=False, reference=False, headings=None):
+def _check_cid_cache(sheet, captions, cid_columns, header_line):
+    # data_only hides formulas with no saved result. RMI also pre-fills
+    # thousands of blank lookup rows, so distinguish input from derived IDs.
+    columns = {get_column_letter(i + 1) for i in cid_columns}
+    inputs = {get_column_letter(i + 1) for i in cid_columns
+              if re.search(r"输入[栏列]|inputcolumn", _key(captions[i]))}
+    if len(columns) == 1:
+        inputs = columns
+    ns = "{" + _SPREADSHEET + "}"
+    with sheet._get_source() as source:
+        for _, cell in safe_xml.iterparse(source, events=("end",), forbid_dtd=True):
+            if cell.tag == ns + "row":
+                cell.clear()
+            if cell.tag != ns + "c":
+                continue
+            address = cell.get("r", "")
+            match = re.fullmatch(r"([A-Z]{1,3})([1-9]\d{0,6})", address)
+            if match and match[1] in columns and int(match[2]) > header_line:
+                formula, cached = cell.find(ns + "f"), cell.find(ns + "v")
+                if formula is not None and (cached is None or not cached.text):
+                    expression = _text(formula.text)
+                    # Excel records calculated empty strings as t="str" plus
+                    # an empty <v>. An uncalculated formula often has <v/> alone.
+                    blank = expression == '""' or (cached is not None and cell.get("t") == "str")
+                    literal = re.fullmatch(r'"CID[0-9]{6}"', expression, re.I)
+                    if literal or (match[1] in inputs and not blank):
+                        raise Problem(f"工作表「{sheet.title}」单元格 {address}（{sheet._worksheet_path}）"
+                                      "的 CID 公式缺少计算结果。请在 Excel 中重新计算并保存，"
+                                      "或将冶炼厂清单粘贴为值后另存为 XLSX 再上传。")
+            cell.clear()
+
+
+def _table(sheet, required, cell_objects=False, reference=False, headings=None, check_cid_cache=False):
     # Some published workbooks have stale dimensions. Read actual row records,
     # cap the width explicitly and reject oversized tables instead of truncating them.
     sheet.reset_dimensions()
@@ -275,6 +307,8 @@ def _table(sheet, required, cell_objects=False, reference=False, headings=None):
                 values = [v if _text(v) else labels.get(i) for i,v in enumerate(values)]
         fields = _columns(values, reference)
         if all(any(k in fields for k in alternatives) for alternatives in required):
+            if check_cid_cache:
+                _check_cid_cache(sheet, values, fields["cid"], line)
             return fields, enumerate(rows, start=line + 1)
     return {}, ()
 
@@ -337,7 +371,8 @@ def _report_table(wb, kind, template):
     require(not marks or marks == {kind}, "工作簿声明的报告类型与当前 CMRT / EMRT 上传栏不一致")
     if template:
         require(marks == {kind}, "空白模板需在 Declaration 标题或 Smelter List 页名中标明 CMRT 或 EMRT")
-    fields, rows = _table(sheets[0], (("cid",), ("metal",), ("name", "lookup")),headings=headings)
+    fields, rows = _table(sheets[0], (("cid",), ("metal",), ("name", "lookup")),
+                          headings=headings, check_cid_cache=not template)
     require(fields, "Smelter List 缺少金属、冶炼厂名称或 CID 列；若表头由公式生成，请用 Excel 重新计算并保存")
     return fields, rows
 

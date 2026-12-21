@@ -16,7 +16,7 @@ from werkzeug.datastructures import FileStorage
 from upload_gateway import TSD, TSD_MESSAGE
 from core import Problem, audit, one, require, rows
 from mineral_excel import MAX_BYTES, MAX_ROWS, _table, read_mineral_upload as validate_upload
-from mineral_iqc import iqc_status
+from mineral_iqc import NO_FACTORY, iqc_status
 
 
 class GatewayContentError(Problem):
@@ -175,7 +175,9 @@ def iqc_recipients(db,codes,today):
              select supplier,supplier_name,factory,matched_by from mineral_iqc_candidate
              where day between ? and ? and supplier in ({marks})
              union all
-             select supplier,supplier_name,factory,'unmatched' from mineral_iqc_unmatched
+             select supplier,supplier_name,factory,
+                    case when factory='' and reason=? then 'code' else 'unmatched' end
+               from mineral_iqc_unmatched
              where day between ? and ? and supplier in ({marks}))
              select distinct i.supplier,i.supplier_name,i.factory,
                 case when s.code is not null and (i.matched_by='code' or
@@ -184,7 +186,7 @@ def iqc_recipients(db,codes,today):
                    group by trim(name) having count(*)>1))) then 1 else 0 end deliverable
              from candidates i left join supplier_master s on s.code=i.supplier
                and s.active=1 and trim(s.name)=i.supplier_name and s.source='ERP'
-             order by i.supplier,i.supplier_name,i.factory""",*params,*params)
+             order by i.supplier,i.supplier_name,i.factory""",*params,NO_FACTORY,*params)
         for r in records:
             company=found.setdefault(r["supplier"],{}).setdefault(r["supplier_name"],{})
             name=r["factory"]
@@ -194,10 +196,12 @@ def iqc_recipients(db,codes,today):
         # A code reused by two companies is not a license to combine their factories.
         if len(companies)>1:
             result[code]=dict(code=code,name="同一编码对应多个 MES 名称",pending="请核对供应商编码和名称",
-                              iqc_factories=[],conflicts=[dict(name=k,factories=list(v)) for k,v in companies.items()])
+                              iqc_factories=[],conflicts=[dict(name=k,factories=[f for f in v if f]) for k,v in companies.items()])
             continue
         name,factories=next(iter(companies.items()))
-        result[code]=dict(code=code,name=name,iqc_factories=list(factories),
+        # A blank factory records receipt only. It can never be selected or
+        # issued as a factory, even when the supplier identity is confirmed.
+        result[code]=dict(code=code,name=name,iqc_factories=[f for f in factories if f],
                           pending="" if all(factories.values()) else "待核实收件账号，暂不可下发")
     return result
 

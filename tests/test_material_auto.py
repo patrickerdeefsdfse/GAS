@@ -83,6 +83,11 @@ class MaterialAutoTests(WorkbenchCase):
             events=history(db,dict(id=MATERIAL,supplier=SUPPLIER),dict(role="reviewer"))["events"]
             self.assertEqual([e["action"] for e in events if e.get("automatic")],["approve"])
 
+    def test_dotted_weight_percent_in_real_pdf_allows_verified_material(self):
+        self.prepare(content="100 wt.%")
+        with closing(connect(self.database)) as db, db:
+            self.assertEqual(review_material(db,MATERIAL), dict(status="ELIGIBLE",reasons=[]))
+
     def test_exact_mass_units_only(self):
         from material_auto import _mass_ppm
         for unit in ("wt.%","% wt","% (w/w)","%m/m","％"):

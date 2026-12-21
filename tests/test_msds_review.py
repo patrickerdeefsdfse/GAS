@@ -65,6 +65,42 @@ Tin                 7440-31-5     5""")])
         self.assertEqual([row["content"] for row in rows], ["2%", None])
         self.assertFalse(any(row["mass_basis"] for row in rows))
 
+    def test_mass_units_reach_the_exact_review_without_guessing(self):
+        from material_auto import _mass_ppm
+        def ingredient(header, value, title="Content"):
+            rows = _extract([(1, "3. Composition/information on ingredients\n"
+                             f"Chemical name      CAS number     {title} {header}\n"
+                             f"Copper             7440-50-8      {value}\n"
+                             "4. First aid measures")])
+            self.assertEqual(len(rows), 1)
+            return rows[0]
+
+        for header, value in (("wt.%", "10"), ("mass %", "10"), ("% w/w", "10"), ("mg/kg", "100000")):
+            with self.subTest(unit_only=header):
+                row = ingredient(header, value, title="")
+                self.assertTrue(row["mass_basis"])
+                self.assertEqual(_mass_ppm(row["content"]), 100000)
+
+        for header, value in (("", "10wt%"), ("", "10 wt.%"), ("", "10% wt"),
+                              ("", "10 %(m/m)"), ("", "10% w/w"), ("", "100000 mg/kg"),
+                              ("(wt.%)", "10"), ("(% m/m)", "10"), ("(mg/kg)", "100000"),
+                              ("(mg / kg)", "100000 mg/kg"), ("(ppm by mass)", "100000")):
+            with self.subTest(header=header, value=value):
+                row = ingredient(header, value)
+                self.assertFalse(row["issues"])
+                self.assertTrue(row["mass_basis"])
+                self.assertFalse(row.get("non_mass_basis"))
+                self.assertEqual(_mass_ppm(row["content"]), 100000)
+
+        for header, value in (("", "10"), ("", "10%"), ("", "10 ppm"), ("", "10%(w/v)"),
+                              ("(v/v)", "10 wt.%"), ("(mol%)", "10 wt.%"), ("(w/v)", "10% m/m"),
+                              ("(mg/kg)", "10%"), ("(wt.%)", "10 mg/kg"), ("(mg/kg or %)", "10"),
+                              ("(mg/kg)", "1000001"), ("", "10-20 wt.%"), ("", "<10% m/m")):
+            with self.subTest(header=header, value=value):
+                row = ingredient(header, value)
+                self.assertTrue(row["issues"] or not row["mass_basis"] or row.get("non_mass_basis")
+                                or _mass_ppm(row["content"]) is None)
+
     def test_missing_invalid_and_unreliable_values_are_flagged(self):
         rows = _extract([(1, """第三部分：成分/组成信息
 物质名称      CAS 号         含量（%）

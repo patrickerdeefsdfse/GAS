@@ -81,10 +81,11 @@ function FactoryNames({supplier}){
       <details><summary>{values.slice(0,2).join('、')} 等 {values.length} 家</summary>{values.slice(2).join('、')}</details>;
   }
   if(supplier.conflicts)return <div className="min-warning">{supplier.pending}
-    {supplier.conflicts.map(c=><div key={c.name}>{c.name} · {show(c.factories)}</div>)}</div>;
-  if(!names.length&&!iqc.length&&!erp.length)return <span className="hint">未匹配，需手工填写</span>;
+    {supplier.conflicts.map(c=><div key={c.name}>{c.name} · {c.factories.length?show(c.factories):'未提供原厂'}</div>)}</div>;
+  if(!supplier.pending&&!names.length&&!iqc.length&&!erp.length&&supplier.source!=='IQC')return <span className="hint">未匹配，需手工填写</span>;
   return <div className="min-factory-labels">
     {supplier.pending&&<div className="min-warning">{supplier.pending}</div>}
+    {supplier.source==='IQC'&&!iqc.length&&<div className="min-warning">MES 有来料记录，未提供有效原厂。{!supplier.pending&&'请核实后补充原厂。'}</div>}
     {!!names.length&&<div>近一年调查 · {show(names)}</div>}
     {!!iqc.length&&<div>IQC 近一年候选 · {show(iqc)}</div>}
     {!!erp.length&&<div>ERP 候选 · {show(erp)}</div>}</div>;
@@ -136,8 +137,9 @@ function FactorySelect({supplier:s,update}){
     {!!available&&<button type="button" className="link" disabled={!s.checked.length}
       onClick={()=>update({checked:[]})}>取消勾选</button>}</div>
     {available>4?<details><summary>查看或调整原厂名单（{available} 家）</summary>{choices}</details>:choices}
-    {!available&&<small className="hint">暂无原厂候选，请手工补充。</small>}
-    <details open={!available||!!s.manual||undefined}><summary>手工补充原厂</summary>
+    {s.source==='IQC'&&!iqc.length?<small className="min-warning">MES 有来料记录，未提供有效原厂。请核实后补充原厂。</small>:
+      !available&&<small className="hint">暂无原厂候选，请手工补充。</small>}
+    <details open={!available||(s.source==='IQC'&&!iqc.length)||!!s.manual||undefined}><summary>手工补充原厂</summary>
       <textarea aria-label={s.code+' 的其他原厂'} rows="2" placeholder="每行一家，请填写实际原厂全称" value={s.manual}
         onChange={e=>update({manual:e.target.value})}/></details>
   </>;

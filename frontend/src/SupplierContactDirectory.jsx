@@ -13,7 +13,7 @@ export default function SupplierContactDirectory({supplier='',management=false})
   return <>
     <Field label="搜索联系人" type="search" placeholder="姓名、职务、邮箱或电话" value={query} onChange={setQuery}/>
     {catalog.rows.some(r=>r.origin?.endsWith('待核实'))&&
-      <p className="hint">旧系统和 ISP 资料仅供核对，不会用于发信、激活账号或找回密码。请核实姓名、邮箱和电话后再新增联系人。</p>}
+      <p className="hint">待核实资料仅供核对，不会用于发信、激活账号或找回密码。未标姓名的电话和邮箱需单独核实归属，再新增联系人。</p>}
     {(!catalog.loading&&!catalog.error||catalog.hasColumns)&&
       <Table {...catalog.tableFilters} rows={catalog.rows} cols={['supplier','name','origin','job','email','phone']}
         columnLabels={{name:'联系人',origin:'资料来源',job:'职务 / 负责人类型'}}

@@ -229,9 +229,13 @@ async function employeeIqc(page){
   await page.route('**/suppliers/preview*',route=>route.fulfill({json:{items:[
     {...supplier,source:'IQC',factories:[],iqc_factories:['Alpha','Beta','Gamma','Delta','Echo'],erp_factories:['Other']},
     {code:'UNKNOWN',source:'IQC',name:'Pending',factories:[],iqc_factories:['Pending factory'],pending:'待核实收件账号'},
-  ],iqc,total_rows:2,duplicate_count:0,invalid_count:0}}),{times:1});
+    {code:'RECEIVED',source:'IQC',name:'Received',factories:[],iqc_factories:[],erp_factories:['Reference only']},
+  ],iqc,total_rows:3,duplicate_count:0,invalid_count:0}}),{times:1});
   await page.locator('input[type=file]').setInputFiles(file);
+  await page.locator('.min-preview').getByText(/MES 有来料记录，未提供有效原厂/).waitFor();
   await button(page.locator('.min-preview'),'全选匹配项').click();
+  assert.ok(await button(page,/^下发调查/).isDisabled());
+  await page.getByLabel('RECEIVED 的其他原厂').fill('Manually verified');
   const row=page.locator('.min-selected tbody tr').first();
   await row.getByText('已选 5 / 共 6 家原厂').waitFor();
   await row.locator('summary').first().click();
@@ -248,7 +252,8 @@ async function employeeIqc(page){
   assert.match(lastConfirmation,/待核实的 1 家不会收到/);
   const body=requests.at(-1).body;
   assert.deepEqual(body.template_ids,{EMRT:'template'});
-  assert.equal(body.suppliers.length,1);
+  assert.equal(body.suppliers.length,2);
+  assert.deepEqual(body.suppliers[1],{code:'RECEIVED',iqc_name:'Received',factories:['Manually verified']});
   assert.equal(body.suppliers[0].iqc_name,supplier.name);
   assert.equal(body.suppliers[0].factories.length,5);
 }

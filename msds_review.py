@@ -21,8 +21,13 @@ _STOP = re.compile(r"first\s*aid|hazards?\s*identification|exposure\s*controls?|
 _CAS_HEAD = re.compile(r"\bcas\s*(?:no\b\.?|number\b|registry\b|#|号|编号|登录号)|cas\s*号|化学文摘", re.I)
 _NAME_HEAD = re.compile(r"(?:chemical|ingredient|substance|component)\s*(?:name|/)|chemical\s*name|物质名称|化学(?:品)?名称|组分名称|成分名称|成\s*分", re.I)
 _CONTENT_HEAD = re.compile(r"concentrat|content|percentage|percent|weight\s*%|含量|浓度|质量分数|重量百分比|组成比例", re.I)
-_MASS_BASIS = re.compile(r"\bw\s*/\s*w\b|\bm\s*/\s*m\b|\b(?:by\s+(?:weight|mass)|mass\s+fraction|wt\.?\s*%|weight\s*(?:percent|%))|质量(?:分数|百分比)|重量百分比", re.I)
-_UNIT = r"(?:%\s*(?:(?:\(?[wv]\s*/\s*[wv]\)?)|wt\b)?|wt\s*%|ppm\b|mg\s*/\s*kg\b)"
+# Keep text extraction in step with the exact mass units accepted by material_auto.
+# ppm alone is not proof of a mass basis. An explicit mg/kg concentration is.
+_MASS_BASIS = re.compile(r"\bw\s*/\s*w\b|\bm\s*/\s*m\b|(?<![a-z])(?:wt\.?\s*%|mg\s*/\s*kg\b)|%\s*wt\b"
+                         r"|\b(?:by\s+(?:weight|mass)|mass\s+fraction|(?:mass|weight)\s*(?:percent|%))|质量(?:分数|百分比)|重量百分比", re.I)
+_OTHER_BASIS = re.compile(r"\b(?:v\s*/\s*[vwm]|[wm]\s*/\s*v)\b|by volume|vol(?:ume)?\.?\s*%|体积|體積|摩尔|莫耳|mol(?:e)?\s*%",re.I)
+_RATIO = r"(?:[wv]\s*/\s*[wv]|m\s*/\s*m)"
+_UNIT = rf"(?:%\s*(?:\({_RATIO}\)|{_RATIO}|wt\b)?|wt\.?\s*%|ppm\b|mg\s*/\s*kg\b)"
 _VALUE = rf"(?:>=|<=|≥|≤|>|<|~|≈)?\s*\d{{1,7}}(?:\.\d{{1,8}})?\s*(?:{_UNIT})?"
 _CONTENT = re.compile(rf"{_VALUE}(?:(?:-|~|to\b|至|到)\s*{_VALUE})?", re.I)
 _CAS_FIELD = re.compile(rf"(?:{_CAS}|{_HIDDEN})", re.I)
@@ -56,7 +61,10 @@ def _content(value, implied_unit):
     if len(set(units)) > 1 or (not units and not implied_unit):
         return None
     numbers = [float(number) for number in re.findall(r"\d+(?:\.\d+)?", value)]
-    limit = 100 if (not units and implied_unit != "ppm") or (units and "%" in units[0]) else 1_000_000
+    unit = units[0] if units else implied_unit
+    if implied_unit and ("%" in implied_unit) != ("%" in unit):
+        return None
+    limit = 100 if "%" in unit else 1_000_000
     if max(numbers) > limit or (len(numbers) == 2 and numbers[0] > numbers[1]):
         return None
     return value if units else f"{value} {implied_unit}"
@@ -185,30 +193,42 @@ def _extract(pages):
             cas_header=_CAS_HEAD.search(line) or _CAS_LABEL.search(line)
             if cas_header:
                 surrounding = re.sub(r"\s+", " ", " ".join(lines[max(0, index-2):index+3])).strip()
-                if (_NAME_HEAD.search(surrounding) or _NAME_LABEL.search(surrounding)) and (_CONTENT_HEAD.search(surrounding) or _PERCENT_LABEL.search(surrounding)):
+                # Some sheets label the concentration column with just its unit.
+                # Never infer the header from units on a nearby ingredient row.
+                has_amount = (_CONTENT_HEAD.search(surrounding) or _PERCENT_LABEL.search(surrounding)
+                              or _MASS_BASIS.search(line))
+                if (_NAME_HEAD.search(surrounding) or _NAME_LABEL.search(surrounding)) and has_amount:
                     table = True
                     unit = None
                     components = bool(re.search(r"total\s*weight.*substance\s+in|组分中|成分中", surrounding, re.I))
                     headers = " ".join(line for line in lines[max(0,index-2):index+3]
                                        if not re.search(r"\d",line) and not _CAS_FIELD.fullmatch(line.strip()))
-                    non_mass_basis = bool(re.search(r"v\s*/\s*v|by volume|vol(?:ume)?\.?\s*%|体积|體積|摩尔|mol\s*%",headers,re.I))
+                    mg_kg = bool(re.search(r"\bmg\s*/\s*kg\b",headers,re.I))
+                    ppm = bool(re.search(r"\bppm\b",headers,re.I))
+                    percentage = bool(re.search(r"%|百分比", headers))
+                    # A heading with both scales does not identify the concentration column.
+                    non_mass_basis = bool(_OTHER_BASIS.search(headers) or percentage and (mg_kg or ppm))
                     mass_basis = bool(_MASS_BASIS.search(headers) or _TEXT_MASS.search(headers)) and not non_mass_basis
                     # Spellings and columns come from the header itself, not a neighbouring row value.
-                    content_first=bool(_PERCENT_LABEL.search(line[:cas_header.start()]) and not components)
+                    before_cas = line[:cas_header.start()]
+                    content_first = not components and bool(_PERCENT_LABEL.search(before_cas) or _MASS_BASIS.search(before_cas))
                     formula_column=bool(re.search(r"\bformula\b|化[學学]式",line[cas_header.end():],re.I)) and not components
                     if re.search(r"%\s*(?:w\s*/\s*w|m\s*/\s*m)", headers, re.I):
                         unit = "% w/w"
-                    elif re.search(r"%|百分比", headers):
+                    elif percentage:
                         unit = "%"
-                    elif re.search(r"\bppm\b", headers, re.I):
+                    elif mg_kg:
+                        unit = "mg/kg"
+                    elif ppm:
                         unit = "ppm"
                 continue
             if not table:
                 continue
             row = _row(raw, page, unit, components,content_first,formula_column)
             if row:
-                row["mass_basis"] = mass_basis or bool(_MASS_BASIS.search(row["content"] or ""))
-                if non_mass_basis:
+                other_basis = non_mass_basis or bool(_OTHER_BASIS.search(row["content"] or ""))
+                row["mass_basis"] = not other_basis and (mass_basis or bool(_MASS_BASIS.search(row["content"] or "")))
+                if other_basis:
                     row["non_mass_basis"] = True
                 row["component_table"] = components
                 records.append(row)

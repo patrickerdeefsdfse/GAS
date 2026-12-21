@@ -126,6 +126,14 @@ class MESInspectionTransport(unittest.TestCase):
                 filters=[dict(field="receive_date",operator="between",value=[str(self.day),str(tomorrow)])],
                 page=page,page_size=2))
 
+    def test_receipt_without_manufacturer_field_does_not_break_the_page(self):
+        row = inspection(self.day,"A",2)
+        del row["厂家"]
+        self.http.return_value.getresponse.return_value = self.response([row,inspection(self.day,"B",2)])
+        data = iqc.records(iqc.fetch(self.day))
+        self.assertEqual(data[0],dict(供应商代码="001",供应商名称="甲公司",送检时间=row["送检时间"],厂家=None))
+        self.assertEqual(data[1]["厂家"],"原厂A")
+
     def test_never_accept_partial_duplicate_unauthorized_or_unbounded_records(self):
         row = inspection(self.day,"A",3)
         first = [row,inspection(self.day,"B",3)]
@@ -201,9 +209,22 @@ class IQCSuggestions(DatabaseCase):
                          [{"supplier":"001","factory":"原厂A"}])
         self.assertNotIn("甲公司",str(counts))
         self.assertNotIn("不得输出",str(counts))
-        self.assertEqual(counts["unmatched"],2)
-        self.assertEqual(rows(self.db,"select supplier,supplier_name from mineral_iqc_unmatched order by supplier"),
-                         [dict(supplier="001",supplier_name="乙公司"),dict(supplier="1",supplier_name="甲公司")])
+        self.assertEqual(counts["unmatched"],4)
+        self.assertEqual({(r["supplier"],r["supplier_name"],r["factory"]) for r in rows(
+            self.db,"select supplier,supplier_name,factory from mineral_iqc_unmatched")},
+            {("001","乙公司","原厂A"),("1","甲公司","原厂A"),("001","甲公司",""),("004","停用公司","原厂A")})
+
+    def test_optional_manufacturer_only_applies_to_direct_mes_receipts(self):
+        missing = self.record(supplier_code="001",supplier_name="甲公司")
+        del missing["manuf_name"]
+        for row in (missing, {**missing,"厂家":12345}):
+            with self.assertRaises(iqc.IQCError):
+                iqc.synchronize(self.db,self.day,result(row),preview=False)
+            counts = iqc.synchronize(self.db,self.day,{**result(row),"source":"query_iqc"},preview=False)
+            self.assertEqual(counts["unmatched"],1)
+        self.assertEqual(rows(self.db,"select supplier,factory from mineral_iqc_unmatched"),
+                         [{"supplier":"001","factory":""}])
+        self.assertFalse(one(self.db,"select 1 from mineral_iqc_candidate"))
 
     def test_unmatched_candidate_never_writes_erp_and_resolves_on_exact_match_only(self):
         sample = {**result(inspection(self.day,"A",1,供应商代码="0007",供应商名称="新供方")),"source":"query_iqc"}
@@ -226,7 +247,7 @@ class IQCSuggestions(DatabaseCase):
         path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-migration.json"
         days = [str(self.day-timedelta(days=i)) for i in range(1,365)]
         key = days[2]
-        path.write_text(json.dumps(dict(completed=days[:2]+days[3:],retry={key:9000000},erp_retries={key:2})))
+        path.write_text(json.dumps(dict(completed=[],retry=dict.fromkeys(days,9000000),erp_retries={key:2})))
         with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
                 patch("mineral_iqc.fetch",side_effect=iqc._PageError(17,"缺页")), \
                 patch("mineral_iqc.time.time",return_value=1000) as clock:
@@ -236,6 +257,26 @@ class IQCSuggestions(DatabaseCase):
                 self.assertEqual(progress["days"][0]["page"],17)
                 self.assertEqual(iqc._backfill(self.database,1,preview=False)["days"],[])
                 clock.return_value+=hours*3600
+
+    def test_old_completed_days_recheck_receipts_once_at_normal_rate(self):
+        path=Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-receipts.json"
+        days=[str(self.day-timedelta(days=i)) for i in range(1,365)]
+        path.write_text(json.dumps(dict(unmatched_version=1,completed=days[1:],retry={days[0]:9000000},
+                                       day_failures={days[0]:2})))
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
+                patch("mineral_iqc.fetch",return_value=result()) as fetch,patch("mineral_iqc.time.sleep"), \
+                patch("mineral_iqc.time.time",return_value=1000):
+            self.assertEqual(len(iqc._backfill(self.database,2,preview=True)["days"]),2)
+            self.assertEqual(json.loads(path.read_text())["unmatched_version"],1)
+            fetch.reset_mock()
+            for i in (1,3):
+                batch=iqc._backfill(self.database,2,preview=False)
+                self.assertEqual([r["day"] for r in batch["days"]],days[i:i+2])
+            self.assertEqual(fetch.call_count,4)
+            saved=json.loads(path.read_text())
+            self.assertEqual(saved["unmatched_version"],2)
+            self.assertEqual(saved["retry"][days[0]],9000000)
+            self.assertEqual(len(saved["completed"]),4)
 
     def test_backfill_resumes_after_last_committed_day_and_preview_does_not_advance(self):
         path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-checkpoint.json"
