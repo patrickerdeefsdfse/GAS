@@ -1,18 +1,20 @@
 {
   "format": 1,
-  "index": "6a7ee5aadfd5537071d506dae9099a3a515172876040ed288b68fd81e137d6a1",
+  "index": "ed69eb0b351d9a08dda0942425fef3cb003b37d6806c95b5bad1fc529c2d82eb",
   "assets": {
-    "LegacyReports-BVJasAAC.js": "483cef59aa3e94b7f3835eb933ffde82ba3e2bf1fd2e748c4a9676bd18d36d49",
-    "MineralInvestigations-DTN2FRcy.js": "6821aa50cbe2c1644f293c51633797a8b3ac0834d2b0a79b017b17cbd0dc705f",
+    "LegacyReports-CHGp0D1S.js": "eafb36128e75b17c444a8a9a10f4c90decfaca209b25bdf6583a605c9109677c",
+    "MineralInvestigations-CM6ooCFf.js": "b13ac55bd1d3786f12cea1c4e53182f379d7a36a3e45d694988225047754512d",
     "MineralInvestigations-_1H1g_n5.css": "72bfdea099d68c72ed46f7178e99696b81d99722ca37bc0f7708a975bdfc7e56",
-    "Pages-ad-6x8By.js": "0155aeedeafea91513b09fc9ed25758aed3297cb4e73fa4bab2b1eabccb8afb4",
-    "PriorityTasks-B0LCGkRu.js": "41d3fd15d4bcefe63b7b6e865c9e657ad68424a8a59bbb8ca30f79dc41447075",
+    "Operations-BCkhHuvn.js": "aa80365b7a788015c35a87ec787af30f5f76ed422d83e11d66bdfa2a773177ad",
+    "Operations-DF6T9CYp.css": "5cfd9c2835cf87d2017d2cc55a2a9fdb0c2945485b476e76c938b5a74696f525",
+    "Pages-fhEuD0tj.js": "d5ab5a4f9f068414b9453b464a5f94c670495005dc8b29eafe2f59f620ecb215",
+    "PriorityTasks-de2dM_W6.js": "686bb64ba489a3a4d8078f63b4bb1593261c6f3d6342e499db73f2ad408e9e11",
     "RdConfig-BK9MoVOh.css": "3f84b11cb260e00c49cbce5a88e9c7e42e92f3d08c92398b2748ff396510405b",
-    "RdConfig-DlVJ5O7U.js": "fa73bb47a39469e4b5c89a391cc069520ff37eb26ab5969320d87c6fe22593de",
-    "SupplierPortal-Dvo7v7gX.js": "27be31c16320da1287f42a0909d2c3568e4d3afb356c43f270c74b8926309540",
+    "RdConfig-CpSoFRTF.js": "e4d78b4b58b8f878d96cec30514a40802ebec3e9d6aea383f2404d7245f4e4e9",
+    "SupplierPortal-B-Y1Xs63.js": "224b944f2345087e2361a451d68a7f299c7fa53654f564102c23864c62ca105b",
     "_commonjsHelpers-CqkleIqs.js": "4c81dcd54e7e877a79145c4c6fde30ac0e8d857f412b73f48f6970e5d7eab938",
-    "index-CeYtXXPd.css": "2a3c0ca021cbf6552ed718e031ecfa714c9c4e7485aa1f363019d0e50fe656da",
-    "index-DaF5hjsT.js": "8ce6580d60e2eca09bcfa2e34f857443a7013ed164e27666b2ee0fd0d558f3da",
+    "index-BrBozmZo.js": "4b9922bd64589d05125c118fe5b7afc275f31a02dac8104ea46d76080dc21df1",
+    "index-IWQvtx2w.css": "84e0667f10ae9b41d4a282e8ef33ba18ef6c0b983546dc5e903a185335830b65",
     "react-vendor-QoYRFhIY.js": "f979ad6e076b68afb8874a78a83b0b0ab3c2bd963ed641604dda4d2c5b2044a4"
   }
 }

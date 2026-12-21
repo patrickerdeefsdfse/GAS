@@ -32,6 +32,8 @@ function message(error,lang){
     return hint+(error?.requestId?(lang==='en'?' Request ID: ':' 问题编号 ')+error.requestId:'');
   }
   if(lang!=='en')return text;
+  const cid=text.match(/工作表「(.+?)」单元格 ([A-Z]+\d+)（([^）]+)）的 CID 公式缺少计算结果/);
+  if(cid)return 'Missing CID formula result at '+cid[1]+'!'+cid[2]+' ('+cid[3]+'). Recalculate and save in Excel or paste the Smelter List as values in a new XLSX file.';
   if(text.includes('已有同名报告'))return 'A report with this name already exists. Rename the new file or select “Replace this report” next to the original.';
   if(text.includes('冶炼厂清单已变化'))return 'The smelter list has changed. Refresh the page and review the updated entries before saving a plan.';
   if(text.includes('移除计划')||text.includes('未收录'))return 'For each report with unlisted smelters, upload a corrected file or provide a specific removal plan (10–4,000 characters).';

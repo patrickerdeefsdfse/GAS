@@ -92,3 +92,19 @@ class CertificationScreenTests(WorkbenchCase):
                     db.execute("update supplier_report_reading set summary_json=? where evidence_id=?",
                                (json.dumps({**summary, **patch}), self.report))
                     self.assertEqual(screen(db, task, *review_data(db, task))["status"], "MANUAL")
+
+    def test_equivalent_mass_suffixes_only_with_consistent_source_units(self):
+        self.submit_review()
+        with closing(connect(self.database)) as db, db:
+            task = one(db, "select * from task where id=?", self.task)
+            summary = self.bind_readings(db)
+            self.bind_issuer(db)
+            target = next(row for row in summary["readings"] if row["key"]=="DIBP")
+            for raw,unit,expected in [("0.00 mg/kg","mg/kg","ELIGIBLE"),("0 ppm","ppm","ELIGIBLE"),
+                                       ("<0.5 mg/kg","mg/kg","MANUAL"),("0 ppm","µg/cm²","MANUAL"),
+                                       ("0.1 ppm","ppm","MANUAL"),("0–1","ppm","MANUAL")]:
+                with self.subTest(raw=raw,unit=unit):
+                    target.update(raw=raw, source_unit=unit)
+                    db.execute("update supplier_report_reading set summary_json=? where evidence_id=?",
+                               (json.dumps(summary), self.report))
+                    self.assertEqual(screen(db, task, *review_data(db, task))["status"],expected)

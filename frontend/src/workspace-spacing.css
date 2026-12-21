@@ -28,6 +28,18 @@
   .workbench-table .sticky-actions {column-gap:.4rem;row-gap:.3rem;}
   .search-toolbar input[type=search] {max-width:100%;min-width:0;}
 }
+.admin-metrics .ops-home strong {font-size:clamp(18px,1.5vw,24px);letter-spacing:0;line-height:1.35;margin-right:14px;}
+.admin-metrics:has(.ops-home) {grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));}
+#shell :is(button,a,summary,input,select,textarea):focus-visible {outline:2px solid #127453;outline-offset:2px;}
+#shell .workbench-table :is(button,a,input):focus-visible {outline-offset:-1px;}
+#shell .panel:focus-within>details>summary .panel-title {color:#115840;}
+#shell :is(.search-toolbar,.actions,.modal-actions)>button {flex-shrink:0;}
+#shell :is(.actions,.modal-actions) {row-gap:8px;}
+@media(max-width:768px){
+  #shell .search-toolbar :is(input,select) {min-height:40px;}
+  #shell .modal-actions {flex-wrap:wrap;gap:8px;}
+  #shell .panel>details>summary {padding-block:7px;}
+}
 @media(pointer:coarse) {
   .workbench-table th .filter-heading button.filter-trigger {min-height:38px;width:36px;}
 }

@@ -1,5 +1,6 @@
 """Bounded, employee-only reads of ERP master data."""
 import json
+import sqlite3
 from itertools import islice
 
 from core import Problem, one, rows, require, string
@@ -212,6 +213,11 @@ def page(db, kind, query, *, manage=False, export=False):
     def match(text, names):
         pattern = literal_search(text)
         params.extend([pattern] * len(names))
+        # SQLite's built-in LIKE already folds ASCII just like its built-in
+        # lower(). Avoid allocating a new string for every field of every row.
+        # PostgreSQL keeps lower(column) to use the existing trgm indexes.
+        if kind == "items" and isinstance(db, sqlite3.Connection):
+            return "(" + " or ".join(f"{name} like ? escape '!'" for name in names) + ")"
         return "(" + " or ".join(f"lower({name}) like ? escape '!'" for name in names) + ")"
 
     term = query.get("q", "").strip()
@@ -237,13 +243,15 @@ def page(db, kind, query, *, manage=False, export=False):
         if query["target_q"].strip():
             clauses.append(clause)
             params.extend(args)
+    filters = {}
     if "columns" in query:
         allowed = set(search_fields)
         if kind in ("relations", "suppliers"):
             allowed.add("active")
         if kind == "suppliers":
             allowed.update(("synced_at", "contact_names"))
-        for key, text in column_filters(query["columns"], allowed).items():
+        filters = column_filters(query["columns"], allowed)
+        for key, text in filters.items():
             if key == "contact_names":
                 clauses.append("(" + " or ".join(
                     f"exists(select 1 from {table} c where c.supplier=x.code and {match(text, ['c.name','c.job'] if table==REFERENCE_CONTACTS else ['c.name'])})"
@@ -302,15 +310,16 @@ def page(db, kind, query, *, manage=False, export=False):
         if export:
             return _export_directory(db,result,query.get("contact","").strip())
     else:
-        # The catalog includes manual BOMs without an ERP snapshot. Count the
-        # de-duplicated project/BOM set once, preserving empty out-of-range totals.
-        reverse = bool(lookup and term) or kind=="boms"
-        if reverse:
+        # Count selective item searches and de-duplicated BOMs in the same
+        # scan. Keep cheap ordered LIMIT for unfiltered / short broad terms.
+        count_in_page = kind == "boms" or (kind == "items" and (
+            bool(lookup and term) or len(term) >= 3 or any(len(text) >= 3 for text in filters.values())))
+        if count_in_page:
             columns += ",count(*) over () as matched_count"
         ordering = ",".join("x."+field for field in order)
         data = rows(db, f"select {columns} from {source}{where} order by {ordering} limit ? offset ?",
                 *params, limit, (number-1)*limit)
-        if reverse and (data or number == 1):
+        if count_in_page and (data or number == 1):
             total = data[0]["matched_count"] if data else 0
             for row in data:
                 del row["matched_count"]

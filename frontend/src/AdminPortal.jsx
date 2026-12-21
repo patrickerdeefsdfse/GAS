@@ -65,16 +65,18 @@ function useAdminWorkspace(page) {
 }
 
 function useSubmit() {
+  const submitting=useRef(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState(null);
   const [message,setMessage] = useState('');
   async function submit(event,operation) {
     event.preventDefault();
-    if (busy) return;
+    if (busy||submitting.current) return;
+    submitting.current=true;
     setBusy(true);setError(null);setMessage('');
     try {setMessage(await operation());}
     catch (e) {setError(e);}
-    finally {setBusy(false);}
+    finally {submitting.current=false;setBusy(false);}
   }
   const feedback = <><ErrorText error={error}/>{message&&<p className="admin-success" role="status">{message}</p>}</>;
   return {busy,submit,feedback,error,clearError:()=>setError(null)};
@@ -98,6 +100,10 @@ function Dashboard({workspace,loading,error}) {
   return <div className="admin-workspace">
     <div className="admin-metrics"><button type="button" className="admin-metric" onClick={()=>navigate?.(terms.taskList)}>
       <span>{terms.taskList}</span><strong>{reviewTasks.length+reviewMaterials}</strong>
+    </button><button type="button" className="admin-metric ops-home" onClick={()=>navigate?.('运营看板')}>
+      <span>运营看板 · 系统巡检</span>
+      <strong>{!workspace?.inspection?'查看看板':workspace.inspection.stale?'巡检未更新':
+        workspace.inspection.alerts?workspace.inspection.alerts+' 项需关注':'暂无异常'}</strong>
     </button>{data.mes_pending_environmental>0&&<a className="admin-metric" href={'?'+new URLSearchParams({page:'变更',mes:'pending'})}>
       <span>MES 影响描述含“环保”且未转评估的物料</span><strong>{data.mes_pending_environmental}</strong></a>}</div>
     <div className="admin-dashboard">

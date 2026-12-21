@@ -31,7 +31,11 @@ function PagedRows({rows,children}){
 function IqcStatus({iqc}){
   if(!iqc)return null;
   const label=iqc.message||(iqc.ready?'IQC 近一年原厂仅供参考，需手动勾选。':'IQC 数据暂不可用。');
-  return <p className="hint">{label}{iqc.ready&&iqc.updated_at&&<> · 更新于 {localMinute(iqc.updated_at)}</>}</p>;
+  return <p className="hint">{label}
+    {iqc.latest_receipt&&<> 最近来料日 {iqc.latest_receipt}</>}
+    {iqc.ready&&iqc.updated_at&&<> · 候选更新于 {localMinute(iqc.updated_at)}</>}
+    {!!iqc.suppliers_to_check&&<> · 近一年有 {iqc.suppliers_to_check} 个供应商编码的账号或原厂待核实</>}
+  </p>;
 }
 
 const factoryKey=name=>name.trim().replace(/\s+/g,' ').toLowerCase();
@@ -57,7 +61,7 @@ function ImportPreview({preview,add,clear}){
       <button type="button" className="link" onClick={clear}>取消导入</button></div>
     <p role="status">共 {preview.total_rows} 行，匹配 {items.length} 家，重复 {preview.duplicate_count} 行，无效 {preview.invalid_count} 行。</p>
     {!preview.manual&&<p className="hint">按 MES 近一年 IQC 来料记录匹配。ERP 仅供参考，收件账号未核实的供应商保留在待发名单中，暂不下发。</p>}
-    {(preview.manual||preview.iqc?.ready)&&<IqcStatus iqc={preview.iqc}/>}
+    <IqcStatus iqc={preview.iqc}/>
     {issues.length>0&&<details open><summary>查看未加入的行（{issues.length}）</summary>
       <PagedRows rows={issues}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-import-issues">
         <thead><tr><th>{preview.manual?'输入行号':'Excel 行号'}</th><th>供应商编码</th><th>原因</th></tr></thead>

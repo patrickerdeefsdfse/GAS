@@ -5,6 +5,7 @@ import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, can, decode, localMinute as dateTime,navigationPages,reportLibraryStatus,reportLibraryStatuses,terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Group, Panel, SearchTable, Table, useApp} from './ui';
 import Monitoring from './Monitoring';
+const Operations = React.lazy(()=>import('./Operations'));
 const LegacyReports = React.lazy(()=>import('./LegacyReports'));
 const RdConfig = React.lazy(()=>import('./RdConfig'));
 const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
@@ -568,6 +569,7 @@ export default function Pages({page}) {
   const {data} = useApp();
   if(data.user.role==='integration'&&!Array.isArray(data.materials))return <p>当前账号用于系统接口对接。查看员工工作台请使用员工账号登录。</p>;
   if (!navigationPages(data.user.role,data.user.mcp_platform).includes(page)) return <TaskPage/>;
+  if (page==='运营看板') return <Operations/>;
   if (page==='研发配置表') return <RdConfig/>;
   if (page==='供应商建议') return <SuggestionInbox/>;
   if (page==='历史报告') return <LegacyReports/>;

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh GPM dashboard and daily inspection history
+
+[Timer]
+OnCalendar=*-*-* *:00/10:00
+AccuracySec=20s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

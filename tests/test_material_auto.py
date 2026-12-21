@@ -88,6 +88,18 @@ class MaterialAutoTests(WorkbenchCase):
         with closing(connect(self.database)) as db, db:
             self.assertEqual(review_material(db,MATERIAL), dict(status="ELIGIBLE",reasons=[]))
 
+    def test_literal_mass_suffix_and_numeric_zero_are_exact_and_do_not_waive_limits(self):
+        self.prepare(dehp=0)
+        with closing(connect(self.database)) as db, db:
+            reading = next(r for r in self.summary["readings"] if r["key"]=="DEHP")
+            for raw in (0,"0 ppm","0.00 mg / kg","０．０ mg／kg","0.01 ppm","<0.1 mg/kg","0 ug/cm²","0%","0²"):
+                with self.subTest(raw=raw):
+                    reading["raw"] = raw
+                    db.execute("update supplier_report_reading set summary_json=? where evidence_id=?",
+                               (json.dumps(self.summary), self.report))
+                    status = review_material(db,MATERIAL)["status"]
+                    self.assertEqual(status,"ELIGIBLE" if raw in (0,"0 ppm","0.00 mg / kg","０．０ mg／kg") else "MANUAL")
+
     def test_exact_mass_units_only(self):
         from material_auto import _mass_ppm
         for unit in ("wt.%","% wt","% (w/w)","%m/m","％"):

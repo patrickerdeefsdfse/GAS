@@ -17,6 +17,7 @@ from database import connect, postgres
 import erp_legacy_bom as bom
 from erp_legacy import payload_from
 from erp_legacy_mapping import project_row
+from erp_legacy_source import planning_resolver
 from erp_pending_review import _assess, _lookup_parts, _tokens
 
 
@@ -51,7 +52,7 @@ def _qa(value):
     return str(value).strip().upper().startswith("QA-")
 
 
-def _assessment(db, kind, record, known):
+def _assessment(db, kind, record, known, resolve=None):
     keys = _tokens(kind, record)
     item = keys[0]
     if any(_qa(k) for k in keys) or _qa(record.get("MPN_MODEL")):
@@ -71,7 +72,7 @@ def _assessment(db, kind, record, known):
                 or bom.reference(db, "bom", identity) or bom.reference(db, bom.OWNER_KIND, identity)):
             return "existing", None
         return "ready", identity
-    status, _, identity = _assess(db, kind, record, keys, known)
+    status, _, identity = _assess(db, kind, record, keys, known, resolve)
     if status == "ready" and kind == SOURCE:
         if any(_qa(token) for token in identity):
             return "test", identity
@@ -89,7 +90,7 @@ def _signature(kind, record):
     return bom.digest(record)
 
 
-def _groups(db, positions, known, read, report):
+def _groups(db, positions, known, read, report, resolve):
     """Resolve all versions and aliases for one item before applying the limit."""
     groups = defaultdict(list)
     first = {}
@@ -109,7 +110,7 @@ def _groups(db, positions, known, read, report):
         # still checks the current identity and all receipts under the lock.
         if kind == SOURCE:
             if signature not in source_checks:
-                source_checks[signature] = _assessment(db, kind, record, known)
+                source_checks[signature] = _assessment(db, kind, record, known, resolve)
             state, identity = source_checks[signature]
         else:
             state, identity = _assessment(db, kind, record, known)
@@ -137,6 +138,9 @@ def _plan(db, report, limit):
     high = one(db, "select coalesce(max(id),0) n from erp_legacy_message")["n"]
     by_item = defaultdict(list)
     known = {}
+    # This resolver never escapes the planning transaction. _write checks
+    # fresh master data again under the application lock before any change.
+    resolve = planning_resolver(db)
 
     while True:
         batch = rows(db, f"""select m.* from erp_legacy_message m
@@ -157,7 +161,7 @@ def _plan(db, report, limit):
                 report["checked"] += 1
                 record = records[i-1]
                 if kind == FLOW:
-                    state, _ = _assessment(db, kind, record, known)
+                    state, _ = _assessment(db, kind, record, known, resolve)
                     report["flow_ready"] += int(state == "ready")
                 else:
                     item = _tokens(kind, record)[0]
@@ -180,7 +184,7 @@ def _plan(db, report, limit):
         if len(safe) >= limit:
             report["deferred"] += len(positions)
         else:
-            safe.extend(_groups(db, positions, known, read, report))
+            safe.extend(_groups(db, positions, known, read, report, resolve))
     return high, safe
 
 

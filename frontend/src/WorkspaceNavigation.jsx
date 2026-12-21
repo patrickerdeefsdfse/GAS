@@ -8,7 +8,7 @@ export const employeeSections=[
   ['认证流程',[terms.taskList,terms.history,'环保调查','冲突矿产调查','变更']],
   ['材料与产品',[terms.materialLibrary,'产品管理','历史报告','物质库','麦米环保标准']],
   ['供应与接入',['供应商管理','供应商建议','ERP 联调','MCP 插件平台']],
-  ['系统运维',['培训与知识库','系统管理','研发配置表','系统设置','监控日志']],
+  ['系统运维',['运营看板','培训与知识库','系统管理','研发配置表','系统设置','监控日志']],
 ];
 export const supplierSections=[
   ['认证流程',[terms.taskList,terms.history,'冲突矿产调查']],

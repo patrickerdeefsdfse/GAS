@@ -22,7 +22,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   try{
     const page=await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(5000);
-    const errors=[],lists=[],relations=[],boms=[],members=[];
+    const errors=[],lists=[],relations=[],boms=[],members=[],exports=[];
     const code='R009+15',supplier='005001',supplier_name='示例电子有限公司',brand='TestBrand',mpn='MPN-718';
     const project='示例工程 A & B',bom='BOM-42/1',component='COMPONENT-001';
     const item={code,description:'贴片电阻',relation_count:2,bom_count:1};
@@ -36,6 +36,17 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(req.method()!=='GET'){errors.push(req.method()+' '+p);return route.abort();}
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/erp-console')return send({batches:[]});
+      if(p==='/api/erp-console/pending-review')return send({
+        ...params,as_of:'2026-12-21T00:00:00Z',batch_count:2,pending_count:12,snapshot:'frozen',
+        current:[{kind:'SyncFlow',counts:{supply:12}}],recorded:{item:12},
+        categories:[{key:'supply',label:'缺精确供货关系',help:'请核对型号'}],
+        gaps:{total:1,rows:12,counts:{supply:1},top:[{status:'缺精确供货关系',identifier:'TEST-001',
+          count:12,raw_supplier:'0007123',maker:'MF',model_id:'007',model:'X',part_id:'P1',maker_id:'M1'}]}
+      });
+      if(p==='/api/erp-console/pending-review.csv'){
+        exports.push(params);
+        return route.fulfill({contentType:'text/csv',body:'fixture'});
+      }
       if(p==='/api/catalog/items'){
         lists.push(params);
         if(params.scope==='demo')return result([{code:'QA-SAMPLE',description:'演示件',relation_count:0,bom_count:0}]);
@@ -120,6 +131,17 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     }
     // Each expanded list is read once, filtered once, then restored once.
     assert.deepEqual([relations.length,boms.length,members.length],[3,3,1]);
+    await page.getByText('待匹配复核',{exact:true}).click();
+    await page.getByRole('button',{name:'核对当前主档'}).click();
+    await page.getByText('需补齐或核实 1 项，涉及 12 行').waitFor();
+    await page.getByText('按影响行数查看缺口',{exact:false}).click();
+    await cell('0007123').waitFor();
+    for(const kind of ['去重缺口','逐行核对']){
+      const downloaded=page.waitForEvent('download');
+      await page.getByRole('button',{name:'下载'+kind+'清单（CSV）'}).click();
+      assert.match((await downloaded).suggestedFilename(),/\.csv$/);
+    }
+    assert.deepEqual(exports.map(x=>[x.view,x.snapshot]),[['gaps','frozen'],['details','frozen']]);
     assert.deepEqual(errors,[]);
     console.log('ERP item, supply and BOM navigation passed');
   }finally{await browser.close();}

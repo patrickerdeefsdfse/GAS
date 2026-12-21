@@ -102,6 +102,28 @@ class ItemLinksTest(WorkbenchCase):
             self.get("/api/catalog/items", {"links":"1","lookup":"relation","q":"S01"}, user, 403)
             self.get("/api/catalog/boms", {"linked_item":"A"}, user, 403)
 
+    def test_item_search_literal_match_count_and_scope(self):
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into item(code,description) values(?,?)", [
+                ("X-%!_AbC", "电阻"), ("Y", "备件 %!_aBC 详情"),
+                ("Z", "备件 %!xabc"), ("QA-XX", "%!_ABC")])
+        args = {"q": "%!_aBc", "scope": "formal", "limit": 1}
+        first = self.items(**args)
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(first["rows"][0]["code"], "X-%!_AbC")
+        self.assertNotIn("matched_count", first["rows"][0])
+        self.assertEqual(self.items(**args, page=2)["rows"][0]["code"], "Y")
+        self.assertEqual(self.items(**args, page=3), {"rows": [], "total": 2})
+        self.assertEqual(self.items(**args, columns='{"description":"电阻"}')["total"], 1)
+        self.assertEqual(self.items(q="missing", scope="formal"), {"rows": [], "total": 0})
+
+    def test_filtered_item_page_uses_one_query(self):
+        with closing(connect(self.database)) as db:
+            for args in ({"q":"演示件"}, {"columns":'{"description":"演示件"}'}, {"q":"no match"}):
+                wrapped = Mock(wraps=db)
+                page(wrapped, "items", args)
+                self.assertEqual(wrapped.execute.call_count, 1)
+
     def test_links_use_only_current_page_and_indexed_queries(self):
         with closing(connect(self.database)) as db:
             wrapped = Mock(wraps=db)

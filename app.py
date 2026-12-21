@@ -696,6 +696,8 @@ def app_for(path, ticket=None):
     def role_admin():
         return employee() and g.user["role"]=="reviewer" and not g.user["supplier"]
 
+    from operations import register as register_operations
+    register_operations(app,employee)
     from iam_directory import register_iam_directory
     register_iam_directory(app,role_admin)
     from supplier_suggestions import register_suggestions
@@ -785,8 +787,14 @@ def app_for(path, ticket=None):
     def read_admin():
         if not employee():
             return jsonify(error="仅公司员工可查看管理工作台"),403
-        return jsonify(portal.workspace(g.db,g.user["role"]=="reviewer",role_admin(),request.args.get("section"),
-                                        paged=request.args.get("paged")=="1"))
+        section=request.args.get("section")
+        result=portal.workspace(g.db,g.user["role"]=="reviewer",role_admin(),section,
+                                paged=request.args.get("paged")=="1")
+        if section=="home" and not g.user.get("supplier"):
+            from datetime import datetime as check_clock
+            from operations_check import current, BEIJING
+            result["inspection"]=current(check_clock.now(BEIJING),brief=True)
+        return jsonify(result)
 
     @app.post("/api/admin/suppliers.xlsx")
     def download_supplier_directory():

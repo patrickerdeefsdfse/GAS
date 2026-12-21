@@ -102,7 +102,8 @@ function reply(route){
   if(req.method()==='POST'){
     const multipart=req.headers()['content-type'].startsWith('multipart/form-data');
     if(multipart){
-      assert.deepEqual(url.searchParams.getAll('filename'),[file.name]);
+      const batchName=['batch-good.xlsx','batch-cid.xlsx'].find(n=>req.postDataBuffer().includes(n));
+      assert.deepEqual(url.searchParams.getAll('filename'),[batchName||file.name]);
       assert.deepEqual(url.searchParams.getAll('size'),[String(file.buffer.length)]);
       assert.match(req.headers()['content-type'],/boundary=/);
       assert.ok(req.postDataBuffer().includes(file.buffer));
@@ -154,6 +155,9 @@ function reply(route){
       return replacementResponse.then(()=>ok({ok:true}));
     }
     if(routePath==='/tasks/'+tasks[2].id+'/upload'){
+      if(requests.at(-1).body.includes('batch-good.xlsx'))return ok({duplicate:false});
+      if(requests.at(-1).body.includes('batch-cid.xlsx'))
+        return route.fulfill({status:400,json:{error:'工作表「Smelter List」单元格 A4（xl/worksheets/sheet3.xml）的 CID 公式缺少计算结果。请在 Excel 中重新计算并保存。'}});
       const wrongKind=requests.at(-1).body.includes('EMRT');
       return route.fulfill({status:wrongKind?400:422,json:{error:wrongKind?'工作簿声明的报告类型与当前 CMRT / EMRT 上传栏不一致':protectedFile}});
     }
@@ -546,6 +550,11 @@ async function respond(page,en){
   await emrt.locator('input[type=file]').setInputFiles(file);
   await emrt.getByRole('alert').filter({hasText:en?'does not match':'上传栏不一致'}).waitFor();
   assert.match(requests.at(-1).body,/name="kind"\s+EMRT/);
+  const beforeBatch=requests.length;
+  await emrt.locator('input[type=file]').setInputFiles(['batch-good.xlsx','batch-cid.xlsx','last.xlsx'].map(name=>({...file,name})));
+  await emrt.getByRole('alert').filter({hasText:en?'Smelter List!A4':'单元格 A4'}).waitFor();
+  assert.match(await emrt.innerText(),en?/Saved 1.*batch-cid.xlsx.*1 subsequent/:/已保存 1.*batch-cid.xlsx.*后续 1/);
+  assert.equal(requests.length-beforeBatch,2);
 }
 
 async function correctiveReports(page,en){

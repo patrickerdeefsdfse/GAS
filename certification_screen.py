@@ -30,6 +30,20 @@ def _located(field):
                 and type(field.get("page")) is int and field["page"] > 0)
 
 
+_FULLWIDTH_NUMBER = str.maketrans("０１２３４５６７８９．／","0123456789./")
+
+
+def exact_ppm(raw):
+    """Accept an unqualified decimal with an optional, explicit equivalent mass unit.
+
+    The calling screen independently checks both normalized and source units.
+    Never consume ranges, limit expressions, percentages or surface measurements.
+    """
+    text = str(raw).strip().translate(_FULLWIDTH_NUMBER)
+    reading = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(?:ppm|mg\s*/\s*kg)?", text, re.I)
+    return Decimal(reading[1]) if reading else None
+
+
 def _reading_issue(source, report):
     """Missing supplier inputs and discrepancies are checked separately by review_report."""
     summary = json.loads(source["summary_json"] or "{}")
@@ -78,7 +92,7 @@ def _reading_issue(source, report):
             continue
         number = Decimal(str(value))
         if (type(value) not in (int,float) or not number.is_finite() or number < 0
-                or not re.fullmatch(r"\d+(?:\.\d+)?",raw) or Decimal(raw)!=number):
+                or exact_ppm(raw)!=number):
             return "原件读数或单位待确认"
     if not required or required != observed or summary.get("additional_readings"):
         return "原件检测项不完整"

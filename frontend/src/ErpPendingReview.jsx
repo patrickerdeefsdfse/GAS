@@ -11,41 +11,47 @@ export default function ErpPendingReview(){
   const active=useRef(null);
   useEffect(()=>()=>active.current?.abort(),[]);
   function change(key,value){
-    active.current?.abort();
+    active.current?.abort();active.current=null;
     setBusy('');setError(null);setResult(null);
     setRange(current=>({...current,[key]:value}));
   }
   async function check(event){
     event.preventDefault();
+    if(active.current)return;
     const controller=new AbortController();active.current=controller;
     setBusy('review');setError(null);setResult(null);
     try{
       const data=await api(endpoint+'?'+new URLSearchParams(range),undefined,controller.signal);
       if(!controller.signal.aborted)setResult(data);
     }catch(e){if(!controller.signal.aborted)setError(e);}
-    finally{if(!controller.signal.aborted)setBusy('');}
+    finally{if(active.current===controller){active.current=null;setBusy('');}}
   }
-  async function download(){
-    const controller=new AbortController();active.current=controller;setBusy('csv');setError(null);
+  async function download(view){
+    if(active.current)return;
+    const controller=new AbortController();active.current=controller;setBusy(view);setError(null);
     try{
-      const params=new URLSearchParams({from:result.from,to:result.to,snapshot:result.snapshot});
+      const params=new URLSearchParams({from:result.from,to:result.to,snapshot:result.snapshot,view});
       const response=await fetch(endpoint+'.csv?'+params,{signal:controller.signal});
       if(!response.ok||!response.headers.get('Content-Type')?.includes('text/csv')){
         const info=await response.json().catch(()=>({}));
         throw new Error(info.error||'下载未完成，请重新复核后下载。');
       }
-      const blob=await response.blob(),url=URL.createObjectURL(blob);
-      const link=document.createElement('a');link.href=url;link.download='ERP待匹配复核_'+result.from+'_'+result.to+'.csv';
+      const blob=await response.blob();
+      if(controller.signal.aborted)return;
+      const url=URL.createObjectURL(blob);
+      const link=document.createElement('a');link.href=url;
+      link.download=(view==='gaps'?'ERP缺口汇总_':'ERP待匹配复核_')+result.from+'_'+result.to+'.csv';
       document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(e){if(!controller.signal.aborted)setError(e);}
-    finally{if(!controller.signal.aborted)setBusy('');}
+    finally{if(active.current===controller){active.current=null;setBusy('');}}
   }
   const categories=result?.categories||[];
+  const gaps=result?.gaps;
   const lines=(result?.current||[]).flatMap(group=>categories.filter(c=>group.counts[c.key])
     .map(c=>({kind:group.kind,status:c.label,count:group.counts[c.key],help:c.help})));
   return <details className="panel">
     <summary>待匹配复核</summary>
-    <p>按 ERP 收件日期查找待匹配记录，对照当前物料、供货关系和 BOM 档案，确认还缺什么。</p>
+    <p>按接收日期核对旧接口全部待匹配报文，最多查询 31 天。只读复核，不会下发认证。</p>
     <form className="toolbar monitor-filters" onSubmit={check}>
       <Field label="接收日期从" type="date" value={range.from} max={range.to} onChange={v=>change('from',v)} required/>
       <Field label="至" type="date" value={range.to} min={range.from} max={dateInShanghai(0)} onChange={v=>change('to',v)} required/>
@@ -53,8 +59,25 @@ export default function ErpPendingReview(){
     </form>
     <ErrorText error={error}/>
     {result&&<>
-      <p role="status">复核时间 {localMinute(result.as_of)}。区间内有 {result.batch_count} 个批次的回执仍有待匹配记录，共 {result.pending_count} 行。</p>
+      <p role="status">复核时间 {localMinute(result.as_of)}，结果保留 5 分钟。区间内 {result.batch_count} 个批次，共 {result.pending_count} 行待匹配。</p>
       {result.pending_count>0&&<>
+        {gaps?.total>0&&<>
+          <h3>需补齐或核实 {gaps.total} 项，涉及 {gaps.rows} 行</h3>
+          <p>{categories.filter(c=>gaps.counts[c.key]).map(c=>c.label+' '+gaps.counts[c.key]+' 项').join(' · ')}</p>
+          <p className="hint">每行只统计首个缺口，同一标识按原因合并。供货关系分别核对料号、供应商、厂家、型号及源 ID。补齐后仍需复核下一层依赖。</p>
+        </>}
+        <div className="actions">
+          {gaps?.total>0&&<Btn disabled={Boolean(busy)} onClick={()=>download('gaps')}>
+            {busy==='gaps'?'正在下载…':'下载去重缺口清单（CSV）'}</Btn>}
+          <Btn quiet disabled={Boolean(busy)} onClick={()=>download('details')}>
+            {busy==='details'?'正在下载…':'下载逐行核对清单（CSV）'}</Btn>
+        </div>
+        {gaps?.total>0&&<details>
+          <summary>按影响行数查看缺口（前 {gaps.top.length} 项）</summary>
+          <Table rows={gaps.top} cols={['status','identifier','count','raw_supplier','maker','model_id','model','part_id','maker_id']} headerFilters={false}
+            columnLabels={{status:'当前缺口',identifier:'需核对的标识',raw_supplier:'供应商标识',maker:'厂家编码',model_id:'型号 ID',
+              model:'厂家型号',part_id:'料号源 ID',maker_id:'厂家源 ID',count:'影响行数'}}/>
+        </details>}
         <Table rows={lines} cols={['kind','status','count','help']} headerFilters={false}
           columnLabels={{kind:'接口',status:'当前判断',count:'报文行数',help:'下一步'}}/>
         {result.repeated_source_groups>0&&<p>有 {result.repeated_source_rows} 行指向 {result.repeated_source_groups} 个重复的供货来源。请核对这些行的启停顺序。</p>}
@@ -63,7 +86,6 @@ export default function ErpPendingReview(){
           <ul>{categories.filter(c=>result.recorded[c.key]).map(c=><li key={c.key}>{c.label} · {result.recorded[c.key]} 行</li>)}</ul>
           <p>如原批次曾重新处理，此处显示该批次最近保存的回执。</p>
         </details>
-        <Btn quiet disabled={Boolean(busy)} onClick={download}>{busy==='csv'?'正在下载…':'下载逐行核对清单（CSV）'}</Btn>
       </>}
     </>}
   </details>;

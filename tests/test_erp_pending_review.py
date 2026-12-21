@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import erp_legacy_source
 
 from flask import Flask,g,request
 
@@ -75,13 +76,60 @@ class PendingReviewTests(unittest.TestCase):
         self.message("syncflow","99",[{"PART":"C"}],"",revision="two")
         for role in ("supplier","integration","reader"):
             with self.subTest(role=role):
-                for path in (self.base,self.base+".csv"):
+                for path in (self.base,self.base+".csv",self.base+".csv?view=gaps"):
                     self.assertEqual(self.client.get(path,headers={"Test-Role":role}).status_code,403)
         response=self.client.get(self.base).json
         self.assertEqual(response["current"][0]["counts"],{"replaced":1,"item":1})
+        self.assertEqual(response["gaps"]["rows"],1)
+        self.assertEqual(response["gaps"]["top"][0]["identifier"],"C")
         self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-05-31").status_code,400)
         self.assertEqual(self.client.get(self.base+"?from=2020-02-30").status_code,400)
         self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-01-01").json["pending_count"],0)
+
+    def test_first_gap_deduplicates_across_interfaces_and_keeps_model_identifiers(self):
+        self.db.execute("insert into item values ('P','Parent'),('C','Child')")
+        self.db.execute("insert into supplier_master(code,name,address,source,synced_at) values('0009','S','','ERP','')")
+        self.db.commit()
+        self.message("syncbom","bom",[{"PARENT_PART":"P","ITEMS":[{"PART":"=MISSING","NUM":1}]}],"")
+        self.message("syncpartsupplierrel","src",[{"PART":"=MISSING"}],"")
+        row={"ID":"1","PART":"C","SUPPLIER":"0009","MPN":"MC","MPN_MODEL_ID":"05","MPN_MODEL":"X","TYPE":"1"}
+        self.message("syncflow","+message",[{"PART":"=MISSING"},row,{**row,"ID":"2"},
+                     {**row,"MPN_MODEL_ID":"5"},{**row,"MPN_MODEL":"Z"},{**row,"MPN_ID":"002"}],"")
+        with patch("erp_legacy_source.identify_supplier",wraps=erp_legacy_source.identify_supplier) as identify:
+            info=self.client.get(self.base).json
+        self.assertEqual(identify.call_count,1)
+        gaps=info["gaps"]
+        self.assertEqual((gaps["total"],gaps["rows"],gaps["counts"]),(5,8,{"item":1,"supply":4}))
+        self.assertEqual([r["count"] for r in gaps["top"]],[3,2,1,1,1])
+        path=self.base+".csv?view=gaps&snapshot="
+        with patch("erp_pending_review._snapshot",side_effect=AssertionError("unexpected second assessment")):
+            report=self.client.get(path+info["snapshot"])
+            self.assertEqual(report.status_code,200)
+            self.assertIn("erp-gaps-",report.headers["Content-Disposition"])
+            rows=list(csv.DictReader(io.StringIO(report.data.decode("utf-8-sig"))))
+            self.assertEqual(len(rows),5)
+            self.assertEqual(rows[0]["首个需核对的标识"],"'=MISSING")
+            self.assertEqual([rows[0][c] for c in ("BOM 行","供货关系行","认证申请行")],["1","1","1"])
+            self.assertEqual(rows[1]["型号 ID"],"05")
+            self.assertEqual(rows[1]["供应商标识"],"0009")
+            self.assertEqual(rows[1]["示例消息编号"],"'+message")
+            self.assertEqual(self.client.get(path+"stale").status_code,409)
+        self.assertEqual(self.client.get(self.base+".csv?view=bad").status_code,400)
+        for table in ("relation","task","notice"):
+            self.assertEqual(self.db.execute(f"select count(*) from {table}").fetchone()[0],0)
+
+    def test_same_source_keeps_each_status_and_invalid_id_separate(self):
+        self.db.execute("insert into item values ('P','Parent')")
+        self.db.execute("insert into supplier_master(code,name,address,source,synced_at) values('S','S','','ERP','')")
+        self.db.commit()
+        source={"PART":"P","SUPPLIER":"S","MPN":"MC","MPN_MODEL_ID":"5","SUPPLIER_STATUS":"1"}
+        self.message("syncpartsupplierrel","src",[source,{**source,"SUPPLIER_STATUS":"0"},
+                     {**source,"SUPPLIER_STATUS":None},{**source,"MPN_MODEL_ID":[]}],"")
+        with patch("erp_legacy_source.resolve_source",wraps=erp_legacy_source.resolve_source) as resolve:
+            info=self.client.get(self.base).json
+        self.assertEqual(resolve.call_count,2)
+        self.assertEqual(info["current"][0]["counts"],{"ready":1,"inactive":1,"other":2})
+        self.assertEqual(info["gaps"]["total"],0)
 
     def test_review_accepts_utf8_signature_and_numeric_ids_but_holds_disabled_supplier(self):
         self.db.execute("insert into item values ('001','Part')")

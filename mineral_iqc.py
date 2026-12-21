@@ -73,13 +73,20 @@ def _day(day):
 
 def iqc_status(db):
     today = _today()
-    row = one(db, """select max(synced_at) stamp,count(distinct day) days
-                   from mineral_iqc_candidate where day between ? and ?""",
-              (today-timedelta(days=364)).isoformat(),today.isoformat())
+    bounds = ((today-timedelta(days=364)).isoformat(),today.isoformat())
+    row = one(db, """select max(synced_at) stamp,count(*) days,max(day) latest from (
+                   select day,max(synced_at) synced_at from mineral_iqc_candidate
+                   where day between ? and ? group by day) days_with_factories""",*bounds)
+    pending = one(db, """select max(day) latest,count(distinct supplier) suppliers
+                         from mineral_iqc_unmatched where day between ? and ?""",*bounds)
+    latest = max(row["latest"] or "",pending["latest"] or "")
+    coverage = dict(latest_receipt=latest,days_with_candidates=row["days"],
+                    suppliers_to_check=pending["suppliers"])
     if not row["stamp"]:
-        return dict(ready=False,updated_at="",
-                    message="IQC 暂无已核对的近一年原厂数据，请使用调查记录、ERP 候选或手工补充。")
-    return dict(ready=True,updated_at=row["stamp"],
+        return dict(ready=False,updated_at="",**coverage,
+                    message="MES 有来料记录，原厂或供应商信息尚待核实。" if latest else
+                            "IQC 暂无已核对的近一年原厂数据，请使用调查记录、ERP 候选或手工补充。")
+    return dict(ready=True,updated_at=row["stamp"],**coverage,
                 message=f"IQC 原厂候选来自近一年内 {row['days']} 天的来料检验记录，仅供核对，不代表全部供货原厂。")
 
 
@@ -134,13 +141,13 @@ def _response(res):
     raise IQCError(_INCOMPLETE)
 
 
-def _mes_page(path, user, day, page):
+def _mes_page(path, user, day, page, *, timeout=30):
     """Use only the fixed, internal MES endpoint. No redirects or proxy discovery."""
     from mes_pcn_sync import _HOST as mes_host
     body = dict(module="query_iqc", user_code=user, page=page, page_size=_MES_PAGE, filters=[
         dict(field="receive_date", operator="between", value=[day.isoformat(), (day+timedelta(days=1)).isoformat()])])
     try:
-        with closing(http.client.HTTPConnection(mes_host,9080,timeout=30)) as conn:
+        with closing(http.client.HTTPConnection(mes_host,9080,timeout=timeout)) as conn:
             conn.request("POST",path,json.dumps(body).encode(),{"Content-Type":"application/json"})
             with conn.getresponse() as response:
                 if response.status in (502,503,504):
@@ -193,9 +200,12 @@ def _mes_day(day):
             if retried:
                 raise
             retried = True
-            time.sleep(1)
-            _check(time.monotonic()<deadline,_TIMEOUT)
-            batch = _mes_page(path,user,day,page)
+            # Give a slow upstream query time to finish before retrying. Keep
+            # both the single retry budget and the per-day deadline.
+            time.sleep(5)
+            remaining = deadline-time.monotonic()
+            _check(remaining>0,_TIMEOUT)
+            batch = _mes_page(path,user,day,page,timeout=min(60,remaining))
         _check(time.monotonic()<deadline,_TIMEOUT)
         if not batch and page==1:
             break
@@ -533,9 +543,48 @@ def synchronize(db,day,result,*,preview=True):
                 candidates=len(pairs),written=0 if preview else len(pairs),unmatched=len(unmatched),preview=preview)
 
 
-def _checkpoint(state, completed, retry, erp_retries, day_failures):
+def _reconcile_cached(db, today):
+    """Recheck explicit MES receipts against updated ERP data, without re-fetching MES."""
+    start = (today-timedelta(days=364)).isoformat()
+    end = today.isoformat()
+    # Only the direct adapter stores these code/name pairs. Never combine
+    # conflicting names or rebind a historical factory to a renamed company.
+    with db:
+        if isinstance(db,Postgres):
+            db.execute("set local lock_timeout='3s'")
+        db.execute("begin immediate")
+        eligible = rows(db,"""select u.day,u.supplier,u.supplier_name,u.factory,u.synced_at
+            from mineral_iqc_unmatched u join supplier_master s on s.code=u.supplier
+            and s.source='ERP' and s.active=1 and trim(s.name)=u.supplier_name
+            where u.day between ? and ? and u.reason in (?,?,?)
+            and u.supplier<>'' and u.supplier_name<>'' and upper(u.supplier) not like ?
+            and upper(u.supplier) not like ?
+            and not exists (select 1 from mineral_iqc_unmatched m where m.supplier=u.supplier
+                and m.day between ? and ? and m.supplier_name<>u.supplier_name)
+            and not exists (select 1 from mineral_iqc_candidate c where c.supplier=u.supplier
+                and c.day between ? and ? and c.supplier_name<>u.supplier_name)
+            order by u.day desc,u.supplier,u.factory limit 250""",
+            start,end,*sorted(_ERP_PENDING),"QA-%","TEST-%",start,end,start,end)
+        if not eligible:
+            return 0
+        matched = [(r["day"],r["supplier"],r["supplier_name"],r["factory"],r["synced_at"])
+                   for r in eligible if r["factory"]]
+        if matched:
+            db.executemany("""insert into mineral_iqc_candidate(day,supplier,supplier_name,factory,matched_by,synced_at)
+                values(?,?,?,?,'code',?) on conflict(day,supplier,factory) do update set matched_by='code'
+                where mineral_iqc_candidate.supplier_name=excluded.supplier_name""",matched)
+            db.executemany("""delete from mineral_iqc_unmatched where day=? and supplier=?
+                and supplier_name=? and factory=?""",[r[:4] for r in matched])
+        blank = [(NO_FACTORY,r["day"],r["supplier"],r["supplier_name"]) for r in eligible if not r["factory"]]
+        if blank:
+            db.executemany("""update mineral_iqc_unmatched set reason=? where day=? and supplier=?
+                and supplier_name=? and factory=''""",blank)
+    return len(eligible)
+
+
+def _checkpoint(state, completed, retry, erp_retries, day_failures, network):
     progress = dict(completed=sorted(completed),retry=retry,erp_retries=erp_retries,
-                    day_failures=day_failures,unmatched_version=2)
+                    day_failures=day_failures,connection_retry=sorted(network),unmatched_version=2)
     with tempfile.NamedTemporaryFile(dir=state.parent,delete=False) as file:
         file.write(json.dumps(progress).encode())
         file.flush()
@@ -566,6 +615,9 @@ def _backfill(url, count, *, preview):
         failures = stored.get("day_failures",{})
         _check(isinstance(failures,dict) and all(type(v) is int and 1<=v<=len(_DAY_DELAYS) for v in failures.values()))
         day_failures = {k:v for k,v in failures.items() if k in retry}
+        network = stored.get("connection_retry",[])
+        _check(isinstance(network,list) and all(isinstance(k,str) for k in network))
+        network = set(network).intersection(retry)
         # Before v2 a day could be marked complete after discarding receipts
         # without a factory. Revisit once using the normal batch limit. Never
         # reset the backoff for failed pages or erase already cached evidence.
@@ -582,9 +634,18 @@ def _backfill(url, count, *, preview):
         first = [queue.pop(0)] if count>1 and queue and queue[0]==days[0] else []
         fresh = [d for d in queue if d.isoformat() not in retry]
         due = sorted((d for d in queue if d.isoformat() in retry),key=lambda d:retry[d.isoformat()])
+        # Migration may leave several hundred historical dates at timestamp
+        # zero. Reserve one slot for due interrupted/incomplete recent days.
+        recover = [d for d in due if d.isoformat() in network or d.isoformat() in day_failures]
+        if recover:
+            due.remove(recover[0])
+            due.insert(0,recover[0])
         queue = first + fresh[:1] + due[:1] + fresh[1:] + due[1:]
+        reconciled = 0
         if not preview:
             state.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            with closing(connect(url)) as db:
+                reconciled = _reconcile_cached(db,today)
         results = []
         for day in queue[:count]:
             if results:
@@ -610,8 +671,10 @@ def _backfill(url, count, *, preview):
                 # Only a valid empty result at least two days old is final.
                 if "error" not in summary:
                     day_failures.pop(key,None)
+                network.discard(key)
                 if interrupted:
                     # A network outage does not mean that this day's data is invalid.
+                    network.add(key)
                     delay = 1
                 elif "error" in summary:
                     attempt = min(day_failures.get(key,0)+1,len(_DAY_DELAYS))
@@ -634,11 +697,12 @@ def _backfill(url, count, *, preview):
                 else:
                     retry[key] = int(time.time())+delay*3600
                     summary["retry_hours"] = delay
-                _checkpoint(state,completed,retry,erp_retries,day_failures)
+                _checkpoint(state,completed,retry,erp_retries,day_failures,network)
             if interrupted:
                 break
         return dict(days=results,remaining=len(days)-len(completed),pending_retry=len(retry),
-                    pending_erp=len(erp_retries),pending_integrity=len(day_failures))
+                    pending_erp=len(erp_retries),pending_integrity=len(day_failures),
+                    pending_connection=len(network),reconciled_from_cache=reconciled)
     except OSError:
         raise IQCError("无法读写 IQC 回补进度，请核对服务状态目录权限。") from None
 

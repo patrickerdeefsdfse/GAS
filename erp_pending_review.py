@@ -37,6 +37,9 @@ LABELS={
 }
 CSV_COLS=("接口","消息编号","原报文行号","料号或母件","供应商标识","厂家编码","型号标识",
           "归档回执原因","当前复核结果","首个需核对的标识","同一组原报文供货标识的行数","同一已匹配来源行数","处理建议")
+GAP_COLS=("当前缺口","影响行数","BOM 行","供货关系行","认证申请行","首个需核对的标识",
+          "供应商标识","厂家编码","型号 ID","厂家型号","料号源 ID","厂家源 ID",
+          "示例接口","示例消息编号","示例原报文行号","处理建议")
 
 
 def _period(args):
@@ -44,7 +47,7 @@ def _period(args):
     try:
         end=date.fromisoformat(args.get("to") or today.isoformat())
         start=date.fromisoformat(args.get("from") or (end-timedelta(days=6)).isoformat())
-    except ValueError:
+    except (ValueError,OverflowError):
         raise Problem("请选择有效的起止日期") from None
     require(start<=end<=today and (end-start).days<31,"请选择截至今天、最多 31 天的接收日期")
     return start,end
@@ -86,7 +89,7 @@ def _lookup_parts(db,known,codes):
         known.update((item,item in found) for item in part)
 
 
-def _assess(db,kind,rec,keys,known):
+def _assess(db,kind,rec,keys,known,resolve=None):
     item,supplier,_,_=keys
     if kind=="syncbom":
         if item and not known[item]: return "item",item,None
@@ -112,7 +115,7 @@ def _assess(db,kind,rec,keys,known):
     if numeric:
         rec={**rec,**numeric}
     try:
-        native,rel,catalog=source.resolve_source(db,rec)
+        native,rel,catalog=source.resolve_source(db,rec) if resolve is None else resolve(rec)
         identity=tuple(native[k] for k in ("item","supplier","mpn","brand"))
         if kind=="syncpartsupplierrel":
             active=source.binary(rec,"SUPPLIER_STATUS")
@@ -144,7 +147,45 @@ def _cell(value):
     return "".join(" " if ord(c)<32 or ord(c)==127 else c for c in text)
 
 
-def _snapshot(db,start,end):
+def _gap_key(state,missing,rec):
+    # Use a first blocker once per archived row. A BOM may need additional
+    # children later. A different model ID must never be folded into a label.
+    if not missing:
+        return None
+    if state=="supply":
+        return (state,missing,*(_typed(rec,k) for k in
+               ("SUPPLIER","MPN","MPN_MODEL_ID","MPN_MODEL","PART_ID","MPN_ID")))
+    if state in ("item","alternate","supplier","supplier_conflict"):
+        return state,missing,"","","","","",""
+    return None
+
+
+def _gap_report(groups):
+    body=io.StringIO(newline="")
+    writer=csv.writer(body)
+    writer.writerow(GAP_COLS)
+    counts=Counter()
+    sample=[]
+    total=0
+    for key in sorted(groups,key=lambda key:(-sum(groups[key][0].values()),key)):
+        state,missing,supplier,maker,model_id,model,part_id,maker_id=key
+        kinds,example=groups[key]
+        n=sum(kinds.values())
+        counts[state]+=1
+        total+=n
+        label,help_text=LABELS[state]
+        writer.writerow([_cell(v) for v in (
+            label,n,kinds["syncbom"],kinds["syncpartsupplierrel"],kinds["syncflow"],
+            missing,supplier,maker,model_id,model,part_id,maker_id,*example,help_text)])
+        if len(sample)<10:
+            # ERP supplier tokens may represent source IDs as well as business
+            # codes. Never enrich them as if the native supplier was known.
+            sample.append(dict(status=label,identifier=missing,raw_supplier=supplier,maker=maker,
+                               model_id=model_id,model=model,part_id=part_id,maker_id=maker_id,count=n))
+    return dict(total=len(groups),rows=total,counts=counts,top=sample),body.getvalue().encode("utf-8-sig")
+
+
+def _snapshot(db,start,end,*,include_gaps=False):
     stamps=(_utc(start),_utc(end+timedelta(days=1)))
     sqlite=isinstance(db,sqlite3.Connection)
     pending="json_extract(m.result,'$.pending')" if sqlite else "(m.result::jsonb->>'pending')::int"
@@ -157,6 +198,8 @@ def _snapshot(db,start,end):
     recorded_counts=Counter()
     decisions=[]
     known={}
+    resolve=source.planning_resolver(db)
+    gaps={}
     duplicates=Counter()
     raw_sources=Counter()
     last_id=0
@@ -183,9 +226,14 @@ def _snapshot(db,start,end):
                 keys=_tokens(kind,rec)
                 previous=_describe(out.get("reason",""))
                 recorded_counts[previous]+=1
-                state,missing,identity=("replaced","",None) if msg["replaced"] else _assess(db,kind,rec,keys,known)
+                state,missing,identity=("replaced","",None) if msg["replaced"] else _assess(db,kind,rec,keys,known,resolve)
+                gap=_gap_key(state,missing,rec)
+                if gap:
+                    if gap not in gaps:
+                        gaps[gap]=(Counter(),(ACTIONS.get(kind,kind),msg["message_id"],index))
+                    gaps[gap][0][kind]+=1
                 if identity is not None: duplicates[identity]+=1
-                if kind=="syncpartsupplierrel" and all(keys):
+                if not msg["replaced"] and kind=="syncpartsupplierrel" and all(keys):
                     raw_sources[keys]+=1
                 counts=summary.setdefault(kind,Counter())
                 counts[state]+=1
@@ -194,18 +242,21 @@ def _snapshot(db,start,end):
     writer=csv.writer(body)
     writer.writerow(CSV_COLS)
     for kind,msg,index,keys,previous,state,missing,identity in decisions:
-        repeats=raw_sources.get(keys,"") if kind=="SyncPartSupplierRel" else ""
+        repeats=raw_sources.get(keys,"") if kind=="SyncPartSupplierRel" and state!="replaced" else ""
         writer.writerow([_cell(v) for v in (kind,msg,index,*keys,LABELS[previous][0],LABELS[state][0],missing,
                          repeats,duplicates[identity] if identity else "",LABELS[state][1])])
     content=body.getvalue().encode("utf-8-sig")
+    gap_info,gap_content=_gap_report(gaps)
+    digest=hashlib.sha256(content)
+    digest.update(gap_content)
     labels=[{"key":k,"label":v[0],"help":v[1]} for k,v in LABELS.items()]
     info={"from":str(start),"to":str(end),"as_of":datetime.now(timezone.utc).isoformat(),
-          "snapshot":hashlib.sha256(content).hexdigest()[:24],"batch_count":weight["batches"],"pending_count":len(decisions),
+          "snapshot":digest.hexdigest()[:24],"batch_count":weight["batches"],"pending_count":len(decisions),"gaps":gap_info,
           "recorded":recorded_counts,"current":[{"kind":ACTIONS.get(k,k),"counts":v} for k,v in sorted(summary.items())],
           "repeated_source_groups":sum(n>1 for n in duplicates.values()),
           "repeated_source_rows":sum(n for n in duplicates.values() if n>1),
           "repeated_source_keys":sum(n>1 for n in raw_sources.values()),"categories":labels}
-    return info,content
+    return (info,content,gap_content) if include_gaps else (info,content)
 
 
 def register_pending_review(app,employee):
@@ -218,24 +269,27 @@ def register_pending_review(app,employee):
         if not employee() or g.user["role"]!="reviewer":
             abort(403)
         period=_period(request.args)
+        view=request.args.get("view","details")
+        require(view in ("details","gaps"),"不支持此复核清单")
         if not lock.acquire(blocking=False):
             return jsonify(error="系统正在复核本次资料，请稍后重试。"),429,{"Retry-After":"4"}
         try:
             entry=cache.get(period)
             if not entry or time.monotonic()-entry[0]>=TTL:
-                info,content=_snapshot(g.db,*period)
-                cache[period]=(time.monotonic(),info,content)
+                info,content,gap_content=_snapshot(g.db,*period,include_gaps=True)
+                cache[period]=(time.monotonic(),info,content,gap_content)
                 cache.move_to_end(period)
                 while len(cache)>2: cache.popitem(last=False)
             else:
-                _,info,content=entry
+                _,info,content,gap_content=entry
         finally:
             lock.release()
         if request.path.endswith(".csv"):
             if request.args.get("snapshot",info["snapshot"])!=info["snapshot"]:
                 return jsonify(error="资料已更新，请重新查看统计后下载。"),409
-            response=Response(content,content_type="text/csv; charset=utf-8")
-            response.headers["Content-Disposition"]=f'attachment; filename="erp-pending-{period[0]}-{period[1]}.csv"'
+            report="erp-gaps" if view=="gaps" else "erp-pending"
+            response=Response(gap_content if view=="gaps" else content,content_type="text/csv; charset=utf-8")
+            response.headers["Content-Disposition"]=f'attachment; filename="{report}-{period[0]}-{period[1]}.csv"'
         else:
             response=jsonify(info)
         response.headers["Cache-Control"]="private, no-store"

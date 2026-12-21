@@ -120,31 +120,36 @@ function PlanDialog({reports,taskId,close,scope,saved}){
 function Factory({factory,task,supplier,onChange,scope,showPlan}){
   const w=useWords(),[slot,setSlot]=useState(''),{run,busy,working,feedback}=useOperation(scope);
   const [appendKind,setAppendKind]=useState('');
+  const [batch,setBatch]=useState(null);
   const editable=supplier&&!task.resume_required&&['OPEN','REMEDIATION'].includes(task.state);
   const route='/tasks/'+encodeURIComponent(task.id);
   function resume(report){
     if(busy||!window.confirm(w('确认继续整改并更新报告？提交前会保留上一次已交报告。','Update reports for this plan? The last submission stays on record until you resubmit.')))return;
-    setSlot(report.kind);
+    setBatch(null);setSlot(report.kind);
     run(()=>post(route+'/resume-plan',{file_id:report.id}),()=>onChange(true));
   }
   function remove(report){
     const prompt=report.can_restore?w('撤销替换并恢复上一份报告？','Undo replacement and restore the previous report?'):
       w('删除这份尚未提交的报告？','Delete this unsubmitted report?');
     if(busy||!window.confirm(prompt+'\n'+report.filename))return;
-    setSlot(report.kind);
+    setBatch(null);setSlot(report.kind);
     run(()=>post(route+'/remove-report',{file_id:report.id}),()=>{
       onChange();
       return report.can_restore?w('已恢复上一份报告。','Previous report restored.'):w('已删除未提交的报告。','Unsubmitted report deleted.');
     });
   }
   async function upload(files,kind,replaceId){
-    setSlot(kind);
+    setBatch(null);setSlot(kind);
     await run(async()=>{
-      if(files.some(f=>f.size>fileLimit||!f.name.toLowerCase().endsWith('.xlsx')))
-        throw Error(w('每份报告必须为 .xlsx，且不超过 20 MB。','Each report must be an .xlsx file of 20 MB or less.'));
+      const invalid=files.find(f=>!f.size||f.size>fileLimit||!f.name.toLowerCase().endsWith('.xlsx'));
+      if(invalid){
+        setBatch({invalid:invalid.name});
+        throw Error(w('请上传非空的 .xlsx 报告，每份不超过 20 MB。','Select non-empty .xlsx reports of 20 MB or less each.'));
+      }
       let added=0,duplicates=0;
       try{
         for(const file of files){
+          if(files.length>1)setBatch({name:file.name,added,duplicates,total:files.length});
           const fd=new FormData();fd.set('factory',factory.name);fd.set('kind',kind);fd.set('file',file);
           if(replaceId)fd.set('replace_id',replaceId);else fd.set('mode','append');
           const result=await post(route+'/upload',fd);
@@ -168,7 +173,14 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
           onClick={()=>setAppendKind(appendKind===kind?'':kind)}>
           {appendKind===kind?w('取消追加','Cancel adding reports'):w('增加同类报告','Add another report')}</button>}
       </div>
-      {slot===kind&&(working?<p role="status">{w('正在处理，请稍候…','Processing, please wait…')}</p>:<Feedback value={feedback}/>)}
+      {slot===kind&&(working?<p role="status">{batch?.name?
+        w('正在处理第 '+(batch.added+batch.duplicates+1)+' / '+batch.total+' 份','Processing '+(batch.added+batch.duplicates+1)+' of '+batch.total)+' · '+batch.name:
+        w('正在处理，请稍候…','Processing, please wait…')}</p>:<>
+        {batch&&feedback?.error&&<p className="min-warning">{batch.invalid?
+          w('本批未上传，请检查 ','No files uploaded. Check ')+batch.invalid:
+          w('已保存 '+batch.added+' 份，跳过重复 '+batch.duplicates+' 份。请先核对「'+batch.name+'」，后续 '+(batch.total-batch.added-batch.duplicates-1)+' 份尚未上传。',
+            'Saved '+batch.added+', skipped '+batch.duplicates+' duplicates. Check “'+batch.name+'”. '+(batch.total-batch.added-batch.duplicates-1)+' subsequent file(s) were not uploaded.')}</p>}
+        <Feedback value={feedback}/></>)}
       {reports.map(r=><article key={r.id}><div className="min-file-row">
         <a href={filesUrl(r.id)} download>{w('下载','Download')} · {r.filename}</a>
         {supplier&&r.can_resume_plan&&<button type="button" disabled={busy} onClick={()=>resume(r)}>

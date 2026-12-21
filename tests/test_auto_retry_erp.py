@@ -4,6 +4,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 import auto_retry_erp
+import erp_legacy_source
 from auto_retry_erp import run
 from core import Problem, connect, initialize, one, rows
 from erp_legacy import receive, receipt
@@ -112,6 +113,21 @@ class AutoRetryTests(DatabaseCase):
         self.assertEqual(reference(self.db, "bom", (PROJECT, "P")), saved)
         self.assertIsNone(reference(self.db, "bom", (PROJECT, "P1")))
         self.assertEqual(one(self.db, "select active from relation")["active"], 0)
+        self.assert_no_dispatch()
+
+    def test_repeated_flows_share_source_reads_but_never_approve_or_dispatch(self):
+        self.send("syncflow","f1",*[{**FLOW,"ID":str(i)} for i in range(12)])
+        self.send("syncflow","f2",{**FLOW,"ID":"14","MPN_MODEL_ID":"008"})
+        self.items("C")
+        with patch("erp_legacy_source.identify_supplier",wraps=erp_legacy_source.identify_supplier) as identify:
+            self.assertEqual(self.retry(apply=True)["flow_ready"],0)
+            self.assertEqual(identify.call_count,1)
+        self.send("syncsupplier","s",SUPPLIER)
+        self.send("syncpartsupplierrel","r",SOURCE)
+        with patch("erp_legacy_source.resolve_source",wraps=erp_legacy_source.resolve_source) as resolve:
+            report=self.retry(apply=True)
+        self.assertEqual(resolve.call_count,2)
+        self.assertEqual((report["checked"],report["flow_ready"],report["held"]),(13,12,13))
         self.assert_no_dispatch()
 
     def test_ambiguous_snapshots_and_qa_inputs_stay_on_hold(self):

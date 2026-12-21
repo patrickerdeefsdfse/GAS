@@ -168,6 +168,8 @@ class MESInspectionTransport(unittest.TestCase):
         calls = self.http.return_value.request.call_args_list
         self.assertEqual(len(calls),2)
         self.assertEqual(calls[0],calls[1])
+        self.assertEqual([c.kwargs["timeout"] for c in self.http.call_args_list],[30,60])
+        self.wait.assert_called_once_with(5)
         self.http.return_value.getresponse.side_effect = [self.response([],status=503),TimeoutError()]
         with self.assertRaisesRegex(iqc.IQCError,"第 1 页连接"):
             iqc.fetch(self.day)
@@ -364,6 +366,49 @@ class IQCSuggestions(DatabaseCase):
             self.assertEqual(resolved["pending_erp"],0)
             self.assertIn(str(yesterday),json.loads(path.read_text())["completed"])
             self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],2)
+
+    def test_connection_retry_overtakes_old_rechecks_preserving_daily_slot(self):
+        path = Path(os.environ["ENV_SECRET_FILE"]).parent/"network-retry.json"
+        days=[str(self.day-timedelta(days=i)) for i in range(1,365)]
+        path.write_text(json.dumps(dict(unmatched_version=2,completed=[],retry=dict.fromkeys(days[1:],0))))
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
+                patch("mineral_iqc.fetch") as fetch,patch("mineral_iqc.time.sleep"), \
+                patch("mineral_iqc.time.time",return_value=1000) as clock:
+            fetch.side_effect=[result(),iqc._ConnectionError("连接未完成")]
+            first=iqc._backfill(self.database,3,preview=False)
+            self.assertEqual((fetch.call_count,first["pending_connection"],first["pending_integrity"]),(2,1,0))
+            self.assertEqual(json.loads(path.read_text())["connection_retry"],[days[1]])
+            fetch.side_effect=[result(),result()]
+            self.assertEqual(iqc._backfill(self.database,1,preview=False)["days"][0]["day"],days[2])
+            clock.return_value += 3601
+            next_run=iqc._backfill(self.database,1,preview=False)
+            self.assertEqual(next_run["days"][0]["day"],days[1])
+            self.assertEqual(next_run["pending_connection"],0)
+
+    def test_local_identity_recheck_without_replaying_mes_or_issuing_tasks(self):
+        path = Path(os.environ["ENV_SECRET_FILE"]).parent/"local-match.json"
+        days=[str(self.day-timedelta(days=i)) for i in range(1,365)]
+        path.write_text(json.dumps(dict(unmatched_version=2,completed=[],retry=dict.fromkeys(days,9000000))))
+        day=self.day-timedelta(days=2)
+        supplied=[inspection(day,str(n),5,供应商代码=code,供应商名称=name,厂家=factory)
+                  for n,(code,name,factory) in enumerate([("005","新甲","原厂甲"),("006","新乙",""),
+                        ("007","新丙","原厂丙"),("007","同码异名","原厂丁"),("004","停用公司","原厂戊")])]
+        iqc.synchronize(self.db,day,dict(structuredContent=supplied,source="query_iqc"),preview=False)
+        self.assertEqual(iqc.iqc_status(self.db)["latest_receipt"],days[1])
+        with self.db as db:
+            db.executemany("""insert into supplier_master(code,name,address,source,synced_at,active)
+                              values(?,?,'','ERP','',1)""",[("005","新甲"),("006","新乙"),("007","新丙")])
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
+                patch("mineral_iqc.fetch") as fetch,patch("mineral_iqc.time.time",return_value=1000):
+            for preview,expected in [(True,0),(False,2),(False,0)]:
+                self.assertEqual(iqc._backfill(self.database,3,preview=preview)["reconciled_from_cache"],expected)
+            fetch.assert_not_called()
+        self.assertEqual(rows(self.db,"select supplier,factory from mineral_iqc_candidate"),
+                         [dict(supplier="005",factory="原厂甲")])
+        self.assertEqual(one(self.db,"select reason from mineral_iqc_unmatched where supplier='006'")["reason"],
+                         iqc.NO_FACTORY)
+        self.assertEqual(iqc.iqc_status(self.db)["suppliers_to_check"],3)
+        self.assertFalse(one(self.db,"select 1 from notice"))
 
     def test_supplier_mutation_between_read_and_write_does_not_publish_stale_candidate(self):
         original = iqc._match

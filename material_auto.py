@@ -36,7 +36,8 @@ def _read_pdf(kind):
         size += len(text)
         if size>500000 or not text.strip() or "\ufffd" in text:
             return
-        counts = re.findall(r"(?:\bPage\s*[:：]?\s*|第\s*)(\d+)\s*(?:of|/|页\s*[,，/]?\s*共)\s*(\d+)",text,re.I)
+        counts = re.findall(r"(?:\bPage\s*:?\s*|第\s*)(\d+)\s*(?:of|/|[页頁]\s*[,/]?\s*共)\s*(\d+)",
+                            normalize("NFKC",text),re.I)
         if not counts or any((int(a),int(b))!=(i,len(pdf.pages)) for a,b in counts):
             return
         pages.append((i,text,text))
@@ -60,7 +61,7 @@ import a17_policy
 import a18_policy
 import flow_review
 import flow_review_archive
-from certification_screen import _reading_issue, _sources
+from certification_screen import _reading_issue, _sources, exact_ppm
 from core import COMPANY, Problem, checked_reports, material_rules, one, require, rows, rule_detail, standards_for
 from engineer_report import _unit, review_report
 from files import evidence_bytes
@@ -177,13 +178,17 @@ def _test(db,m,report,*,cache_only):
         key = test_key(reading["key"])
         require(reading["page"]<=document["pages"] and _unit(reading.get("unit"))=="ppm"
                 and _unit(reading.get("source_unit") or reading["unit"])=="ppm","RoHS 结果页码或单位不明确")
-        raw = str(reading.get("raw") or "").strip()
+        raw = str(reading["raw"] if reading.get("raw") is not None else "").strip()
         if rohs_not_detected(key,values[key]):
             require(rohs_not_detected(key,raw),"RoHS 未检出原文需核实")
         else:
-            require(re.fullmatch(r"\d+(?:\.\d+)?",raw) and Decimal(raw)==Decimal(str(values[key])),
+            require(exact_ppm(raw)==Decimal(str(values[key])),
                     "RoHS 原始读数与填报不符或有未确认限定符")
     return values
+
+
+def supported_category(category):
+    return a17_policy._key(category) in ("金属","不锈钢","玻璃","陶瓷","玻璃陶瓷","塑胶","橡胶","纸类","木材")
 
 
 def _screen(db,m,*,cache_only):
@@ -198,7 +203,7 @@ def _screen(db,m,*,cache_only):
     require(not gaps and versions=={COMPANY:"A18"} and [r[3] for r in rules]==a18_policy.company_standard()["rules"],
             "公司 A18 受控判据不完整")
     # Paper and wood still pass every A18 use, including the combined packaging limit.
-    require(a17_policy._key(m["class"]) in ("金属","不锈钢","玻璃","陶瓷","玻璃陶瓷","塑胶","橡胶","纸类","木材"),
+    require(supported_category(m["class"]),
             "该类别的适用范围或最终测试形态需人工核对")
     event = one(db,"""select * from flow_review_archive where subject='material' and ref=? and supplier=?
                       order by id desc limit 1""",mid,m["supplier"])

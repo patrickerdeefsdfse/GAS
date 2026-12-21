@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sqlite3
+from functools import lru_cache
 
 from core import js,one,require,rows
 from erp import source_record
@@ -67,11 +68,53 @@ def _record(kind,db,identity):
     return record["record"] if record else {}
 
 
-def resolve_source(db,row):
+def planning_resolver(db):
+    """Bounded memoization strictly within one read-only ERP assessment snapshot.
+
+    Keep every input used by resolve_source. Organization remarks and request
+    numbers can differ, but IDs, labels and codes are never interchangeable.
+    Status, TYPE and request IDs are validated separately for every row.
+    """
+    fields=("PART","PART_ID","SUPPLIER","MPN","MPN_ID","MPN_MODEL_ID","MPN_MODEL")
+
+    @lru_cache(maxsize=4096)
+    def supplier_result(value):
+        try:
+            return identify_supplier(db,value),None
+        except MissingMapping as error:
+            return None,str(error)
+
+    def lookup(value):
+        code,error=supplier_result(value)
+        if error is not None:
+            raise MissingMapping(error)
+        return code
+
+    @lru_cache(maxsize=2048)
+    def match(values):
+        try:
+            return resolve_source(db,dict(zip(fields,values)),supplier_lookup=lookup),None
+        except MissingMapping as error:
+            return None,str(error)
+
+    def resolve(row):
+        values=tuple(row.get(k) for k in fields)
+        if any(v is not None and (not isinstance(v,str) or len(v)>1000) for v in values):
+            return resolve_source(db,row)
+        result,error=match(values)
+        if error is not None:
+            raise MissingMapping(error)
+        return result
+
+    return resolve
+
+
+def resolve_source(db,row,*,supplier_lookup=None):
     item,maker,model_id,label=(text(row,k) for k in ("PART","MPN","MPN_MODEL_ID","MPN_MODEL"))
     need(item,"缺少物料编码 PART。")
     need(one(db,"select 1 from item where code=?",item),"该料号尚未同步，请先同步物料档案。")
-    supplier=identify_supplier(db,text(row,"SUPPLIER"))
+    value=text(row,"SUPPLIER")
+    supplier=identify_supplier(db,value) if supplier_lookup is None else supplier_lookup(value)
     need(maker,"缺少制造商编码 MPN，无法核对供货来源。")
     need(label or model_id,"厂家型号和型号 ID 均为空，无法区分供货来源。")
     part_id=text(row,"PART_ID")
