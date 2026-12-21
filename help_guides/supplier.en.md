@@ -6,9 +6,9 @@ Use the requirements issued for your supplier code and check the original docume
 
 Keywords: sign in, password, activation, verification code, supplier code, sign out
 
-During the transition, continue to use https://gpm.megmeet.com:7443/ . Enter your ERP supplier code and password and select **Supplier sign-in**. Your account shows only your company's records.
+Go to the supplier portal at https://gpm.megmeet.com:7442/ . Enter your ERP supplier code and password and select **Supplier sign-in**. Your account shows only your company's records.
 
-After Megmeet announces the switch, use https://gpm.megmeet.com:7442/ . If an older invitation opens the employee page, select **Continue to set your supplier password**. Keep your invitation link private.
+If an older invitation opens the employee page, select **Continue to set your supplier password**. Keep your invitation link private.
 
 ### Activate or reset
 
@@ -244,11 +244,13 @@ Keywords: conflict minerals, CMRT, EMRT, smelter, manufacturer, CID, corrective 
 ### Upload by manufacturer
 
 1. Select **Pending mineral surveys** on Home or in **Pending Tasks**.
-2. Under **My pending surveys**, find the manufacturer and select **Respond**. Check the year, deadline and requirements, then download the template package.
+2. Under **My pending surveys**, find the manufacturer and select **Respond**. Check the year, deadline and requirements, then select **Download templates and guide**.
 3. Upload both CMRT and EMRT workbooks in their respective sections. Each .xlsx file can be up to 20 MB.
 4. Review the alert for any unlisted CMRT IDs. EMRT is collected for information only.
 
-Uploads are private drafts until submission. Choose **Delete draft** for a wrong file or **Undo replacement** to restore the previous report.
+Uploads are private drafts until submission. Select **Replace this report** next to the file to replace it, or **Add another report** to include an additional file.
+
+Choose **Delete draft** for a wrong file or **Undo replacement** to restore the previous report.
 
 For company-encrypted files, use the file picker. If the upload remains encrypted, ask your administrator to check the gateway policy.
 
@@ -261,17 +263,17 @@ Check every CID in the alert. Choose one action for each affected report.
 
 > For example, Purchasing will stop using the listed smelters within 30 days, switch to verified compliant sources and submit a new report.
 
-Recheck the alert after replacing a report or a list update. Resolve all unlisted entries before individual or bulk submission. Separate non-compliant entries still require correction or a dispute.
+Select **Re-upload or edit removal plan** to change a plan. A replacement report invalidates the previous plan. Check the new alert and resolve all unlisted entries before individual or bulk submission. Separate non-compliant entries still require correction or a dispute.
 
 ### Submit or correct a survey
 
 - Choose **Submit for review** in the details or **Submit** on the manufacturer row. Compliant CMRT submissions with no disputes are approved automatically. Removal plans require review.
-- After completing a plan, open the survey and choose **Update report for removal plan**. Replace the CMRT and resubmit.
+- After completing a plan, open the survey and choose **Update report for removal plan** next to the affected CMRT file. Replace the report and resubmit.
 - For bulk submission, select rows or choose **Select all ready on this page**. Check the count and choose **Submit selected**.
 - For a legacy survey, complete all grouped manufacturers first. Select **View all statuses** to find submitted or completed surveys.
-- After a return, read the comments and add or replace reports. Enter a correction note if the documents are unchanged.
+- After a return, review the comments and update the reports or removal plan before resubmitting.
 
-A bulk correction note applies to every selected survey under correction. Submit separately if the corrections differ.
+If a plan expires with unlisted smelters remaining, the survey returns to **My pending surveys** with the label **Unlisted smelters to address**. You can also filter by **Corrective action**.
 
 ## Find library materials and update reports
 

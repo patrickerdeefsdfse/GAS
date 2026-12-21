@@ -2,6 +2,7 @@
 import base64
 import binascii
 from calendar import monthrange
+from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -18,6 +19,25 @@ from zoneinfo import ZoneInfo
 SUPPLIER_ROLES = ("环保负责人", "业务负责人", "公司负责人")
 MAX_ATTACHMENT_BYTES = 24 * 1024 * 1024
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+# Public-facing summaries supplied by the environmental team. Detailed review
+# assignments still come from rd_category. Directory order is not an identity.
+_COMPONENT_TYPES = {
+    "彭迪凯": "定制件、配套件、线路板、包装辅材",
+    "张勤": "被动件、绝缘材料、化工辅料",
+    "刘敏": "半导体、线缆连接器、低压电器",
+    "皮丹": "磁性件、结构件、机加件、导热材料",
+}
+
+
+def company_directory(db):
+    contacts = rows(db, "select id,name,email,phone from company_contact_directory order by id")
+    counts = Counter(c["name"].strip() for c in contacts)
+    for contact in contacts:
+        name = contact["name"].strip()
+        if counts[name] == 1 and name in _COMPONENT_TYPES:
+            contact["component_types"] = _COMPONENT_TYPES[name]
+    return contacts
 
 
 def announcement_months(db):

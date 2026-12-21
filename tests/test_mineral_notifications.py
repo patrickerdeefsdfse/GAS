@@ -49,6 +49,23 @@ class MineralNotificationTests(DatabaseCase):
     def work(self):
         return run_once(self.db,self.sent.append,clock=lambda:self.now)
 
+    def test_issue_copy_tracks_current_templates_and_is_sent_only_once(self):
+        resources=[dict(kind="CMRT",version="obsolete",active=0),dict(kind="CMRT",version="7.2",active=1),
+                   dict(kind="EMRT",version="3.9",active=1)]
+        template=mineral_mail.issue_defaults(resources,2027,"2027-02-05")
+        self.assertIn("2027 年",template["title"])
+        text=template["requirements"]
+        for token in ("CMRT 7.2","EMRT 3.9","2027-02-05","2027 年",mineral_mail.PORTAL):
+            self.assertIn(token,text)
+        self.assertNotIn("obsolete",text)
+        task=self.task(due="2027-02-05",title=template["title"])
+        with self.db:
+            self.db.execute("update mineral_task set requirements=?,year=2027 where id=?",(text,task))
+        notice=one(self.db,"select ref,kind from notice where kind=?",mineral_mail.ISSUED)
+        _,body=mineral_mail.source(self.db,notice,self.now.date())
+        self.assertEqual(body.count("一、提交要求"),1)
+        self.assertIn(text,body)
+
     def test_plan_schedule_at_nine_and_stop_on_compliance(self):
         self.contact()
         from mineral_survey import _plan_scope

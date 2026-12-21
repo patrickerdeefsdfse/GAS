@@ -36,7 +36,7 @@ def _read_pdf(kind):
         size += len(text)
         if size>500000 or not text.strip() or "\ufffd" in text:
             return
-        counts = re.findall(r"(?:Page\s*|第\s*)(\d+)\s*(?:of|/|页\s*[,，]?\s*共)\s*(\d+)",text,re.I)
+        counts = re.findall(r"(?:\bPage\s*[:：]?\s*|第\s*)(\d+)\s*(?:of|/|页\s*[,，/]?\s*共)\s*(\d+)",text,re.I)
         if not counts or any((int(a),int(b))!=(i,len(pdf.pages)) for a,b in counts):
             return
         pages.append((i,text,text))
@@ -46,8 +46,8 @@ def _read_pdf(kind):
     else:
         text = "\n".join(p[1] for p in pages)
         result["accredited"] = bool(re.search(r"\bISO\s*/\s*IEC\s*17025\b",text,re.I)
-                                    and re.search(r"\bCNAS\s+L\d{3,8}\b",text,re.I)
-                                    and not re.search(r"not accredited|未[获通]过?认可|不在认可范围",text,re.I))
+                                    and re.search(r"\bCNAS\s*L\s*\d{3,8}\b",text,re.I)
+                                    and not re.search(r"not\s+(?:\w+\s+){0,3}accredited|unaccredited|accreditation\s+(?:suspended|expired|withdrawn)|未[获通]过?认可|不在认可范围|暂停认可|认可失效",text,re.I))
     print(json.dumps(result,ensure_ascii=True))
 
 
@@ -111,6 +111,19 @@ def _identity(m, fields, kind):
         require(_name(fields["material_name"]["value"])==_name(m["name"]),kind+" 原材料名称需核实")
 
 
+def _mass_ppm(content):
+    """Only exact, mass-based quantities. Never infer a value from a range or threshold."""
+    text = normalize("NFKC",content or "").strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(wt\.?\s*%|%\s*(?:wt|w\s*/\s*w|m\s*/\s*m|\([wm]\s*/\s*[wm]\))?|ppm|mg\s*/\s*kg)",text,re.I)
+    if not match:
+        return None
+    unit = re.sub(r"[\s()]","",match[2]).casefold()
+    if unit not in ("wt%","wt.%","%","%wt","%w/w","%m/m","ppm","mg/kg"):
+        return None
+    value = Decimal(match[1]) * (10000 if "%" in unit else 1)
+    return value if 0 < value <= 1000000 else None
+
+
 def _msds(db,m,report,composition,*,cache_only):
     source = _document(db,report,cache_only=cache_only)
     _identity(m,source["identity"],"MSDS")
@@ -127,8 +140,7 @@ def _msds(db,m,report,composition,*,cache_only):
         declared = composition[cas]
         require(_name(row["name"]) and _name(row["name"]) in
                 {_name(declared[k]) for k in ("name","name_zh","name_en")}, "MSDS 物质名称与 CAS 主数据不一致")
-        percent = re.fullmatch(r"(\d+(?:\.\d+)?)\s*%(?:\s*(?:w/w|m/m))?",row["content"],re.I)
-        require(percent and Decimal(percent[1])*10000==Decimal(str(declared["ppm"])),
+        require(_mass_ppm(row["content"])==Decimal(str(declared["ppm"])),
                 "MSDS 含量为区间、单位不明或与申报占比不一致")
 
 
@@ -185,10 +197,12 @@ def _screen(db,m,*,cache_only):
     rules,versions,gaps = standards_for(db,COMPANY)
     require(not gaps and versions=={COMPANY:"A18"} and [r[3] for r in rules]==a18_policy.company_standard()["rules"],
             "公司 A18 受控判据不完整")
-    require(a17_policy._key(m["class"]) in ("金属","不锈钢","玻璃","陶瓷","玻璃陶瓷","塑胶","橡胶"),
+    # Paper and wood still pass every A18 use, including the combined packaging limit.
+    require(a17_policy._key(m["class"]) in ("金属","不锈钢","玻璃","陶瓷","玻璃陶瓷","塑胶","橡胶","纸类","木材"),
             "该类别的适用范围或最终测试形态需人工核对")
     event = one(db,"""select * from flow_review_archive where subject='material' and ref=? and supplier=?
                       order by id desc limit 1""",mid,m["supplier"])
+    require(event,"本轮没有供应商送审归档，请人工核对原件和填报内容")
     submitted = flow_review_archive._verified(event)["snapshot"]["materials"][mid]
     require(event["action"]=="submit" and event["revision"]==rev and submitted["state"]=="REVIEW",
             "本轮供应商送审归档缺失")

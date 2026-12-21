@@ -1,5 +1,7 @@
 """Mineral resource imports and retired templates preserve supplier data isolation."""
 from io import BytesIO
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
 from unittest.mock import patch
 
 from flask import Flask, abort, g, jsonify, request
@@ -57,7 +59,15 @@ class MineralResourcesTest(DatabaseCase):
         stream=BytesIO();b.save(stream);b.close()
         return stream.getvalue()
 
+    def seed_iqc(self):
+        day=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+        with self.db:
+            for code in ("000123","B"):
+                self.db.execute("insert into mineral_iqc_candidate values(?,?,?,'IQC 工厂','code','sync')",
+                                (day,code,"厂商 "+code))
+
     def test_template_preview_mixed_rows_identical_codes_and_no_dispatch(self):
+        self.seed_iqc()
         res=self.client.get("/api/minerals/supplier-template.xlsx")
         self.assertEqual(res.status_code,200)
         wb=load_workbook(BytesIO(res.data))
@@ -79,11 +89,30 @@ class MineralResourcesTest(DatabaseCase):
         self.assertEqual([d["code"] for d in data["items"]],["000123","B"])
         self.assertEqual([d["row"] for d in data["issues"]],[4,5,6,7,8])
         self.assertEqual((data["valid_count"],data["duplicate_count"],data["invalid_count"],data["total_rows"]),(2,1,4,7))
-        self.assertTrue(data["items"][0]["factories"])
+        self.assertEqual(data["items"][0]["factories"],[])
+        self.assertEqual(data["items"][0]["iqc_factories"],["IQC 工厂"])
         self.assertEqual(self.db.execute("select count(*) from mineral_task").fetchone()[0],0)
         self.assertEqual(self.db.execute("select count(*) from notice").fetchone()[0],0)
         for target,method in (("/api/minerals/supplier-template.xlsx","get"),("/api/minerals/suppliers/preview","post")):
             self.assertEqual(getattr(self.client,method)(target,headers={"X-Role":"supplier"}).status_code,403)
+
+    def test_excel_uses_iqc_window_without_leaking_other_company_contacts(self):
+        today=datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        with self.db:
+            for age,code,name,factory in [(364,"UNKNOWN","未登记公司","甲"),(365,"UNKNOWN","旧公司","乙"),
+                                           (0,"B","重名甲","丙"),(0,"B","重名乙","丁")]:
+                self.db.execute("insert into mineral_iqc_unmatched values(?,?,?,?,'missing','sync')",
+                                ((today-timedelta(days=age)).isoformat(),code,name,factory))
+        result=self.client.post("/api/minerals/suppliers/preview",data={"file":(BytesIO(self.workbook()),"名单.xlsx")})
+        self.assertEqual(result.status_code,200,result.json)
+        ambiguous,unknown=result.json["items"]
+        self.assertEqual(ambiguous["iqc_factories"],[])
+        self.assertEqual({v["name"]:v["factories"] for v in ambiguous["conflicts"]},{"重名甲":["丙"],"重名乙":["丁"]})
+        self.assertEqual((unknown["code"],unknown["name"],unknown["iqc_factories"]),("UNKNOWN","未登记公司",["甲"]))
+        for row in (ambiguous,unknown):
+            self.assertTrue(row["pending"])
+            self.assertNotIn("emails",row)
+        self.assertIn("MES",result.json["issues"][0]["reason"])
 
     def test_gateway_size_is_advisory_and_body_is_verified(self):
         data=self.workbook()
@@ -170,6 +199,7 @@ class MineralResourcesTest(DatabaseCase):
         self.assertEqual(result.json["duplicate_count"],1999)
 
     def test_binary_gateway_preserves_preview_and_never_bypasses_validation(self):
+        self.seed_iqc()
         path="/api/minerals/suppliers/preview"
         content=self.workbook()
         query={"filename":"甲 乙 + 供应商.xlsx","size":len(content)+1024}

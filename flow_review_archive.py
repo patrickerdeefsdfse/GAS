@@ -180,9 +180,16 @@ def history(db, record, user, *, archive_id=None):
     require(user["role"]=="reviewer" and not user.get("supplier"), "仅内部审核员可查看审核归档")
     scope = _scope(record)
     if archive_id is None:
-        return dict(events=rows(db,"select "+_FIELDS+_LOOKUP+" order by id desc",*scope))
+        events=rows(db,"select "+_FIELDS+_LOOKUP+" order by id desc",*scope)
+        for event in events:
+            if event["action"]=="approve" and event["actor"]=="GPM自动审核":
+                event["automatic"]=True
+        return dict(events=events)
     require(type(archive_id) is int and 0 < archive_id < 2**63, "归档编号无效")
-    return _verified(one(db,"select "+_FIELDS+",snapshot"+_LOOKUP+" and id=?",*scope,archive_id))
+    event=_verified(one(db,"select "+_FIELDS+",snapshot"+_LOOKUP+" and id=?",*scope,archive_id))
+    if event["action"]=="approve" and event["actor"]=="GPM自动审核":
+        event["automatic"]=True
+    return event
 
 
 def submitted_material_versions(db, task):

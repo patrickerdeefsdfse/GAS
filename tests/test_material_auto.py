@@ -71,6 +71,27 @@ class MaterialAutoTests(WorkbenchCase):
             self.assertFalse(one(db,"select 1 from account where name=?",ACTOR))
             self.assertEqual(count,one(db, "select count(*) as n from notice"))
 
+    def test_exact_weight_fraction_and_approval_history(self):
+        from portal import material_review_events
+        from flow_review_archive import history
+        self.prepare(content="100 wt%")
+        with closing(connect(self.database)) as db, db:
+            self.assertEqual(review_material(db,MATERIAL),dict(status="ELIGIBLE",reasons=[]))
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"PUBLISHED")
+            timeline=material_review_events(db,MATERIAL)
+            self.assertEqual([e["action"] for e in timeline if e.get("automatic")],["审核通过"])
+            events=history(db,dict(id=MATERIAL,supplier=SUPPLIER),dict(role="reviewer"))["events"]
+            self.assertEqual([e["action"] for e in events if e.get("automatic")],["approve"])
+
+    def test_exact_mass_units_only(self):
+        from material_auto import _mass_ppm
+        for unit in ("wt.%","% wt","% (w/w)","%m/m","％"):
+            self.assertEqual(_mass_ppm("10 "+unit),100000)
+        for unit in ("ppm","mg/kg"):
+            self.assertEqual(_mass_ppm("100 "+unit),100)
+        for value in ("10–30 %","< 10%","10% (v/v)","0.4","1 ml/kg","100.1%","1% (m/w)"):
+            self.assertIsNone(_mass_ppm(value))
+
     def assert_manual(self):
         with closing(connect(self.database)) as db, db:
             self.assertEqual(review_material(db,MATERIAL)["status"],"MANUAL")

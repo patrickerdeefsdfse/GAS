@@ -28,6 +28,10 @@ function archive(){
   return {
     material:{id:'MAT-01',revision:4,state:'PUBLISHED',name:'Example',model:'A1',class:'金属',
       supplier:'TEST-01',supplier_name:'Example Company',maker:'Example Company'},
+    review_events:[
+      {action:'审核通过',revision:1,actor:'审核员',note:'AI 建议已核实'},
+      {action:'审核通过',revision:4,actor:'GPM自动审核',automatic:true}
+    ],
     links:[],composition:[{revision:4,cas:'7440-50-8',ppm:1000000,name_en:'Copper'}],
     reports:[
       {...rohs,id:42,revision:4,sha:'c'.repeat(64),number:'NO-NEW',filename:'new.pdf',issued:'2026-12-02',expires:'2027-12-01'},
@@ -55,6 +59,10 @@ async function verify(page,role,requests){
   await page.evaluate(([role,detail])=>window.show(role,detail),[role,detail]);
   const panel=page.locator('section.panel').filter({has:page.getByRole('heading',{name:'报告与历史版本',exact:true})});
   await panel.waitFor();
+  const badges=page.locator('.gpm-automatic-review');
+  assert.equal(await badges.count(),1,'Only an automatic approval gets the AI label');
+  assert.match(await badges.first().textContent(),/AI.*自动审核/);
+  assert.match(await page.locator('#root').textContent(),/审核员/);
   const history=panel.locator('table').first();
   const files=await tableValues(history);
   assert.deepEqual(files.map(row=>[row[0],row.at(-1)]).sort(),

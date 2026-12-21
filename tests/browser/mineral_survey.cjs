@@ -86,7 +86,8 @@ function reply(route){
       }))});
       return ok({items:[supplier,next],iqc});
     }
-    if(routePath==='/resources')return ok({items:[
+    if(routePath==='/resources')return ok({defaults:{title:'麦格米特关于 {year} 年度冲突矿产调查的通知',
+      requirements:'一、提交要求\n请于 {due} 前完成 {year} 年调查，使用 EMRT current。'},items:[
       {id:'current',kind:'RMAP',version:'new',active:1,filename:'current.xlsx'},
       {id:'old',kind:'RMAP',version:'old',active:0,filename:'old.xlsx'},
       {id:'template',kind:'EMRT',version:'current',active:1,filename:'emrt.xlsx'},
@@ -117,7 +118,7 @@ function reply(route){
       return route.fulfill({status:422,json:{error:protectedFile,code:'company_encrypted_upload',upload_format:'tsd',request_id:'qa-mineral-upload-01'}});
     }
     if(routePath==='/tasks')return ok({count:6});
-    if(routePath==='/resources/old/retire'||routePath==='/resources/template/retire'||routePath==='/resources')return ok({ok:true});
+    if(routePath==='/resources/current/retire'||routePath==='/resources/old/retire'||routePath==='/resources/template/retire'||routePath==='/resources')return ok({ok:true});
     if(routePath==='/tasks/batch-submit')return ok({count:2});
     if(routePath==='/tasks/'+tasks[0].id+'/decision')return ok({ok:true});
     if(detail&&routePath==='/tasks/'+detail.id+'/removal-plan'){
@@ -214,6 +215,44 @@ async function filteredRecipients(page){
   assert.equal(requests.length,before);
 }
 
+async function employeeIqc(page){
+  await page.evaluate(()=>window.show(['reviewer']));
+  await button(page,'发起调查').click();
+  const title=page.locator('[name=title]'),requirements=page.locator('[name=requirements]');
+  await page.waitForFunction(()=>document.querySelector('[name=title]')?.value.includes('2026 年'));
+  assert.match(await requirements.inputValue(),/2027-01-14.*2026 年.*EMRT current/);
+  await page.locator('[name=year]').fill('2027');
+  assert.match(await title.inputValue(),/2027 年/);
+  await requirements.fill((await requirements.inputValue())+' 自定义补充');
+  await page.locator('[name=due]').fill('2027-02-10');
+  assert.match(await requirements.inputValue(),/2027-02-10.*2027 年.*自定义补充/);
+  await page.route('**/suppliers/preview*',route=>route.fulfill({json:{items:[
+    {...supplier,source:'IQC',factories:[],iqc_factories:['Alpha','Beta','Gamma','Delta','Echo'],erp_factories:['Other']},
+    {code:'UNKNOWN',source:'IQC',name:'Pending',factories:[],iqc_factories:['Pending factory'],pending:'待核实收件账号'},
+  ],iqc,total_rows:2,duplicate_count:0,invalid_count:0}}),{times:1});
+  await page.locator('input[type=file]').setInputFiles(file);
+  await button(page.locator('.min-preview'),'全选匹配项').click();
+  const row=page.locator('.min-selected tbody tr').first();
+  await row.getByText('已选 5 / 共 6 家原厂').waitFor();
+  await row.locator('summary').first().click();
+  const recent=row.getByRole('group',{name:'IQC 近一年候选'}),erp=row.getByRole('group',{name:'ERP 候选'});
+  await recent.getByRole('searchbox').fill('Alp');
+  await button(recent,'全不选').click();
+  await row.getByText('已选 4 / 共 6 家原厂').waitFor();
+  await button(recent,'反选').click();
+  await button(erp,'全选').click();
+  await row.getByText('已选 6 / 共 6 家原厂').waitFor();
+  await button(erp,'全不选').click();
+  await button(page,/^下发调查/).click();
+  await button(page,'查看调查台账').waitFor();
+  assert.match(lastConfirmation,/待核实的 1 家不会收到/);
+  const body=requests.at(-1).body;
+  assert.deepEqual(body.template_ids,{EMRT:'template'});
+  assert.equal(body.suppliers.length,1);
+  assert.equal(body.suppliers[0].iqc_name,supplier.name);
+  assert.equal(body.suppliers[0].factories.length,5);
+}
+
 async function employee(page){
   await page.evaluate(()=>window.show(['reviewer']));
   await page.getByText('待人工审核 2 项').waitFor();
@@ -260,8 +299,12 @@ async function employee(page){
   await button(page,'模板与合规清单').click();
   await page.getByText(uploadHint,{exact:true}).waitFor();
   await button(page.locator('tr').filter({hasText:'emrt.xlsx'}),'删除当前版').waitFor();
-  assert.equal(await button(page,'删除当前版').count(),1);
-  await button(page,'删除当前版').click();
+  assert.equal(await button(page,'删除当前版').count(),2);
+  await button(page.locator('tr').filter({hasText:'current.xlsx'}),'删除当前版').click();
+  await page.getByText('已删除当前版本',{exact:false}).waitFor();
+  assert.match(lastConfirmation,/暂停 CMRT 判定/);
+  assert.deepEqual(requests.at(-1),{path:'/resources/current/retire',body:{withdraw_current:true}});
+  await button(page.locator('tr').filter({hasText:'emrt.xlsx'}),'删除当前版').click();
   await page.getByText('已删除当前版本',{exact:false}).waitFor();
   assert.equal(requests.at(-1).path,'/resources/template/retire');
   await button(page,'删除旧版').click();
@@ -391,7 +434,8 @@ async function statistics(page){
   assert.equal(await links.last().getAttribute('href'),'/api/minerals/corrections.xlsx'+query);
   await button(page,/^整改清单 /).click();
   await page.getByRole('cell',{name:'不合规',exact:true}).waitFor();
-  await page.locator('.min-product-export summary').click();
+  assert.equal(await page.locator('.min-product-export').count(),0);
+  await button(page,'项目 / BOM 冶炼厂清单').click();
   await page.locator('.min-product-export input').fill('QA 产品');
   await button(page,'查找 BOM').click();
   const file=page.getByRole('link',{name:'导出产品清单'});
@@ -469,9 +513,25 @@ async function respond(page,en){
   await page.locator('.supplier-success').filter({hasText:'2'}).waitFor();
   assert.deepEqual(requests.at(-1),{path:'/tasks/batch-submit',body:{ids:[tasks[0].id,tasks[1].id]}});
   await button(table.locator('tr').filter({hasText:'Gamma'}),en?'Respond':'办理').click();
-  const pack=page.getByRole('link',{name:en?'Download templates, guide and smelter list':'下载模板、填写指南与合规清单'});
+  const pack=page.getByRole('link',{name:en?'Download templates and guide':'下载模板与指南'});
   assert.equal(await pack.getAttribute('href'),'/api/minerals/tasks/'+tasks[2].id+'/resources.zip');
   assert.ok(await pack.evaluate(a=>a.hasAttribute('download')));
+  const zip=Buffer.from('UEsDBBQAAAAAAM9WlV01x57KBQAAAAUAAAAQAAAAR1VJREUvc2FtcGxlLnR4dGd1aWRlUEsBAhQAFAAAAAAAz1aVXTXHnsoFAAAABQAAABAAAAAAAAAAAAAAAIABAAAAAEdVSURFL3NhbXBsZS50eHRQSwUGAAAAAAEAAQA+AAAAMwAAAAAA','base64');
+  const downloads=[];
+  const record=file=>downloads.push(file.suggestedFilename());
+  page.on('download',record);
+  await page.route('**/resources.zip',route=>route.fulfill({contentType:'application/zip',body:zip.subarray(0,-1)}),{times:1});
+  await page.route('**/resources-index',route=>route.fulfill({json:{items:[{id:'guide',filename:'guide.pdf'}]}}),{times:1});
+  await pack.click();
+  const fallback=page.getByRole('alert').getByRole('link',{name:'guide.pdf'});
+  assert.equal(await fallback.getAttribute('href'),'/api/minerals/files/guide');
+  assert.equal(downloads.length,0);
+  await page.route('**/resources.zip',route=>route.fulfill({contentType:'application/zip',body:zip}),{times:1});
+  const [download]=await Promise.all([page.waitForEvent('download'),pack.click()]);
+  assert.deepEqual(downloads,[en?'Mineral survey resources.zip':'矿产调查填报资料.zip']);
+  assert.deepEqual(require('node:fs').readFileSync(await download.path()),zip);
+  page.off('download',record);
+  assert.equal(await fallback.count(),0);
   await page.locator('.min-slot input[type=file]').first().setInputFiles(file);
   await page.getByRole('alert').filter({hasText:en?'The file is still encrypted. Ask IT to check the security gateway permissions':uploadError}).waitFor();
   assert.equal(requests.at(-1).path,'/tasks/'+tasks[2].id+'/upload');
@@ -483,29 +543,44 @@ async function respond(page,en){
   assert.match(requests.at(-1).body,/name="kind"\s+EMRT/);
 }
 
-async function correctiveNotes(page,en){
+async function correctiveReports(page,en){
   Object.assign(tasks[0],{state:'REMEDIATION',can_submit:false,needs_correction_note:true,can_submit_with_note:true});
-  const note=en?'Verified the manufacturer response today.':'已向原厂核实，原资料仍然有效。';
   try{
     await page.evaluate(lang=>window.show(['supplier',lang]),en?'en':'zh');
     await page.locator('.min-batch input[type=checkbox]').check();
     const send=button(page,en?/^Submit selected/:/^提交已选/);
-    assert.ok(await send.isDisabled());
-    await page.locator('.min-batch textarea').fill(note);
-    await send.click();
-    await page.locator('.supplier-success').filter({hasText:'2'}).waitFor();
-    assert.deepEqual(requests.at(-1).body,{ids:[tasks[0].id,tasks[1].id],note});
-    await button(page.locator('tr').filter({hasText:'Alpha'}),en?'Respond':'办理').click();
+    const row=page.locator('tr').filter({hasText:'Alpha'});
+    assert.equal(await page.locator('.min-batch textarea').count(),0);
+    assert.ok(await row.getByRole('checkbox').isDisabled());
+    assert.match(await send.innerText(),/\(1\)/);
+    await button(row,en?'Respond':'办理').click();
     const single=button(page,en?'Submit for review':'提交审核');
     assert.ok(await single.isDisabled());
-    await page.getByLabel(en?'Correction note':'整改说明',{exact:true}).fill(note);
-    await single.click();
-    await page.getByText(en?'Saved.':'已保存。',{exact:true}).waitFor();
-    assert.deepEqual(requests.at(-1).body,{action:'submit',note});
+    assert.equal(await page.getByLabel(en?'Correction note':'整改说明',{exact:true}).count(),0);
+    await page.locator('.min-correction-card').getByText(en?/Update the reports or removal plan/:/请更新报告或移除计划/).waitFor();
     if(en)assert.doesNotMatch(await page.locator('.min-decision').innerText(),/[\u3400-\u9fff]/);
   }finally{
     Object.assign(tasks[0],{state:'OPEN',can_submit:true,can_submit_with_note:false,needs_correction_note:false});
   }
+}
+
+async function overdueReport(page,en){
+  const report={id:'late',kind:'CMRT',filename:'overdue.xlsx',can_resume_plan:true,
+    removal_plan:'Replace source by deadline',plan_due:'2026-12-13'};
+  detail={...tasks[0],state:'REMEDIATION',resume_required:true,plan_overdue:true,
+    plan_due:report.plan_due,can_submit:false,needs_plan:true,server_today:'2026-12-15',
+    factories:[{name:'Alpha',reports:[report,{id:'other',kind:'EMRT',filename:'other.xlsx'}]}]};
+  try{
+    await page.evaluate(lang=>window.show(['supplier',lang]),en?'en':'zh');
+    await button(page.locator('tr').filter({hasText:'Alpha'}),en?'Respond':'办理').click();
+    await page.getByText(en?'Unlisted smelters to address':'待处理未收录冶炼厂',{exact:true}).waitFor();
+    await page.getByText(en?'2 days overdue':'逾期 2 天',{exact:true}).waitFor();
+    const resume=button(page,en?'Update report for removal plan':'按移除计划更新报告');
+    assert.equal(await resume.count(),1);
+    assert.match(await resume.locator('xpath=ancestor::article').innerText(),/overdue.xlsx/);
+    assert.equal(await page.locator('.min-slot input[type=file]').count(),0);
+    assert.equal(await button(page,en?'Submit for review':'提交审核').count(),0);
+  }finally{detail=null;}
 }
 
 async function removalPlans(page,en){
@@ -522,7 +597,12 @@ async function removalPlans(page,en){
   try{
     await page.evaluate(lang=>window.show(['supplier',lang]),lang);
     await open();
-    await page.locator('.min-slot>.min-file input').first().setInputFiles(file);
+    const cmrt=page.locator('.min-slot').filter({has:page.getByRole('heading',{name:'CMRT',exact:true})});
+    await cmrt.waitFor();
+    assert.equal(await cmrt.locator('input[type=file]').count(),1);
+    await button(cmrt,en?'Add another report':'增加同类报告').click();
+    assert.equal(await cmrt.locator('input[type=file]').count(),1);
+    await cmrt.locator('input[multiple]').setInputFiles(file);
     await dialog.waitFor();
     assert.equal(await dialog.locator('li').count(),3);
     assert.equal(await dialog.getByText('CID000000',{exact:true}).count(),2);
@@ -539,7 +619,8 @@ async function removalPlans(page,en){
     await button(page,en?/^Review and resolve/:/^查看并处理/).click();
     await page.keyboard.press('Escape');
     await dialog.waitFor({state:'hidden'});
-    assert.ok(await page.locator('.min-slot>.min-file input').last().isEnabled());
+    assert.equal(await cmrt.locator('input[multiple]').count(),0);
+    assert.equal(await cmrt.locator('article input[type=file]').count(),2);
     const article=page.locator('.min-slot article').filter({hasText:'Report-2.xlsx'});
     assert.equal(await page.locator('.min-slot table,.min-slot summary').count(),0);
     await button(article,en?'Resolve unlisted entries':'处理未收录项').click();
@@ -563,6 +644,7 @@ async function removalPlans(page,en){
     await article.getByText(plan).waitFor();
     assert.deepEqual(requests.at(-1).body,{file_id:report.id,plan,plan_due:'2027-01-05',unlisted_scope:'snapshot-id'});
     await article.getByText(/2027-01-05/).waitFor();
+    await button(article,en?'Re-upload or edit removal plan':'重新上传或修改移除计划').waitFor();
     assert.ok(await submit.isEnabled());
     tasks[0].needs_plan=true;
     await page.evaluate(lang=>window.show(['supplier',lang]),lang);
@@ -628,6 +710,7 @@ async function resizeSurveyTable(page){
     await page.addStyleTag({content:assets.find(file=>file.path.endsWith('.css')).text});
     await page.addScriptTag({content:assets.find(file=>file.path.endsWith('.js')).text});
     await employee(page);
+    await employeeIqc(page);
     await filteredRecipients(page);
     await employeeReports(page);
     await statistics(page);
@@ -639,8 +722,10 @@ async function resizeSurveyTable(page){
     await respond(page,false);
     await respond(page,true);
     await replaceWhileReady(page);
-    await correctiveNotes(page,false);
-    await correctiveNotes(page,true);
+    await correctiveReports(page,false);
+    await correctiveReports(page,true);
+    await overdueReport(page,false);
+    await overdueReport(page,true);
     await removalPlans(page,false);
     await removalPlans(page,true);
     await resizeSurveyTable(page);

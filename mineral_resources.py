@@ -1,6 +1,7 @@
 """Conflict-minerals supplier list preview, gateway uploads, and versioned reference documents."""
 import io
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from functools import partial
 import re
 from zipfile import BadZipFile
@@ -82,7 +83,7 @@ def supplier_template():
     sheet["A1"]="供应商编码"
     sheet["A1"].font=Font(bold=True,color="FFFFFF")
     sheet["A1"].fill=PatternFill("solid",fgColor="315B4C")
-    sheet["A1"].comment=Comment("从第 2 行起，每行填写一个 ERP 供应商编码。请使用文本格式，保留编码开头的 0。","GPM")
+    sheet["A1"].comment=Comment("从第 2 行起，每行填写一个 MES 近一年有来料检验记录的供应商编码。请使用文本格式，保留编码开头的 0。","GPM")
     sheet["A2"].number_format="@"
     sheet.freeze_panes="A2"
     out=io.BytesIO()
@@ -163,21 +164,62 @@ def supplier_rows(data):
     return result
 
 
-def preview(db, entries, selected_suppliers):
-    codes=[e["code"] for e in entries if not e["reason"]]
-    known={}
+def iqc_recipients(db,codes,today):
+    """Use IQC as the source. Resolve a delivery identity separately from eligibility."""
+    found={}
     for start in range(0,len(codes),300):
         part=codes[start:start+300]
         marks=",".join("?" for _ in part)
-        known.update((r["code"],r["active"]) for r in rows(db,
-            "select code,active from supplier_master where code in ("+marks+")",*part))
+        params=[(today-timedelta(days=364)).isoformat(),today.isoformat(),*part]
+        records=rows(db,f"""with candidates as (
+             select supplier,supplier_name,factory,matched_by from mineral_iqc_candidate
+             where day between ? and ? and supplier in ({marks})
+             union all
+             select supplier,supplier_name,factory,'unmatched' from mineral_iqc_unmatched
+             where day between ? and ? and supplier in ({marks}))
+             select distinct i.supplier,i.supplier_name,i.factory,
+                case when s.code is not null and (i.matched_by='code' or
+                 (i.matched_by='name' and i.supplier_name not in (
+                   select trim(name) from supplier_master where source='ERP'
+                   group by trim(name) having count(*)>1))) then 1 else 0 end deliverable
+             from candidates i left join supplier_master s on s.code=i.supplier
+               and s.active=1 and trim(s.name)=i.supplier_name and s.source='ERP'
+             order by i.supplier,i.supplier_name,i.factory""",*params,*params)
+        for r in records:
+            company=found.setdefault(r["supplier"],{}).setdefault(r["supplier_name"],{})
+            name=r["factory"]
+            company[name]=bool(r["deliverable"]) or company.get(name,False)
+    result={}
+    for code,companies in found.items():
+        # A code reused by two companies is not a license to combine their factories.
+        if len(companies)>1:
+            result[code]=dict(code=code,name="同一编码对应多个 MES 名称",pending="请核对供应商编码和名称",
+                              iqc_factories=[],conflicts=[dict(name=k,factories=list(v)) for k,v in companies.items()])
+            continue
+        name,factories=next(iter(companies.items()))
+        result[code]=dict(code=code,name=name,iqc_factories=list(factories),
+                          pending="" if all(factories.values()) else "待核实收件账号，暂不可下发")
+    return result
+
+
+def preview(db, entries, selected_suppliers, *, iqc_only=False):
+    codes=[e["code"] for e in entries if not e["reason"]]
+    if iqc_only:
+        known=iqc_recipients(db,codes,datetime.now(ZoneInfo("Asia/Shanghai")).date())
+    else:
+        known={}
+        for start in range(0,len(codes),300):
+            part=codes[start:start+300]
+            marks=",".join("?" for _ in part)
+            known.update((r["code"],r["active"]) for r in rows(db,
+                "select code,active from supplier_master where code in ("+marks+")",*part))
     valid=[]
     issues=[]
     duplicates=0
     for entry in entries:
         code,reason=entry["code"],entry["reason"]
         if not reason and code not in known:
-            reason="ERP 中未找到该供应商"
+            reason="MES 近一年未匹配到来料检验记录" if iqc_only else "未找到该供应商，请核对编码"
         elif not reason and not known[code]:
             reason="供应商已停用"
         if reason:
@@ -185,7 +227,13 @@ def preview(db, entries, selected_suppliers):
             duplicates+=int(reason=="重复编码，已合并")
         else:
             valid.append(code)
-    return {"items":selected_suppliers(valid) if valid else [],"issues":issues,"total_rows":len(entries),
+    if iqc_only:
+        matched=[code for code in valid if not known[code]["pending"]]
+        reference={s["code"]:s for s in selected_suppliers(matched)} if matched else {}
+        items=[{**reference.get(code,{}),**known[code],"factories":[],"source":"IQC"} for code in valid]
+    else:
+        items=selected_suppliers(valid) if valid else []
+    return {"items":items,"issues":issues,"total_rows":len(entries),
             "valid_count":len(valid),"duplicate_count":duplicates,"invalid_count":len(issues)-duplicates}
 
 
@@ -282,7 +330,7 @@ def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
         if refusal is not None:
             return refusal
         staff(True)
-        return jsonify(**preview(g.db,entries,select),iqc=iqc_status(g.db))
+        return jsonify(**preview(g.db,entries,select,iqc_only=not request.is_json),iqc=iqc_status(g.db))
 
     @app.post("/api/minerals/resources/<ident>/retire")
     def mineral_retire_resource(ident):
@@ -290,10 +338,12 @@ def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
         doc=one(g.db,"select kind,version,active from mineral_file where task is null and id=?",ident)
         if doc is None:
             abort(404)
-        if doc["active"]==1 and doc["kind"]=="RMAP":
-            return jsonify(error="当前合规清单仍用于判定，请先发布新版本"),409
+        current_list=doc["active"]==1 and doc["kind"]=="RMAP"
+        if current_list and (request.get_json(silent=True) or {}).get("withdraw_current") is not True:
+            return jsonify(error="请确认撤回当前合规清单。发布新清单前，CMRT 将暂停判定。"),409
         if doc["active"]>=0:
             g.db.execute("update mineral_file set active=-1,retired_at=? where task is null and id=? and active>=0",
                          (datetime.now(timezone.utc).isoformat(),ident))
-            audit(g.db,g.user["name"],"移除矿产调查旧版资料",{"id":ident,"kind":doc["kind"],"version":doc["version"]})
+            audit(g.db,g.user["name"],"撤回矿产调查合规清单" if current_list else "移除矿产调查旧版资料",
+                  {"id":ident,"kind":doc["kind"],"version":doc["version"]})
         return jsonify(ok=True)

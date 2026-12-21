@@ -37,7 +37,8 @@ function message(error,lang){
   if(text.includes('移除计划')||text.includes('未收录'))return 'For each report with unlisted smelters, upload a corrected file or provide a specific removal plan (10–4,000 characters).';
   const fileErrors=[
     ['宏、控件','This workbook contains macros, controls or embedded files. Remove them and save the workbook as a standard XLSX file.'],
-    ['网络地址、共享目录','This workbook links to a network location or an unsupported file. In a copy, paste the Smelter List as values, break the links in Data → Workbook Links and save as XLSX.'],
+    ['非普通工作簿','This workbook has an invalid source address or an unsupported file type. In a copy, paste the Smelter List as values, break the links in Data → Workbook Links and save as XLSX.'],
+    ['未声明类型','The workbook contains an unrecognized file. Use Save As in Excel to create a standard XLSX copy, then upload that copy.'],
     ['DDE 或嵌入对象','Remove DDE links and embedded objects. Paste the Smelter List as values in a copy and save it as XLSX.'],
     ['不支持的外部引用','This workbook contains unsupported external links. In Excel, paste the Smelter List as values, remove external links and save the file as XLSX.'],
     ['上传栏不一致','The report type does not match the upload section. Check whether the report is CMRT or EMRT.'],
@@ -47,8 +48,9 @@ function message(error,lang){
     ['普通 XLSX 工作簿','Save this workbook as a standard XLSX file and upload it again.'],
   ];
   const match=fileErrors.find(([phrase])=>text.includes(phrase));
-  if(match)return match[1]+(error?.requestId?' (Request ID: '+error.requestId+')':'');
-  if(text.includes('资料与退回时相同'))return 'A selected survey still has the same information as when it was returned. Update the response or enter a correction note.';
+  const part=text.match(/（位置 (xl\/externallinks\/[\w./]+)）/);
+  if(match)return match[1]+(part?' ('+part[1]+')':'')+(error?.requestId?' (Request ID: '+error.requestId+')':'');
+  if(text.includes('资料与退回时相同'))return 'A selected survey is unchanged. Update the reports or removal plan before resubmitting.';
   const translated=supplierText('en',text);
   if(translated&&!/[\u3400-\u9fff]/.test(translated))return translated;
   return 'The request could not be completed. Check the file, required fields, or task status and try again.'+

@@ -16,11 +16,11 @@ const statusNames={...states,PENDING:['待复核','Pending review'],ACCEPTED:['�
   sent:['已发送','Sent'],failed:['发送失败','Failed'],queued:['待发送','Queued'],pending:['待发送','Pending']};
 const fileLimit=20*1024*1024;
 
-function Upload({onFiles,replace=false,disabled=false,kind,factory,filename,fileId}){
+function Upload({onFiles,replace=false,append=false,disabled=false,kind,factory,filename,fileId}){
   const w=useWords();
-  const title=replace?w('替换此报告','Replace this report'):w('上传 '+kind+' 报告','Upload '+kind+' reports');
-  return <label className="min-file">{title}
-    <SupplierFilePicker id={replace?'min-replace-'+fileId:undefined} accept=".xlsx" aria-label={[factory,title,filename].filter(Boolean).join(' · ')} disabled={disabled} multiple={!replace} onChange={e=>{
+  const title=replace?w('替换此报告','Replace this report'):append?w('追加 '+kind+' 报告','Add more '+kind+' reports'):w('上传 '+kind+' 报告','Upload '+kind+' reports');
+  return <label className="min-file">
+    <SupplierFilePicker buttonLabel={title} id={replace?'min-replace-'+fileId:undefined} accept=".xlsx" aria-label={[factory,title,filename].filter(Boolean).join(' · ')} disabled={disabled} multiple={!replace} onChange={e=>{
       const files=[...e.target.files];e.target.value='';if(files.length)onFiles(files);
     }}/></label>;
 }
@@ -119,8 +119,14 @@ function PlanDialog({reports,taskId,close,scope,saved}){
 
 function Factory({factory,task,supplier,onChange,scope,showPlan}){
   const w=useWords(),[slot,setSlot]=useState(''),{run,busy,working,feedback}=useOperation(scope);
-  const editable=supplier&&['OPEN','REMEDIATION'].includes(task.state);
+  const [appendKind,setAppendKind]=useState('');
+  const editable=supplier&&!task.resume_required&&['OPEN','REMEDIATION'].includes(task.state);
   const route='/tasks/'+encodeURIComponent(task.id);
+  function resume(report){
+    if(busy||!window.confirm(w('确认继续整改并更新报告？提交前会保留上一次已交报告。','Update reports for this plan? The last submission stays on record until you resubmit.')))return;
+    setSlot(report.kind);
+    run(()=>post(route+'/resume-plan',{file_id:report.id}),()=>onChange(true));
+  }
   function remove(report){
     const prompt=report.can_restore?w('撤销替换并恢复上一份报告？','Undo replacement and restore the previous report?'):
       w('删除这份尚未提交的报告？','Delete this unsubmitted report?');
@@ -144,7 +150,7 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
           const result=await post(route+'/upload',fd);
           if(result.duplicate)duplicates++;else added++;
         }
-      }finally{if(added||duplicates)onChange();}
+      }finally{if(added||duplicates){setAppendKind('');onChange();}}
       return duplicates;
     },duplicates=>duplicates?w('已跳过 '+duplicates+' 份相同的报告，原文件保留。','Skipped '+duplicates+' duplicate report(s). The originals were kept.'):
       w('已上传并解析报告。','Reports uploaded and parsed.'));
@@ -158,26 +164,31 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
       const reports=(factory.reports||[]).filter(r=>r.kind===kind&&(supplier||(!r.draft&&task.state!=='OPEN')));
       return <div className="min-slot" key={kind}><div className="min-slot-title"><h4>{kind}</h4>
         <span>{!reports.length?supplier?w('未上传','Not uploaded'):'尚未提交':w('共 '+reports.length+' 份',reports.length+' report(s)')}</span>
+        {editable&&reports.length>0&&<button type="button" className="link" disabled={busy} aria-expanded={appendKind===kind}
+          onClick={()=>setAppendKind(appendKind===kind?'':kind)}>
+          {appendKind===kind?w('取消追加','Cancel adding reports'):w('增加同类报告','Add another report')}</button>}
       </div>
       {slot===kind&&(working?<p role="status">{w('正在处理，请稍候…','Processing, please wait…')}</p>:<Feedback value={feedback}/>)}
       {reports.map(r=><article key={r.id}><div className="min-file-row">
         <a href={filesUrl(r.id)} download>{w('下载','Download')} · {r.filename}</a>
+        {supplier&&r.can_resume_plan&&<button type="button" disabled={busy} onClick={()=>resume(r)}>
+          {w('按移除计划更新报告','Update report for removal plan')}</button>}
         {editable&&<div className="min-report-actions">
           <span className={r.draft?'min-draft':'hint'}>{r.draft?w('草稿 · 未提交','Draft · Not submitted'):w('已提交','Submitted')}</span>
-          <Upload kind={kind} factory={factory.name} disabled={busy} replace fileId={r.id} filename={r.filename} onFiles={files=>upload(files,kind,r.id)}/>
+          {appendKind!==kind&&<Upload kind={kind} factory={factory.name} disabled={busy} replace fileId={r.id} filename={r.filename} onFiles={files=>upload(files,kind,r.id)}/>}
           {r.can_remove&&<button type="button" disabled={busy} className="link min-warning" onClick={()=>remove(r)}>
             {r.can_restore?w('撤销替换','Undo replacement'):w('删除草稿','Delete draft')}</button>}
         </div>}</div>
         {(!!r.unlisted_cids?.length||!!r.rows?.some(s=>s.verdict==='unlisted'))&&<p className="min-warning">
           {w('含未收录冶炼厂','Unlisted smelters found')}
-          {editable&&<> · <button type="button" className="link" disabled={busy} onClick={()=>showPlan([r.id])}>
-            {r.needs_plan||!r.removal_plan?w('处理未收录项','Resolve unlisted entries'):w('查看或修改计划','View or edit plan')}</button></>}</p>}
+          {editable&&<> · <button type="button" className="link" disabled={busy} onClick={()=>{setAppendKind('');showPlan([r.id]);}}>
+            {!r.removal_plan?w('处理未收录项','Resolve unlisted entries'):w('重新上传或修改移除计划','Re-upload or edit removal plan')}</button></>}</p>}
         {r.removal_plan&&<div className="min-saved-plan"><strong>{w('冶炼厂移除计划','Smelter removal plan')}</strong>{r.plan_due&&<span className={r.plan_due<scope.today?'min-warning':''}>
           {' · '}{w('整改完成时间','Planned completion date')} {r.plan_due}
           {r.plan_due<scope.today&&w(' · 已逾期',' · Overdue')}</span>}<p className="min-note">{r.removal_plan}</p></div>}
         {!!r.rows?.some(s=>s.verdict==='noncompliant')&&<p className="min-warning">{w('含不合规冶炼厂，请查看明细。','Non-compliant smelters found. Review the details.')}</p>}
         {!supplier&&<Smelters rows={r.rows||[]} kind={kind}/>}</article>)}
-        {editable&&<Upload kind={kind} factory={factory.name} disabled={busy} onFiles={files=>upload(files,kind)}/>}</div>;
+        {editable&&(!reports.length||appendKind===kind)&&<Upload kind={kind} factory={factory.name} append={reports.length>0} disabled={busy} onFiles={files=>upload(files,kind)}/>}</div>;
     })}
   </section>;
 }
@@ -185,31 +196,26 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
 function TaskActions({task,supplier,manage,onChange,scope,pending,showPlan}){
   const w=useWords(),{run,busy,feedback}=useOperation(scope),[note,setNote]=useState('');
   const route='/tasks/'+encodeURIComponent(task.id);
-  const editable=supplier&&['OPEN','REMEDIATION'].includes(task.state);
+  const editable=supplier&&!task.resume_required&&['OPEN','REMEDIATION'].includes(task.state);
   const blocked=task.needs_plan||pending.length>0;
   const d=task.dispute;
 
   const latestCorrection=task.history?.find(h=>h.action==='整改资料复验后送审');
   const awaitingRule=task.pending_review;
-  const decision=action=>run(()=>post(route+'/decision',{action,note}),()=>{
+  const decision=action=>run(()=>post(route+'/decision',supplier?{action}:{action,note}),()=>{
     onChange();setNote('');
     return w('已保存。','Saved.');
   });
   return <section className="min-decision">
-    {supplier&&task.can_resume_plan&&<button type="button" disabled={busy} onClick={()=>{
-      if(window.confirm(w('确认继续整改并更新报告？提交前会保留上一次已交报告。','Update reports for this plan? The last submission stays on record until you resubmit.')))
-        run(()=>post(route+'/resume-plan',{}),()=>onChange());
-    }}>{w('按移除计划更新报告','Update report for removal plan')}</button>}
     {task.state==='SUBMITTED'&&latestCorrection?.note&&<p className="min-note">{w('最近整改说明','Latest correction note')} · {latestCorrection.note}</p>}
     {d&&<p>{w('判定异议','Assessment dispute')} · {w(...(statusNames[d.state]||[d.state,d.state]))} · {d.note}
       {d.proof_id&&<> · <a href={filesUrl(d.proof_id)} download>{w('查看异议证据','View dispute evidence')}</a></>}</p>}
-    {editable&&<>{task.state==='REMEDIATION'&&<label>{w('整改说明','Correction note')}
-      <textarea maxLength={2000} required={task.needs_correction_note} value={note} onChange={e=>setNote(e.target.value)}/></label>}
+    {editable&&<>
       {blocked&&<div className="min-plan-alert min-warning" role="alert">
         <span>{w('有未收录冶炼厂。请重新上传报告或提供移除计划后再送审。','Unlisted smelters found. Replace each affected report or provide a removal plan before submitting.')}</span>
         {pending.length>0&&<button type="button" disabled={busy} onClick={()=>showPlan(pending)}>{w('查看并处理','Review and resolve')} ({pending.length})</button>}
       </div>}
-      <div className="actions"><button type="button" disabled={busy||blocked||!(task.can_submit||(task.can_submit_with_note&&note.trim()))} onClick={()=>decision('submit')}>{w('提交审核','Submit for review')}</button>
+      <div className="actions"><button type="button" disabled={busy||blocked||!task.can_submit} onClick={()=>decision('submit')}>{w('提交审核','Submit for review')}</button>
       {!task.can_submit&&!task.can_submit_with_note&&(!blocked||task.remaining>0)&&<span>{task.remaining>0?w('还有 '+task.remaining+' 个原厂未传齐 CMRT 和 EMRT 报告。',task.remaining+' manufacturer(s) still need both CMRT and EMRT reports.'):
         d?.state==='PENDING'?w('异议已送审，请等待复核。','Your dispute is under review.'):
         awaitingRule?w('请联系合规工程师确认生效清单和状态规则。','Contact your compliance engineer to confirm the current list and status rules.'):
@@ -236,7 +242,7 @@ export default function MineralTask({id,supplier,manage,today}){
   const {refresh:refreshOverview}=useApp();
   const {data:task,error,refresh:loaded}=useQuery('/tasks/'+encodeURIComponent(id),rev);
   const [review,showPlan]=useState([]),previous=useRef(new Set());
-  const editable=supplier&&['OPEN','REMEDIATION'].includes(task?.state);
+  const editable=supplier&&!task?.resume_required&&['OPEN','REMEDIATION'].includes(task?.state);
   const reports=React.useMemo(()=>editable?flaggedReports(task):[],[editable,task]);
   const pending=React.useMemo(()=>reports.filter(r=>r.needsPlan).map(r=>r.report.id),[reports]);
   const selected=reports.filter(r=>review.includes(r.report.id));
@@ -249,7 +255,7 @@ export default function MineralTask({id,supplier,manage,today}){
   if(error)return <p role="alert">{error}</p>;
   if(!task)return <p role="status">{w('正在加载调查…','Loading survey…')}</p>;
   const latestReturn=task.history?.find(h=>['退回供应商','异议驳回','生成整改要求','按移除计划更新报告'].includes(h.action));
-  const due=task.state==='REMEDIATION'?(task.correction_due||task.due):task.due, days=dueDays(due,today);
+  const due=task.plan_overdue?task.plan_due:task.state==='REMEDIATION'?(task.correction_due||task.due):task.due, days=dueDays(due,scope.today);
   const refresh=(updateCount=true)=>{
     setRev(v=>v+1);
     if(updateCount)refreshOverview?.().catch(()=>{});
@@ -259,10 +265,11 @@ export default function MineralTask({id,supplier,manage,today}){
     {task.factories?.length===1&&<strong>{w('原厂','Manufacturer')} · {task.factories[0].name}</strong>}</div>
     <p>{w('截止日期','Due date')} {dateText(due)} {['OPEN','REMEDIATION'].includes(task.state)&&days<0&&<strong className="min-warning">{w('逾期 '+(-days)+' 天',(-days)+' days overdue')}</strong>}</p>
     {task.state==='REMEDIATION'&&<aside role="alert" className="min-correction-card">
-      <strong>{w('整改要求','Correction requested')}</strong>
-      {latestReturn?.note&&<p>{w(latestReturn.note,englishNote(latestReturn))}</p>}
+      <strong>{task.plan_overdue?w('待处理未收录冶炼厂','Unlisted smelters to address'):w('整改要求','Correction requested')}</strong>
+      {supplier&&task.resume_required&&<p>{w('移除计划已逾期。请在对应报告旁点击「按移除计划更新报告」。','The removal plan is overdue. Select “Update report for removal plan” next to the affected report.')}</p>}
+      {!task.resume_required&&latestReturn?.note&&<p>{w(latestReturn.note,englishNote(latestReturn))}</p>}
       {editable&&<p>{task.needs_correction_note?
-        w('本次退回后资料尚未更新。请更新报告或填写整改说明后送审。','Update your reports or enter a correction note before resubmitting.'):
+        w('本次退回后资料尚未更新。请更新报告或移除计划后再送审。','Update the reports or removal plan before resubmitting.'):
         w('请核对本轮整改情况后送审。','Review your corrective action before resubmitting.')}</p>}
     </aside>}
     {task.requirements&&<p className="min-note">{task.requirements}</p>}
@@ -274,7 +281,7 @@ export default function MineralTask({id,supplier,manage,today}){
     {selected.length>0&&<PlanDialog taskId={id} reports={selected} close={()=>showPlan([])} scope={scope}
       saved={fileId=>{showPlan(ids=>ids.filter(key=>key!==fileId));refresh(false);}}/>}
     </Panel><Panel title={supplier?w('按原厂填报','Manufacturer responses'):'已提交报告与冶炼厂清单'}>{task.factories?.map(f=><Factory key={f.name} factory={f} task={task}
-      supplier={supplier} onChange={()=>refresh(task.dispute?.state==='PENDING')} showPlan={showPlan} scope={scope}/>)}</Panel>
+      supplier={supplier} onChange={resume=>refresh(resume||task.dispute?.state==='PENDING')} showPlan={showPlan} scope={scope}/>)}</Panel>
     {!supplier&&<NotificationLog items={task.notices||[]}/>}
     <Panel title={w('办理记录','Survey history')} collapsible>{(task.history||[]).map((h,i)=><p key={i}>{localMinute(h.at)} · {h.actor} · {w(h.action,historyEnglish[h.action]||'Survey update')} {h.note&&' · '+w(h.note,englishNote(h))}</p>)}</Panel></>;
 }

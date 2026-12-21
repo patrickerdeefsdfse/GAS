@@ -72,6 +72,12 @@ class AutomaticCertificationTests(WorkbenchCase):
             self.assertTrue(resolution["automatic"])
             self.assertFalse(resolution["override"])
             self.assertEqual(resolution["actor"], "GPM自动审核")
+            from portal import task_flow_events
+            from flow_review_archive import history
+            task=one(db,"select * from task where id=?",self.task)
+            events=history(db,task,dict(role="reviewer"))["events"]
+            self.assertEqual([e["action"] for e in events if e.get("automatic")],["approve"])
+            self.assertEqual([e["action"] for e in task_flow_events(db,task) if e.get("automatic")],["认证审核通过"])
             self.assertEqual(resolution["screen"]["status"], "ELIGIBLE")
             events = rows(db, "select actor,detail from audit where action='close'")
             self.assertEqual(len(events), 1)

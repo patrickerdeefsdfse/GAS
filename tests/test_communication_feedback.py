@@ -7,6 +7,24 @@ from test_workflows import SUPPLIER, WorkbenchCase
 
 
 class CommunicationFeedbackTests(WorkbenchCase):
+    def test_company_component_types_follow_the_unique_contact_in_both_portals(self):
+        expected = {
+            "张勤": "被动件、绝缘材料、化工辅料",
+            "彭迪凯": "定制件、配套件、线路板、包装辅材",
+            "皮丹": "磁性件、结构件、机加件、导热材料",
+            "刘敏": "半导体、线缆连接器、低压电器",
+        }
+        endpoint = "/api/admin/company_contact"
+        for index, name in enumerate(expected):
+            self.post(endpoint, {"operation":"add", "name":name, "email":f"contact{index}@example.test"})
+        for user in ("review", "vendor"):
+            overview = self.get("/api/overview", {"slim":"1"}, user=user).json
+            self.assertEqual({c["name"]:c["component_types"] for c in overview["company_contacts"]}, expected)
+            self.assertNotIn("component_types", overview["company_contact"])
+        self.post(endpoint, {"operation":"add", "name":"张勤", "email":"another@example.test"})
+        contacts = self.get("/api/overview", user="vendor").json["company_contacts"]
+        self.assertTrue(all("component_types" not in c for c in contacts if c["name"]=="张勤"))
+
     def test_directory_is_per_contact_preserves_legacy_primary_and_has_optional_phone(self):
         primary={"name":"第一联系人","email":"first@example.test","phone":""}
         second={"name":"第二联系人","email":"second@example.test","phone":""}

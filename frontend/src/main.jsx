@@ -151,17 +151,19 @@ function pageFromUrl(){
   const page=new URL(location.href).searchParams.get('page')||pages[0];
   return page===terms.newMaterial?'创建均质':page;
 }
-function writePageUrl(name,replace=false,task=null,mineralReview=false) {
+function writePageUrl(name,replace=false,task=null,intent) {
   const url=new URL(location.href);
   if(name!=='冲突矿产调查')url.searchParams.delete('mineral');
   if(name!=='变更')url.searchParams.delete('mes');
+  if(name===terms.materialLibrary&&intent?.reportUpdates)url.searchParams.set('reportUpdates','1');
+  else url.searchParams.delete('reportUpdates');
   if(name!=='麦米环保标准'&&url.searchParams.has('clause')){
     url.searchParams.delete('clause');
     url.searchParams.delete('substance');
   }
   if(name===pages[0])url.searchParams.delete('page');else url.searchParams.set('page',name);
   if(url.hash==='#workspace-title')url.hash='';
-  const entry=mineralReview?{mineralReview:true}:task==null?null:{task};
+  const entry=name==='冲突矿产调查'&&intent?.mineralReview?{mineralReview:true}:task==null?null:{task};
   if(url.href!==location.href||(history.state?.task??null)!==task)history[replace?'replaceState':'pushState'](entry,'',url);
 }
 function Dialog({view,openHelp}) {
@@ -346,7 +348,7 @@ function App() {
     }
     if(name!==currentPage){
       setContactsUnlocked(false);
-      focusNext.current=true;writePageUrl(name,false,task,name==='冲突矿产调查'&&entry?.mineralReview);setInitialTask(task);setPage(name);setError('');
+      focusNext.current=true;writePageUrl(name,false,task,entry);setInitialTask(task);setPage(name);setError('');
     }
   };
   function clearInitialTask(){if(initialTask!=null){setInitialTask(null);writePageUrl(currentPage,true);}}

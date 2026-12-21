@@ -31,12 +31,12 @@ function SupplierHome({tasks, materials, navigate}) {
   const metrics = [
     [terms.taskList, supplierPendingCount(data), terms.taskList],
     ['冲突矿产调查待办', data.mineral_pending_count||0, '冲突矿产调查'],
-    ['均质库报告待更新', materials.filter(row=>reportNeedsUpdate(row,data.today)).length, terms.materialLibrary],
+    ['均质库报告待更新', materials.filter(row=>reportNeedsUpdate(row,data.today)).length, terms.materialLibrary, {reportUpdates:true}],
   ];
   const announcements = data.announcements || [];
   return <>
     <div className="supplier-metrics">
-      {metrics.map(([label, value, page]) => <button className="supplier-metric" type="button" key={label} onClick={() => navigate(page)}>
+      {metrics.map(([label, value, page, intent]) => <button className="supplier-metric" type="button" key={label} onClick={() => navigate(page,intent)}>
         <span>{t(label)}</span><strong className={value>0?'supplier-pending-number':undefined}>{value}</strong>
       </button>)}
     </div>
@@ -279,13 +279,23 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
 
 function SupplierLibrary({materials}) {
   const {data,open,refresh}=useApp(),t=useSupplierText();
+  const [filters,setFilters]=useState(()=>new URLSearchParams(location.search).get('reportUpdates')==='1'?{report_scope:'待更新'}:{});
+  function changeFilters(next){
+    setFilters(next);
+    const url=new URL(location.href);
+    if(next.report_scope==='待更新')url.searchParams.set('reportUpdates','1');
+    else url.searchParams.delete('reportUpdates');
+    if(url.href!==location.href)history.replaceState(history.state,'',url);
+  }
   const [selected,setSelected]=useState(()=>new Map()),[busy,setBusy]=useState(false);
   const [error,setError]=useState(''),[notice,setNotice]=useState(null);
   const rows=materials.map(row=>{
-    return {...row,flow_status:statusName(row),report_status:reportLibraryStatus(row,data.today),
+    const status=reportLibraryStatus(row,data.today),due=reportNeedsUpdate(row,data.today);
+    // Keep the expiry status visible even when a draft or a policy reminder also needs attention.
+    return {...row,flow_status:statusName(row),report_status:status,report_scope:due?[status,'待更新']:[status],
       'RoHS 失效日期':expiryText(row,'rohs',t),
       'MSDS 失效日期':expiryText(row,'msds',t),
-      到期提醒:row.report_updates_due?.length?row.report_updates_due.join('、'):'暂无到期提醒'};
+      到期提醒:row.report_updates_due?.length?row.report_updates_due.join('、'):due?'待更新':'暂无到期提醒'};
   });
   const isSelected=row=>row.can_delete&&selected.has(row.id)&&selected.get(row.id)===row.revision;
   function clearSelection(){if(selected.size)setSelected(new Map());}
@@ -329,10 +339,11 @@ function SupplierLibrary({materials}) {
         defaultColumns={['select','id','name','report_status','flow_status','到期提醒']}
         searchLabel="搜索编码、名称、报告编号或状态" searchPlaceholder="搜索编码、名称、报告编号或状态"
         searchColumns={['id','name','class','model','report_status','flow_status','到期提醒','report_numbers']}
-        columnLabels={{color:"均质材料颜色",select:'选择',id:terms.materialCode,name:terms.materialName,model:terms.materialModel,class:terms.materialCategory,revision:'版本',report_status:terms.reportStatus,flow_status:terms.flowStatus}}
+        columnLabels={{color:"均质材料颜色",select:'选择',id:terms.materialCode,name:terms.materialName,model:terms.materialModel,class:terms.materialCategory,revision:'版本',report_status:terms.reportStatus,report_scope:terms.reportStatus,flow_status:terms.flowStatus}}
         mobileColumns={['select','id','name','report_status','flow_status','到期提醒']}
         empty="尚未建档。请从材料填报进入创建均质材料。"
-        filters={{report_status:reportLibraryStatuses,flow_status:['草稿','待审核','驳回','通过']}}
+        filters={{report_scope:['待更新',...reportLibraryStatuses],flow_status:['草稿','待审核','驳回','通过']}}
+        selectedFilters={filters} onFiltersChange={changeFilters}
         onScopeChange={clearSelection}
         toolbarActions={(_,pageRows)=>{
           const drafts=pageRows.filter(isSelected);

@@ -55,6 +55,17 @@ CREATE TABLE IF NOT EXISTS supplier_master(
     source_version BIGINT
 );
 CREATE TABLE IF NOT EXISTS contact(id BIGSERIAL PRIMARY KEY,supplier TEXT,name TEXT,job TEXT,email TEXT,phone TEXT,UNIQUE(supplier,email));
+CREATE TABLE IF NOT EXISTS supplier_directory_review(
+    supplier TEXT PRIMARY KEY, supplier_name TEXT NOT NULL, batch TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK(reason IN ('编码非标准，MES未匹配到记录','近两年无送检记录'))
+);
+CREATE TABLE IF NOT EXISTS supplier_directory_supplement(
+    supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, name TEXT NOT NULL,
+    email TEXT NOT NULL, phone TEXT NOT NULL, origin TEXT NOT NULL, batch TEXT NOT NULL,
+    PRIMARY KEY(supplier,email,phone), CHECK(email<>'' OR phone<>'')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS supplier_supplement_email ON supplier_directory_supplement(lower(email)) WHERE email<>'';
+CREATE UNIQUE INDEX IF NOT EXISTS supplier_supplement_phone ON supplier_directory_supplement(phone) WHERE phone<>'';
 CREATE TABLE IF NOT EXISTS supplier_reference_contact(
     supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
     batch TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '旧系统',
@@ -418,6 +429,11 @@ CREATE TABLE IF NOT EXISTS mineral_iqc_candidate(
  matched_by TEXT NOT NULL CHECK(matched_by IN ('code','name')), synced_at TEXT NOT NULL,
  PRIMARY KEY(day,supplier,factory));
 CREATE INDEX IF NOT EXISTS mineral_iqc_supplier ON mineral_iqc_candidate(supplier,day);
+CREATE TABLE IF NOT EXISTS mineral_iqc_unmatched(
+ day TEXT NOT NULL, supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, factory TEXT NOT NULL,
+ reason TEXT NOT NULL, synced_at TEXT NOT NULL,
+ PRIMARY KEY(day,supplier,supplier_name,factory));
+CREATE INDEX IF NOT EXISTS mineral_iqc_unmatched_supplier ON mineral_iqc_unmatched(supplier,day);
 CREATE TABLE IF NOT EXISTS mineral_factory(
  task TEXT NOT NULL REFERENCES mineral_task(id), name TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
  note TEXT NOT NULL DEFAULT '', proof_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(task,name));

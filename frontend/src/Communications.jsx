@@ -56,6 +56,9 @@ export function CompanyContact({editable=false}) {
       <strong>{contact.name}</strong>
       <a href={'mailto:'+contact.email}>{contact.email}</a>
       {contact.phone&&<a href={'tel:'+contact.phone}>{contact.phone}</a>}
+      {contact.component_types&&<div className="company-component-types">
+        <span>{t('负责器件类型')}</span>{t(contact.component_types)}
+      </div>}
       {editable&&<div className="actions">
         <button type="button" className="link" aria-label={'编辑'+contact.name} disabled={Boolean(edit||removing)}
           onClick={()=>{setEdit(contact);setNotice('');setError('');}}>编辑</button>

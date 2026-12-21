@@ -25,7 +25,7 @@ MAX_COLUMNS = 80
 CID = re.compile(r"CID\d{6}", re.ASCII)
 LINK_HELP = "请在副本中将冶炼厂清单粘贴为值，再到「数据 → 工作簿链接」断开链接，另存为 XLSX 后上传。"
 LINK_HINT = "工作簿含不支持的外部引用。" + LINK_HELP
-LINK_TARGET_HINT = "工作簿含不支持的外部引用（网络地址、共享目录或非普通工作簿）。" + LINK_HELP
+LINK_TARGET_HINT = "工作簿含不支持的外部引用（地址格式异常或非普通工作簿）。" + LINK_HELP
 LINK_OBJECT_HINT = "工作簿含不支持的外部引用（DDE 或嵌入对象）。请删除外部对象。" + LINK_HELP
 _SPREADSHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _RELATIONS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -35,11 +35,17 @@ _CACHE_ELEMENTS = {"externalLink", "externalBook", "sheetNames", "sheetName", "d
                    "definedName", "sheetDataSet", "sheetData", "row", "cell", "v", "extLst", "ext"}
 
 
-def _local_book_target(target):
+def _cached_book_target(target):
     # Validate the textual relationship only. Never open, stat or resolve a path.
     path = unquote(target).replace("\\", "/")
     if path.casefold() in {"", "#ref!", "null", "about:blank"}:
         return True  # deleted source retained in an otherwise usable cache
+    # Returned reports may retain the author's shared-folder or HTTPS source.
+    # Accept an ordinary workbook name only. Never dereference it, even locally.
+    if re.match(r"(?i)^(?:https:|file:(?:/|//)?)?//[^/]",target.replace("\\","/")):
+        network = re.fullmatch(r"(?i)(?:https:|file:(?://)?)?//([\w.-]+)/(.+)", path)
+        if network and network[1].strip(".-"):
+            path = network[2]
     path = re.sub(r"(?i)^file:(?:/{1,3}|//localhost/)(?=[a-z]:/)", "", path)
     if path.startswith("file:///") and not path.startswith("file:////"):
         # A local POSIX path. Do not accept file://host/... or encoded UNC.
@@ -75,7 +81,7 @@ def _check_link_element(tag, attrs, *, relationships):
         return
     require(attrs.get("Type") in {_RELATIONS+"/externalLinkPath",_MISSING_LINK}
             and attrs.get("TargetMode") == "External" and "Target" in attrs, LINK_HINT)
-    require(_local_book_target(attrs["Target"]),LINK_TARGET_HINT)
+    require(_cached_book_target(attrs["Target"]),LINK_TARGET_HINT)
 
 
 def _validate_zip(data, *, report=False):
@@ -128,12 +134,20 @@ def _validate_zip(data, *, report=False):
             def reject_dtd(*args):
                 raise Problem("工作簿含不受支持的 XML 文档类型定义")
             expanded = len(raw)
+            has_padding = any(name.startswith("[trash]/") for name in names)
             for part in entries:
                 if part == manifest or part.is_dir():
                     continue
                 name = part.filename.casefold()
                 mime = overrides.get(name,defaults.get(name.rsplit(".",1)[-1],""))
-                require(mime, "工作簿中存在未声明类型的内容")
+                if not mime and re.fullmatch(r"\[trash\]/[0-9]{4,8}\.dat",name):
+                    # Some Office writers retain an empty recycling slot outside
+                    # the OPC manifest. Only null/FF padding can be ignored.
+                    require(part.file_size<=65536 and not archive.read(part).strip(b"\x00\xff"),
+                            "工作簿回收区含未知数据，请在 Excel 中另存为普通 XLSX 工作簿后上传")
+                    expanded += part.file_size
+                    continue
+                require(mime, f"工作簿中存在未声明类型的内容（{name[:120]}），请用 Excel 另存为普通 XLSX 工作簿后上传")
                 xml = mime.endswith(("+xml","/xml")) or name.endswith((".xml",".rels",".vml")) or mime.endswith(".vmldrawing")
                 link = name.startswith("xl/externallinks/")
                 require(link or not mime.endswith(".externallink+xml"),LINK_HINT)
@@ -150,8 +164,17 @@ def _validate_zip(data, *, report=False):
                 if parser:
                     parser.StartDoctypeDeclHandler = reject_dtd
                     if link:
-                        parser.StartElementHandler = lambda tag,attrs: _check_link_element(
-                            tag,attrs,relationships=relationships)
+                        def check_cache(tag,attrs):
+                            try:
+                                _check_link_element(tag,attrs,relationships=relationships)
+                            except Problem as exc:
+                                raise Problem(f"{exc}（位置 {name}）") from exc
+                        parser.StartElementHandler = check_cache
+                    elif has_padding and name.endswith(".rels"):
+                        def reject_recycled_target(tag,attrs):
+                            target = unquote(attrs.get("Target","")).replace("\\","/").casefold()
+                            require("[trash]/" not in target, "工作簿引用了回收区，请另存为普通 XLSX 工作簿后上传")
+                        parser.StartElementHandler = reject_recycled_target
                 with archive.open(part) as source:
                     while chunk := source.read(64*1024):
                         expanded += len(chunk)

@@ -70,6 +70,30 @@ class AccountHistoryTests(DatabaseCase):
         invalid=self.client.post("/api/login",json={"name":"a\0b","password":"incorrect"},headers=HEADERS)
         self.assertEqual(invalid.status_code,400)
 
+    def test_employee_overview_keeps_only_the_two_ordered_event_lists_in_slim_mode(self):
+        with self.db:
+            for i in range(360):
+                eid = f"E-{i:03}"
+                self.db.execute("insert into event(id,payload,result) values(?,?,'{}')",(eid,json.dumps({"i":i})))
+                kind = ("order","change","revision")[i % 3]
+                # Equal timestamps need the sequence tiebreaker. Undated legacy orders
+                # must still fill the page when fewer than 100 orders are dated.
+                stamp = None if kind=="order" and i<120 else f"2026-01-{1+i//18:02}T09:00:00"
+                self.db.execute("insert into event_order(event_id,kind,occurred_at,source) values(?,?,?,'recorded')",
+                                (eid,kind,stamp))
+        self.assertEqual(self.login(self.client,self.password).status_code,200)
+        slim=self.client.get("/api/overview?slim=1").json
+        full=self.client.get("/api/overview").json
+        self.assertEqual(slim["events"],[])
+        self.assertEqual(len(full["events"]),100)
+        for key,kinds in (("order_events",("order",)),("change_events",("change","revision"))):
+            placeholders=",".join("?" for _ in kinds)
+            expected=rows(self.db, f"""select e.*,o.kind,o.occurred_at,o.source as order_source from event e
+                join event_order o on e.id=o.event_id where o.kind in ({placeholders})
+                order by o.occurred_at desc nulls last,o.seq desc limit 100""",*kinds)
+            self.assertEqual(slim[key],expected)
+            self.assertEqual(slim[key],full[key])
+
     def test_snapshots_and_chronology_use_original_values_and_timestamp(self):
         with self.db:
             self.db.execute("insert into item values('P','x')")

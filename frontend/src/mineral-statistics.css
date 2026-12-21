@@ -4,8 +4,7 @@
   border:1px solid var(--line);
   border-radius:.5rem;
 }
-.min-product-export summary {cursor:pointer;font-weight:600}
-.min-product-export .min-scroll {max-height:19rem}
+.min-product-export .min-scroll {max-height:58vh}
 .min-stat-table {max-height:58vh}
 .min-stat-table td {white-space:nowrap}
 .min-stat-tabs,.min-stat-links {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem}

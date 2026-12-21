@@ -112,12 +112,27 @@ def record_event(db, event_id):
 
 
 def recent_events(db, kinds=()):
-    params = tuple(kinds)
-    condition = (" where o.kind in (" + ",".join("?" for _ in params) + ")") if kinds else ""
+    if kinds:
+        # Read bounded windows from event_order_recent before fetching any payloads.
+        # Legacy events can lack timestamps. Separate them so PostgreSQL can scan
+        # the same index backwards without sorting the entire category for NULLS LAST.
+        windows,params = [],[]
+        for kind in dict.fromkeys(kinds):
+            for condition in ("is not null", "is null"):
+                windows.append(f"""select * from (
+                    select event_id,kind,occurred_at,seq,source from event_order
+                    where kind=? and occurred_at {condition}
+                    order by occurred_at desc,seq desc limit 100) as recent""")
+                params.append(kind)
+        return rows(db, f"""with candidates as ({" union all ".join(windows)}),
+                          latest as (select * from candidates order by occurred_at desc nulls last,seq desc limit 100)
+                          select e.*,o.kind,o.occurred_at,o.source as order_source from latest o
+                          join event e on e.id=o.event_id
+                          order by o.occurred_at desc nulls last,o.seq desc""", *params)
     return rows(db, """select e.*,o.kind,o.occurred_at,o.source as order_source from event e
-                      left join event_order o on o.event_id=e.id""" + condition + """
+                      left join event_order o on o.event_id=e.id
                       order by case when o.occurred_at is null then 1 else 0 end,
-                      o.occurred_at desc,o.seq desc,e.id desc limit 100""", *params)
+                      o.occurred_at desc,o.seq desc,e.id desc limit 100""")
 
 
 def backfill_history(db):

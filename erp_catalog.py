@@ -10,7 +10,16 @@ from erp_legacy_bom import PROJECT as LEGACY_BOM_PROJECT
 # them, and only while this exact ERP company still lacks a registered contact.
 REFERENCE_CONTACTS = """(
     select r.supplier,r.name,r.email,r.phone,r.origin || '待核实' as job
-    from supplier_reference_contact r join supplier_master m on m.code=r.supplier
+    from (
+        select supplier,supplier_name,name,email,phone,origin from supplier_reference_contact old_ref
+        where not exists (select 1 from supplier_directory_supplement newer
+            where newer.supplier=old_ref.supplier and newer.supplier_name=old_ref.supplier_name
+              and (old_ref.name='' or old_ref.name=newer.name)
+              and (old_ref.phone='' or old_ref.phone=newer.phone)
+              and (old_ref.email='' or lower(old_ref.email)=lower(newer.email)))
+        union all
+        select supplier,supplier_name,name,email,phone,origin from supplier_directory_supplement
+    ) r join supplier_master m on m.code=r.supplier
     where m.source='ERP' and m.active=1 and m.name=r.supplier_name
       and not exists(select 1 from contact a where a.supplier=r.supplier)
       and not exists(select 1 from supplier_role_contact b where b.supplier=r.supplier)
@@ -184,7 +193,9 @@ def page(db, kind, query, *, manage=False, export=False):
         require(kind in ("suppliers","directory-contacts"), "当前目录不支持供应商管理筛选")
         master="x" if kind=="suppliers" else "sm"
         clauses.append(f"""{master}.active=1 and substr({master}.code,1,2) not in ('31','00')
-                        and (substr({master}.code,1,1)<>'9' or {master}.code='902762')""")
+                        and (substr({master}.code,1,1)<>'9' or {master}.code='902762')
+                        and not exists(select 1 from supplier_directory_review d
+                            where d.supplier={master}.code and d.supplier_name={master}.name)""")
 
     def match(text, names):
         pattern = literal_search(text)

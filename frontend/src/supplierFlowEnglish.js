@@ -466,6 +466,7 @@ export const flowEnglish = {
   "ERP 自动发起物料认证": "Material certification initiated automatically by ERP",
   "ERP 手工发起物料认证": "Material certification initiated manually in ERP",
   "GPM自动审核": "GPM automatic review",
+  "自动审核": "approved",
   "同编号报告的用途备注不一致，请在原草稿中修正": "The use notes for this report number differ. Correct them in the original draft.",
   "用途备注仅适用于当前 REACH SVHC 检测清单中的项目": "Use notes only apply to substances on the current REACH SVHC checklist.",
   "合计": "Total",

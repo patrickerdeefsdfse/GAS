@@ -8,16 +8,16 @@ import './mineral-statistics.css';
 const reports=[['CMRT','CMRT'],['EMRT','EMRT'],['corrections','整改清单']];
 const query=fields=>new URLSearchParams(Object.entries(fields).filter(([,value])=>value!=='')).toString();
 
-function ProductExport(){
+export function ProductExport(){
   const [term,setTerm]=useState(''),[search,setSearch]=useState(''),[revision,reload]=useState(0);
   const {data,error}=useQuery(search?'/boms?'+query({q:search}):'',revision);
-  return <details className="min-product-export"><summary>按项目或 BOM 导出产品冶炼厂清单</summary>
+  return <Panel title="按项目或 BOM 导出产品冶炼厂清单"><div className="min-product-export">
     <form className="min-filters" onSubmit={e=>{e.preventDefault();setSearch(term.trim());reload(v=>v+1);}}>
       <label>项目或 BOM<input type="search" value={term} maxLength={200} placeholder="项目、BOM 编号或完整子件料号"
         onChange={e=>{setTerm(e.target.value);setSearch('');}}/></label>
       <button disabled={!term.trim()} type="submit">查找 BOM</button>
     </form>
-    <p className="hint">按查询结果中的项目与 BOM 组合导出，不受下方统计筛选影响。来源无法确认或缺少报告时，清单会标记「未获取」。</p>
+    <p className="hint">选择项目与 BOM 组合导出产品清单。来源无法确认或缺少报告时，清单会标记「未获取」。</p>
     {search&&(error?<p role="alert">{error}</p>:!data?<p role="status">正在查询 BOM…</p>:!data.items.length?
       <p role="status">{data.item_only?'已找到该物料，但当前没有关联 BOM。请联系 ERP 同事核对母件编号及 BOM 同步进度。':'未找到匹配的项目、BOM 或子件，请检查编号或 ERP 同步情况。'}</p>:<>
         {data.items.length>=50&&<p className="hint">只显示前 50 条结果，可补充编号以缩小范围。</p>}
@@ -29,7 +29,7 @@ function ProductExport(){
           </tr>)}</tbody>
         </FlexibleTable></div>
       </>)}
-  </details>;
+  </div></Panel>;
 }
 
 function StatisticsTable({rows,corrections,kind}){
@@ -57,7 +57,6 @@ export default function MineralStatistics(){
   const corrections=kind==='corrections';
   function apply(text){setQuery(text.trim());setPage(1);}
   return <Panel title="冶炼厂统计">
-    <ProductExport/>
     <div className="min-stat-tabs" role="group" aria-label="统计范围">{reports.map(([key,label])=>
       <button key={key} type="button" className={key===kind?'':'quiet'} aria-pressed={key===kind}
         onClick={()=>{setKind(key);apply(term);}}>{label} <span>{data?.counts?.[key]??'—'}</span></button>)}</div>

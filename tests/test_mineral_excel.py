@@ -46,7 +46,7 @@ def table(title, rows):
 
 
 class MineralExcelTests(unittest.TestCase):
-    def test_saved_local_workbook_reference_in_returned_reports_is_not_followed(self):
+    def test_saved_workbook_reference_in_returned_reports_is_not_followed(self):
         def workbook(target="file:///C:/Templates/Tables%20v2.xlsx",tag="externalBook",extra="",unlink=False,missing=False):
             buf = BytesIO()
             rows=[["CID000009","Mica","Demo"]]
@@ -89,6 +89,8 @@ class MineralExcelTests(unittest.TestCase):
                    'xmlns:x="http://schemas.microsoft.com/office/spreadsheetml/2021/extlinks2021">'
                    '<x:relativeUrl r:id="rId1"/></x:alternateUrls><extLst/>')
             for target in ("file:/C:/Templates/old.xls","../source 1.xls","file:///Users/project/cache.xlsx",
+                           "https://example.invalid/book.xlsx","file://server/share/book.xlsx",
+                           "file:////server/share/book.xlsx",r"\\server\share\book%20v2.xlsx",
                            "#REF!", "NULL", "about:blank", None):
                 with self.subTest(path=target):
                     data=workbook(target,extra=cache,unlink=target is None,missing=target=="NULL")
@@ -99,16 +101,36 @@ class MineralExcelTests(unittest.TestCase):
             validate_template(raw,"EMRT")
         with self.assertRaisesRegex(Problem,"上传栏"):
             parse_report(raw,"CMRT")
-        for path in ("https://example.invalid/book.xlsx","file://server/share/book.xlsx",
-                     "file:////server/share/book.xlsx","file:///%5C%5Cserver/share/book.xlsx",
+        for path in ("https://example.invalid/book.xlsm","https://user@example.invalid/book.xlsx",
+                     "ftp://example.invalid/book.xlsx","file:///%5C%5Cserver/share/book.xlsx",
                      "%5C%5Cserver/share/book.xlsx","local.xlsm","local.exe","local.xls?junk.xlsx"):
-            with self.subTest(path=path), self.assertRaisesRegex(Problem,"网络地址"):
+            with self.subTest(path=path), self.assertRaisesRegex(Problem,"地址格式异常.*externallink1.xml.rels"):
                 parse_report(workbook(path),"EMRT")
         for tag in ("oleLink","ddeLink"):
             with self.subTest(tag=tag), self.assertRaisesRegex(Problem,"DDE"):
                 parse_report(workbook(tag=tag),"EMRT")
             with self.assertRaisesRegex(Problem,"DDE"):
                 parse_report(workbook(extra=f"<extLst><ext><{tag}/></ext></extLst>"),"EMRT")
+
+    def test_only_empty_office_recycling_slots_are_ignored(self):
+        def with_slot(raw, name="[trash]/0000.dat", data=b"\xff"*330+b"\0"*7, referenced=False):
+            buf=BytesIO()
+            with ZipFile(BytesIO(raw)) as src, ZipFile(buf,"w") as out:
+                for entry in src.infolist():
+                    part=src.read(entry)
+                    if referenced and entry.filename=="_rels/.rels":
+                        part=part.replace(b"</Relationships>",b'<Relationship Id="x" Type="test" Target="%5Btrash%5D/0000.dat"/></Relationships>')
+                    out.writestr(entry,part)
+                out.writestr(name,data)
+            return buf.getvalue()
+        raw=table("供应商",[["供应商编码"],["00123"]])
+        self.assertEqual(parse_supplier_codes(with_slot(raw)),["00123"])
+        emrt=report("EMRT",[["CID000009","Mica","Demo"]])
+        self.assertEqual(parse_report(with_slot(emrt),"EMRT")[0]["cid"],"CID000009")
+        for kwargs in (dict(data=b"binary"),dict(name="other.dat"),dict(name="[trash]/custom.dat"),
+                       dict(data=b"\0"*65537),dict(referenced=True)):
+            with self.assertRaisesRegex(Problem,"回收区|未声明类型"):
+                parse_report(with_slot(emrt,**kwargs),"EMRT")
 
     def test_official_chinese_formula_output_columns(self):
         for kind,metal,country in (("EMRT","钴","冶炼工厂地址（国家） (*)"),

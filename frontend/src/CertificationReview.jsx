@@ -1,4 +1,5 @@
 import React,{useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
+import ReviewActor from './ReviewActor';
 import {api,fmt,localMinute,taskFlowNumber} from './domain';
 import {Btn,ErrorText,Table,useApp} from './ui';
 import {Rectification,ReviewOwner} from './FlowReview';
@@ -241,7 +242,7 @@ function RecordedDecision({review}) {
   const advice={FAIL:'建议暂缓通过',PENDING:'建议复核',PASS:'建议通过'}[review.automated_verdict];
   const findings=[...(decision.blocking_reasons||[]),...(decision.review_points||[])];
   return <>
-    <p><strong>{decision.actor==='GPM自动审核'?'自动审核':'人工审核'}　{decision.decision}</strong>　{decision.actor}　{localMinute(decision.decided_at)}　{standard}</p>
+    <p><strong>{decision.automatic&&decision.actor==='GPM自动审核'?<ReviewActor record={decision}/>:<>人工审核　{decision.actor}</>}　{decision.decision}</strong>　{localMinute(decision.decided_at)}　{standard}</p>
     {advice&&<p>当时的系统意见　{advice}{findings.length>0&&'。'+findings[0]}</p>}
     {advice&&findings.length>1&&<details className="cert-disclosure"><summary>其他审核提示（{findings.length-1}）</summary>
       <ul className="cert-gaps">{findings.slice(1).map(text=><li key={text}>{text}</li>)}</ul></details>}

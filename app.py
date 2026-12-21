@@ -590,7 +590,7 @@ def app_for(path, ticket=None):
         if help_enabled and session.get("sid"):
             message=js(["help-history-v1",g.user["name"],session["sid"]])
             help_scope=hmac.new(app.secret_key,message.encode(),hashlib.sha256).hexdigest()
-        from communications import contacts_with_preferences
+        from communications import company_directory, contacts_with_preferences
         contact_scope=g.user["supplier"] if scoped else None
         out=dict(user={**g.user,"mcp_platform":iam_employee(g.user),"help_enabled":help_enabled,
                        "help_history_scope":help_scope},
@@ -600,15 +600,13 @@ def app_for(path, ticket=None):
              chemicals=chemicals,can_add_chemical=employee(),today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
              announcements=portal.active_announcements(db, supplier_account=g.user["name"] if scoped else None))
         if scoped or employee():
-            directory=rows(db,"select id,name,email,phone from company_contact_directory order by id")
+            directory=company_directory(db)
             out["company_contacts"]=directory
             out["company_contact"]={key:directory[0][key] for key in ("name","email","phone")} if directory else None
             out["role_contacts"]=[] if slim else contacts_with_preferences(db,contact_scope,role_contacts=True)
         if scoped:
             out["contact_confirmation"]=portal.contact_confirmation(db,g.user["supplier"],account_name=g.user["name"])
-            out["mineral_pending_count"]=one(db,"""select count(*) pending from mineral_task
-                where supplier=? and state in ('OPEN','REMEDIATION') and dispute_state<>'PENDING'""",
-                g.user["supplier"])["pending"]
+            out["mineral_pending_count"]=pending_mineral_count(db,g.user["supplier"])
         if not scoped:
             from customer_templates import published_templates
             if employee():
@@ -620,7 +618,7 @@ def app_for(path, ticket=None):
                 from erp_catalog import catalog_availability
                 out["catalog_available"]=catalog_availability(db)
             out.update(items=[] if slim else rows(db,"select * from item"),boms=[] if slim else rows(db,"select distinct project,bom from bom"),
-                relations=[] if slim else rows(db,"select * from relation"),events=recent_events(db),
+                relations=[] if slim else rows(db,"select * from relation"),events=[] if slim else recent_events(db),
                 order_events=recent_events(db,("order",)),change_events=recent_events(db,("change","revision")),
                 rules=rows(db,"select customer,version,anchor,active,rules from standard order by active desc,customer,version"),sla=rows(db,"select * from sla"),
                 templates=published_templates(db),
@@ -713,7 +711,7 @@ def app_for(path, ticket=None):
     register_pcn(app,employee,path)
     register_templates(app,employee)
     register_audits(app,employee)
-    from mineral_survey import register_minerals
+    from mineral_survey import pending_mineral_count, register_minerals
     register_minerals(app,employee,authorize_account)
     import legacy_reports
     legacy_reports.register(app)

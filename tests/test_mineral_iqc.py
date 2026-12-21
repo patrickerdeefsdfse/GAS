@@ -153,6 +153,26 @@ class MESInspectionTransport(unittest.TestCase):
         with self.assertRaises(iqc.IQCError):
             iqc.fetch(self.day)
 
+    def test_direct_retries_only_one_transient_read_without_duplicating_page(self):
+        good = self.response([inspection(self.day,"A",1)])
+        self.http.return_value.getresponse.side_effect = [TimeoutError(), good]
+        self.assertEqual(len(iqc.records(iqc.fetch(self.day))),1)
+        calls = self.http.return_value.request.call_args_list
+        self.assertEqual(len(calls),2)
+        self.assertEqual(calls[0],calls[1])
+        self.http.return_value.getresponse.side_effect = [self.response([],status=503),TimeoutError()]
+        with self.assertRaisesRegex(iqc.IQCError,"第 1 页连接"):
+            iqc.fetch(self.day)
+        self.assertEqual(self.http.return_value.request.call_count,4)
+
+    def test_page_diagnostics_do_not_disclose_identifiers(self):
+        first = [inspection(self.day,"A-private",3),inspection(self.day,"B",3)]
+        for bad,reason in (([first[0]],"编号重复"),([], "缺页"),([inspection(self.day,"C",4)],"总条数")):
+            self.http.return_value.getresponse.side_effect = [self.response(first),self.response(bad)]
+            with self.assertRaisesRegex(iqc.IQCError,"第 2 页.*"+reason) as error:
+                iqc.fetch(self.day)
+            self.assertNotIn("private",str(error.exception))
+
 
 class IQCSuggestions(DatabaseCase):
     def setUp(self):
@@ -181,6 +201,41 @@ class IQCSuggestions(DatabaseCase):
                          [{"supplier":"001","factory":"原厂A"}])
         self.assertNotIn("甲公司",str(counts))
         self.assertNotIn("不得输出",str(counts))
+        self.assertEqual(counts["unmatched"],2)
+        self.assertEqual(rows(self.db,"select supplier,supplier_name from mineral_iqc_unmatched order by supplier"),
+                         [dict(supplier="001",supplier_name="乙公司"),dict(supplier="1",supplier_name="甲公司")])
+
+    def test_unmatched_candidate_never_writes_erp_and_resolves_on_exact_match_only(self):
+        sample = {**result(inspection(self.day,"A",1,供应商代码="0007",供应商名称="新供方")),"source":"query_iqc"}
+        self.assertEqual(iqc.synchronize(self.db,self.day,sample)["unmatched"],1)
+        self.assertFalse(one(self.db,"select 1 from mineral_iqc_unmatched"))
+        for _ in range(2):
+            iqc.synchronize(self.db,self.day,sample,preview=False)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_unmatched")["n"],1)
+        self.assertFalse(one(self.db,"select 1 from supplier_master where code='0007'"))
+        self.assertFalse(one(self.db,"select 1 from mineral_iqc_candidate"))
+        self.assertFalse(one(self.db,"select 1 from notice"))
+        with self.db as db:
+            db.execute("""insert into supplier_master(code,name,address,source,synced_at,active)
+                          values('0007','新供方','','ERP','',1)""")
+        iqc.synchronize(self.db,self.day,sample,preview=False)
+        self.assertFalse(one(self.db,"select 1 from mineral_iqc_unmatched"))
+        self.assertEqual(one(self.db,"select supplier from mineral_iqc_candidate")["supplier"],"0007")
+
+    def test_integrity_backoff_and_one_time_unmatched_checkpoint_migration(self):
+        path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-migration.json"
+        days = [str(self.day-timedelta(days=i)) for i in range(1,365)]
+        key = days[2]
+        path.write_text(json.dumps(dict(completed=days[:2]+days[3:],retry={key:9000000},erp_retries={key:2})))
+        with patch.dict(os.environ,{"ENV_MES_IQC_ENABLED":"1","ENV_MES_IQC_STATE_FILE":str(path)}), \
+                patch("mineral_iqc.fetch",side_effect=iqc._PageError(17,"缺页")), \
+                patch("mineral_iqc.time.time",return_value=1000) as clock:
+            for hours in [6,24,72,72]:
+                progress=iqc._backfill(self.database,1,preview=False)
+                self.assertEqual(progress["days"][0]["retry_hours"],hours)
+                self.assertEqual(progress["days"][0]["page"],17)
+                self.assertEqual(iqc._backfill(self.database,1,preview=False)["days"],[])
+                clock.return_value+=hours*3600
 
     def test_backfill_resumes_after_last_committed_day_and_preview_does_not_advance(self):
         path = Path(os.environ["ENV_SECRET_FILE"]).parent/"iqc-checkpoint.json"

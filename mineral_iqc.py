@@ -36,11 +36,23 @@ _INCOMPLETE = "IQC 数据可能被截断或包含其他日期，未更新候选�
 _TIMEOUT = "MES 本日来料查询超时，未更新本日候选。"
 _CHANGED = "ERP 供应商资料已变化，等待重新核对。"
 _ERP_DELAYS = (24, 72, 168, 720)
+_DAY_DELAYS = (6, 24, 72)
 _ERP_PENDING = {"供应商无唯一匹配", "供应商名称不符", "供应商已停用或为测试账号"}
 
 
 class IQCError(ValueError):
     """Only local, fixed messages may reach command output."""
+
+
+class _PageError(IQCError):
+    """An invalid day cannot be published. Never log the response or identifiers."""
+    def __init__(self, page, reason):
+        self.page = page
+        super().__init__(f"MES IQC 第 {page} 页{reason}，未更新本日候选。")
+
+
+class _ConnectionError(IQCError):
+    """Retry the same read-only page once. Persistent failures stop the batch."""
 
 
 def _check(condition, message=_FORMAT):
@@ -130,18 +142,27 @@ def _mes_page(path, user, day, page):
         with closing(http.client.HTTPConnection(mes_host,9080,timeout=30)) as conn:
             conn.request("POST",path,json.dumps(body).encode(),{"Content-Type":"application/json"})
             with conn.getresponse() as response:
+                if response.status in (502,503,504):
+                    raise _ConnectionError(f"MES 来料查询第 {page} 页服务暂不可用。")
                 _check(response.status==200,"MES 来料查询失败，请检查服务状态。")
                 raw = response.read(_LIMIT+1)
     except (OSError,http.client.HTTPException):
-        raise IQCError("MES 来料查询连接未完成，请稍后再试。") from None
-    _check(len(raw)<=_LIMIT,_INCOMPLETE)
-    payload = _json(raw)
+        raise _ConnectionError(f"MES 来料查询第 {page} 页连接未完成。") from None
+    if len(raw)>_LIMIT:
+        raise _PageError(page,"响应超过大小限制")
+    try:
+        payload = _json(raw)
+    except IQCError:
+        raise _PageError(page,"响应格式异常") from None
     _check(isinstance(payload,dict) and type(payload.get("code")) is int and payload["code"]==0,
            "MES 来料查询未成功，请核对授权与接口状态。")
     # An empty day may omit ObjectData. A literal null or a missing page
     # within a non-empty day is not a confirmed empty result.
     batch = payload.get("ObjectData", [])
-    _check(isinstance(batch,list) and len(batch)<=_MES_PAGE,_INCOMPLETE)
+    if not isinstance(batch,list):
+        raise _PageError(page,"记录集为空值或类型异常")
+    if len(batch)>_MES_PAGE:
+        raise _PageError(page,"记录数超过分页大小")
     return batch
 
 
@@ -155,36 +176,67 @@ def _mes_day(day):
         raise IQCError("请检查 MES 查询配置。") from None
     # A new day is published only after all pages reconcile. Never store or
     # print personnel, lot, inspection details, brands or the original vendor.
-    data, seen, total = [], set(), None
+    data, seen, total = [], {}, None
     deadline = time.monotonic()+720
+    retried = False
     names = ("供应商代码","供应商名称","厂家","送检时间")
     for page in range(1, (_MAX_RECORDS+_MES_PAGE-1)//_MES_PAGE+1):
         if page>1:
             time.sleep(0.5)
         _check(time.monotonic()<deadline,_TIMEOUT)
-        batch = _mes_page(path,user,day,page)
+        try:
+            batch = _mes_page(path,user,day,page)
+        except _ConnectionError:
+            # One extra request per day at most. Never retry an authorization
+            # failure, switch endpoints or mix pages from different date ranges.
+            if retried:
+                raise
+            retried = True
+            time.sleep(1)
+            _check(time.monotonic()<deadline,_TIMEOUT)
+            batch = _mes_page(path,user,day,page)
+        _check(time.monotonic()<deadline,_TIMEOUT)
         if not batch and page==1:
             break
-        _check(batch and isinstance(batch[0],dict),_INCOMPLETE)
+        if not batch:
+            raise _PageError(page,"缺页，尚未取完全部记录")
+        if not isinstance(batch[0],dict):
+            raise _PageError(page,"首条记录格式异常")
         if total is None:
             raw_total = batch[0].get("总条数")
-            _check(re.fullmatch(r"[0-9]{1,8}",str(raw_total)) and 1<=int(raw_total)<=_MAX_RECORDS,_INCOMPLETE)
+            if not re.fullmatch(r"[0-9]{1,8}",str(raw_total)) or int(raw_total)<1:
+                raise _PageError(page,"缺少有效总条数")
+            if int(raw_total)>_MAX_RECORDS:
+                raise _PageError(page,"总条数超过单日上限")
             total = int(raw_total)
-        _check(len(batch)==min(_MES_PAGE,total-len(seen)),_INCOMPLETE)
+        expected = min(_MES_PAGE,total-len(seen))
+        if len(batch)!=expected:
+            raise _PageError(page,f"应有 {expected} 条，实际 {len(batch)} 条")
         for row in batch:
-            _check(isinstance(row,dict) and all(k in row for k in names))
-            _total(row.get("总条数"),total)
-            identity = (row.get("组织"),row.get("检验编号"))
-            _check(isinstance(identity[0], (str,int,type(None))) and isinstance(identity[1],str)
-                   and identity[1].strip() and identity not in seen,_INCOMPLETE)
-            seen.add(identity)
+            if not isinstance(row,dict) or not all(k in row for k in names):
+                raise _PageError(page,"所需字段不齐")
+            try:
+                _total(row.get("总条数"),total)
+            except IQCError:
+                raise _PageError(page,"总条数缺失或与首页不一致") from None
+            org, number = row.get("组织"),row.get("检验编号")
+            if type(org) not in (str,int,type(None)) or not isinstance(number,str) or not number.strip():
+                raise _PageError(page,"组织或检验编号无效")
+            identity = ("" if org is None else str(org).strip(),number.strip())
+            if identity in seen:
+                raise _PageError(page,f"同组织检验编号重复，首次出现在第 {seen[identity]} 页")
+            seen[identity] = page
             # Some deployments include midnight of the next day in BETWEEN.
             # Count that row for pagination but publish only [day, next day).
             current = {k:row[k] for k in names}
-            stamp = _received_at(current)
+            try:
+                stamp = _received_at(current)
+            except IQCError:
+                raise _PageError(page,"送检时间无效") from None
             if stamp.date()==day+timedelta(days=1) and stamp.time()==datetime.min.time():
                 continue
-            _check(stamp.date()==day,_INCOMPLETE)
+            if stamp.date()!=day:
+                raise _PageError(page,"送检时间超出当日范围")
             data.append(current)
         if len(seen)==total:
             break
@@ -359,7 +411,7 @@ def _match(data, day, masters, *, direct=False):
     by_code = {r["code"]:r for r in masters}
     counts = Counter(r["name"].strip() for r in masters)
     names = {r["name"].strip():r for r in masters if counts[r["name"].strip()]==1}
-    matched, skipped = {},Counter()
+    matched, unmatched, skipped = {}, {}, Counter()
     for row in data:
         _check(_received_at(row).date()==day,_INCOMPLETE)
         try:
@@ -393,19 +445,23 @@ def _match(data, day, masters, *, direct=False):
                 skipped["供应商无唯一匹配"] += 1
                 continue
         supplier = by_code.get(code) if code else names.get(name)
-        if not supplier:
-            skipped["供应商无唯一匹配"] += 1
-            continue
-        if not supplier["active"] or supplier["code"].upper().startswith(("TEST-","QA-")):
+        if supplier and (not supplier["active"] or supplier["code"].upper().startswith(("TEST-","QA-"))):
             skipped["供应商已停用或为测试账号"] += 1
             continue
-        if not supplier["name"].strip() or (name and name!=supplier["name"].strip()):
-            skipped["供应商名称不符"] += 1
+        if not supplier or not supplier["name"].strip() or (name and name!=supplier["name"].strip()):
+            reason = "供应商名称不符" if supplier else "供应商无唯一匹配"
+            skipped[reason] += 1
+            # Retain explicit identities from verified multi-page MES days for
+            # staff review only. Never infer a recipient from a partial match.
+            if (direct and code and name and len(code)<=160 and len(name)<=300
+                    and not code.upper().startswith(("TEST-","QA-","=","+","-","@"))
+                    and not name.startswith(("=","+","-","@"))):
+                unmatched[(code,name,factory.casefold())] = (code,name,factory,reason)
             continue
         key = (supplier["code"],factory.casefold())
         if code or key not in matched:
             matched[key] = (supplier["code"],supplier["name"].strip(),factory,"code" if code else "name")
-    return list(matched.values()),skipped
+    return list(matched.values()),list(unmatched.values()),skipped
 
 
 def synchronize(db,day,result,*,preview=True):
@@ -420,10 +476,10 @@ def synchronize(db,day,result,*,preview=True):
             # has already issued a read in the current PostgreSQL transaction.
             masters = rows(db,"select code,name,active from supplier_master where source='ERP'")
         # Match the snapshot without holding any transaction or global write lock.
-        pairs, skipped = _match(data,day,masters,direct=result.get("source")=="query_iqc")
+        pairs, unmatched, skipped = _match(data,day,masters,direct=result.get("source")=="query_iqc")
     else:
-        pairs, skipped = [],Counter()
-    if not preview and pairs:
+        pairs, unmatched, skipped = [],[],Counter()
+    if not preview and (pairs or unmatched):
         suppliers = {code:name for code,name,_,_ in pairs}
         codes = list(suppliers)
         with db:
@@ -447,12 +503,24 @@ def synchronize(db,day,result,*,preview=True):
                               supplier_name=excluded.supplier_name,matched_by=excluded.matched_by,
                               synced_at=excluded.synced_at""",
                            [(day.isoformat(),*pair,stamp) for pair in pairs])
+            if unmatched:
+                db.executemany("""insert into mineral_iqc_unmatched(day,supplier,supplier_name,factory,reason,synced_at)
+                                  values(?,?,?,?,?,?) on conflict(day,supplier,supplier_name,factory) do update set
+                                  reason=excluded.reason,synced_at=excluded.synced_at""",
+                               [(day.isoformat(),*pair,stamp) for pair in unmatched])
+            # Resolve an unmatched candidate only when the same MES identity,
+            # name and manufacturer have now passed the exact matching checks.
+            if pairs and one(db,"select 1 from mineral_iqc_unmatched where day=? limit 1",day.isoformat()):
+                db.executemany("""delete from mineral_iqc_unmatched
+                                  where day=? and supplier=? and supplier_name=? and factory=?""",
+                               [(day.isoformat(),code,name,factory) for code,name,factory,via in pairs if via=="code"])
     return dict(day=day.isoformat(),records=len(data),skipped=sum(skipped.values()),skip_reasons=dict(skipped),
-                candidates=len(pairs),written=0 if preview else len(pairs),preview=preview)
+                candidates=len(pairs),written=0 if preview else len(pairs),unmatched=len(unmatched),preview=preview)
 
 
-def _checkpoint(state, completed, retry, erp_retries):
-    progress = dict(completed=sorted(completed),retry=retry,erp_retries=erp_retries)
+def _checkpoint(state, completed, retry, erp_retries, day_failures):
+    progress = dict(completed=sorted(completed),retry=retry,erp_retries=erp_retries,
+                    day_failures=day_failures,unmatched_version=1)
     with tempfile.NamedTemporaryFile(dir=state.parent,delete=False) as file:
         file.write(json.dumps(progress).encode())
         file.flush()
@@ -480,6 +548,15 @@ def _backfill(url, count, *, preview):
         attempts = stored.get("erp_retries",{})
         _check(isinstance(attempts,dict) and all(type(v) is int and 1<=v<=len(_ERP_DELAYS) for v in attempts.values()))
         erp_retries = {k:v for k,v in attempts.items() if k in retry}
+        failures = stored.get("day_failures",{})
+        _check(isinstance(failures,dict) and all(type(v) is int and 1<=v<=len(_DAY_DELAYS) for v in failures.values()))
+        day_failures = {k:v for k,v in failures.items() if k in retry}
+        # Older checkpoints retained no explicit unmatched names. Revisit
+        # only affected dates, once, under the normal batch and rate limits.
+        if not stored.get("unmatched_version"):
+            for k in erp_retries:
+                if k not in day_failures:
+                    retry[k] = 0
         now = int(time.time())
         queue = [d for d in days if d.isoformat() not in completed and retry.get(d.isoformat(),0)<=now]
         # Always prioritize yesterday. Keep a slot for new days even when
@@ -495,6 +572,7 @@ def _backfill(url, count, *, preview):
             if results:
                 time.sleep(1)
             key = day.isoformat()
+            interrupted = False
             try:
                 result = fetch(day)
                 with closing(connect(url)) as db:
@@ -502,14 +580,26 @@ def _backfill(url, count, *, preview):
             except IQCError as error:
                 # Only day-specific integrity errors can be skipped. Never
                 # fan out more calls on a connection or authorization failure.
-                if str(error) not in {_FORMAT,_INCOMPLETE,_TIMEOUT,_CHANGED}:
+                interrupted = isinstance(error,_ConnectionError)
+                if not interrupted and not isinstance(error,_PageError) and str(error) not in {_FORMAT,_INCOMPLETE,_TIMEOUT,_CHANGED}:
                     raise
                 summary = dict(day=key,error=str(error),written=0,preview=preview)
+                if isinstance(error,_PageError):
+                    summary["page"] = error.page
             results.append(summary)
             if not preview:
                 # Explicit null, partial and malformed responses are errors.
                 # Only a valid empty result at least two days old is final.
-                if "error" in summary or (not summary["records"] and day==days[0]):
+                if "error" not in summary:
+                    day_failures.pop(key,None)
+                if interrupted:
+                    # A network outage does not mean that this day's data is invalid.
+                    delay = 1
+                elif "error" in summary:
+                    attempt = min(day_failures.get(key,0)+1,len(_DAY_DELAYS))
+                    day_failures[key] = attempt
+                    delay = _DAY_DELAYS[attempt-1]
+                elif not summary["records"] and day==days[0]:
                     delay = 6
                 elif _ERP_PENDING.intersection(summary["skip_reasons"]):
                     # A later ERP sync can complete even a partially matched
@@ -526,9 +616,11 @@ def _backfill(url, count, *, preview):
                 else:
                     retry[key] = int(time.time())+delay*3600
                     summary["retry_hours"] = delay
-                _checkpoint(state,completed,retry,erp_retries)
+                _checkpoint(state,completed,retry,erp_retries,day_failures)
+            if interrupted:
+                break
         return dict(days=results,remaining=len(days)-len(completed),pending_retry=len(retry),
-                    pending_erp=len(erp_retries))
+                    pending_erp=len(erp_retries),pending_integrity=len(day_failures))
     except OSError:
         raise IQCError("无法读写 IQC 回补进度，请核对服务状态目录权限。") from None
 

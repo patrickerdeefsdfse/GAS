@@ -206,6 +206,7 @@ def _finish(db, task, assessment, checks, review, actor, note, *, automatic=Fals
     flow_review.clear_stage(db,task)
     db.execute("update task set state='CLOSED' where id=?",(task["id"],))
     audit(db,actor,"close",dict(task=task["id"],approval_versions=assessment["versions"],
+          **({"automatic":True,"policy":"A18"} if automatic else {}),
           reason=note.strip() or ("审核员人工通过本次物料认证" if override else ""),
           override=override,automated_verdict=checks["automated_verdict"],assessment=assessment["assessment"],
           decision_token=review["decision_token"]))

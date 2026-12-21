@@ -23,6 +23,21 @@ ALL_TASKS = """select t.*,s.name supplier_name,coalesce(nullif(t.correction_due,
 LIVE = ALL_TASKS+"where t.state in ('OPEN','REMEDIATION')"
 
 
+def issue_defaults(resources,year="{year}",deadline="{due}"):
+    """Shared copy for the editable staff form and notices sent by older clients."""
+    versions={d["kind"]:d["version"] for d in resources if d.get("active",1)==1}
+    templates="、".join(kind+(" "+versions[kind]+" 及以上版本" if versions.get(kind) else " 最新发布版本")
+                       for kind in ("CMRT","EMRT"))
+    return dict(title=f"麦格米特关于 {year} 年度冲突矿产调查的通知",
+                requirements="麦格米特积极响应全球对冲突矿产的抵制，请贵司配合完成本年度调查。\n\n"
+                f"一、提交要求\n1. 请于 {deadline} 前完成填报并提交。\n"
+                f"2. 报告统计年度为 {year} 年。请使用 {templates}。\n"
+                "3. 不涉及相关金属也请填写 DECLARATION（声明）页的公司名称、地址、联系人、签署人等信息，勿空缺或仅口头回复。\n"
+                f"4. 登录 {PORTAL} → 认证流程 → 冲突矿产调查 → 待办任务，上传报告并提交。\n\n"
+                "二、填写注意事项\n代理商请按与麦格米特交易的各个品牌原厂分别上传报告。请使用原始 Excel 工作簿（.xlsx），不要转为 PDF、图片或压缩包。\n\n"
+                "三、数据用途\n仅用于汇总麦格米特冲突矿产报告并提供给有需要的客户，不向 RMI 等组织或其他第三方提供。")
+
+
 def _reminder(deadline, today):
     due = date.fromisoformat(deadline)
     elapsed = (today - due).days
@@ -164,13 +179,13 @@ def source(db, notice, today, tasks=None):
         if kind==ISSUED:
             if task["state"]!="OPEN":
                 return None
-            lines += ["麦格米特积极响应全球对冲突矿产的抵制，致力于尊重人权、遵守适用法律法规。请配合完成本年度调查。",
-                      f"一、提交要求\n请于 {deadline} 前完成填报。统计年度为 {year} 年，使用 CMRT 6.6 及以上和 EMRT 2.11 及以上版本。",
-                      "不涉及相关金属也请填写 DECLARATION（声明）页的公司名称、地址、联系人、签署人等信息，勿空缺或仅口头回复。无冶炼厂明细请先联系环保专员核实。",
-                      "二、填写注意事项\n代理商请按与麦格米特交易的各个品牌原厂分别上传报告。请使用原始 Excel 工作簿（.xlsx），不要转为 PDF、图片或压缩包。",
-                      "三、数据用途\n仅用于汇总麦格米特冲突矿产报告并提供给有需要的客户，不向 RMI 等组织或其他第三方提供。"]
+            # New tasks store the full edited notification. Older tasks only
+            # carried a short supplement, so resolve their pinned editions.
+            if "一、提交要求" not in task["requirements"]:
+                from mineral_resources import resources_for_task
+                lines.append(issue_defaults(resources_for_task(db,task),year,deadline)["requirements"])
             if task["requirements"]:
-                lines.append("调查要求："+task["requirements"])
+                lines.append(task["requirements"])
         else:
             if task["state"]!="REMEDIATION":
                 return None

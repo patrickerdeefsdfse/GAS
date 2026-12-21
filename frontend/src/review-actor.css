@@ -1,0 +1,16 @@
+.gpm-automatic-review {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: #124e7e;
+  font-weight: 600;
+}
+.gpm-automatic-review > span {
+  background: #124e7e;
+  color: white;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.3;
+}

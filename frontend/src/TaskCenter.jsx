@@ -2,6 +2,7 @@ import React, {useContext,useEffect,useState} from 'react';
 import {api,EMPTY_DISPLAY,isBlankValue,isSupplierPending,localMinute,reportLibraryStatus,taskFlowNumber,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
+import ReviewActor from './ReviewActor';
 import {CertificationTable,DecisionButtons} from './CertificationReview';
 
 const {itemCertification:certification,materialCertification:material,survey}=terms;
@@ -334,6 +335,7 @@ export default function TaskCenter({history=false, renderTask}) {
   </div>;
 }
 
+
 export function TaskEvidence({detail, summary=false,readOnly=false}) {
   const {data}=useApp();
   const english=useContext(SupplierLanguage)==='en';
@@ -349,6 +351,7 @@ export function TaskEvidence({detail, summary=false,readOnly=false}) {
       mobileColumns={['when','node','result','note','actor']}
       columnLabels={{when:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}
       renderCell={(column,row)=>{
+        if(column==='actor'&&row.automatic)return <ReviewActor record={row}/>;
         if(data.user.role==='supplier'&&column==='note'&&row.result==='驳回'&&row.note)
           return <span className="supplier-rejection-reason">{row.note}</span>;
         if(column==='result')return t(english&&row.result==='提交'?'已提交':row.result);

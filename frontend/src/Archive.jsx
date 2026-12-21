@@ -2,6 +2,7 @@ import {testItems,displayLimit,overLimit} from './RohsForm';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import SupplementalResults from './SupplementalResults';
 import ReviewArchive from './ReviewArchive';
+import ReviewActor from './ReviewActor';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,associationUsage,can,decode,fmt,linkState,localMinute,percentFromPpm,terms} from './domain';
 import {SupplierIdentity,Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
@@ -166,7 +167,7 @@ function ReviewEvents({events,compact=false}) {
   });
   return records.length>0&&<Panel title="材料审核记录" collapsible={compact}><Table rows={records} cols={['occurred_at','node','result','note','actor',...(records.some(r=>r.basis)?['basis']:[])]}
     columnLabels={{occurred_at:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}
-    renderCell={(column,row)=>supplier&&column==='note'&&row.action==='审核退回'&&row.note
+    renderCell={(column,row)=>column==='actor'&&row.automatic?<ReviewActor record={row}/>:supplier&&column==='note'&&row.action==='审核退回'&&row.note
       ?<span className="supplier-rejection-reason">{row.note}</span>:undefined}/></Panel>;
 }
 function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
@@ -178,7 +179,7 @@ function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
   if(!material) return <p className="gap-note">{t('找不到第')} {revision} {t('版发布快照，请联系员工核查。')}</p>;
   const reports=detail.reports.filter(r=>r.revision===revision);
   const events=(detail.review_events||[]).filter(e=>e.revision===revision);
-  if(!events.some(e=>e.action==='审核通过')) events.push({occurred_at:recorded.captured_at,actor:recorded.actor,
+  if(!events.some(e=>e.action==='审核通过')) events.push({occurred_at:recorded.captured_at,actor:recorded.actor,automatic:recorded.actor==='GPM自动审核',
     action:'发布存档',note:recorded.captured_at?'早期记录未记录该版的审核节点':'早期已发布档案，审核时间未记录'});
   return <>
     <p className="document-summary"><strong>{material.id}</strong>{t('第 '+revision+' 版')}<Chip value="通过"/></p>
@@ -216,7 +217,9 @@ function History({detail,showLinkHistory=true}) {
   const {data}=useApp();
   const [record,pick]=useState(null);
   return <>{detail.revisions?.length>0&&<Panel title="已发布版本快照">
-    <Table rows={detail.revisions} cols={['revision','actor','action','captured_at']} columnLabels={{revision:'版本'}} actions={r=><Btn link onClick={()=>pick({type:'revision',data:r})}>查看发布时资料</Btn>}/></Panel>}
+    <Table rows={detail.revisions} cols={['revision','actor','action','captured_at']} columnLabels={{revision:'版本'}}
+      renderCell={(column,row)=>column==='actor'&&row.actor==='GPM自动审核'?<ReviewActor record={{...row,automatic:true}}/>:undefined}
+      actions={r=><Btn link onClick={()=>pick({type:'revision',data:r})}>查看发布时资料</Btn>}/></Panel>}
     {showLinkHistory&&data.user.role!=='supplier'&&detail.link_history?.length>0&&<Panel title="使用位置变更记录"><Table rows={detail.link_history} cols={['link_id','occurred_at','actor','action']} columnLabels={usageColumns}
       actions={r=><Btn link onClick={()=>pick({type:'link',data:r})}>查看变更</Btn>}/></Panel>}
     {record?.type==='revision'&&<Panel title={'第 '+record.data.revision+' 版发布快照'}><Table

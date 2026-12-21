@@ -398,7 +398,7 @@ function Suppliers({workspace,loading,error,save}) {
       <div className="toolbar">
         <Field label="搜索厂商代码、账号或名称" type="search" value={supplierQuery} onChange={setSupplierQuery}/>
         {manages&&<Field label="联系人情况" value={contactState} onChange={setContactState}
-          options={[['','全部'],['registered','已登记'],['reference','待核实（旧系统 / ISP）'],['missing','未登记']]}/>}
+          options={[['','全部'],['registered','已登记'],['reference','待核实（含补充资料）'],['missing','未登记']]}/>}
         {workspace?.can_manage&&<Field label="账号状态" value={accountState} onChange={setAccountState}
           options={[['','全部'],['missing','未创建'],['enabled','已启用'],['disabled','已停用']]}/>}
         {manages&&<Field label="账号活跃度" value={activity} onChange={setActivity} options={[['all','全部'],...activityFilters]}/>}

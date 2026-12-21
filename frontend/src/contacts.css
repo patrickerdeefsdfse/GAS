@@ -14,6 +14,8 @@
   gap: .25rem;
 }
 .company-directory a { max-width: 100%; overflow-wrap: anywhere; }
+.company-component-types { margin-top: .15rem; font-size: .94em; line-height: 1.55; overflow-wrap: anywhere; }
+.company-component-types span { display: block; color: var(--muted); font-size: .91em; font-weight: 600; }
 .contact-row-actions{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center}
 .contact-editor fieldset{border:0;padding:0;min-width:0}
 .contact-editor .actions{margin-top:1rem}

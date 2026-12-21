@@ -115,7 +115,8 @@ def material_review_events(db, material_id):
     for event in events:
         fields = json.loads(event["detail"])
         occurred = audit_timestamp(event["created"])
-        result.append({"occurred_at":occurred.isoformat() if occurred else None,"actor":event["actor"],
+        result.append({**({"automatic":True} if event["action"]=="approve" and event["actor"]=="GPM自动审核" else {}),
+                       "occurred_at":occurred.isoformat() if occurred else None,"actor":event["actor"],
                        "action":labels[event["action"]],"note":fields.get("reason") or fields.get("correction_note",""),
                        "revision":fields.get("revision"),"versions":fields.get("approval_versions")})
     return result
@@ -261,6 +262,7 @@ def task_flow_events(db, task):
                 # Older events preserve only the latest feedback. Do not attach it to a prior submission.
                 note = (latest_feedback or "") if event is last_submission else ""
         timeline.append(dict(occurred_at=occurred.isoformat() if occurred else None,action=label,
+                             **({"automatic":True} if event["action"]=="close" and event["actor"]=="GPM自动审核" else {}),
                              actor=event["actor"],note=note,node=node,result=result,versions=data.get("approval_versions")))
     return timeline
 
@@ -544,6 +546,8 @@ def task_detail(db, task, user):
                     for entry in nodes if entry["result"]]
     for shown, source in zip(flow_records,(entry for entry in nodes if entry["result"])):
         shown["occurred_at_local"]=local_minute(shown["occurred_at"])
+        if source.get("automatic"):
+            shown["automatic"]=True
         if source.get("versions"):
             shown["versions"]=source["versions"]
     attachments = []

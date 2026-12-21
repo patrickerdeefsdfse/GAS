@@ -2,6 +2,7 @@ import React,{useState} from 'react';
 import {api,associationUsage,decode,fmt,localMinute} from './domain';
 import {Btn,ErrorText,Table} from './ui';
 import {SvhcReviewNotes} from './SupplementalResults';
+import ReviewActor from './ReviewActor';
 
 const actions={submit:'送审',withdraw:'撤回',reject:'驳回',approve:'通过'};
 const verification={MATCH:'核验一致',MISMATCH:'核验不一致',UNCONFIRMED:'待核实',
@@ -49,7 +50,7 @@ function FrozenEvent({event}){
   const s=event.snapshot,record=s.record,materials=Object.values(s.materials);
   const messages=[...new Set([s.note,...(s.rectification?.checklist||[])].filter(Boolean))];
   return <section aria-label="本次归档资料">
-    <h3>{actions[event.action]} · {localMinute(event.captured_at)} · {event.actor}</h3>
+    <h3>{actions[event.action]} · {localMinute(event.captured_at)} · <ReviewActor record={event}/></h3>
     <p>{[record.item,record.description,record.supplier,record.supplier_name,record.mpn,record.brand].filter(Boolean).join(' · ')}</p>
     {record.feedback&&<p>供应商反馈　{record.feedback}</p>}
     {messages.map((msg,i)=><p key={i}>{event.action==='submit'?'整改说明':'审核意见'}　{msg}</p>)}
@@ -80,6 +81,7 @@ export default function ReviewArchive({reference}){
     {error&&!events&&<Btn quiet onClick={()=>load()}>重试</Btn>}
     {events&&<Table rows={events} cols={reference.material?['time','revision','label','actor']:['time','label','actor']}
       columnLabels={{time:'归档时间',label:'操作记录',actor:'办理人',revision:'版本'}}
+      renderCell={(column,row)=>column==='actor'&&row.automatic?<ReviewActor record={row}/>:undefined}
       empty="暂无归档。启用归档前的历史流程请查看原有审核记录。"
       actions={e=><Btn link disabled={busy} onClick={()=>e.id===selected?.id?select(null):load(e.id)}>
         {e.id===selected?.id?'收起资料':'查看当时资料'}</Btn>}/>}
