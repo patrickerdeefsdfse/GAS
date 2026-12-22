@@ -111,6 +111,7 @@ class SupplierMaterialChanges(WorkbenchCase):
         self.act("link",self.link(),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(self.task)
         self.act("task_submit",{"task_id":self.task},"vendor")
         round_token=self.post("/api/reviews/start",{"task_id":self.task}).json["round_token"]
         checks=self.get(f"/api/tasks/{self.task}/material-checks").json

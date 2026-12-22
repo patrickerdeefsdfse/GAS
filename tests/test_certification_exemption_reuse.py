@@ -37,6 +37,7 @@ class CertificationExemptionReuseTests(WorkbenchCase):
         self.post("/api/learning/quiz", {"answers": [0, 1, 2]}, "vendor")
         with closing(connect(self.database)) as db:
             task = db.execute("select id from task where item=?", (ITEM,)).fetchone()["id"]
+        self.upload_test_weight(task)
         self.act("task_submit", {"task_id": task}, "vendor")
         return task
 

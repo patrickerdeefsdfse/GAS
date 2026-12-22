@@ -22,6 +22,7 @@ class CertificationSummaryTests(WorkbenchCase):
         self.act("link",self.link(),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(task)
         self.act("task_submit",{"task_id":task},"vendor")
         return task
 

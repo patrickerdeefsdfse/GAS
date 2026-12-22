@@ -52,6 +52,7 @@ class ReviewControlsTest(WorkbenchCase):
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
         self.publish()
         self.act("link",self.link(weight=3,unit="g"),"vendor")
+        self.upload_test_weight(task)
         self.act("task_submit",{"task_id":task,"response":"初次送审"},"vendor")
         detail=lambda:self.get("/api/tasks/"+str(task)).get_json()
         current=lambda:{"task_id":task,"expected_round":detail()["review_stage"]["round_token"]}

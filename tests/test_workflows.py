@@ -80,6 +80,24 @@ def future_clock(days):
 
 
 class DatabaseCase(unittest.TestCase):
+    def upload_test_weight(self, task_id, client=None, **kwargs):
+        """Use the supplier's real multipart route for the required scale photo."""
+        from PIL import Image, ImageDraw
+        if client is None:
+            client = self.clients["vendor"]
+        stream = io.BytesIO()
+        with Image.new("RGB", (320, 200), "white") as image:
+            ImageDraw.Draw(image).text((16, 60), f"TEST SCALE {task_id} (g)", fill="black")
+            image.save(stream, "PNG")
+        size = stream.tell()
+        stream.seek(0)
+        filename = "scale-test.png"
+        response = client.post(f"/api/tasks/{task_id}/weighing-photo", headers=HEADERS,
+                               query_string={"filename": filename, "size": size},
+                               data={"file": (stream, filename)}, **kwargs)
+        self.assertEqual(response.status_code, 200, response.get_json(silent=True))
+        self.assertIn("weighing_photo", response.get_json())
+
     def isolated_postgres(self, dsn):
         import psycopg
         from psycopg import sql

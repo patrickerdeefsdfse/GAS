@@ -340,6 +340,11 @@ CREATE TABLE IF NOT EXISTS erp_legacy_message(
 CREATE INDEX IF NOT EXISTS erp_legacy_latest ON erp_legacy_message(kind,message_id,id DESC);
 CREATE TABLE IF NOT EXISTS task_submission(task_id BIGINT PRIMARY KEY REFERENCES task(id),
     feedback TEXT NOT NULL DEFAULT '', review_note TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS task_weighing_photo(
+    task_id BIGINT NOT NULL REFERENCES task(id), version INTEGER NOT NULL CHECK(version>0),
+    sha TEXT NOT NULL CHECK(length(sha)=64), filename TEXT NOT NULL, mime TEXT NOT NULL,
+    byte_size INTEGER NOT NULL CHECK(byte_size BETWEEN 1 AND 10485760), content BYTEA NOT NULL,
+    actor TEXT NOT NULL, uploaded_at TEXT NOT NULL, PRIMARY KEY(task_id,version));
 CREATE INDEX IF NOT EXISTS material_supplier_id ON material(supplier,id);
 CREATE INDEX IF NOT EXISTS material_state_id ON material(state,id);
 CREATE INDEX IF NOT EXISTS material_state_supplier ON material(state,supplier);

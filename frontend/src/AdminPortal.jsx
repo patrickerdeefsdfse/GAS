@@ -1,4 +1,5 @@
 import Pager from './Pager';
+import WeighingPhoto from './WeighingPhoto';
 import {useCatalog,CatalogControls} from './Catalog';
 import {certificationOrigin,statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
@@ -105,7 +106,7 @@ function Dashboard({workspace,loading,error}) {
       <strong>{!workspace?.inspection?'查看看板':workspace.inspection.stale?'巡检未更新':
         workspace.inspection.alerts?workspace.inspection.alerts+' 项需关注':'暂无异常'}</strong>
     </button>{data.mes_pending_environmental>0&&<a className="admin-metric" href={'?'+new URLSearchParams({page:'变更',mes:'pending'})}>
-      <span>MES 影响描述含“环保”且未转评估的物料</span><strong>{data.mes_pending_environmental}</strong></a>}</div>
+      <span>MES 环保变更待转评估物料（未终止）</span><strong>{data.mes_pending_environmental}</strong></a>}</div>
     <div className="admin-dashboard">
       <PriorityTasks tasks={reviewTasks} today={data.today}/>
       <Panel title="常用入口"><div className="admin-shortcuts">
@@ -553,6 +554,7 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
             <div><dt>{terms.flowIssued}</dt><dd>{fmt(dayTime(record.issued))}</dd></div>
             <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>
             <div><dt>{terms.itemWeight}</dt><dd>{Number.isFinite(detail.item_weight_g)?fmt(detail.item_weight_g)+' g':linked.length?'待核实':'—'}</dd></div>
+            <WeighingPhoto taskId={record.id} photo={detail.weighing_photo}/>
           </dl>
         </Panel>
         <Panel title={terms.linkSection+'（'+linked.length+' 条）'}>

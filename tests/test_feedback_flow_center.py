@@ -35,6 +35,7 @@ class FlowCenterTest(WorkbenchCase):
         self.standard()
         link = {**self.link([{"name":"外壳","qty":2}], weight=3, unit="g"), "task":initial}
         ident = self.act("link", link, "vendor")["link_id"]
+        self.upload_test_weight(initial)
         self.act("task_submit", {"task_id":initial}, "vendor")
         self.confirm_task_materials(initial)
         self.act("close", {"task":initial}, "review")
@@ -77,6 +78,7 @@ class FlowCenterTest(WorkbenchCase):
         self.act("receive",{"task":second},"vendor")
         link={**self.link([{"name":"外壳","qty":2}],weight=3,unit="g"),"task":first}
         existing=self.act("link",link,"vendor")
+        self.upload_test_weight(first)
         self.act("task_submit",{"task_id":first},"vendor")
         self.assertEqual(self.act("link",{**link,"task":second},"vendor"),existing)
         self.act("link",{**link,"task":second,"weight":5},"vendor",400)
@@ -92,6 +94,7 @@ class FlowCenterTest(WorkbenchCase):
         task = self.setup_material()
         self.act("link", self.link(weight=3000, unit="mg"), "vendor")
         self.assertEqual(self.get(f"/api/tasks/{task}",user="vendor").get_json()["item_weight_g"],3)
+        self.upload_test_weight(task)
         error = self.act("task_submit", {"task_id":task}, "vendor", 400)["error"]
         self.assertIn("均质材料尚未提交审核或已被驳回",error)
         self.assertIn(MATERIAL,error)
@@ -105,6 +108,7 @@ class FlowCenterTest(WorkbenchCase):
         self.standard()
         link = {**self.link([{"name":"支架","qty":1}]), "task":task}
         link_id = self.act("link", link, "vendor")["link_id"]
+        self.upload_test_weight(task)
         self.act("task_submit", {"task_id":task,"response":"初次送审"}, "vendor")
         prior = self.get(f"/api/tasks/{task}").get_json()["task"]["submitted_at"]
         self.act("task_edit", {"task_id":task}, "other", 400)
@@ -143,6 +147,7 @@ class FlowCenterTest(WorkbenchCase):
             return response.get_json()
         self.assertIn('提交', close(400)['error'])
         self.app.config['AUTH_MODE']='local'
+        self.upload_test_weight(task)
         self.act('task_submit',{'task_id':task},'vendor')
         self.post('/api/admin/task_return',{'task_id':task,'reason':'请补充说明'})
         self.app.config['AUTH_MODE']='iam_supplier'
@@ -169,6 +174,7 @@ class FlowCenterTest(WorkbenchCase):
         task = self.setup_material()
         self.publish()
         self.act("link", self.link(), "vendor")
+        self.upload_test_weight(task)
         self.act("task_submit", {"task_id": task, "response": "首次上传"}, "vendor")
         self.post("/api/admin/task_return", {"task_id": task, "reason": "请补充使用位置"})
         self.act("task_submit", {"task_id": task, "response": "已补充使用位置"}, "vendor")
@@ -336,6 +342,7 @@ class FlowCenterTest(WorkbenchCase):
         first=self.act("link",link,"vendor")
         self.assertEqual(first,self.act("link",link,"vendor"))
         self.act("link",{**link,"weight":7},"vendor",400)
+        self.upload_test_weight(task)
         self.act("task_submit",{"task_id":task},"vendor")
         detail=self.get(f"/api/tasks/{task}",user="vendor").get_json()
         self.assertEqual(detail["links"][0]["grams"],6)

@@ -155,7 +155,7 @@ class TriggerTests(DatabaseCase):
         scope=lambda:self.client.get(f"/api/pcn/{ident}/impact").json
         self.post("assess",dict(id=ident,expected_scope=scope(),note="核对",kind="设备变更",
                                 customer_plan="待确认",effective="2027-01-05"))
-        for changed in [source(流程状态="已撤回"),source(供应商编码="X"),source(code="NEW")]:
+        for changed in [source(流程状态="已撤回"),source(流程状态="已删除"),source(供应商编码="X"),source(code="NEW")]:
             self.pull(changed)
             self.assertTrue(scope()["mes_warning"])
             self.post("issue",{"id":ident},400)

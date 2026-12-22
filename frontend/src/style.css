@@ -126,6 +126,11 @@ input[type=checkbox] { accent-color:var(--primary); }
 :focus-visible { outline:3px solid #22755d; outline-offset:2px; }
 label { display:grid; gap:4px; font-size:var(--font-ui); color:#3b5549; }
 .grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.grid > .material-weight-field { min-width:0; align-self:start; }
+.material-weight-field > small {
+  display:block; margin-top:4px; color:#b42318; font-size:13px; line-height:1.5;
+  white-space:normal; overflow-wrap:anywhere;
+}
 .grid > label {min-width:0;}
 .grid > label :is(input,select,textarea) {width:100%;}
 .wide { grid-column:1/-1; }

@@ -531,6 +531,8 @@ def task_detail(db, task, user):
     evidence = task_evidence_context(db,task)
     controls = {}
     if task["kind"] != "环保调查":
+        from weighing_photo import photo
+        evidence.update(weighing_photo=photo(db,task["id"]),weighing_photo_required=task["state"]=="OPEN")
         master = one(db,"select active from supplier_master where code=?",task["supplier"])
         for action in ("purchase","promise"):
             gate = control(db,task["supplier"],action)
@@ -717,6 +719,10 @@ def submit_certification(db, data, user):
     flow_review.resubmit(db,{**task,"supplier_feedback":feedback},data,legacy_return=bool(user.get("require_rohs10") and task.get("review_note")))
     from supplier_learning import require_first_order_training
     require_first_order_training(db,user)
+    from weighing_photo import require_photo
+    current_photo=require_photo(db,task["id"])
+    if "weighing_photo_sha" in data:
+        require(data["weighing_photo_sha"]==current_photo["sha"],"物料称重照片已更新，请刷新页面后核对。")
     db.execute("""insert into task_submission(task_id,feedback,submitted_at) values(?,?,?)
                   on conflict(task_id) do update set feedback=excluded.feedback,submitted_at=excluded.submitted_at""",
                (task["id"], feedback, utc_now()))

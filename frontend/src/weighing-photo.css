@@ -1,0 +1,8 @@
+.supplier-facts .weighing-photo { grid-column: span 2; min-width: 0; }
+.weighing-photo dt strong { color: #a32b1c; }
+.weighing-photo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .8rem; }
+.weighing-photo-actions [role="status"] { min-width: 0; }
+.weighing-photo small { display: block; margin-top: .3rem; color: var(--muted); }
+@media (max-width: 640px) {
+  .supplier-facts .weighing-photo { grid-column: 1 / -1; }
+}

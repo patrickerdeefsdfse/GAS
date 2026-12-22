@@ -19,6 +19,7 @@ class MaterialReviewTest(WorkbenchCase):
         self.standard()
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(task)
         self.post("/api/action/task_submit",{"task_id":task},"vendor")
         stage=self.post("/api/reviews/start",{"task_id":task}).json
         path=f"/api/tasks/{task}/material-checks"
@@ -64,6 +65,7 @@ class MaterialReviewTest(WorkbenchCase):
         self.standard()
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(task)
         self.act("task_submit",{"task_id":task},"vendor")
         self.confirm_task_materials(task)
         with closing(connect(self.database)) as db,db:

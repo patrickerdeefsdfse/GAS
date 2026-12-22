@@ -13,6 +13,11 @@ START = datetime(2026, 12, 1, tzinfo=SHANGHAI)
 ACTOR = "系统 · MES PCN"
 SUPPLIER_FIELDS = ("供应商编码", "供应商代码", "厂商代码", "厂商编码")
 APPROVAL_FIELDS = ("进入流程审批中时间", "流程审批中进入时间", "流程审批中时间", "进入审批时间")
+CLOSED_STATUSES = ("已删除","已撤回","已取消","已作废","已终止","已驳回","已结案","已关闭","已完成")
+
+
+def is_closed(row):
+    return row["flow_status"] in CLOSED_STATUSES or row["closure_status"] not in ("","未结案")
 
 
 def _timestamp(text):
@@ -43,6 +48,8 @@ def eligibility(row, now):
         return "测试记录不自动转入"
     if row["closure_status"] not in ("","未结案"):
         return "已结案或结案状态待确认"
+    if is_closed(row):
+        return "MES 流程已终止或结束，仅供查阅"
     if not row["flow_status"]:
         return "MES 尚未提供流程状态"
     if row["flow_status"]!="流程审批中":
@@ -142,7 +149,7 @@ def mes_scope(db, pcn, auto):
         scope["mes_warning"]="原 MES 记录已失效，请核对来源"
     elif not pcn["supplier"] or (any(detail.get(k) for k in SUPPLIER_FIELDS) and row["supplier_code"]!=pcn["supplier"]):
         scope["mes_warning"]="MES 供应商与已转入的供应商不一致，请核实"
-    elif row["closure_status"] not in ("","未结案") or row["flow_status"] in ("已撤回","已取消","已作废","已终止","已驳回"):
+    elif is_closed(row):
         scope["mes_warning"]="MES 已结案或终止，请先核对变更状态"
     elif auto and (warning:=eligibility(row,datetime.now(timezone.utc))):
         scope["mes_warning"]=warning
@@ -151,7 +158,7 @@ def mes_scope(db, pcn, auto):
             # Existing manual assessments explicitly selected a vendor. Keep their
             # human-confirmed scope even when legacy MES omitted the vendor code.
             row["supplier_code"]=pcn["supplier"]
-            if not _unique(detail,SUPPLIER_FIELDS):
+            if not _unique(detail,SUPPLIER_FIELDS) and not row["flow_status"] and not row["approval_at"]:
                 row["model"]=""
         scope["sources"],scope["mes_warning"]=select_source(row,sources_for(db,[row["item"]]))
     return scope

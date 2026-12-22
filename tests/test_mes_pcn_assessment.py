@@ -34,6 +34,58 @@ class MesAssessmentTests(DatabaseCase):
     def pull(self):
         return sync(self.database,fetch=lambda _:self.sources)
 
+    def test_real_status_fields_filter_before_paging_and_preserve_terminal_history(self):
+        self.sources = [notice("P",item,8,**{
+            "流程状态":"流程审批中" if index<2 else "已删除",
+            "流程审批中时间":"2026-11-04 09:28:28" if index<2 else None,
+            "申请日期":"2026-11-04 09:28:28","变更申请的潜在影响":"外观、环保"})
+            for index,item in enumerate(["A","B","ITEM","C","D","E","F","G"])]
+        self.assertEqual(self.pull()["record_count"],8)
+        self.assertEqual(self.pull()["changed_count"],0)
+        api="/api/mes/pcn"
+        pending=self.client.get(api+"?environmental=yes&linked=no&open_only=yes").json
+        self.assertEqual((pending["total"],pending["pcn_count"]),(2,1))
+        self.assertEqual(self.client.get("/api/overview?slim=1").json["mes_pending_environmental"],2)
+        self.assertEqual(pending["flow_status_counts"],[{"status":"已删除","count":6},{"status":"流程审批中","count":2}])
+        self.assertEqual(pending["records"][0]["approval_at"],"2026-11-04T09:28:28+08:00")
+        self.assertTrue(all("历史单" in row["trigger_note"] for row in pending["records"]))
+        for key in ("flow_status","query"):
+            self.assertEqual(self.client.get(api,query_string={key:"流程审批中"}).json["total"],2)
+        deleted=self.client.get(api,query_string={"flow_status":"已删除","page":9}).json
+        self.assertEqual((deleted["total"],deleted["page"]),(6,1))
+        self.assertTrue(all(row["is_closed"] and not row["approval_at"] for row in deleted["records"]))
+        self.assertEqual(self.client.get(api+"?open_only=bad").status_code,400)
+        self.assertEqual(self.client.get(api,query_string={"flow_status":"x"*257}).status_code,400)
+        self.assertEqual(self.client.get(api,query_string={"flow_status":"%"}).json["total"],0)
+        self.assertEqual(self.client.get(api+"?flow_status=__missing__").json["total"],0)
+        body=dict(item="ITEM",source_mes_code="P",supplier="A",effective="2027-02-01",kind="原材料变更",reason="变更",customer_plan="待核对")
+        blocked=self.client.post("/api/pcn/create",json=body,headers=HEADERS)
+        self.assertEqual(blocked.status_code,400)
+        self.assertIn("已删除",blocked.json["error"])
+        self.assertEqual(self.client.get("/api/pcn").json["records"],[])
+
+    def test_status_changes_with_no_vendor_code_need_matching_model_and_manual_review(self):
+        api="/api/mes/pcn"
+        self.assertEqual(self.client.get(api+"?flow_status=__missing__").json["total"],2)
+        self.sources[0].update({"流程状态":"流程审批中","流程审批中时间":"2026-12-03 10:11:12"})
+        self.pull()
+        row=self.client.get(api,query_string={"flow_status":"流程审批中"}).json["records"][0]
+        self.assertIsNone(row["internal_id"])
+        self.assertFalse(any(r["supplies_item"] for r in row["supplier_matches"]))
+        body=dict(item="ITEM",source_mes_code="MES1",supplier="A",effective="2027-02-01",kind="原材料变更",reason="变更",customer_plan="待核对")
+        self.assertEqual(self.client.post("/api/pcn/create",json=body,headers=HEADERS).status_code,400)
+        self.sources[0]["厂家型号"]="m"
+        self.assertEqual(self.pull()["changed_count"],1)
+        self.assertEqual(self.client.get("/api/pcn").json["records"],[])
+        ident=self.client.post("/api/pcn/create",json=body,headers=HEADERS).json["id"]
+        self.assertFalse(self.client.get(f"/api/pcn/{ident}/impact").json["mes_warning"])
+        self.sources[0]["流程状态"]="已删除"
+        self.assertEqual(self.pull()["changed_count"],1)
+        self.assertTrue(self.client.get(f"/api/pcn/{ident}/impact").json["mes_warning"])
+        self.assertEqual(self.client.get(api+"?linked=yes").json["records"][0]["internal_id"],ident)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select count(*) as n from task")["n"],0)
+
     def test_review_only_exact_scope_and_idempotent_assessment(self):
         listing="/api/mes/pcn?linked=no&environmental=yes&erp=yes"
         records=self.client.get(listing).json["records"]

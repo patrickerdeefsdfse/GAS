@@ -164,6 +164,7 @@ class ERPv2DecisionRoundtripTests(WorkbenchCase):
         self.act("link",self.link(path=[{"name":"普通","qty":1}]),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(task)
         self.act("task_submit",{"task_id":task},"vendor")
         self.assertEqual(read()["workflow_state"],"UNDER_REVIEW")
         card=self.get(f"/api/tasks/{task}/certification-review").json

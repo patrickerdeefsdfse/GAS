@@ -112,6 +112,9 @@ def _capture_files(db, materials):
 def _contents(db, record):
     info = _pick(record,"id supplier")
     if "kind" in record:
+        from weighing_photo import photo
+        if proof := photo(db,record["id"]):
+            info["weighing_photo"]=proof
         info.update(_pick(record,"item kind mpn brand issued received due reason"))
         item = one(db, "select description from item where code=?",record["item"])
         info["description"] = item and item["description"]

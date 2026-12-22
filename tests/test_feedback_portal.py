@@ -169,6 +169,7 @@ class FeedbackPortalTest(DatabaseCase):
             db.execute("""insert into material(id,supplier,state) values('QA-M','QA-V1','REVIEW')""")
             db.execute("""insert into link(item,material,path,quantity,weight,unit,valid_revision)
                           values('QA-P','QA-M','[]',2,12.5,'g',1)""")
+        self.upload_test_weight(task_id, client=self.v1)
         self.assertIn("首单",self.post(self.v1,"/api/action/task_submit",{"task_id":task_id,"response":"Ready"},400)["error"])
         self.post(self.v1,"/api/learning/attend",{})
         self.assertFalse(self.post(self.v1,"/api/learning/quiz",{"answers":[1,1,1]})["passed"])

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from core import connect, one, require, rows
 from history import utc_now
-from mes_pcn_trigger import (APPROVAL_FIELDS, SHANGHAI, SUPPLIER_FIELDS, eligibility,
+from mes_pcn_trigger import (APPROVAL_FIELDS, CLOSED_STATUSES, SHANGHAI, SUPPLIER_FIELDS, eligibility, is_closed,
                              open_assessments, select_source, sources_for, workflow)
 
 
@@ -66,7 +66,7 @@ def query_path():
     return "/api/MesApi/ApiFromObjectValue?sqlid=" + query_id
 
 
-def fetch_page(page):
+def fetch_page(page, *, approval_only=False):
     identity = os.environ.get("ENV_MES_PCN_USER_CODE", "").strip()
     if not identity:
         raise SyncError("尚未配置 MES 的 PCN 查询身份。")
@@ -74,6 +74,10 @@ def fetch_page(page):
     body = {"module": "query_pcn_env_impact", "user_code": identity,
             "filters": [{"field": "create_time", "operator": "between", "value": [FROM_DATE, "now"]}],
             "page": page, "page_size": _PAGE_SIZE}
+    # The filtered request is for read-only reconciliation. Only the unfiltered
+    # snapshot can tell us whether a PCN has disappeared from the source.
+    if approval_only:
+        body["filters"].append({"field":"flow_status","operator":"eq","value":"流程审批中"})
     try:
         with closing(http.client.HTTPConnection(_HOST, 9080, timeout=15)) as conn:
             conn.request("POST", path, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -223,7 +227,12 @@ def _publish(db, started, snapshot):
                   fingerprint=excluded.fingerprint,is_current=1,changed_at=excluded.changed_at""", changes)
     db.executemany("update mes_pcn_record set is_current=0,changed_at=? where code=? and item=?", removed)
     opened=open_assessments(db,snapshot,finished)
-    message="已同步 MES 变更记录。"
+    states=[workflow(json.loads(values[-2])) for values in snapshot.values()]
+    active=sum(s["flow_status"]=="流程审批中" and not is_closed(s) for s in states)
+    missing=sum(s["flow_status"]=="流程审批中" and not is_closed(s) and not s["approval_at"] for s in states)
+    message=f"已同步 MES 变更记录。审批中 {active} 条，已结束或停用 {sum(map(is_closed,states))} 条。"
+    if missing:
+        message+=f"其中 {missing} 条审批中记录需核对进入审批时间。"
     if opened:
         message+=f"已转入 {opened} 条员工待评估单，尚未下发供应商。"
     db.execute("""update mes_pcn_sync_run set status='success',finished_at=?,source_count=?,record_count=?,
@@ -287,14 +296,31 @@ def finish_sync(path,started,fetch=None):
         return result
 
 
+def _detail_text(db, key):
+    # Keys here are fixed program constants, never user input.
+    value = (f"json_extract(m.details,'$.{key}')" if isinstance(db,sqlite3.Connection)
+             else f"(m.details::jsonb ->> '{key}')")
+    return f"coalesce({value},'')"
+
+
+def _open_filter(db):
+    marks=",".join("?" for _ in CLOSED_STATUSES)
+    return (f"{_detail_text(db,'流程状态')} not in ({marks}) and "
+            f"{_detail_text(db,'结案状态')} in ('','未结案')")
+
+
 def pending_environmental(db):
-    return one(db,"""select count(*) as n from mes_pcn_record m where m.is_current=1 and m.impact like ?
-                  and not exists (select 1 from mes_pcn_link l where l.code=m.code and l.item=m.item)""","%环保%")["n"]
+    return one(db,f"""select count(*) as n from mes_pcn_record m where m.is_current=1 and m.impact like ?
+                  and {_open_filter(db)}
+                  and not exists (select 1 from mes_pcn_link l where l.code=m.code and l.item=m.item)""",
+               "%环保%",*CLOSED_STATUSES)["n"]
 
 
-def read_records(db, query="", page=1, page_size=30, code="", *, environmental="",erp="",linked=""):
+def read_records(db, query="", page=1, page_size=30, code="", *, environmental="",erp="",linked="",flow_status="",open_only=""):
     require(type(page) is int and page >= 1 and type(page_size) is int and 1 <= page_size <= 100, "分页参数无效。")
     require(isinstance(query, str) and len(query) <= 256 and isinstance(code, str) and len(code) <= 256, "查询条件过长。")
+    require(isinstance(flow_status,str) and len(flow_status)<=256 and "\0" not in flow_status
+            and open_only in ("","yes","no"),"MES 流程状态筛选无效")
     where, args = " where m.is_current=1", []
     joins = """ from mes_pcn_record m left join item i on i.code=m.item
                 left join mes_pcn_link l on l.code=m.code and l.item=m.item
@@ -311,11 +337,19 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
         literal = query.strip().replace("!", "!!").replace("%", "!%").replace("_", "!_")
         columns = ["m."+col for col in ("code","item","supplier_name","model","category","impact")]
         # Search the declared supplier codes only, never the private attachment inventory.
-        for key in SUPPLIER_FIELDS:
-            columns.append(f"json_extract(m.details,'$.{key}')" if isinstance(db,sqlite3.Connection)
-                           else f"(m.details::jsonb ->> '{key}')")
+        for key in (*SUPPLIER_FIELDS,"流程状态"):
+            columns.append(_detail_text(db,key))
         where += " and (" + " or ".join(f"lower({col}) like lower(?) escape '!'" for col in columns) + ")"
         args.extend(["%" + literal + "%"] * len(columns))
+    state_field=_detail_text(db,"流程状态")
+    statuses=rows(db,f"select {state_field} as status,count(*) as count"+joins+where+
+                  " group by 1 order by 2 desc,1",*args)
+    if flow_status:
+        where+=f" and {state_field}=?"
+        args.append("" if flow_status=="__missing__" else flow_status)
+    elif open_only=="yes":
+        where+=" and "+_open_filter(db)
+        args.extend(CLOSED_STATUSES)
     counts = one(db, "select count(*) as total,count(distinct m.code) as pcn_count" + joins + where, *args)
     page = min(page, max(1, (counts["total"] + page_size - 1) // page_size))
     records = rows(db, "select " + ",".join("m."+f for f in _FIELDS)
@@ -325,6 +359,7 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
     for record in records:
         detail=json.loads(record["details"])
         record.update(workflow(detail))
+        record["is_closed"]=is_closed(record)
         detail[_EVIDENCE]=bool(detail[_EVIDENCE])
         record["details"]=detail
     sources=sources_for(db,(r["item"] for r in records))
@@ -345,9 +380,12 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
         record["bom_count"]=boms.get(item,{}).get("bom_count",0)
         record["project_count"]=boms.get(item,{}).get("project_count",0)
         vendor=record["supplier_code"]
-        record["supplier_matches"]=[{"code":code,"supplies_item":(item,code) in sources}
+        model=record["model"] if record["flow_status"] or record["approval_at"] else ""
+        record["supplier_matches"]=[{"code":code,"supplies_item":any(not model or s["mpn"]==model for s in sources.get((item,code),[]))}
                                     for code in suppliers.get(vendor or record["supplier_name"],[]) if not vendor or vendor==code]
-        if record["internal_id"]:
+        if record["is_closed"]:
+            record.update(trigger_status="CLOSED",trigger_note="MES 流程已结束、已删除或结案状态待核实，仅供查阅")
+        elif record["internal_id"]:
             record.update(trigger_status="LINKED",trigger_note="已转入内部 PCN，"+record["internal_state"])
         else:
             warning=eligibility(record,datetime.now(timezone.utc))
@@ -359,7 +397,7 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
     if last_run and last_run["status"]=="running" and (
             datetime.now(timezone.utc)-datetime.fromisoformat(last_run["started_at"])>timedelta(seconds=_BUDGET+120)):
         last_run={**last_run,"status":"failed","message":"上次同步中断，可重新发起。"}
-    return dict(records=records, page=page, page_size=page_size, **counts,last_run=last_run,
+    return dict(records=records, page=page, page_size=page_size, **counts,flow_status_counts=statuses,last_run=last_run,
                 last_success=one(db, "select * from mes_pcn_sync_run where status='success' order by started_at desc limit 1"))
 
 
@@ -369,6 +407,14 @@ def main():
         print("缺少数据库配置。", file=sys.stderr)
         return 2
     try:
+        if sys.argv[1:]==["--check-approval"]:
+            snapshot=_snapshot(lambda page: fetch_page(page,approval_only=True))
+            states=[workflow(json.loads(row[-2])) for row in snapshot.values()]
+            if any(s["flow_status"]!="流程审批中" for s in states):
+                raise SyncError("MES 审批中查询返回其他状态。")
+            print(json.dumps(dict(approving=len(states),with_time=sum(bool(s["approval_at"]) for s in states),
+                                  with_supplier_code=sum(bool(s["supplier_code"]) for s in states))))
+            return 0
         if len(sys.argv)==3 and sys.argv[1]=="--reserved":
             with closing(connect(path)) as db:
                 run=one(db,"select status from mes_pcn_sync_run where started_at=?",sys.argv[2])

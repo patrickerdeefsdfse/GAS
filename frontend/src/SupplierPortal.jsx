@@ -1,4 +1,5 @@
 import SupplierFilePicker from './SupplierFilePicker';
+import WeighingPhoto from './WeighingPhoto';
 import React, {useEffect, useRef, useState} from 'react';
 const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import {Rectification} from './FlowReview';
@@ -70,6 +71,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   const [retry, retryTask] = useState(0);
   const unavailable = useRef(false);
   const [actionError, setActionError] = useState('');
+  const [photoError,setPhotoError]=useState('');
   const [notice, setNotice] = useState('');
   const [reply, setReply] = useState(task.survey_response || task.supplier_feedback || '');
   const [replyFiles,setReplyFiles]=useState([]);
@@ -122,6 +124,10 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   });
   const associationId='cert-associations-'+id;
   const certIssues=[];
+  if(!survey&&detail?.weighing_photo_required&&!detail.weighing_photo)
+    certIssues.push({text:t('请上传物料称重照片后再提交认证。'),target:'weighing-photo-'+id});
+  else if(photoError&&detail?.weighing_photo)
+    certIssues.push({text:t('请重新上传或确认保留原照片。'),target:'weighing-photo-'+id});
   if(!linkedMaterials.length)certIssues.push({text:t('请先关联本物料使用的均质材料。'),target:associationId});
   const missingWeights=linkedMaterials.filter(row=>!(row.grams>0));
   if(missingWeights.length)certIssues.push({text:t('请核对使用位置的均质材料使用总重量和重量单位')+' · '+[...new Set(missingWeights.map(r=>r.material))].join(' / '),target:associationId});
@@ -161,10 +167,30 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
     },t('调查反馈已提交审核。'),true);
   }
 
+  async function uploadPhoto(file) {
+    if(working||loading)return;
+    setPhotoError('');
+    if(!/\.(jpe?g|png|webp)$/i.test(file.name)||!file.size||file.size>10*1024*1024){
+      setPhotoError('请上传不超过 10 MB 的 JPG、PNG 或 WebP 称重照片。');
+      return;
+    }
+    setWorking('photo');
+    try {
+      const {weighing_photo}=await api(url+'/weighing-photo',file);
+      if(!weighing_photo?.sha)throw Error('未收到称重照片上传结果，请重新上传。');
+      setDetail(prev=>prev&&{...prev,weighing_photo});
+    } catch(error) {
+      setPhotoError(error.message);
+    } finally {
+      setWorking('');
+    }
+  }
+
   function submitCertification(event) {
     event.preventDefault();
     if(correctionMissing||certIssues.length)return;
-    return complete('certification', () => api('/api/action/task_submit', {task_id:id, response:reply.trim(),correction_note:correction.trim()}), t('认证流程已提交审核。'), true);
+    return complete('certification', () => api('/api/action/task_submit', {task_id:id, response:reply.trim(),correction_note:correction.trim(),
+      ...(detail?.weighing_photo?.sha&&{weighing_photo_sha:detail.weighing_photo.sha})}), t('认证流程已提交审核。'), true);
   }
 
   function detach(row) {
@@ -184,6 +210,10 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         <div><dt>{t(terms.flowDue)}</dt><dd>{fmt(dateTime(record.due))}</dd></div>
         <div><dt>{t(terms.flowReceived)}</dt><dd>{fmt(dateTime(record.received))}</dd></div>
         {!survey&&<div><dt>{t(terms.itemWeight)}</dt><dd>{weight}</dd></div>}
+        {!survey&&detail&&(detail.weighing_photo_required!==undefined||detail.weighing_photo)&&
+          <WeighingPhoto taskId={id} photo={detail.weighing_photo} required={detail.weighing_photo_required}
+            editable={editable&&Boolean(record.received)} working={working||loading} error={photoError}
+            onUpload={uploadPhoto} onKeep={()=>setPhotoError('')}/>}
       </dl>
       {detail?.description && <p>{detail.description}</p>}
       {!survey&&<p className={!record.mpn||!record.brand?'error-msg':'hint'}>{t('品牌')} · {record.brand||t('待 ERP 回填')}　{t('厂家型号')} · {record.mpn||t('待 ERP 回填')}</p>}

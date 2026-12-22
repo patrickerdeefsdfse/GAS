@@ -136,6 +136,7 @@ class A18FirstStageTest(WorkbenchCase):
         self.act("link",self.link(),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(task)
         self.act("task_submit",{"task_id":task},"vendor")
         token=self.post("/api/reviews/start",{"task_id":task}).json["round_token"]
         path=f"/api/tasks/{task}/material-checks"

@@ -53,6 +53,8 @@ function FrozenEvent({event}){
     <h3>{actions[event.action]} · {localMinute(event.captured_at)} · <ReviewActor record={event}/></h3>
     <p>{[record.item,record.description,record.supplier,record.supplier_name,record.mpn,record.brand].filter(Boolean).join(' · ')}</p>
     {record.feedback&&<p>供应商反馈　{record.feedback}</p>}
+    {record.weighing_photo&&<p>物料称重照片　<a href={'/api/tasks/'+record.id+'/weighing-photo?sha='+encodeURIComponent(record.weighing_photo.sha)}
+      download>{record.weighing_photo.filename}</a></p>}
     {messages.map((msg,i)=><p key={i}>{event.action==='submit'?'整改说明':'审核意见'}　{msg}</p>)}
     {s.company_standard&&<p>公司标准 {s.company_standard.version}　{s.assessment&&'系统判定 '+fmt(s.assessment.automated_verdict||s.assessment.verdict)}</p>}
     {s.decision?.override&&<p className="gap-note">审核员人工通过。{s.decision.blocking_reasons?.join('。')}</p>}

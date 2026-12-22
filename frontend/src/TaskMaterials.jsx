@@ -4,6 +4,7 @@ import {Btn,Panel,SearchTable,useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import {statusName} from './TaskCenter';
 import './bulk-targets.css';
+import MaterialWeightField from './MaterialWeightField';
 
 function BulkAssociations({task,materials}) {
   const {data,refresh}=useApp(),t=useSupplierText();
@@ -61,7 +62,7 @@ function BulkAssociations({task,materials}) {
       <div style={{maxHeight:'16rem',overflowY:'auto'}}>{materials.filter(row=>match([row.id,row.name,row.model].join(' '),query)).map(row=>
         <label key={row.id}><input type="checkbox" checked={Boolean(chosen[row.id])} onChange={()=>toggle(row)}/>{row.name} · {row.model} · {row.id}</label>)}</div>
       {Object.entries(chosen).map(([id,row])=><div className="grid" key={id}><label>{id} · {t('子部件名称')}<input value={row.part} onChange={e=>update(id,'part',e.target.value)}/></label>
-        <label>{t(terms.totalWeight)} (g)<input type="number" min="0" step="any" value={row.weight} onChange={e=>update(id,'weight',e.target.value)}/></label></div>)}
+        <MaterialWeightField grams value={row.weight} onChange={v=>update(id,'weight',v)}/></div>)}
     </>}
     {targets.length>0&&<details><summary>{t('按物料描述批量生成')} · {extra.length}</summary>
       <input aria-label={t('筛选其他物料')} placeholder={t('物料编码或描述')} value={itemQuery} onChange={e=>searchItems(e.target.value)}/>

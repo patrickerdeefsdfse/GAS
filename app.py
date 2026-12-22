@@ -698,6 +698,8 @@ def app_for(path, ticket=None):
 
     from operations import register as register_operations
     register_operations(app,employee)
+    from weighing_photo import register as register_weighing_photo
+    register_weighing_photo(app,employee)
     from iam_directory import register_iam_directory
     register_iam_directory(app,role_admin)
     from supplier_suggestions import register_suggestions

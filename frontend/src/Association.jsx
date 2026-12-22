@@ -3,6 +3,7 @@ import {api,decode,pathLabel,terms} from './domain';
 import {Btn,Field,RowEditor,SearchTable,ErrorText,useApp} from './ui';
 import {useSupplierText} from './SupplierLanguage';
 import {statusName} from './TaskCenter';
+import MaterialWeightField from './MaterialWeightField';
 
 function selection(links,mode,item) {
   const row=links.find(r=>String(r.id)===mode);
@@ -46,7 +47,7 @@ export function AssociationEditor({links,item,optional=false,value,onChange,task
     onChange(next);
   }}/>}
     {value.mode&&<><div className="grid"><Field label="物料编码" value={value.item} required readOnly={Boolean(item)||value.mode!=='new'} onChange={v=>change('item',v)}/>
-      <Field label={terms.totalWeight} type="number" step="any" min="0" value={value.weight} required onChange={v=>change('weight',v)}/>
+      <MaterialWeightField value={value.weight} required onChange={v=>change('weight',v)}/>
       <Field label={terms.weightUnit} options={['g','mg','kg']} value={value.unit} onChange={v=>change('unit',v)}/></div>
       <details key={value.mode} open={Boolean(task)||value.path.length>0||undefined}><summary>{t(task?'子部件名称':'子部件层级（可选）')}</summary>
         <RowEditor specs={[[ 'name',terms.subpart,{}]]}

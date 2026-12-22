@@ -6,7 +6,7 @@ from flask import g, jsonify, request
 
 from core import COMPANY, audit, day, hide_internal_actors, js, one, require, rows, string, task_new
 from history import utc_now
-from mes_pcn_trigger import SUPPLIER_FIELDS, mes_scope, workflow
+from mes_pcn_trigger import SUPPLIER_FIELDS, is_closed, mes_scope, workflow
 
 TYPES = ("人员变更", "设备变更", "原材料变更", "工艺变更", "其他变更")
 
@@ -59,11 +59,13 @@ def apply_pcn(db, user, data, operation):
             linked = one(db,"select pcn_id from mes_pcn_link where code=? and item=?",mes,item)
             if linked:
                 return {"id":linked["pcn_id"],"saved":False,"existing":True}
-            source=one(db,"select supplier_name,changed_at,details from mes_pcn_record where code=? and item=? and is_current=1",mes,item)
+            source=one(db,"select supplier_name,model,changed_at,details from mes_pcn_record where code=? and item=? and is_current=1",mes,item)
             require(source,
                     "这条 MES 变更已更新，请刷新后重新核对")
             require("source_changed_at" not in data or source["changed_at"]==data["source_changed_at"],
                     "这条 MES 变更已更新，请刷新后重新核对")
+            origin_flow=workflow(json.loads(source["details"]))
+            require(not is_closed(origin_flow),"MES 流程已结束、已删除或结案状态待核实，不能转入评估")
             require(one(db,"select 1 from item where code=?",item),"该料号尚未由 ERP 同步入库，暂不能转入评估")
             require(data.get("supplier"),"请核对 MES 对应的单家供应商，不能按料号向全部供应商下发")
         kind, reason, date = string(data, "kind"), string(data, "reason"), day(string(data, "effective"))
@@ -88,6 +90,9 @@ def apply_pcn(db, user, data, operation):
                 require(vendor,"该供应商没有此料号的有效供货关系，请重新核对")
                 if mes is not None:
                     details=json.loads(source["details"])
+                    if (origin_flow["flow_status"] or origin_flow["approval_at"]) and source["model"]:
+                        require(one(db,"select 1 from relation where item=? and supplier=? and active=1 and mpn=?",
+                                    item,supplier,source["model"]),"MES 厂家型号与 ERP 供货关系不一致，请核实")
                     if any(details.get(key) for key in SUPPLIER_FIELDS):
                         require(workflow(details)["supplier_code"]==supplier,"MES 供应商编码不一致，请核实")
                     require(source["supplier_name"] in (vendor["code"],vendor["name"]) or
@@ -182,7 +187,8 @@ def register_pcn(app, employee, path):
         require(len(query) <= 256 and len(code) <= 256, "查询条件过长")
         return jsonify(read_records(g.db, query=query, code=code, page=int(page),
                         environmental=request.args.get("environmental",""),erp=request.args.get("erp",""),
-                        linked=request.args.get("linked","")))
+                        linked=request.args.get("linked",""),flow_status=request.args.get("flow_status",""),
+                        open_only=request.args.get("open_only","")))
 
     @app.post("/api/mes/pcn/sync")
     def request_mes_sync():

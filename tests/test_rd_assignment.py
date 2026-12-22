@@ -59,6 +59,7 @@ class AssignmentTests(WorkbenchCase):
         self.act("link",self.link(weight=3,unit="g"),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(self.task)
         self.act("task_submit",{"task_id":self.task},"vendor")
         detail=self.task_detail()
         self.assertEqual(detail["task"]["current_reviewer"],FIRST)

@@ -13,7 +13,12 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
   import {SupplierLanguage} from './SupplierLanguage';
   import AdminPortal from './AdminPortal';
   import TaskMaterials from './TaskMaterials';
+  import {LinkForm} from './Association';
   const root=createRoot(document.getElementById('root'));
+  window.singleWeight=lang=>root.render(<Context.Provider key={'link'+lang} value={{data:{user:{role:'supplier'}}}}>
+    <SupplierLanguage.Provider value={lang}><LinkForm item="P-1" task={{id:101}}
+      detail={{material:{id:'MAT1',state:'REVIEW'},links:[]}}/></SupplierLanguage.Provider>
+  </Context.Provider>);
   const tasks=Array.from({length:5},(_,i)=>({id:101+i,supplier:'S1',received:true,state:'OPEN',
     mpn:'M'+i,item:'P-'+(i+1),item_name:'Part '+(i+1),kind:'物料认证'}));
   window.show=(lang='zh',staff=false)=>{
@@ -29,6 +34,16 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
 const suppliers=Array.from({length:42},(_,i)=>({code:'QA-'+(i+100),name:(i<21?'Alpha':'Beta')+' '+i}));
 const btn=(root,name)=>root.getByRole('button',{name,exact:typeof name==='string'});
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function verifyWeight(page,lang) {
+  const weight=page.locator('.material-weight-field input');
+  const hint=page.locator('.material-weight-field small');
+  await hint.waitFor({state:'visible'});
+  assert.match(await hint.innerText(),lang==='en'?/within 5% of the actual item weight/:/重量之和.*不得超过 5%/);
+  assert.equal(await weight.getAttribute('aria-describedby'),await hint.getAttribute('id'));
+  const note=await hint.boundingBox(),input=await weight.boundingBox();
+  assert.ok(note.y>=input.y+input.height-1&&note.x+note.width<=page.viewportSize().width+1);
+  assert.equal(await hint.evaluate(el=>getComputedStyle(el).color),'rgb(180, 35, 24)');
+}
 
 async function run(){
   const browser=await chromium.launch({headless:true,channel:process.env.GPM_BROWSER_CHANNEL||undefined});
@@ -117,9 +132,14 @@ async function run(){
     assert.ok(await submit.isDisabled());
     for(const lang of ['zh','en']){
       await page.setViewportSize({width:lang==='en'?390:1280,height:860});
+      await page.evaluate(lang=>window.singleWeight(lang),lang);
+      await verifyWeight(page,lang);
+      await page.locator('.material-weight-field input').fill('0.125');
+      await page.locator('.material-weight-field input').fill('2');
       await page.evaluate(lang=>window.show(lang),lang);
       await page.locator('summary').filter({hasText:/批量关联|Link multiple/}).click();
       await page.getByRole('checkbox',{name:/MAT1/}).check();
+      await verifyWeight(page,lang);
       await page.locator('.grid input').first().fill('Shell');
       await page.locator('.grid input[type=number]').fill('1');
       await page.locator('summary').filter({hasText:/按物料描述|Create in bulk/}).click();

@@ -32,6 +32,7 @@ class A17MaterialReviewTest(WorkbenchCase):
         if train:
             self.post("/api/learning/attend",{},"vendor")
             self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(self.task)
         self.act("task_submit",{"task_id":self.task},"vendor")
         self.round=self.post("/api/reviews/start",{"task_id":self.task}).json["round_token"]
         self.path=f"/api/tasks/{self.task}/material-checks"

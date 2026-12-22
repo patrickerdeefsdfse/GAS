@@ -209,6 +209,11 @@ class TransportTests(TestCase):
         self.assertEqual(json.loads(args[2]), {"module":"query_pcn_env_impact", "user_code":"test-user",
                         "filters":[{"field":"create_time","operator":"between","value":["2026-10-01","now"]}],
                         "page":2, "page_size":50})
+        self.assertEqual(fetch_page(1,approval_only=True),[])
+        body=json.loads(http.return_value.request.call_args.args[2])
+        self.assertEqual(body["filters"],[
+            {"field":"create_time","operator":"between","value":["2026-10-01","now"]},
+            {"field":"flow_status","operator":"eq","value":"流程审批中"}])
         for status, body in [(302,b""), (500,b"SECRET"),(200,b"secret"), (200,b'{"code":false,"ObjectData":[]}'),
                              (200,b'{"code":1,"message":"SECRET"}')]:
             response.status,response.read.return_value=status,body

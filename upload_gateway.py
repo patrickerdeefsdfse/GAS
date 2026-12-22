@@ -13,7 +13,7 @@ TSD_MESSAGE = ("服务器收到的仍是公司加密文件，IP-guard 尚未放�
 _NATIVE = frozenset({
     "stage_material_pdf", "preview_supplier_report", "mineral_upload", "mineral_resource_upload",
     "mineral_unavailable", "mineral_dispute", "mineral_import_suppliers", "mineral_suppliers_preview",
-    "rd_import",
+    "rd_import", "upload_weighing_photo",
 })
 # Routes that also accept legacy JSON. Only these fields may refer to a file.
 _FIELDS = {

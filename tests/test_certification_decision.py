@@ -25,6 +25,7 @@ class CertificationDecisionTests(WorkbenchCase):
             self.act("link",self.link(path=usage_path),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(self.task)
         self.act("task_submit",{"task_id":self.task},"vendor")
 
     def read(self):

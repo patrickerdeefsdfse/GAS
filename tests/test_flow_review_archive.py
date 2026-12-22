@@ -50,6 +50,7 @@ class ReviewArchiveTest(WorkbenchCase):
         self.act("link",self.link(),"vendor")
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
+        self.upload_test_weight(task["task_id"])
         for _ in range(2):
             self.act("task_submit",{**task,"response":"第一版"},"vendor")
         self.post("/api/reviews/withdraw",task,"vendor")
@@ -78,6 +79,7 @@ class ReviewArchiveTest(WorkbenchCase):
         self.post("/api/learning/attend",{},"vendor")
         self.post("/api/learning/quiz",{"answers":[0,1,2]},"vendor")
         ref = {"task_id":task_id}
+        self.upload_test_weight(task_id)
         self.act("task_submit",ref,"vendor")
         path = f"/api/tasks/{task_id}"
         review = self.get(path+"/certification-review").json
