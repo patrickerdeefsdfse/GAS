@@ -10,7 +10,7 @@ const labels={code:'编码',company:'供应商名称',waiting:'待提交',overdu
   decided:'已首审',passed:'首次通过',returned:'首次驳回',late_rate:'待提交逾期率',pass_rate:'一次通过率',return_rate:'首审驳回率',
   vendor_code:'供应商编码',mid:'均质材料编码',version:'版本',report_kind:'报告类型',expires_on:'失效日期',days_left:'剩余天数',
   owner:'负责人',materials:'均质待审',tasks:'物料待审',pending:'合计待审',started:'已接手',reason:'首项核对提示',
-  category:'流程',revision:'版本',positions:'使用位置数',issues:'核对结果',material_name:'均质名称',rohs:'RoHS 失效日',msds:'MSDS 失效日',
+  category:'流程',revision:'版本',approved_at:'自动通过时间',positions:'使用位置数',issues:'核对结果',material_name:'均质名称',rohs:'RoHS 失效日',msds:'MSDS 失效日',
   day:'巡检日',alerts:'需关注',errors:'服务端错误',slow:'耗时 ≥ 2 秒',erp:'ERP 待核对行',requests:'应用请求量',
   label:'流程',automatic:'AI 通过',manual:'人工通过',rejected:'驳回',approved:'合计通过'};
 
@@ -64,19 +64,42 @@ function Health({check:c}){
 
 function Reviews({data:d}){
   const {navigate}=useApp();
+  const [check,setCheck]=useState(null);
+  const display=r=>({...r,category:r.subject==='material'?'均质材料':'物料',vendor_code:r.supplier});
+  async function inspect(row){
+    if(check?.busy)return;
+    setCheck({code:row.code,busy:true});
+    const args=new URLSearchParams({section:'review-check',subject:row.subject,ref:row.ref,revision:row.revision??''});
+    try{
+      const result=await api('/api/operations?'+args);
+      setCheck({code:row.code,...result});
+    }catch(e){setCheck({code:row.code,error:e.message});}
+  }
   return <>
     <p className="ops-stamp">通过和驳回按 {d.from_date} 至 {d.through_date} 的归档决定统计，含试点。待审数取当前状态。</p>
     <Metrics items={[[ '待审核',d.pending,'物料与均质材料'],['AI 自动通过',d.automatic,'通过总量 '+d.approved],
       ['AI 通过占比',d.auto_percent==null?null:d.auto_percent+'%','分母为全部通过记录'],
       ['平均通过用时',d.avg_hours==null?null:d.avg_hours+' 小时','本轮送审到通过 · '+d.timed+' 条']]} />
     <Panel title="审核结果"><Table rows={d.approvals_by_type} cols={['label','approved','automatic','manual','rejected']} columnLabels={labels} headerFilters={false}/></Panel>
+    <Panel title="AI 自动审核通过记录">
+      <p className="hint">仅统计已由系统正式通过的流程。可在「流程查询」按「审核方式」筛选，或在审核记录的「办理人」查看 AI 标记。</p>
+      {!d.automatic?<p>近 30 天没有自动通过记录。下方「逐单核对」可查看每项待审流程的具体原因。</p>:
+        <Table rows={(d.recent_automatic||[]).map(r=>({...display(r),approved_at:localMinute(r.approved_at)}))}
+          cols={['approved_at','code','category','revision','vendor_code']} columnLabels={labels} empty="暂无可显示的明细。"/>}
+      {d.automatic>50&&<p className="hint">此处展示最近 50 条。历史版本请在具体流程中查看审核归档。</p>}
+    </Panel>
     <Panel title="待审原因"><p className="hint">每单只显示当前首先需要核对的一项，按原件和送审版本作最终判定。</p>
       {d.reasons.length?<Bars rows={d.reasons} number={r=>r.count}/>:<p>目前没有待审物料和均质材料。</p>}
       <div className="actions"><Btn onClick={()=>navigate('待办任务')}>办理待审任务</Btn><Btn quiet onClick={()=>navigate('流程查询')}>查阅历史流程</Btn></div>
     </Panel>
     <Panel title="负责人工作量"><Table rows={d.owners} cols={['owner','materials','tasks','pending','started']} columnLabels={labels}/></Panel>
     <Panel title="逐单核对">{d.pending>d.cases.length&&<p className="hint">展示前 {d.cases.length} 条。全部记录请到待办任务查看。</p>}
-      <SearchTable rows={d.cases.map(r=>({...r,category:r.subject==='material'?'均质材料':'物料',vendor_code:r.supplier}))}
+      {check&&<div role="status" className="gap-note"><strong>{check.code} · 自动审核条件</strong>
+        {check.busy?' 正在核对…':check.error?<ErrorText error={check.error}/>:
+          check.status==='ELIGIBLE'?<p>当前符合自动审核条件，等待定时任务复核。检查不会签批流程。</p>:
+            <ul>{check.reasons.map((reason,i)=><li key={i}>{reason}</li>)}</ul>}</div>}
+      <SearchTable rows={d.cases.map(display)} actions={r=>r.ref&&
+        <Btn link disabled={check?.busy} onClick={()=>inspect(r)}>查看自动审核条件</Btn>}
         cols={['code','category','revision','vendor_code','owner','reason']} columnLabels={labels} searchPlaceholder="搜索编号、供应商编码、负责人或原因"/>
     </Panel>
   </>;

@@ -11,6 +11,27 @@ import sys
 from unicodedata import normalize
 
 
+def _numbered_page(text, index, total):
+    # Accept bilingual headers such as “第 1 页，共 8 页” and “Page No. 1 of 8”.
+    # Every explicit page/total pair, including duplicated headers, must agree.
+    pairs = re.findall(r"(?:\bPage(?:\s+No\.?)?\s*:?\s*|第\s*|[页頁][码碼]\s*:\s*)"
+                       r"(\d+)\s*(?:of|/|[页頁]\s*[,/]?\s*(?:总|總)?共)\s*(\d+)",
+                       normalize("NFKC",text),re.I)
+    return bool(pairs) and all((int(a),int(b))==(index,total) for a,b in pairs)
+
+
+def _accredited(text):
+    # Normalize full-width type, preserving the two required identifiers and
+    # their alphanumeric boundaries even in a Chinese sentence.
+    clean = normalize("NFKC",text)
+    return bool(re.search(r"(?<![a-z0-9_])ISO\s*/\s*IEC\s*17025(?![a-z0-9_])",clean,re.I)
+                and re.search(r"(?<![a-z0-9_])CNAS\s*L\s*\d{3,8}(?![a-z0-9_])",clean,re.I)
+                and not re.search(r"not\s+(?:\w+\s+){0,3}accredited|unaccredited|accreditation\s+(?:suspended|expired|withdrawn)|"
+                                  r"(?:未|不|无|非)[^\n。；;]{0,30}(?:认可|認可|CNAS|17025)|"
+                                  r"(?:暂停|撤销|中止|超出|不在).{0,10}(?:认可|認可)|(?:认可|認可).{0,8}(?:失效|过期|暂停|撤销)",
+                                  clean,re.I))
+
+
 def _read_pdf(kind):
     """Extract only the evidence needed here, in a resource-limited process."""
     if sys.platform != "win32":
@@ -36,9 +57,7 @@ def _read_pdf(kind):
         size += len(text)
         if size>500000 or not text.strip() or "\ufffd" in text:
             return
-        counts = re.findall(r"(?:\bPage\s*:?\s*|第\s*)(\d+)\s*(?:of|/|[页頁]\s*[,/]?\s*共)\s*(\d+)",
-                            normalize("NFKC",text),re.I)
-        if not counts or any((int(a),int(b))!=(i,len(pdf.pages)) for a,b in counts):
+        if not _numbered_page(text,i,len(pdf.pages)):
             return
         pages.append((i,text,text))
     result = dict(identity=text_identity(pages),pages=len(pages))
@@ -46,9 +65,7 @@ def _read_pdf(kind):
         result.update(dates=read_dates(pages),records=_extract([(i,text) for i,text,_ in pages]))
     else:
         text = "\n".join(p[1] for p in pages)
-        result["accredited"] = bool(re.search(r"\bISO\s*/\s*IEC\s*17025\b",text,re.I)
-                                    and re.search(r"\bCNAS\s*L\s*\d{3,8}\b",text,re.I)
-                                    and not re.search(r"not\s+(?:\w+\s+){0,3}accredited|unaccredited|accreditation\s+(?:suspended|expired|withdrawn)|未[获通]过?认可|不在认可范围|暂停认可|认可失效",text,re.I))
+        result["accredited"] = _accredited(text)
     print(json.dumps(result,ensure_ascii=True))
 
 
@@ -191,6 +208,17 @@ def supported_category(category):
     return a17_policy._key(category) in ("金属","不锈钢","玻璃","陶瓷","玻璃陶瓷","塑胶","橡胶","纸类","木材")
 
 
+def category_reason(category):
+    key = a17_policy._key(category)
+    if key == "表面金属镀层":
+        return "金属镀层须核实单独取样和六价铬检测单位，不可直接折算为 ppm"
+    if key in ("胶粘剂","胶水"):
+        return "胶粘剂须核实固化状态和实际使用形态是否与送检样品一致"
+    if key in ("油漆油墨","塑胶/油墨等"):
+        return "油漆油墨须核实涂层单独取样和最终测试形态"
+    return "请人工核对材料类别、实际用途和适用条款"
+
+
 def _screen(db,m,*,cache_only):
     mid,rev = m["id"],m["revision"]
     workflow.material_basics(m)
@@ -203,8 +231,7 @@ def _screen(db,m,*,cache_only):
     require(not gaps and versions=={COMPANY:"A18"} and [r[3] for r in rules]==a18_policy.company_standard()["rules"],
             "公司 A18 受控判据不完整")
     # Paper and wood still pass every A18 use, including the combined packaging limit.
-    require(supported_category(m["class"]),
-            "该类别的适用范围或最终测试形态需人工核对")
+    require(supported_category(m["class"]),category_reason(m["class"]))
     event = one(db,"""select * from flow_review_archive where subject='material' and ref=? and supplier=?
                       order by id desc limit 1""",mid,m["supplier"])
     require(event,"本轮没有供应商送审归档，请人工核对原件和填报内容")

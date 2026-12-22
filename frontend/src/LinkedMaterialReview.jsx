@@ -2,6 +2,7 @@ import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {api,taskFlowNumber} from './domain';
 import {Btn,ErrorText,useApp} from './ui';
 import {ReviewOwner,useReviewClaim} from './FlowReview';
+import IssuerCheckResult from './IssuerCheckResult';
 
 function heldByOther(stage,user) {
   return stage?.reviewer&&stage.reviewer!==user.name&&!stage.can_reassign;
@@ -80,8 +81,11 @@ export function LinkedMaterialDecision({intent,task,close,done}) {
       {loaded&&available&&<div className="actions">
         {['TEST','MSDS'].map(kind=>{
           const report=loaded.reports?.find(r=>r.revision===revision&&r.kind===kind);
-          return report&&<a key={kind} href={'/api/evidence/'+report.id+'?inline=1'} target="_blank" rel="noreferrer">
-            打开 {kind==='TEST'?'RoHS':'MSDS'} 原件</a>;
+          return report&&<React.Fragment key={kind}>
+            <a href={'/api/evidence/'+report.id+'?inline=1'} target="_blank" rel="noreferrer">
+              打开 {kind==='TEST'?'RoHS':'MSDS'} 原件</a>
+            {kind==='TEST'&&<span>二维码核验　<IssuerCheckResult result={report.issuer_check}/></span>}
+          </React.Fragment>;
         })}
       </div>}
       {reject&&<label>驳回意见<textarea required rows={4} maxLength={1000} value={reason} disabled={busy}

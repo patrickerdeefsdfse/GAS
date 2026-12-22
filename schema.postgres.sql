@@ -198,6 +198,16 @@ CREATE TABLE IF NOT EXISTS evidence_pdf_comparison(
     official_sha TEXT, reference TEXT NOT NULL, details TEXT NOT NULL,
     actor TEXT NOT NULL, created_at TEXT NOT NULL,
     PRIMARY KEY(evidence_id,sha,version));
+CREATE TABLE IF NOT EXISTS supplier_issuer_job(
+    supplier TEXT NOT NULL, sha TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL,
+    available_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, checked_at TEXT,
+    outcome TEXT, message TEXT, issuer TEXT, link_digest TEXT, official_sha TEXT, comparison TEXT,
+    PRIMARY KEY(supplier,sha));
+CREATE INDEX IF NOT EXISTS supplier_issuer_queue ON supplier_issuer_job(available_at) WHERE state<>'COMPLETE';
+CREATE TABLE IF NOT EXISTS supplier_issuer_target(
+    evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), supplier TEXT NOT NULL, sha TEXT NOT NULL,
+    FOREIGN KEY(supplier,sha) REFERENCES supplier_issuer_job(supplier,sha));
+CREATE INDEX IF NOT EXISTS supplier_issuer_target_report ON supplier_issuer_target(supplier,sha);
 CREATE TABLE IF NOT EXISTS evidence_issuer_lookup(
     evidence_id BIGINT NOT NULL REFERENCES evidence(id),sha TEXT NOT NULL,attempt INTEGER NOT NULL,
     status TEXT NOT NULL,message TEXT NOT NULL,issuer TEXT NOT NULL,checked_at TEXT NOT NULL,
@@ -245,6 +255,11 @@ CREATE TABLE IF NOT EXISTS supplier_suggestion(
     read_at TEXT, reader TEXT, UNIQUE(supplier,client_id));
 CREATE INDEX IF NOT EXISTS supplier_suggestion_unread ON supplier_suggestion(id) WHERE read_at IS NULL;
 CREATE INDEX IF NOT EXISTS supplier_suggestion_rate ON supplier_suggestion(supplier,created_at);
+CREATE TABLE IF NOT EXISTS supplier_suggestion_attachment(
+    suggestion_id BIGINT NOT NULL REFERENCES supplier_suggestion(id), position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 5),
+    filename TEXT NOT NULL, mime TEXT NOT NULL, sha TEXT NOT NULL CHECK(length(sha)=64),
+    byte_size INTEGER NOT NULL CHECK(byte_size BETWEEN 1 AND 10485760), content BYTEA NOT NULL,
+    PRIMARY KEY(suggestion_id,position));
 CREATE TABLE IF NOT EXISTS supplier_recovery_mailbox(supplier TEXT PRIMARY KEY,email TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS supplier_password_attempt(token TEXT PRIMARY KEY,owner TEXT NOT NULL,at_epoch BIGINT NOT NULL);
 CREATE INDEX IF NOT EXISTS supplier_password_owner ON supplier_password_attempt(owner,at_epoch);

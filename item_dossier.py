@@ -19,16 +19,21 @@ def filename_part(value, fallback):
     return text.encode("utf-8")[:125].decode("utf-8", "ignore").strip(" .") or fallback
 
 
-def dossier_sources(db, item):
-    return rows(db, """select distinct m.supplier as code,coalesce(s.name,m.supplier) as name
-                       from link l join material m on m.id=l.material
-                       left join supplier_master s on s.code=m.supplier
-                       where l.item=? and m.state<>'DELETED' order by code""", item)
+def dossier_sources(db, item, scope="all"):
+    # An ERP source without a material breakdown still needs a blank template.
+    # Do not infer suppliers from manufacturers, or drop historical material links.
+    sources=rows(db, """select x.code,coalesce(s.name,'') as name from (
+                        select supplier as code from relation where item=?
+                        union select m.supplier from link l join material m on m.id=l.material
+                            where l.item=? and m.state<>'DELETED') x
+                        left join supplier_master s on s.code=x.code where x.code<>'' order by x.code""",item,item)
+    return [s for s in sources if scope=="all" or
+            (item.startswith("QA-") or s["code"].startswith("QA-"))==(scope=="demo")]
 
 
 def published_materials(db, item, supplier, issues):
     catalog = catalog_links(db, item, supplier)
-    if catalog["total_g"] is None:
+    if catalog["links"] and catalog["total_g"] is None:
         issues.append("此供应商的物料拆分重量不完整，物料重量已留空。")
     positions = {}
     for link in catalog["links"]:
@@ -75,7 +80,7 @@ def attachment_refs(db, material, kind, issues):
                            order by f.slot""", material["id"], material["revision"], kind)
 
 
-def write_report_group(db, archive, materials, kind, issues):
+def write_report_group(db, archive, materials, kind, issues, folder=""):
     label = KINDS[kind]
     names = {}
     # Keep memory bounded by one PDF even when an item has many distinct reports.
@@ -107,26 +112,44 @@ def write_report_group(db, archive, materials, kind, issues):
             staging.seek(0)
             if len(names) == 1:
                 name = next(iter(names.values()))
-                with zipfile.ZipFile(staging) as group, group.open(name) as pdf, archive.open(name, "w") as dest:
+                with zipfile.ZipFile(staging) as group, group.open(name) as pdf, archive.open(folder+name, "w") as dest:
                     shutil.copyfileobj(pdf, dest)
             else:
-                with archive.open(GROUP_FILES[kind], "w", force_zip64=True) as dest:
+                with archive.open(folder+GROUP_FILES[kind], "w", force_zip64=True) as dest:
                     shutil.copyfileobj(staging, dest)
     prefix = GROUP_FILES[kind] + " / " if len(names) > 1 else ""
     for material in materials:
         material["attachment_names"][kind] = "\n".join(prefix + n for n in material["attachment_names"][kind])
 
 
-def dossier_package(db, item, materials, issues):
+def dossier_package(db, item, suppliers, issues, scope="all"):
     from item_workbook import item_workbook
+    from erp_item_profile import describe_items
+    from erp_catalog import _scope_filter
 
     stem = filename_part(item["code"], "物料")
+    describe_items(db,[item],_scope_filter("relations",scope,"r"))
     package = tempfile.TemporaryFile()
     try:
         with zipfile.ZipFile(package, "w") as archive:
-            for kind in KINDS:
-                write_report_group(db, archive, materials, kind, issues)
-            archive.writestr(stem + "-物料明细.xlsx", item_workbook(item, materials, issues))
+            for index,source in enumerate(suppliers or [{"code":"","name":""}],1):
+                supplier=source["code"]
+                folder=""
+                if len(suppliers)>1:
+                    # Ordinal prevents collisions between identifiers after filename cleanup.
+                    folder=f"{index:03d}-"+filename_part(supplier,"供应商")+"/"
+                notes=[]
+                materials=published_materials(db,item["code"],supplier,notes) if supplier else []
+                if materials:
+                    for kind in KINDS:
+                        write_report_group(db, archive, materials, kind, notes, folder)
+                else:
+                    if not supplier:
+                        notes.append("当前范围未找到供货关系或材料关联，请核对 ERP 供货来源。")
+                    notes.append("此料号尚无可导出的已发布均质材料。「物料明细」仅为待补模板，空白检测值不代表未检出或合规。")
+                profile={**item,"supplier_code":supplier,"supplier_name":source["name"]}
+                archive.writestr(folder+stem+"-物料明细.xlsx",item_workbook(profile,materials,notes))
+                issues.extend(notes)
         package.seek(0)
         return package, stem + "-环保资料.zip"
     except BaseException:

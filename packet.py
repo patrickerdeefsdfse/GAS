@@ -515,5 +515,12 @@ def save_packet(db, payload, user):
                       on conflict(material,revision) do update set fields=excluded.fields""",
                    (material,current["revision"],js(form)))
     result = {"material":material,"state":"REVIEW" if submit else "DRAFT","revision":current["revision"],"saved":True}
+    if not submit and user["role"]=="supplier" and payload.get("continue_editing") is True:
+        # Return the token for this write, never for a later concurrent edit.
+        from material_intake import file_history
+        result.update(draft_token=draft_token(db,current),draft_files=staged)
+        if payload.get("file_changes"):
+            result["additional_files"]=[r for r in file_history(db,material)
+                                        if r["revision"]==current["revision"] and r["slot"]!="primary"]
     db.execute("insert into request_receipt values(?,?,?,?)", (user["name"], request_id, digest, js(result)))
     return result

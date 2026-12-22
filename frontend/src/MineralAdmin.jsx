@@ -5,9 +5,7 @@ import {Panel,SupplierIdentity} from './ui';
 import {base,kinds,post,useOperation,useQuery} from './mineralUi';
 import {localMinute} from './domain';
 
-const uploadHint='普通文件可直接上传。企业加密文件请在授权电脑上通过公司安全网关上传。'+
-  (typeof window!=='undefined'&&window.location?.origin==='https://gpm.megmeet.com:7443'
-    ?'若仅开通 443，请先点左侧「内网文件上传 · 443」，在新页面重新选择文件。':'');
+const uploadHint='普通文件可直接上传。企业加密文件请在授权电脑上通过公司安全网关上传。';
 
 export function Feedback({value}){
   return value?<p className={value.error?'error':'hint'} role={value.error?'alert':'status'}>{value.text}</p>:null;

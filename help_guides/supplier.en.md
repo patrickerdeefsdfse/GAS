@@ -41,7 +41,7 @@ Your first sign-in opens **Account**. **Confirm the three contacts after saving 
 
 ## Home, announcements and language
 
-Keywords: home, language, announcements, pending tasks, contacts, training, feedback, suggestions
+Keywords: home, language, announcements, pending tasks, contacts, training, feedback, suggestions, screenshots, attachments
 
 ### Find work on Home
 
@@ -52,8 +52,11 @@ Keywords: home, language, announcements, pending tasks, contacts, training, feed
 ### Send feedback
 
 1. After confirming your contacts for the first time, select **Feedback** in the sidebar. Choose **Platform**, **Environmental management** or **Other**.
-2. Describe the issue or suggestion in up to 1,000 characters and select **Send feedback**. Omit passwords, verification codes and confidential data.
-3. Each supplier can send up to 5 messages per hour and 20 in 24 hours. If you reach the limit, keep the form open and try again later.
+2. Describe the issue or suggestion in up to 1,000 characters. You can paste a screenshot into the text box or select **Add files**.
+3. Attach up to 5 JPG, PNG, WebP, PDF, DOCX or XLSX files. Each file can be up to 10 MB, with a combined limit of 24 MB.
+4. Check that the message and files contain no passwords, verification codes or confidential data. Select **Send feedback**.
+
+> Each supplier can send up to 5 messages per hour and 20 in 24 hours. If you reach the limit, keep the form open and try again later.
 
 ### Before your first certification
 
@@ -118,7 +121,7 @@ Open **Materials → New Homogeneous Material**.
 
 1. Under **Basic Information**, enter the material name, category, model and material supplier. Your account supplies the reporting supplier.
 2. Open the composition and MSDS section and the test report section. Upload originals and verify the results.
-3. Select **Save Draft** and wait for confirmation before leaving. Reopen the draft with **Edit** in **Material Library**.
+3. Select **Save Draft**. After confirmation, you can keep working on the same page. To return later, select **Edit** in **Material Library**. Saving a draft does not submit it for review.
 
 > Save new files, AI results and manual edits before signing out. If recognition is still running, the draft retains the file and values available when you save.
 
@@ -167,6 +170,11 @@ Keywords: RoHS, ten results, PDF, report number, sample, laboratory, date, ND, N
 3. Select the sample you are declaring. Open the source pages and verify the report number, effective date, laboratory and results.
 4. For halogen and REACH, check the original conclusion. Search the list by substance or CAS number.
 
+### Check the RoHS report QR code
+
+- After you upload or replace the primary RoHS PDF, look for **QR check**. GPM contacts supported issuers automatically without sending them your PDF. You can keep filling in the form while you wait.
+- GPM verifies the report automatically only when it matches the official original obtained from the issuer. If the issuer requires a login or CAPTCHA, or GPM cannot get the original, a reviewer checks the report. You still need to submit the material for review.
+
 ### Check the results
 
 - The ten RoHS readings, halogen and SVHC fields start blank. Fill gaps from the original. Leave individual values blank if a supplemental report gives only an overall conclusion.
@@ -213,11 +221,14 @@ Update expired reports first. Check **Target tasks** and confirm the links.
 
 ## Submit an item certification
 
-Keywords: submit certification, review, missing weight, material status, certification notes
+Keywords: submit certification, review, missing weight, material status, certification notes, item weighing photo, upload weighing photo
 
 1. Select **Submit Material for Review** on each material form. Saving a draft alone leaves it unsubmitted.
-2. Return to the item certification. Check the materials, reports, locations and weights.
-3. Enter your certification notes and select **Submit Certification for Review**. Confirm the new status in **Workflow Search**.
+2. Check the materials, reports and locations. The sum of all material weights must be within 5% of the measured item weight.
+3. Select **Upload Weighing Photo** next to **Item Weight**. Each task requires one clear photo showing the item and scale reading. Use JPG, PNG or WebP up to 10 MB and 25 megapixels.
+4. Once the filename appears, add your notes and select **Submit Certification for Review**. Confirm the new status in **Workflow Search**.
+
+> Copying a structure does not copy the photo. Use **Replace Weighing Photo** to change it before submission. Check the photo again if you resubmit a returned task.
 
 ### If submission is blocked
 

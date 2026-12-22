@@ -30,6 +30,19 @@ export function supplierPendingCount({user,tasks=[],materials=[],mineral_pending
   return tasks.filter(mine).length+materials.filter(mine).length+Number(mineral_pending_count);
 }
 
+// Use the active round's assignment, including owners who have not started yet.
+// can_reassign is set by the server only when that owner is no longer eligible.
+export function isStaffPending(row,user) {
+  return row.state==='REVIEW'&&(!row.current_reviewer||row.current_reviewer===user.name||row.can_reassign===true);
+}
+
+export function staffPending({user,tasks=[],materials=[],mineral_review_count=0}) {
+  const visible=row=>isStaffPending(row,user);
+  const itemTasks=tasks.filter(visible),materialTasks=materials.filter(visible);
+  // Mineral investigations have no individual reviewer and stay shared.
+  return {tasks:itemTasks,materials:materialTasks,total:itemTasks.length+materialTasks.length+Number(mineral_review_count)};
+}
+
 export const labels = {
   id:'编号',code:'物料编码',item:'物料编码',name:'名称',supplier:'供应商',class:terms.materialCategory,state:'状态',revision:'版本',
   material:terms.materialCode,model:terms.materialModel,maker:terms.materialSupplier,description:'物料描述',mpn:'厂家型号',brand:'品牌',

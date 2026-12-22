@@ -15,7 +15,7 @@ const files=buildSync({stdin:{resolveDir:path.resolve(__dirname,'../../frontend/
   window.show=role=>{
     const data={user:{role,name:'QA',supplier:'QA-1'},today:'2026-12-17',
       tasks:[{...vendor,id:41,kind:'首次认证',state:'CLOSED'},{...vendor,id:42,kind:'环保调查',state:'CLOSED'}],
-      materials:[entry('MAT-202612160004','PUBLISHED',2,[1]),
+      materials:[{...entry('MAT-202612160004','PUBLISHED',2,[1]),approved_by:'automatic'},
         entry('MAT-REVIEW','REVIEW',11,[10,2,1]),
         {...entry('MAT-RETURN','DRAFT',3,[2,1]),returned:true,review_note:'Check sample'},
         entry('MAT-OTHER','PUBLISHED',1,[])]};
@@ -45,6 +45,14 @@ const files=buildSync({stdin:{resolveDir:path.resolve(__dirname,'../../frontend/
         return rs.filter(r=>field(r,'flow_id')===id).map(r=>[field(r,'status_name'),field(r,'revision')]);
       },id);
       assert.equal(await rows.count(),8);
+      const channel=page.getByRole('combobox',{name:'审核方式',exact:true});
+      if(role==='reviewer'){
+        await channel.selectOption('AI 自动审核');
+        await page.locator('.table-count').getByText('共 1 条',{exact:true}).waitFor();
+        assert.equal(await rows.locator('.gpm-automatic-review').count(),1);
+        await channel.selectOption('');
+        await page.locator('.table-count').getByText('共 8 条',{exact:true}).waitFor();
+      }else assert.equal(await channel.count(),0);
       assert.deepEqual(await versions('MAT-REVIEW'),[['待审核','11'],['通过','10']]);
       assert.deepEqual(await versions('MAT-RETURN'),[['驳回','3'],['通过','2']]);
       assert.deepEqual(await versions('MAT-OTHER'),[['通过','1']]);
@@ -59,6 +67,7 @@ const files=buildSync({stdin:{resolveDir:path.resolve(__dirname,'../../frontend/
       const csv=await require('node:stream/consumers').text(stream);
       assert.equal(csv.split('MAT-202612160004').length-1,1);
       assert.match(csv,/"2"/);
+      assert.equal(csv.includes('AI 自动审核'),role==='reviewer');
       assert.deepEqual(errors,[]);
       await page.close();
     }

@@ -19,6 +19,26 @@ class ReviewInsightsTests(DatabaseCase):
         super().setUp()
         initialize(self.database)
 
+    def test_approved_only_and_exact_version(self):
+        from review_insights import annotate_approvals
+        tasks=[dict(id=i,state='CLOSED',supplier='S',kind='首次认证') for i in range(1,4)]
+        older=dict(revision=1)
+        materials=[dict(id='M',revision=2,state='REVIEW',supplier='S',published_flows=[older]),
+                   dict(id='X',revision=2,state='PUBLISHED',supplier='S'),
+                   dict(id='Y',revision=2,state='PUBLISHED',supplier='OTHER')]
+        date='2026-12-21T10:00:00+00:00'
+        with closing(connect(self.database)) as db,db:
+            for name in ('M','X','Y'):
+                archive(db,name,'approve',date,'GPM自动审核',revision=1 if name!='Y' else 2)
+            archive(db,'1','approve',date,'GPM自动审核',subject='task',revision=None)
+            archive(db,'2','approve',date,'review',subject='task',revision=None)
+            archive(db,'3','submit',date,'GPM自动审核',subject='task',revision=None)
+            annotate_approvals(db,tasks,materials)
+            self.assertEqual([t.get('approved_by') for t in tasks],['automatic','manual',None])
+            self.assertEqual(older['approved_by'],'automatic')
+            self.assertFalse(any('approved_by' in r for r in materials))
+            self.assertEqual(len(summary(db,"2026-12-21")['recent_automatic']),4)
+
     def test_beijing_window_and_immediately_preceding_round_only(self):
         with closing(connect(self.database)) as db, db:
             archive(db,"M","approve","2026-11-21T15:59:59+00:00")

@@ -37,7 +37,9 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const page=await browser.newPage(),errors=[],posts=[],queries=[],reads=[];
     const supplier='QA-01',supplier_name='测试供应商',created_at='2026-12-18T01:30:00+00:00';
     const messages=['请增加环保示例\n<b>保留原文</b>','Improve instructions'];
-    const rows=[];
+    const rows=[],uploads=[];
+    const png={name:'screen.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64')};
+    const doc={name:'note.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 test fixture')};
     page.setDefaultTimeout(5000);
     page.on('pageerror',err=>errors.push(err.message));
     await page.route('**/*',route=>{
@@ -46,6 +48,12 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       const send=json=>route.fulfill({json});
       if(p==='/api/catalog/supplier-names')return send({names:{[supplier]:supplier_name}});
       if(p==='/api/supplier/suggestions'&&req.method()==='POST'){
+        if(req.headers()['content-type']?.startsWith('multipart/form-data')){
+          uploads.push({url,raw:req.postDataBuffer()});
+          rows.push({id:3,supplier,supplier_name,created_at,read_at:null,body:'截图与说明',category:'platform',
+            attachments:[png,doc].map((file,i)=>({position:i+1,filename:file.name,mime:file.mimeType,size:file.buffer.length}))});
+          return send({id:3});
+        }
         const payload=req.postDataJSON();
         posts.push(payload);
         if(posts.length===1)return route.fulfill({status:503,json:{error:'稍后重试'}});
@@ -68,6 +76,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         rows[0].read_at=created_at;
         return send({ok:true});
       }
+      if(p==='/api/admin/suggestions/3/attachments/1'&&url.searchParams.get('preview')==='1')
+        return route.fulfill({contentType:'image/png',body:png.buffer});
       errors.push(p);
       return route.abort();
     });
@@ -158,7 +168,42 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await state('全部 2').waitFor();
     assert.equal(await inbox.locator('.suggestion-new').count(),1);
 
-    // The employee shortcut forwards just the selected menu, never URL parameters or fragments.
+    await load('supplier');
+    await button(page,'建议和意见').click();
+    await dialog.getByLabel('建议内容').fill('截图与说明');
+    const picker=dialog.locator('input[type=file]');
+    await picker.setInputFiles({...png,name:'bad.gif'});
+    await dialog.getByRole('alert').waitFor();
+    await picker.setInputFiles(Array(6).fill(png));
+    await dialog.getByText(/附件不能为空/).waitFor();
+    await picker.setInputFiles([png,doc]);
+    await button(dialog,'移除 note.pdf').click();
+    await button(dialog,'移除 screen.png').click();
+    await dialog.getByLabel('建议内容').evaluate((node,bytes)=>{
+      const data=new DataTransfer();
+      data.items.add(new File([new Uint8Array(bytes)],'screen.png',{type:'image/png'}));
+      node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,clipboardData:data}));
+    },Array.from(png.buffer));
+    await button(dialog,'移除 screen.png').waitFor();
+    await picker.setInputFiles(doc);
+    await button(dialog,'提交建议').click();
+    await dialog.getByRole('status').waitFor();
+    assert.equal(uploads.length,1);
+    const {url,raw}=uploads[0];
+    assert.deepEqual(url.searchParams.getAll('filename'),[png.name,doc.name]);
+    assert.deepEqual(url.searchParams.getAll('size'),[png,doc].map(file=>String(file.buffer.length)));
+    assert.ok(raw.includes(png.buffer)&&raw.includes(doc.buffer)&&raw.includes('截图与说明'));
+    assert.equal(raw.toString().match(/name="file"/g).length,2);
+    await load('reviewer');
+    await button(page,'供应商建议').click();
+    await inbox.getByRole('row').filter({hasText:'截图与说明'}).getByText('查看详情').click();
+    const preview=dialog.locator('img');
+    await preview.waitFor();
+    assert.equal(await preview.getAttribute('src'),'/api/admin/suggestions/3/attachments/1?preview=1');
+    assert.deepEqual(await dialog.locator('a[download]').evaluateAll(links=>links.map(a=>a.pathname)),
+      ['/api/admin/suggestions/3/attachments/1','/api/admin/suggestions/3/attachments/2']);
+
+    // No employee navigation should suggest switching to a different upload port.
     // Fulfil all navigations locally and keep the browser offline even if a route is missed.
     await page.context().setOffline(true);
     const internal='https://gpm.megmeet.com',external=internal+':7443';
@@ -166,21 +211,18 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       await load(role,1280,origin);
       assert.equal(await page.locator('nav a.internal-upload-link').count(),0,role+' '+origin);
     }
-    async function checkShortcut(menu){
-      const link=page.getByRole('link',{name:'内网文件上传 · 443',exact:true});
-      await link.waitFor();
-      assert.equal(await link.getAttribute('href'),internal+'/?page='+encodeURIComponent(menu));
-      assert.equal(await link.getAttribute('target'),'_blank');
-      assert.deepEqual((await link.getAttribute('rel')).split(/\s+/).sort(),['noopener','noreferrer']);
+    async function checkNoShortcut(){
+      assert.equal(await page.locator('nav a.internal-upload-link').count(),0);
+      assert.equal(await page.getByRole('link',{name:/内网文件上传/}).count(),0);
     }
     await load('reviewer&page=old&code=fixture&state=example#test',1280,external);
-    await checkShortcut('工作台');
+    await checkNoShortcut();
     await button(page,'冲突矿产调查').click();
-    await checkShortcut('冲突矿产调查');
+    await checkNoShortcut();
     await page.setViewportSize({width:360,height:760});
     await page.locator('.menu-opener').click();
-    await checkShortcut('冲突矿产调查');
+    await checkNoShortcut();
     assert.deepEqual(errors,[]);
-    console.log('Supplier feedback, staff inbox and employee upload shortcut passed');
+    console.log('Supplier feedback, staff inbox and navigation without upload shortcut passed');
   }finally{await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

@@ -39,6 +39,27 @@ class IncompleteSupplierPacketTest(WorkbenchCase):
         self.assertIn("材料类别",self.act("material_packet",{**updated,"request_id":"send","draft_token":reopened["draft_token"],
                       "submit":True},"vendor",400)["error"])
 
+    def test_continue_created_packet_save_twice_then_submit_same_material(self):
+        self.act("chemical",{"cas":CAS,"name":"测试铅"})
+        parts=[{"cas":CAS,"percent":"100"}]
+        uploads=[{"kind":kind,"filename":kind+".pdf","data":base64.b64encode(pdf_fixture("QA-"+kind)).decode()}
+                 for kind in ("TEST","MSDS")]
+        draft=dict(components=parts,draft_fields={"components":parts},continue_editing=True)
+        first=self.act("material_packet",self.packet("create",**draft,draft_uploads=uploads),"vendor")
+        identity={"material":first["material"],"revision":first["revision"]}
+        second_payload=self.packet("edit",**identity,**draft,name="新名称",draft_token=first["draft_token"])
+        second=self.act("material_packet",second_payload,"vendor")
+        self.assertEqual(second,self.act("material_packet",second_payload,"vendor"))
+        self.assertEqual(first["draft_files"],second["draft_files"])
+        self.assertNotEqual(first["draft_token"],second["draft_token"])
+        self.assertIn("其他窗口",self.act("material_packet",{**second_payload,"request_id":"stale"},"vendor",400)["error"])
+        reports=[{"kind":kind,"issued":date.today().isoformat(),"draft_source_sha":file["sha"],"values":{}}
+                 for kind,file in second["draft_files"].items()]
+        next(r for r in reports if r["kind"]=="TEST").update(number="QA-TEST",values=dict.fromkeys(ROHS_KEYS,"ND"))
+        sent=self.act("material_packet",self.packet("send",**identity,name="新名称",components=parts,
+                      draft_token=second["draft_token"],reports=reports,submit=True),"vendor")
+        self.assertEqual((sent["material"],sent["state"]),(first["material"],"REVIEW"))
+
     def test_production_supplier_can_defer_class_but_cannot_save_an_invalid_choice(self):
         user={"role":"supplier","supplier":SUPPLIER,"name":"vendor","require_rohs10":True}
         with closing(connect(self.database)) as db:

@@ -1,9 +1,11 @@
 """Supplier feedback HTTP contract, using synthetic accounts only."""
+import io
 import json
+import zipfile
 from unittest.mock import patch
 from contextlib import closing
 
-from test_workflows import HEADERS, SUPPLIER, WorkbenchCase
+from test_workflows import HEADERS, SUPPLIER, WorkbenchCase, pdf_fixture
 from core import connect, one, rows
 
 
@@ -18,6 +20,62 @@ class SupplierSuggestionTests(WorkbenchCase):
 
     def inbox(self, **query):
         return self.get(INBOX, query).get_json()
+
+    def attach(self,files,status=200,user="vendor",**fields):
+        body={**SUGGESTION,**fields,"file":[(io.BytesIO(raw),name) for name,raw in files]}
+        response=self.clients[user].post(SUBMIT,data=body,headers=HEADERS)
+        self.assertEqual(response.status_code,status,response.get_json(silent=True))
+        return response.json
+
+    def test_multiple_attachments_permissions_integrity_and_retries(self):
+        from PIL import Image
+        from openpyxl import Workbook
+        picture,excel,doc=io.BytesIO(),io.BytesIO(),io.BytesIO()
+        with Image.new("RGB",(12,12),"blue") as img:
+            img.save(picture,"PNG")
+        book=Workbook()
+        book.active["A1"]="Feedback"
+        book.save(excel)
+        with zipfile.ZipFile(doc,"w") as z:
+            z.writestr("[Content_Types].xml",'<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+            z.writestr("word/document.xml",'<document xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><body/></document>')
+        files=[("截图.png",picture.getvalue()),("report.pdf",pdf_fixture("QA")),("反馈.xlsx",excel.getvalue()),("note.docx",doc.getvalue())]
+        self.attach(files,status=403,user="review")
+        result=self.attach(files)
+        ident=result["id"]
+        self.assertEqual(self.attach(files),result)
+        self.attach(files[::-1],status=409)
+        self.attach([("截图.png",picture.getvalue()),("report.pdf",pdf_fixture("OTHER")),*files[2:]],status=409)
+        self.submit(status=409)
+        record,=self.inbox()["items"]
+        self.assertEqual([a["filename"] for a in record["attachments"]],[name for name,_ in files])
+        self.assertTrue(all("content" not in a and "sha" not in a for a in record["attachments"]))
+        path=f"{INBOX}/{ident}/attachments/"
+        for i,(_,raw) in enumerate(files,1):
+            response=self.get(path+str(i))
+            self.assertEqual(response.data,raw)
+            self.assertIn("attachment",response.headers["Content-Disposition"])
+            preview=self.get(path+str(i),{"preview":"1"})
+            self.assertIn("inline" if i==1 else "attachment",preview.headers["Content-Disposition"])
+        self.assertEqual(self.inbox()["counts"]["unread"],1)
+        for user in ("vendor","other","erp"):
+            self.get(path+"1",user=user,status=403)
+        self.get(path+"5",status=404)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update supplier_suggestion_attachment set content=? where position=1",(b"changed",))
+        self.get(path+"1",status=409)
+
+    def test_malformed_files_do_not_create_a_partial_suggestion(self):
+        good=("valid.pdf",pdf_fixture("TEST"))
+        for file in (("fake.png",b"garbage"),("wrong.pdf",b"%PDF-1.7"),("bad.xlsx",b"PK"),
+                     ("empty.docx",b""),("bad.docx",b"data"),("code.exe",b"bad"),
+                     ("too-big.jpg",b"0"*(10*1024*1024+1)),("../file.pdf",good[1])):
+            self.attach([file],status=400)
+        self.attach([good]*6,status=400)
+        self.attach([good,("invalid.jpg",b"fake")],status=400)
+        self.attach([("protected.png",b"%TSD-Header-###%01")],status=422)
+        self.submit(status=400,attachments=[{"data":"xx"}])
+        self.assertEqual(self.inbox()["total"],0)
 
     def test_permissions_and_request_header(self):
         anonymous = self.app.test_client()

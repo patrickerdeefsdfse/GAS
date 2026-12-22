@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from core import connect
 from erp_catalog import page
 from erp_legacy_bom import PROJECT
+from erp_record_details import store_reference
 from test_workflows import WorkbenchCase
 
 
@@ -51,6 +52,48 @@ class ItemLinksTest(WorkbenchCase):
                 self.assertEqual(self.boms(code, scope=scope)["total"], count)
         self.assertEqual(self.items(page=2, limit=1)["rows"][0]["code"], "B")
         self.assertEqual(self.items(page=2, limit=100)["rows"], [])
+
+    def test_profile_reports_current_makers_without_inventing_supplier(self):
+        with closing(connect(self.database)) as db, db:
+            store_reference(db,"items","E",{"item":"E","details":{"english_name":"Fuse","remark1":"RoHS2.0",
+                "remark2":"internal only","category_name":"定制件","status_code":"2"}})
+            store_reference(db,"manufacturers",("E","X","01"),{"item":"E","manufacturer_code":"X",
+                "manufacturer_name":"厂商甲","model_name":"MODEL X","model_code":"01","active":True})
+        result=self.items(profile="1",q="E",scope="formal")["rows"][0]
+        self.assertEqual((result["english_name"],result["environment"],result["erp_status"]),("Fuse","RoHS2.0","2"))
+        self.assertEqual((result["relation_count"],result["maker_count"],result["brand"],result["model_name"]),
+                         (0,1,"厂商甲","MODEL X"))
+        self.assertNotIn("internal only",str(result))
+        self.get("/api/catalog/items",{"links":"1","profile":"1"},user="vendor",status=403)
+        self.get("/api/catalog/relations",{"profile":"1"},status=400)
+
+    def test_profile_exact_source_and_latest_non_survey_flow(self):
+        with closing(connect(self.database)) as db, db:
+            store_reference(db,"sources",("A","S01","M-1","Brand"),{"item":"A","details":{
+                "model_name":"Clean model","is_default":True,"manufacturer_code":"X","model_code":"07"}})
+            store_reference(db,"manufacturers",("A","X","07"),{"item":"A","manufacturer_code":"X",
+                "model_code":"07","manufacturer_name":"原厂甲","active":True})
+            db.executemany("""insert into task(id,item,supplier,kind,mpn,brand,state)
+                values(?,'A','S01',?,'M-1',?,?)""",[(801,"首次认证","Brand","CLOSED"),
+                (802,"变更重认证","Brand","REVIEW"),(803,"环保调查","Brand","OPEN"),(804,"首次认证","Other","REVIEW")])
+            db.execute("insert into task_flow_number(task_id,flow_no) values(802,'PN-202612220001')")
+        first,second=self.get("/api/catalog/relations",{"profile":"1","scope":"formal","item":"A"}).json["rows"]
+        self.assertEqual((first["task_id"],first["flow_no"],first["task_status"]),(802,"PN-202612220001","REVIEW"))
+        self.assertEqual((first["supplier_name"],first["manufacturer_name"],first["model_name"],first["is_default"]),
+                         ("合成电子","原厂甲","Clean model",True))
+        self.assertNotIn("task_id",second)
+
+    def test_current_explicit_parent_can_differ_from_bom_number(self):
+        with closing(connect(self.database)) as db, db:
+            for project,code in (("Project","C"),("QA-Lab","Z")):
+                db.execute("insert into erp_bom_snapshot(project,bom,version,source_version,digest) values(?,?,'R',2,'x')",(project,code))
+                store_reference(db,"bom",(project,code),{"project":project,"bom":code,"source_version":2,"details":{"parent_item":"E"}})
+        self.assertEqual(self.boms("E",profile="1",scope="formal")["rows"],[{"project":"Project","bom":"C","is_parent":1}])
+        self.assertEqual(self.boms("E",profile="1",scope="demo")["total"],1)
+        records=self.items(profile="1",q="Project",lookup="bom",scope="formal")["rows"]
+        self.assertEqual([r["code"] for r in records],["A","B","E"])
+        self.assertEqual(records[-1]["bom_count"],1)
+        self.assertNotIn("QA-Only",str(records))
 
     def test_bom_roles_deduplication_and_combined_filters(self):
         detail = self.boms("A", scope="formal")

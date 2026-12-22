@@ -3,8 +3,35 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 
 import flow_review
-from core import rows
-from material_auto import ACTOR, supported_category
+from core import one, require, rows
+from material_auto import ACTOR, category_reason, supported_category
+
+
+def annotate_approvals(db, tasks, materials):
+    """Employee overview: bind a decision to the exact supplier, subject and approved version.
+
+    Never classify a suggestion, an assignment or a missing historical event as a decision.
+    Only the newest past publication is displayed while a replacement is being prepared.
+    """
+    targets = {"task":{}, "material":{}}
+    for task in tasks:
+        if task["state"] == "CLOSED" and task["kind"] != "环保调查":
+            targets["task"][str(task["id"]),task["supplier"],None] = task
+    for material in materials:
+        shown = material if material["state"] == "PUBLISHED" else next(iter(material.get("published_flows", ())),None)
+        if shown:
+            targets["material"][material["id"],material["supplier"],shown["revision"]] = shown
+    for subject, group in targets.items():
+        refs = [k[0] for k in group]
+        for offset in range(0,len(refs),400):
+            batch = refs[offset:offset+400]
+            marks = ",".join("?" for _ in batch)
+            for row in db.execute(f"""select ref,supplier,revision,actor from flow_review_archive
+                       where subject=? and ref in ({marks}) and action='approve' order by id""",
+                       (subject,*batch)):
+                target = group.get((row["ref"],row["supplier"],row["revision"]))
+                if target is not None and row["actor"]:
+                    target["approved_by"] = "automatic" if row["actor"] == ACTOR else "manual"
 
 
 def _history(db, today):
@@ -17,7 +44,8 @@ def _history(db, today):
     groups = {key: dict(subject=key, label=label, approved=0, automatic=0, manual=0, rejected=0)
               for key, label in (("material", "均质材料"), ("task", "物料"))}
     seconds = timed = 0
-    for row in db.execute("""select a.subject,a.action,a.actor,a.captured_at,
+    recent = []
+    for row in db.execute("""select a.subject,a.action,a.actor,a.captured_at,a.ref,a.supplier,
                p.action as previous,p.captured_at as submitted,a.revision,p.revision as preceding_revision
           from flow_review_archive a
           left join flow_review_archive p on p.id=(
@@ -25,13 +53,17 @@ def _history(db, today):
               where b.subject=a.subject and b.ref=a.ref and b.supplier=a.supplier and b.id<a.id
               order by b.id desc limit 1)
           where a.subject in ('material','task') and a.action in ('approve','reject')
-          and a.captured_at>=? and a.captured_at<?""", (utc(start), utc(today+timedelta(days=1)))):
+          and a.captured_at>=? and a.captured_at<? order by a.captured_at desc,a.id desc""",
+          (utc(start), utc(today+timedelta(days=1)))):
         group = groups[row["subject"]]
         if row["action"] == "reject":
             group["rejected"] += 1
             continue
         group["approved"] += 1
         group["automatic" if row["actor"] == ACTOR else "manual"] += 1
+        if row["actor"] == ACTOR and len(recent)<50:
+            recent.append(dict(subject=row["subject"],code=row["ref"],supplier=row["supplier"],
+                               revision=row["revision"],approved_at=row["captured_at"]))
         if row["previous"] != "submit" or row["preceding_revision"] != row["revision"]:
             continue
         try:
@@ -42,7 +74,14 @@ def _history(db, today):
             timed += 1
             seconds += delta.total_seconds()
     totals = {k:sum(g[k] for g in groups.values()) for k in ("approved","automatic","manual","rejected")}
-    return dict(**totals, from_date=start.isoformat(), through_date=today.isoformat(),
+    pending_codes = {int(r["code"]):r for r in recent if r["subject"]=="task" and r["code"].isascii()
+                     and r["code"].isdigit() and len(r["code"])<=19 and int(r["code"])<2**63}
+    if pending_codes:
+        marks = ",".join("?" for _ in pending_codes)
+        for num in db.execute(f"select task_id,flow_no from task_flow_number where task_id in ({marks})",
+                              tuple(pending_codes)):
+            pending_codes[num["task_id"]]["code"] = num["flow_no"]
+    return dict(**totals, recent_automatic=recent,from_date=start.isoformat(), through_date=today.isoformat(),
                 auto_percent=round(totals["automatic"]*100/totals["approved"],1) if totals["approved"] else None,
                 avg_hours=round(seconds/(3600*timed),2) if timed else None, timed=timed,
                 approvals_by_type=list(groups.values()))
@@ -86,6 +125,8 @@ def _hint(row):
         return "员工已开始审核"
     if not row["round_exists"]:
         return "待核对送审轮次"
+    if row["subject"] == "material" and not supported_category(row["class"]):
+        return category_reason(row["class"])
     if row["action"] != "submit" or row.get("submitted_revision") != row.get("revision"):
         return "缺少本轮送审归档"
     if row["subject"] == "task":
@@ -96,8 +137,6 @@ def _hint(row):
         if row["confirmed"] != row["linked"]:
             return "待核实均质材料状态或关联版本"
     else:
-        if not supported_category(row["class"]):
-            return "类别或测试形态需人工核对"
         if not row["report"]:
             return "缺少本版 RoHS 报告"
         if row["claimed"]:
@@ -107,6 +146,25 @@ def _hint(row):
         if not row["has_reading"]:
             return "缺少 RoHS 识别记录"
     return "需查看流程核实其余审核条件"
+
+
+def check_pending(db, subject, ref, revision):
+    """On-demand only. Recheck one pending case without taking ownership or applying a decision."""
+    require(subject in ("material","task") and 0 < len(ref) <= 160 and "\0" not in ref,"请指定待审核流程")
+    if subject == "material":
+        from material_auto import review_material
+        row = one(db,"select revision from material where id=? and state='REVIEW'",ref)
+        require(row and str(row["revision"])==revision,"均质材料已更新，请刷新待审列表")
+        decision = review_material(db,ref,apply=False)
+    else:
+        from certification_auto import review_one
+        require(ref.isascii() and ref.isdigit() and len(ref)<=19 and 0<int(ref)<2**63,"物料流程编号无效")
+        decision = review_one(db,int(ref),apply=False)
+    status = decision["status"]
+    reasons = decision.get("reasons") or []
+    if status == "SKIPPED" and not reasons:
+        reasons = ["审核轮次已变化、已由员工接手或已不在待审核状态，请刷新列表。"]
+    return dict(status=status,reasons=reasons)
 
 
 def summary(db, today):
@@ -134,7 +192,7 @@ def summary(db, today):
         workload["pending"] += 1
         workload["started"] += int(row["started"])
         if len(cases) < 100:
-            cases.append(dict(subject=row["subject"],code=row.get("flow_no") or str(row["id"]),
+            cases.append(dict(subject=row["subject"],ref=str(row["id"]),code=row.get("flow_no") or str(row["id"]),
                               supplier=row["supplier"],revision=row.get("revision"),owner=owner,reason=reason))
     return dict(**history,pending=len(waiting),cases=cases,
                 owners=sorted(owners.values(),key=lambda x:(-x["pending"],x["owner"])),

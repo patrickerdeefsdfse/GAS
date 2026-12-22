@@ -1,6 +1,6 @@
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {useSupplierText} from './SupplierLanguage';
-import {pageTitle,supplierPendingCount,terms} from './domain';
+import {pageTitle,staffPending,supplierPendingCount,terms} from './domain';
 import {useApp} from './ui';
 import {SuggestionButton} from './SupplierSuggestions';
 
@@ -31,8 +31,10 @@ export function Brand({heading=false}) {
 function GroupMenu({name,items,index,current,navigate,compact,firstContacts}) {
   const t=useSupplierText();
   const data=useApp()?.data;
-  const showPending=data?.user?.role==='supplier'&&!firstContacts&&items.includes(terms.taskList);
-  const totalPending=showPending?supplierPendingCount(data):0;
+  const role=data?.user?.role;
+  const showPending=!firstContacts&&items.includes(terms.taskList);
+  const totalPending=!showPending?0:role==='supplier'?supplierPendingCount(data):
+    ['reviewer','reader'].includes(role)?staffPending(data).total:0;
   const mineralPending=data?.user?.role==='supplier'&&!firstContacts&&data.mineral_pending_count;
   const [expanded,setExpanded]=useState(!compact||items.includes(current));
   const active=items.includes(current);
@@ -66,12 +68,6 @@ export function Navigation({sections,allowed,current,navigate,openHelp,supplier=
         current={current} navigate={navigate} compact={compact} firstContacts={firstContacts}/>;
     })}
     {supplier&&!firstContacts&&<SuggestionButton beforeOpen={closeDrawer}/>}
-    {!supplier&&typeof window!=='undefined'&&window.location?.origin==='https://gpm.megmeet.com:7443'&&
-      <a className="internal-upload-link" href={'https://gpm.megmeet.com/?page='+encodeURIComponent(current)}
-        target="_blank" rel="noopener noreferrer"
-        title="仅限公司内网。在新标签页打开当前菜单，再选择文件上传。未保存的表单不会带入。">
-        <span aria-hidden="true">↗</span>内网文件上传 · 443
-      </a>}
     {openHelp&&<button type="button" className="help-nav-link" aria-haspopup="dialog"
       onClick={event=>openHelp(event.currentTarget)}>
       <span className="menu-symbol help-symbol" aria-hidden="true"/>{t('操作手册')}

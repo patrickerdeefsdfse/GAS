@@ -1,10 +1,10 @@
 [Unit]
-Description=Check up to three new RoHS submissions every five minutes
+Description=Check newly uploaded RoHS originals and pending supplier submissions
 
 [Timer]
-OnBootSec=3min
-OnUnitInactiveSec=5min
-AccuracySec=15s
+OnBootSec=1min
+OnUnitInactiveSec=30s
+AccuracySec=5s
 Unit=env-workbench-issuer.service
 
 [Install]

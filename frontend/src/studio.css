@@ -35,12 +35,15 @@
 .workbench-nav .home-link,.workbench-nav .section-toggle {font-weight:650;color:#354a36;}
 .workbench-nav .home-link {margin-bottom:3px;}
 .workbench-nav button:hover {background:#e5efe8;filter:none;}
-.workbench-nav .internal-upload-link {display:flex;align-items:center;gap:11px;flex-shrink:0;min-height:var(--control-height);padding:5px 10px;color:var(--primary);font-weight:600;text-decoration:none;border-radius:7px;}
-.workbench-nav .internal-upload-link:hover,.workbench-nav .internal-upload-link:focus-visible {background:#e5efe8;text-decoration:underline;}
 .erp-item-query label:nth-child(2) {flex:1 1 18rem;min-width:0;}
 .erp-item-toggle::before {display:inline-block;content:"▸";width:1rem;text-align:left;}
 .erp-item-toggle[aria-expanded=true]::before {content:"▾";}
 .erp-item-toggle[aria-expanded=true] {font-weight:700;}
+.workbench-table>tbody>tr:has(>td .erp-item-toggle[aria-expanded=true])>td {background:#e0f2e8;}
+.erp-item-meta {display:flex;flex-wrap:wrap;gap:4px 24px;color:var(--muted);font-size:var(--font-meta);overflow-wrap:anywhere;}
+.erp-makers {margin:12px 0;}
+.erp-makers summary {font-weight:600;cursor:pointer;color:var(--primary);}
+.erp-item-detail .erp-item-meta+h3 {margin-top:6px;}
 .workbench-table>tbody>tr.expanded-record>td {white-space:normal;max-width:none;padding:0;background:#f5faf7;}
 .erp-item-detail {contain:inline-size;min-width:0;padding:12px 16px 15px;border-left:3px solid var(--primary);color:var(--ink);text-align:left;font-weight:400;}
 .erp-item-detail h3 {margin:4px 0 9px;font-size:1rem;line-height:1.45;}

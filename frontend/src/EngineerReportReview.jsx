@@ -2,12 +2,13 @@ import React,{useState} from 'react';
 import {api} from './domain';
 import {ErrorText} from './ui';
 import {EvidenceAuthenticity} from './EvidenceAuthenticity';
+import IssuerCheckResult from './IssuerCheckResult';
 import {SvhcReviewNotes} from './SupplementalResults';
 
 const kinds={TEST:'RoHS',HALOGEN:'卤素',REACH:'REACH'};
 const initialStates={pass:'按原件初筛符合',pending:'有项目待核实',conditional:'附条件符合',fail:'初筛不符合'};
 
-function ReportReview({report,task,material,basis,customer,editable,refresh,onVerify}){
+function ReportReview({report,issuerCheck,task,material,basis,customer,editable,refresh,onVerify}){
   const [checking,setChecking]=useState(false),[working,setWorking]=useState(false);
   const [advice,setAdvice]=useState(null),[error,setError]=useState('');
   async function guide(){
@@ -30,6 +31,7 @@ function ReportReview({report,task,material,basis,customer,editable,refresh,onVe
       <dt>报告解读备注</dt><dd>{report.interpretation_note||
         (report.has_reading?'本份报告没有额外解读备注。':'这份报告未留存自动解读，请对照原件核查。')}</dd>
       {report.supplier_note&&report.supplier_note!==report.interpretation_note&&<><dt>供应商说明</dt><dd>{report.supplier_note}</dd></>}
+      {report.kind==='TEST'&&<><dt>二维码核验</dt><dd><IssuerCheckResult result={issuerCheck}/></dd></>}
       <dt>第三方验真结果</dt><dd><strong>{verification.label}</strong>　{verification.note}
         {onVerify&&report.id&&<>　<button type="button" className="quiet" onClick={()=>onVerify(report.id)}>核验此报告</button></>}</dd>
       <dt>审核建议</dt><dd>{report.suggestion}{report.blockers.length>0?' · '+report.blockers.join('，'):''}</dd>
@@ -58,5 +60,6 @@ function ReportReview({report,task,material,basis,customer,editable,refresh,onVe
 
 export default function EngineerReportReview({card,task,customer,editable,refresh,onVerify}){
   return card.engineer_reports?.map(report=><ReportReview key={report.id+'|'+card.basis} report={report}
+    issuerCheck={report.issuer_check||(report.id===card.evidence?card.issuer_check:null)}
     task={task} material={card.material} basis={card.basis} customer={customer} editable={editable} refresh={refresh} onVerify={onVerify}/>)||null;
 }

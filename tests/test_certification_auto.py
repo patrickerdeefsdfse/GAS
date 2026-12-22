@@ -90,6 +90,9 @@ class AutomaticCertificationTests(WorkbenchCase):
 
     def test_missing_verification_or_changed_report_reading_needs_a_person(self):
         summary = self.prepare(verified=False)
+        check=self.get('/api/operations',dict(section='review-check',subject='task',ref=str(self.task))).json
+        self.assertEqual(check['status'],'MANUAL')
+        self.assertTrue(check['reasons'])
         with closing(connect(self.database)) as db, db:
             db.execute("begin immediate")
             self.assert_preserved(db, "MANUAL")

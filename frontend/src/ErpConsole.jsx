@@ -1,9 +1,10 @@
 import Pager from './Pager';
-import {CatalogControls,CatalogTable,useCatalog} from './Catalog';
+import {CatalogTable} from './Catalog';
 import ErpPendingReview from './ErpPendingReview';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,decode,terms} from './domain';
 import {Btn,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
+import ItemLinks,{columnLabels,sampleKey,useErpRead,withScope} from './ItemLinks';
 
 const coreKinds={suppliers:'供应商',items:'物料',sources:'供货关系',bom:'BOM',orders:'订单事件'};
 const kinds={...coreKinds,manufacturers:'制造商及型号',processes:'供货工艺关系'};
@@ -14,11 +15,6 @@ const catalogKeys={manufacturers:['item','manufacturer_code','model_code'],
   processes:['item','supplier','manufacturer_code','model_code','organization']};
 const receiptFields={suppliers:['code'],items:['item'],sources:['item','supplier','mpn','brand'],
   bom:['project','bom','version','item_count'],orders:['task'],...catalogKeys};
-const columnLabels={batch_id:'批次编号',batch_kind:'数据类型',received_at:'接收时间',data_scope:'数据范围',
-  outcome:'处理结果',task:terms.flowNumber,row_count:'总行数',result_counts:'逐行统计',row:'原报文行号',item_count:'成员数',
-  available_suppliers:'可选供应商',manufacturer_code:'制造商编码',manufacturer_name:'制造商名称',model_code:'型号编码',
-  model_name:'型号名称',organization:'组织',model_match:'型号匹配',line_id:'子件行号',quantity:'用量',unit:'单位',
-  is_pro:'工艺标记',is_touch:'接触标记',replacement_list:'替代料号'};
 const legacyActions={syncsupplier:'供应商',syncpart:'物料',syncpartmpnrel:'制造商及型号',
   syncpartsupplierrel:'供货关系',syncbom:'BOM',syncflow:'旧认证流程',syncpartcategory:'物料分类',syncuser:'用户资料'};
 const legacyStatus={0:'已收件，待处理',1:'已处理',2:'含处理失败'};
@@ -35,25 +31,6 @@ const previewLabels={...legacyLabels,source_status:'ERP 原状态值',default_st
   duplicate_of:'与此原始行重复',child_count:'子件行数',item_id:'ERP 物料 ID',category_code:'ERP 分类编码',
   replacement_list:'ERP 原替代引用',replacement_matches:'报文内对应料号',replacement_unresolved:'待核对的替代引用'};
 const bomPreviewFields=['item','item_id','quantity','unit','is_pro','is_touch','replacement_list','replacement_matches','replacement_unresolved','references'];
-
-function sampleKey(...values) {
-  return values.some(value=>typeof value==='string'&&value.startsWith('QA-'));
-}
-
-function useErpRead(url,version) {
-  const [state,setState]=useState(null);
-  useEffect(()=>{
-    if(!url) return;
-    const request=new AbortController();
-    api(url,undefined,request.signal).then(data=>{
-      if(!request.signal.aborted) setState({url,version,data});
-    }).catch(error=>{
-      if(!request.signal.aborted) setState({url,version,error});
-    });
-    return ()=>request.abort();
-  },[url,version]);
-  return state&&state.url===url&&state.version===version?state:{loading:Boolean(url)};
-}
 
 function legacyUrl(selection) {
   const {kind,message_id,digest}=selection;
@@ -141,10 +118,6 @@ function LegacyDetails({loaded,detailUrl,version}) {
   </>;
 }
 
-function withScope(row,demo) {
-  return {...row,demo,data_scope:demo?'联调演示':'业务数据'};
-}
-
 function batchRow(batch) {
   const {counts={}}=batch;
   return withScope({...batch,batch_kind:kinds[batch.kind]||batch.kind,
@@ -186,69 +159,6 @@ function ReceiptDetails({loaded,selection,onReference,flowAction}) {
       actions={selection.kind==='orders'?flowAction:catalogKeys[selection.kind]&&
         (row=>row.item&&<Btn link onClick={()=>onReference(selection.kind,row)}>查看同步资料</Btn>)}
       empty="此批次没有逐行结果。" filters={{outcome:[...new Set(rows.map(row=>row.outcome).filter(Boolean))]}}/>
-  </>;
-}
-
-function BomDetails({loaded}) {
-  if(loaded.loading) return <p className="hint" role="status">正在读取 BOM 成员…</p>;
-  if(loaded.error) return <ErrorText error={loaded.error}/>;
-  const rows=(loaded.data?.items||[]).map(row=>({...row,available_suppliers:(row.options||[]).map(option=>option.supplier)}));
-  const columns=['item','description','supplier','available_suppliers'];
-  const engineering=loaded.data?.erp,components=engineering?.components||[];
-  const componentColumns=['line_id','item','quantity','unit','is_pro','is_touch','replacement_list'];
-  return <><SearchTable rows={rows} cols={columns} mobileColumns={columns} columnLabels={columnLabels}
-    empty="这个 BOM 暂无成员。"/>
-    {components.length>0&&<><h3>ERP 子件明细 · {engineering.version}</h3>
-      <SearchTable rows={components} cols={componentColumns} mobileColumns={componentColumns} columnLabels={columnLabels}/></>}
-  </>;
-}
-
-function ItemDetails({code,scope}) {
-  const sources=useCatalog('relations',{scope,item:code});
-  const boms=useCatalog('boms',{scope,linked_item:code});
-  const [picked,pick]=useState(null),[retry,setRetry]=useState(0);
-  const selected=boms.rows.find(r=>r.project===picked?.project&&r.bom===picked?.bom);
-  const detail=useErpRead(selected?'/api/bom/sources?'+new URLSearchParams({project:selected.project,bom:selected.bom}):null,retry);
-  return <div className="erp-item-detail">
-    <h3>供货关系 · {code}</h3>
-    {(!sources.loading&&!sources.error||sources.hasColumns)&&<Table label="供货关系" rows={sources.rows} cols={['supplier','brand','mpn','active','exempt']}
-      {...sources.tableFilters} empty={sources.loading?'正在读取…':sources.error?'读取失败，请重试或清除筛选。':'当前范围内没有该物料的供货关系。'}/>}
-    <CatalogControls catalog={sources}/>
-    <h3>关联 BOM</h3>
-    {(!boms.loading&&!boms.error||boms.hasColumns)&&<Table label="关联 BOM" rows={boms.rows} cols={['project','bom','is_parent']}
-      {...boms.tableFilters} columnLabels={{is_parent:'物料位置'}} empty={boms.loading?'正在读取…':boms.error?'读取失败，请重试或清除筛选。':'当前范围内没有关联 BOM。'}
-      renderCell={(key,row)=>key==='is_parent'?(row.is_parent?'母件':'子件'):key==='bom'?
-        <Btn link aria-expanded={row===selected} onClick={()=>pick(row===selected?null:row)}>{row.bom}</Btn>:null}/>}
-    <CatalogControls catalog={boms}/>
-    {selected&&<section aria-label="BOM 成员">
-      <div className="toolbar"><h3>{selected.project} · {selected.bom} 成员</h3>
-        <Btn quiet onClick={()=>pick(null)}>收起成员</Btn></div>
-      <BomDetails loaded={detail}/>
-      {detail.error&&<Btn quiet onClick={()=>setRetry(n=>n+1)}>重试读取</Btn>}
-    </section>}
-  </div>;
-}
-
-const lookups=[['item','物料编码或名称'],['relation','供应商、品牌或厂家型号'],['bom','项目或 BOM 编号']];
-function ItemLinks({scope}){
-  const [lookup,setLookup]=useState('item'),[q,setQ]=useState(''),[expanded,expand]=useState(null);
-  const catalog=useCatalog('items',{scope,links:1,q,...(lookup==='item'?{}:{lookup})});
-  const rows=catalog.rows.map(r=>withScope(r,sampleKey(r.code)));
-  const headers={code:'物料编码',description:'物料描述',relation_count:'供货关系',bom_count:'关联 BOM',data_scope:'数据范围'};
-  return <>
-    <div className="toolbar monitor-filters erp-item-query">
-      <Field label="查找方式" value={lookup} options={lookups} onChange={v=>{setLookup(v);setQ('');expand(null);}}/>
-      <Field type="search" label="搜索" placeholder={lookups.find(([id])=>id===lookup)[1]}
-        maxLength={100} value={q} onChange={v=>{setQ(v);expand(null);}}/>
-      <span className="hint">点料号展开供货关系和 BOM，再点 BOM 编号查看成员。</span>
-    </div>
-    {(!catalog.loading&&!catalog.error||catalog.hasColumns)&&<Table label="物料与供货、BOM" cols={Object.keys(headers)}
-      columnLabels={headers} rows={rows} {...catalog.tableFilters}
-      empty={catalog.loading?'正在读取…':'当前范围内没有匹配的物料。'}
-      renderCell={(key,row)=>key==='code'?<button type="button" className="link erp-item-toggle"
-        aria-expanded={expanded===row.code} onClick={()=>expand(expanded===row.code?null:row.code)}>{row.code}</button>:null}
-      rowDetail={row=>expanded===row.code&&<ItemDetails key={row.code} code={row.code} scope={scope}/>}/>}
-    <CatalogControls catalog={catalog}/>
   </>;
 }
 

@@ -29,7 +29,8 @@ const reviews={from_date:'2026-11-22',through_date:'2026-12-21',pending:1,automa
   auto_percent:40,avg_hours:1.5,timed:5,
   approvals_by_type:[{label:'均质材料',approved:5,automatic:2,manual:3,rejected:0}],
   reasons:[{reason:'缺少原件',count:1}],owners:[{owner:'审核人甲',materials:1,tasks:0,pending:1,started:0}],
-  cases:[{subject:'material',code:mid,supplier:'005001',revision:2,owner:'审核人甲',reason:'缺少原件'}]};
+  recent_automatic:[{subject:'task',code:'PN-AUTO-01',supplier:'005001',approved_at:'2026-12-20T09:00:00Z'}],
+  cases:[{subject:'material',code:mid,ref:mid,supplier:'005001',revision:2,owner:'审核人甲',reason:'缺少原件'}]};
 const suppliers=Array.from({length:26},(_,i)=>({code:String(5001+i),company:'示例电子'+(i+1),
   waiting:2,overdue:1,late_rate:'50%',reviewing:0,decided:2,passed:2,pass_rate:'100%',returned:0,return_rate:'0%'}));
 const reports=[
@@ -61,6 +62,7 @@ const item={found:true,code,description:'示例零件',sources:2,incomplete:1,mi
       const {section,q}=args;
       if(section==='health')return send(health);
       if(section==='reviews')return send(reviews);
+      if(section==='review-check')return send({status:'MANUAL',reasons:['尚无机构原件比对记录']});
       if(section==='item')return send(args.code===code?item:{found:false,code:args.code});
       const page=Number(args.page);
       const list=(rows,totals)=>{
@@ -92,6 +94,9 @@ const item={found:true,code,description:'示例零件',sources:2,incomplete:1,mi
     await cell(mid);
     await metrics(['1','2','40%','1.5 小时']);
     await page.locator('.ops-bars').getByText('缺少原件').waitFor();
+    await cell('PN-AUTO-01');
+    await button('查看自动审核条件').click();
+    await page.getByText('尚无机构原件比对记录',{exact:true}).waitFor();
     await button('办理待审任务').click();
     assert.equal(await page.title(),'待办任务');
     await button('供应商履约').click();

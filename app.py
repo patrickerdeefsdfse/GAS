@@ -217,6 +217,8 @@ def app_for(path, ticket=None):
         g.db=connect(path)
         writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "automatic_issuer_check", "import_components", "stage_material_pdf", "rd_import")
                     or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
+        if request.endpoint=="leave_suggestion" and multipart_report:
+            writable=False  # The receiver validates attachments before taking a write lock.
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
             return
@@ -571,6 +573,9 @@ def app_for(path, ticket=None):
         from reports import add_library_status
         add_library_status(db, material)
         portal.material_flow_context(db,material,g.user["supplier"] if scoped else None)
+        if employee() and not scoped:
+            from review_insights import annotate_approvals
+            annotate_approvals(db,tasks,material)
         surveys=rows(db,"""select s.material,s.name from survey s join material m on m.id=s.material and m.revision=s.revision"""+
                         (" where m.supplier=?" if scoped else ""),*args)
         flags={}
@@ -700,10 +705,12 @@ def app_for(path, ticket=None):
     register_operations(app,employee)
     from weighing_photo import register as register_weighing_photo
     register_weighing_photo(app,employee)
+    from supplier_issuer import register as register_supplier_issuer
+    register_supplier_issuer(app)
     from iam_directory import register_iam_directory
     register_iam_directory(app,role_admin)
     from supplier_suggestions import register_suggestions
-    register_suggestions(app,role_admin)
+    register_suggestions(app,role_admin,authorize_account)
     from rd_config import register_rd_config
     register_rd_config(app,role_admin,authorize_account)
     from erp_pending_review import register_pending_review
@@ -1545,27 +1552,25 @@ def app_for(path, ticket=None):
     @app.get("/api/item")
     def item_detail():
         if request.args.get("export")=="dossier":
-            from item_dossier import dossier_package, dossier_sources, published_materials
+            from item_dossier import dossier_package, dossier_sources
             if not employee():
                 return jsonify(error="仅员工可下载物料明细及报告"),403
             code=string(request.args,"item")
             item=one(g.db,"select code,description from item where code=?",code)
             if not item:
                 return jsonify(error="料号不存在"),404
-            suppliers=dossier_sources(g.db,code)
-            if not suppliers:
-                return jsonify(error="此料号尚未关联均质材料，请先核对物料的供货来源和材料关联。"),409
-            supplier=request.args.get("supplier")
-            if not supplier and len(suppliers)>1:
-                return jsonify(error="此料号有多个供应商的材料，请选择本次导出的供应商。",suppliers=suppliers),409
-            supplier=supplier or suppliers[0]["code"]
-            if supplier not in {s["code"] for s in suppliers}:
-                return jsonify(error="此料号未关联所选供应商的材料，请重新选择。",suppliers=suppliers),409
+            scope=request.args.get("scope","all")
+            require(scope in ("formal","demo","all") and all(len(request.args.getlist(k))<=1 for k in
+                    ("scope","item","supplier","export")),"物料导出参数无效。")
+            require(scope=="all" or code.startswith("QA-")== (scope=="demo"),"此料号不在当前数据范围内。")
+            suppliers=dossier_sources(g.db,code,scope)
+            if "supplier" in request.args:
+                selected=string(request.args,"supplier")
+                suppliers=[s for s in suppliers if s["code"]==selected]
+                if not suppliers:
+                    return jsonify(error="此料号未关联所选供应商，请刷新供货关系后重新选择。"),409
             issues=[]
-            materials=published_materials(g.db,code,supplier,issues)
-            if not materials:
-                return jsonify(error="此料号尚无可导出的已发布均质材料，请核对关联及材料审核状态。"),409
-            package,filename=dossier_package(g.db,item,materials,issues)
+            package,filename=dossier_package(g.db,item,suppliers,issues,scope)
             response=send_file(package,as_attachment=True,download_name=filename,mimetype="application/zip")
             response.headers["X-Item-Export-Warnings"]=str(len(issues))
             response.call_on_close(package.close)
@@ -1628,6 +1633,11 @@ def app_for(path, ticket=None):
                           left join supplier_report_reading r on r.evidence_id=e.id
                           where e.material=? order by e.issued desc nulls last,e.id desc""",mid)
         attachments=file_history(g.db,mid)
+        if employee():
+            from supplier_issuer import badge
+            for entry in files:
+                if entry["kind"] in ("TEST","ROHS"):
+                    entry["issuer_check"]=badge(g.db,entry["id"],entry["sha"])
         events=portal.material_review_events(g.db,mid)
         archived={}
         if discarded and employee():

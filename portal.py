@@ -432,9 +432,13 @@ def task_material_checks(db, task, customer, assessment=None, *, report_analysis
             row.update(name=link["name"] or mid,material_class=link["class"])
         if (active_round or report_analysis) and assessment["versions"].get(COMPANY)=="A18":
             from engineer_report import TITLES, review_report
+            from supplier_issuer import badge
+            row["issuer_check"]=badge(db,report.get("id"),report.get("sha"))
             report_reviews=[review_report(db,current_reports[kind],today) for kind in TITLES if kind in current_reports]
             row["engineer_reports"]=report_reviews
             for review_entry in report_reviews:
+                if review_entry["kind"]=="TEST":
+                    review_entry["issuer_check"]=row["issuer_check"]
                 for blocker in review_entry["blockers"]:
                     issues.append(f"{mid}：{TITLES[review_entry['kind']]} {review_entry['number'] or ''} · {blocker}")
             row["verdict"]=verdict_for(matches,issues)
@@ -529,6 +533,12 @@ def task_detail(db, task, user):
     record_activity(db, task, "查看需求", user)
     info = one(db, "select description from item where code=?", task["item"])
     evidence = task_evidence_context(db,task)
+    # A closed task must retain the submitted snapshot, without later QR results.
+    if user["role"]=="reviewer" and task["state"]!="CLOSED":
+        from supplier_issuer import badge
+        for entry in evidence.get("reports",[]):
+            if entry.get("kind") in ("TEST","ROHS"):
+                entry["issuer_check"]=badge(db,entry.get("id"))
     controls = {}
     if task["kind"] != "环保调查":
         from weighing_photo import photo

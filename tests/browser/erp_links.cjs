@@ -8,13 +8,18 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   import {createRoot} from 'react-dom/client';
   import {Context} from './ui';
   import ErpConsole from './ErpConsole';
+  import {ProductLookup} from './AdminPortal';
   import './style.css';
   import './studio.css';
   import './role-readability.css';
   import './workspace-spacing.css';
   const data={user:{name:'QA',role:'reviewer'},tasks:[],materials:[]};
-  createRoot(document.getElementById('root')).render(
-    <Context.Provider value={{data,refresh:async()=>{}}}><ErpConsole/></Context.Provider>);
+  const root=createRoot(document.getElementById('root'));
+  window.renderPage=(product=false)=>root.render(
+    <Context.Provider value={{data,refresh:async()=>{},navigate:(page,opts)=>window.taskOpened=opts.task,open:(key,opts)=>window.itemOpened=opts.item}}>
+      {product?<ProductLookup selectBom={key=>window.pickedBom=key}/>:<ErpConsole/>}
+    </Context.Provider>);
+  window.renderPage();
 `},bundle:true,write:false,outfile:'test.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
 
 (async()=>{
@@ -22,10 +27,12 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   try{
     const page=await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(5000);
-    const errors=[],lists=[],relations=[],boms=[],members=[],exports=[];
+    const errors=[],lists=[],relations=[],boms=[],members=[],exports=[],downloads=[];
     const code='R009+15',supplier='005001',supplier_name='示例电子有限公司',brand='TestBrand',mpn='MPN-718';
     const project='示例工程 A & B',bom='BOM-42/1',component='COMPONENT-001';
-    const item={code,description:'贴片电阻',relation_count:2,bom_count:1};
+    const item={code,description:'贴片电阻',english_name:'Chip resistor',environment:'RoHS2.0',erp_status:'ENABLED',
+      maker_count:1,makers:[{manufacturer_code:'M-01',manufacturer_name:'示例原厂',model_name:'CAT-06',active:true}],
+      brand:'示例原厂',model_name:'CAT-06',relation_count:2,bom_count:1};
     page.on('pageerror',err=>errors.push(err.message));
     await page.context().setOffline(true);
     await page.route('**/*',route=>{
@@ -36,6 +43,10 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(req.method()!=='GET'){errors.push(req.method()+' '+p);return route.abort();}
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/erp-console')return send({batches:[]});
+      if(p==='/api/item'&&params.export==='dossier'){
+        downloads.push(params);
+        return route.fulfill({contentType:'application/zip',body:'fixture',headers:{'X-Item-Export-Warnings':'1'}});
+      }
       if(p==='/api/erp-console/pending-review')return send({
         ...params,as_of:'2026-12-21T00:00:00Z',batch_count:2,pending_count:12,snapshot:'frozen',
         current:[{kind:'SyncFlow',counts:{supply:12}}],recorded:{item:12},
@@ -56,7 +67,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(p==='/api/catalog/relations'){
         relations.push(params);
         if(params.columns)return route.fulfill({status:503,json:{error:'供货筛选失败'}});
-        return result([mpn,'MPN-719'].map(model=>({item:code,supplier,supplier_name,brand,mpn:model,active:1,exempt:''})));
+        return result([mpn,'MPN-719'].map((model,index)=>({item:code,supplier,supplier_name,brand,mpn:model,active:1,exempt:'',
+          ...(index?{}:{task_status:'REVIEW',flow_no:'PN-202612220001',task_id:517})})));
       }
       if(p==='/api/catalog/boms'){
         boms.push(params);
@@ -84,21 +96,36 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const first=lists[0];
     assert.deepEqual([first.scope,first.links,first.q,first.page,first.limit],['formal','1','','1','20']);
     const row=page.getByRole('row').filter({hasText:code});
-    for(const value of [item.description,'2','1'])await row.getByText(value,{exact:true}).waitFor();
-    assert.equal(await page.getByRole('columnheader',{name:'操作'}).count(),0);
+    assert.equal(first.profile,'1');
+    for(const value of [item.description,item.english_name,item.environment,item.erp_status,item.brand,item.model_name,'2','1'])
+      await row.getByText(value,{exact:true}).waitFor();
+    const exportAll=page.getByRole('button',{name:'导出明细及报告'});
+    const exportOne=page.getByRole('button',{name:'导出该供应商资料'}).first();
+    await Promise.all([page.waitForEvent('download'),exportAll.click()]);
+    assert.deepEqual(downloads[0],{item:code,scope:'formal',export:'dossier'});
+    await page.getByText('已下载，请查阅表内「资料提示」').waitFor();
     assert.deepEqual([relations,boms,members],[[],[],[]]);
     const toggle=page.getByRole('button',{name:code});
     assert.equal(await toggle.getAttribute('aria-expanded'),'false');
     await toggle.click();
     for(const value of [supplier,supplier_name,brand,mpn,'MPN-719',project,bom])await cell(value).waitFor();
     assert.equal(await toggle.getAttribute('aria-expanded'),'true');
-    assert.equal(await toggle.evaluate(el=>el.closest('tr').nextElementSibling.querySelectorAll('table').length),2);
+    assert.equal(await toggle.evaluate(el=>el.closest('tr').nextElementSibling.querySelectorAll('table').length),3);
+    assert.equal(relations[0].profile,'1');
+    assert.equal(boms[0].profile,'1');
+    await cell('待审核').waitFor();
+    await page.getByRole('button',{name:'PN-202612220001 · 详情'}).click();
+    assert.equal(await page.evaluate(()=>window.taskOpened),517);
+    await Promise.all([page.waitForEvent('download'),exportOne.click()]);
+    assert.deepEqual(downloads[1],{item:code,scope:'formal',export:'dossier',supplier});
+    await page.locator('.erp-makers summary').click();
+    await cell('M-01').waitFor();
     assert.deepEqual(relations.map(r=>[r.item,r.scope]),[[code,'formal']]);
     assert.deepEqual(boms.map(b=>[b.linked_item,b.scope]),[[code,'formal']]);
     assert.deepEqual(members,[]);
     for(const [index,error,found] of [[0,'供货筛选失败',mpn],[1,'BOM 筛选失败',bom]]){
       const detail=page.locator('.erp-item-detail');
-      await detail.locator('table').nth(index).locator('.filter-trigger').first().click();
+      await detail.locator('table').nth(index?2:0).locator('.filter-trigger').first().click();
       const field=page.locator('.column-search-popup input');
       await field.fill('TEST');await field.press('Enter');
       await detail.getByRole('alert').filter({hasText:error}).waitFor();
@@ -142,6 +169,16 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       assert.match((await downloaded).suggestedFilename(),/\.csv$/);
     }
     assert.deepEqual(exports.map(x=>[x.view,x.snapshot]),[['gaps','frozen'],['details','frozen']]);
+    await page.evaluate(()=>window.renderPage(true));
+    await page.getByRole('searchbox',{name:'料号、品名、BOM 编号或项目'}).fill(code);
+    await cell(item.english_name).waitFor();
+    await Promise.all([page.waitForEvent('download'),exportAll.click()]);
+    assert.deepEqual(downloads[2],{item:code,scope:'all',export:'dossier'});
+    await toggle.click();
+    await page.getByRole('button',{name:'查看环保资料'}).click();
+    assert.equal(await page.evaluate(()=>window.itemOpened),code);
+    await page.locator('.erp-item-detail').getByRole('button',{name:'选择并查看'}).click();
+    assert.equal(await page.evaluate(()=>window.pickedBom),JSON.stringify([project,bom]));
     assert.deepEqual(errors,[]);
     console.log('ERP item, supply and BOM navigation passed');
   }finally{await browser.close();}

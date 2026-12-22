@@ -4,6 +4,7 @@ import {api,fmt,localMinute,taskFlowNumber} from './domain';
 import {Btn,ErrorText,Table,useApp} from './ui';
 import {Rectification,ReviewOwner} from './FlowReview';
 import EngineerReportReview from './EngineerReportReview';
+import IssuerCheckResult from './IssuerCheckResult';
 import {EvidenceAuthenticity} from './EvidenceAuthenticity';
 import TaskA17Review from './TaskA17Review';
 
@@ -184,6 +185,7 @@ function ruleReading(column,row) {
 
 function MaterialAnalysis({card,historical,task,name,onVerify}) {
   const issues=card.issues||card.gaps||[],points=card.review_points||[];
+  const test=card.engineer_reports?.find(row=>row.kind==='TEST'&&(!card.evidence||row.id===card.evidence));
   const claims=new Map();
   for(const row of card.details||[]){
     const claim=row.exemption;
@@ -199,6 +201,7 @@ function MaterialAnalysis({card,historical,task,name,onVerify}) {
       target="_blank" rel="noreferrer">{card.number||'打开原件'}</a>:card.number}
       {card.expires&&'　有效至 '+localMinute(card.expires)}
       {onVerify&&card.evidence&&<>　<Btn quiet onClick={()=>onVerify(card.evidence)}>办理第三方验真</Btn></>}</p>:<p>未提供 RoHS 报告原件</p>}
+    {(card.evidence||test)&&<p>RoHS 二维码核验　<IssuerCheckResult result={card.issuer_check||test?.issuer_check}/></p>}
     {historical&&card.manual&&<p>当时的材料核对结论　{card.manual.decision}　{card.manual.note}</p>}
     <details className="cert-disclosure" onToggle={e=>{if(e.target===e.currentTarget)setExpanded(e.currentTarget.open);}}>
       <summary>查看检测读数与依据</summary>{expanded&&<>

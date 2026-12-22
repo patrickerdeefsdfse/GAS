@@ -7,6 +7,7 @@ import {Btn,ErrorText,Field,Group,useApp} from './ui';
 import {classes,testItems as rohsItems} from './RohsForm';
 import SupplementalResults,{svhcNoteIssues} from './SupplementalResults';
 import SupplierReportDraft from './SupplierReportDraft';
+import SupplierIssuerCheck from './SupplierIssuerCheck';
 import {changeMsdsSource,exactPercent,mergeMsdsComponents,restoreMsdsComponent} from './msdsComponents';
 import {AdditionalFiles,IngredientImport,currentSupplements,pdfIssue,stagePdf,useAutoDraft} from './MaterialIntake';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
@@ -122,7 +123,9 @@ function ReportInputs({kind,current,previous,value,change,children,extra}) {
   return <Group title={reportTitles[kind]}>
     {current&&<p className="hint">{t('已保存原件')} · <a href={'/api/evidence/'+current.id+'?inline=1'} target="_blank" rel="noopener noreferrer">{current.filename}</a></p>}
     {value.pending&&<p className="hint">{t('草稿附件')} · <a href={value.pending.url} target="_blank" rel="noopener noreferrer">{value.pending.filename}</a>
-      {' '}<button type="button" className="link" onClick={()=>change({...value,pending:undefined,pendingRemoval:true})}>{t('移除草稿附件')}</button></p>}
+      {' '}<button type="button" className="link" onClick={()=>{
+        fileInput.current.value='';change({pendingRemoval:true});
+      }}>{t('移除草稿附件')}</button></p>}
     {previous&&<p className="hint">{t('上一发布版（第')} {previous.revision} {t('版） ·')} {msds?previous.filename:previous.number} {t('· 失效日期')} {localMinute(previous.effective_expires||previous.expires)||t('待核实')}</p>}
     <div className="field-list material-report-fields"><div className="material-file"><label>{t('PDF 原件')}
       <SupplierFilePicker data-entry={kind+'-file'} ref={fileInput} accept=".pdf,application/pdf" onChange={e=>{
@@ -135,8 +138,8 @@ function ReportInputs({kind,current,previous,value,change,children,extra}) {
         }
         set('file',file);
       }}/></label>
-      {value.file&&<small>{t('已选主件 ·')} {value.file.name}</small>}
-      {value.file&&<button type="button" className="quiet" aria-label={t('移除待上传原件')+' · '+t(reportTitles[kind])} onClick={()=>{
+      {value.file&&!value.pending&&<small>{t('已选主件 ·')} {value.file.name}</small>}
+      {value.file&&!value.pending&&<button type="button" className="quiet" aria-label={t('移除待上传原件')+' · '+t(reportTitles[kind])} onClick={()=>{
         fileInput.current.value='';change({});
       }}>×</button>}</div>
       {!msds&&<Field data-entry={kind+'-number'} label={label('报告编号')} aria-required={hasFile} value={displayed('number')} onChange={v=>set('number',v)}/>}
@@ -193,7 +196,7 @@ async function readReport(kind,record,values,current,submit) {
     (kind==='MSDS'?' 的生效日期。':' 的报告编号和生效日期。'));
   const cap=expiryLimit(kind,issued);
   if(expires&&(expires<issued||cap&&expires>cap)) throw Error('请核对 '+reportTitles[kind]+' 的有效期。');
-  const source=file?{staged_pdf:await stagePdf(file)}:{draft_source_sha:pending.sha};
+  const source=pending?{draft_source_sha:pending.sha}:{staged_pdf:await stagePdf(file)};
   return {kind,...source,issued,expires,values,
     ...(kind==='REACH'&&record.use_notes?{use_notes:record.use_notes}:{}),
     ...(kind!=='MSDS'&&record.reading?{reading:record.reading}:{}),...(kind!=='MSDS'&&record.supplier_note?{supplier_note:record.supplier_note}:{}),
@@ -212,11 +215,14 @@ export default function MaterialPacket(props) {
     material?.revision,detail?.draft_token,props.task?.id,generation]);
   return <MaterialPacketForm key={key} {...props} resetEditor={()=>nextEditor(value=>value+1)}/>;
 }
-function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetEditor}) {
+function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind='TEST',resetEditor}) {
+  const [savedDetail,setSavedDetail]=useState(null),[savedNotice,setSavedNotice]=useState('');
+  const detail=savedDetail||initialDetail;
   const {data,refresh,open}=useApp(),m=detail.material||{};
   const t=useSupplierText();
   const supplierForm=data.user.role==='supplier',automaticCode=!m.id;
-  const showChecklist=!(supplierForm&&automaticCode&&!task);
+  const creating=supplierForm&&!initialDetail.material?.id&&!task;
+  const showChecklist=!creating;
   const reportAssistance=['supplier','reviewer'].includes(data.user.role);
   const formId=useId();
   const sections=['基础信息','成分与 MSDS','测试报告'];
@@ -278,10 +284,12 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       .catch(e=>{if(!abort.signal.aborted){setPolicy(null);setPolicyError(e.message);}});
     return ()=>abort.abort();
   },[basics.class]);
+  function pendingFile(material,kind,file) {
+    return file&&{...file,material,url:'/api/material-draft-file?'+new URLSearchParams({material,kind,sha:file.sha})};
+  }
   function savedProof(kind) {
     const saved=savedDraft.reports?.[kind]||{};
-    const file=detail.draft_files?.[kind];
-    const pending=file&&{...file,material:m.id,url:'/api/material-draft-file?'+new URLSearchParams({material:m.id,kind,sha:file.sha})};
+    const pending=pendingFile(m.id,kind,detail.draft_files?.[kind]);
     const assays=savedDraft.supplemental_values?.[kind], markers=savedDraft.supplemental_origins?.[kind];
     const editedAssays={},unknownAssays={},autoAssays={};
     for(const [key,origin] of Object.entries(markers||{}))if(origin==='manual')editedAssays[key]=true;
@@ -612,7 +620,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
   }
   async function save(submit) {
     if(inFlight.current||!scratch.loaded)return;
-    inFlight.current=true;setSaving(submit?'submit':'draft');showError('');
+    inFlight.current=true;setSaving(submit?'submit':'draft');showError('');setSavedNotice('');
     try {
       if(submit){
         setCheckingForm(true);
@@ -648,7 +656,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       const attachments=[];
       for(const kind of [...reportKinds,'MSDS']) {
         const record=proof[kind],current=currentFor(kind);
-        if(!submit&&record.file&&data.user.role==='supplier') {
+        if(!submit&&record.file&&!record.pending&&data.user.role==='supplier') {
           attachments.push({upload:{kind,staged_pdf:await stagePdf(record.file)}});continue;
         }
         const savedReport=submit&&current&&!record.file&&!record.pending;
@@ -699,7 +707,8 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
         rohsCorrection={evidence_id:testReport.id,source_sha:testReport.sha,values,exemptions:selected,...(!supplierForm&&{claim_details:details})};
       }
       if(!active.current)return;
-      const saved=await api('/api/action/material_packet',{...fields,request_id:requestIds[submit?'submit':'draft'],
+      const payload={...fields,request_id:requestIds[submit?'submit':'draft'],
+        ...(creating&&!submit?{continue_editing:true}:{}),
         components:parts,reports:documents.filter(Boolean),raw_material_change:rawChange,file_changes:attachmentChanges,
         ...(detail.draft_token?{draft_token:detail.draft_token}:{}),
         ...(returned?{correction_note:correctionNote.trim()}:{}),
@@ -720,7 +729,22 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
           reports:Object.fromEntries(Object.entries(proof).map(([kind,record])=>[kind,
             Object.fromEntries([...reportFields(kind),'supplier_note','reading',...(kind==='TEST'?['sample','sample_proof']:kind==='MSDS'?['part']:kind==='REACH'?['use_notes']:[])].filter(key=>record[key]!==undefined).map(key=>[key,record[key]]))])),
         }}:{}),
-        ...(m.revision?{revision:m.revision}:{}),submit});
+        ...(m.revision?{revision:m.revision}:{}),submit};
+      const saved=await api('/api/action/material_packet',payload);
+      if(creating&&!submit&&active.current) {
+        const {material,revision,draft_token,draft_files,additional_files}=saved;
+        setSavedDetail({...detail,material:{...fields,id:material,revision,state:'DRAFT'},
+          draft_token,draft_files,draft_fields:payload.draft_fields,additional_files:additional_files||detail.additional_files});
+        setBasics(prev=>({...prev,material}));
+        setFileChanges([]);
+        // Keep in-flight recognition bound to the same local File. Reuse the saved PDF on later writes.
+        setProof(prev=>Object.fromEntries(Object.entries(prev).map(([kind,record])=>[kind,{
+          ...record,pending:pendingFile(material,kind,draft_files?.[kind]),pendingRemoval:false,
+        }])));
+        setSavedNotice(material);
+        await refresh();
+        return;
+      }
       await scratch.clear();
       if(!active.current)return;
       await refresh();
@@ -729,14 +753,14 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       const important=item=>item.key==='class'||duplicateKeys.has(item.key);
       if(task)open('task',{task});else open('material',{material:saved.material||fields.material,notice:submit?'已提交审核':'草稿已保存。',
         draftIssues:[...draftIssues.filter(important),...draftIssues.filter(item=>!important(item))].map(item=>item.text)});
-      if(supplierForm&&!m.id&&!task)resetEditor();
+      if(creating)resetEditor();
     }catch(e){if(active.current)showError(e.message);}finally{
       inFlight.current=false;if(active.current)setSaving('');
     }
   }
   function toggleChange(checked) {setRawChange(checked);if(!checked)setBasics(profile);}
   const waitingMessage=!scratch.loaded?t('正在读取草稿，请稍候。'):busy?t(saving==='draft'?'正在保存草稿…':'正在提交审核…'):'';
-  return <form ref={formRef} className="material-form" autoComplete={supplierForm?'off':undefined} aria-busy={busy} onSubmit={event=>{
+  return <form ref={formRef} className="material-form" autoComplete={supplierForm?'off':undefined} aria-busy={busy} onChange={()=>setSavedNotice('')} onSubmit={event=>{
     event.preventDefault();
     const intent=event.nativeEvent.submitter?.value;
     if(!supplierForm&&(intent==='submit'||intent==='draft'))save(intent==='submit');
@@ -779,7 +803,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
     </Group>
     <Group title={sections[1]} id={formId+'-section-1'} tabIndex={-1} disabled={busy}>
       <ReportInputs extra={extras("MSDS")} kind="MSDS" current={current.find(r=>r.kind==='MSDS')} previous={previous('MSDS',m.msds_expiry_revision)} value={proof.MSDS} change={value=>changeProof('MSDS',value)}>
-        {reportAssistance&&<SupplierReportDraft kind="MSDS" file={proof.MSDS.file} staged={proof.MSDS.pending} current={current.find(r=>r.kind==='MSDS')} onCandidates={applyMsds}
+        {reportAssistance&&<SupplierReportDraft kind="MSDS" file={proof.MSDS.file} staged={!proof.MSDS.file&&proof.MSDS.pending} current={current.find(r=>r.kind==='MSDS')} onCandidates={applyMsds}
           filled={components.filter(row=>row.fromDraft).length} pendingValues={components.filter(row=>row.fromDraft&&row.percent==='').length} metadataFilled={metadataFilled('MSDS')}
           queueModel={queueModel} canSaveWhileReading={data.user.role==='supplier'} onWorking={active=>reportWorking('MSDS',active)}
           onFields={fields=>applyFields('MSDS',fields)}
@@ -808,7 +832,8 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
       </div>
       <div hidden={reportKind!=='TEST'} id={formId+'-report-TEST'}>
       <ReportInputs extra={extras("TEST")} kind="TEST" current={testReport} previous={previous('TEST',m.rohs_expiry_revision)} value={proof.TEST} change={value=>changeProof('TEST',value)}>
-        {reportAssistance&&<SupplierReportDraft kind="TEST" file={proof.TEST.file} staged={proof.TEST.pending} current={testReport} savedSample={proof.TEST.sample} onCandidates={applyRohs}
+        {supplierForm&&<SupplierIssuerCheck file={proof.TEST.file}/>}
+        {reportAssistance&&<SupplierReportDraft kind="TEST" file={proof.TEST.file} staged={!proof.TEST.file&&proof.TEST.pending} current={testReport} savedSample={proof.TEST.sample} onCandidates={applyRohs}
           filled={Object.values(autoTests.current).filter(value=>value!=='').length} metadataFilled={metadataFilled('TEST')}
           queueModel={queueModel} canSaveWhileReading={data.user.role==='supplier'} onWorking={active=>reportWorking('TEST',active)}
           onFields={fields=>applyFields('TEST',fields)}
@@ -874,7 +899,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
         const editingResults=!saved||Boolean(proof[kind].file||proof[kind].pending);
         return <div key={kind} hidden={reportKind!==kind} id={formId+'-report-'+kind}>
           <ReportInputs extra={extras(kind)} kind={kind} current={saved} value={proof[kind]} change={value=>changeProof(kind,value)}>
-            {reportAssistance&&<SupplierReportDraft kind={kind} file={proof[kind].file} staged={proof[kind].pending} current={saved} metadataFilled={metadataFilled(kind)}
+            {reportAssistance&&<SupplierReportDraft kind={kind} file={proof[kind].file} staged={!proof[kind].file&&proof[kind].pending} current={saved} metadataFilled={metadataFilled(kind)}
               queueModel={queueModel} canSaveWhileReading={data.user.role==='supplier'} onWorking={active=>reportWorking(kind,active)}
               onFields={fields=>applyFields(kind,fields)} onCandidates={result=>applyAssays(kind,result)}
               filled={Object.keys(proof[kind].autoAssays||{}).length}
@@ -891,6 +916,7 @@ function MaterialPacketForm({detail={},task=null,initialReportKind='TEST',resetE
     </Group>
     <div ref={errorRef}><ErrorText error={error}/></div><div className="modal-actions packet-actions">
       {waitingMessage&&<span role="status" id="material-form-wait">{waitingMessage}</span>}
+      {!waitingMessage&&savedNotice&&<span role="status">{t('草稿已保存。')} {savedNotice}</span>}
       <button type={supplierForm?'button':'submit'} className="quiet" value="draft" formNoValidate
         title={waitingMessage||undefined} aria-describedby={waitingMessage?'material-form-wait':undefined}
         onClick={supplierForm?()=>save(false):undefined} disabled={busy||!scratch.loaded}>{t(saving==='draft'?'正在保存草稿…':'保存草稿')}</button>

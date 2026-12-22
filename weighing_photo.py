@@ -46,8 +46,6 @@ def require_photo(db, task_id):
 
 
 def _image(upload):
-    from PIL import Image
-
     name = (upload.filename or "").strip()
     require(0 < len(name) <= 220 and not any(c in '/\\:' or unicodedata.category(c).startswith("C") for c in name),
             "请使用有效的称重照片文件名。")
@@ -56,11 +54,18 @@ def _image(upload):
     content = upload.stream.read(MAX_BYTES + 1)
     require(stem.strip(". ") and kind and 0 < len(content) <= MAX_BYTES,
             "请上传不超过 10 MB 的 JPG、PNG 或 WebP 称重照片。")
+    validate_still_image(content, kind, _INVALID)
+    return name, "image/" + kind.lower(), content
+
+
+def validate_still_image(content, kind, invalid):
+    from PIL import Image
+
     # Verify the container and fully decode pixels. Never rewrite the audit original.
     try:
         with Image.open(io.BytesIO(content), formats=[kind]) as image:
             require(image.width * image.height <= MAX_PIXELS, "照片像素过高，请压缩至 2500 万像素以内。")
-            require(image.format == kind and getattr(image, "n_frames", 1) == 1 and not getattr(image, "is_animated", False), _INVALID)
+            require(image.format == kind and getattr(image, "n_frames", 1) == 1 and not getattr(image, "is_animated", False), invalid)
             image.verify()
         with Image.open(io.BytesIO(content), formats=[kind]) as image:
             image.load()
@@ -68,8 +73,7 @@ def _image(upload):
         raise
     except (OSError, ValueError, SyntaxError, EOFError, OverflowError, IndexError, RuntimeError,
             struct.error, zlib.error, Image.DecompressionBombError):
-        raise Problem(_INVALID) from None
-    return name, "image/" + kind.lower(), content
+        raise Problem(invalid) from None
 
 
 def _task(task_id):

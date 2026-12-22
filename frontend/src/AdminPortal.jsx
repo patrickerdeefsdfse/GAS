@@ -1,10 +1,11 @@
+import ItemLinks from './ItemLinks';
 import Pager from './Pager';
 import WeighingPhoto from './WeighingPhoto';
 import {useCatalog,CatalogControls} from './Catalog';
 import {certificationOrigin,statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
-import {api, associationUsage, can, decode, fmt, localMinute as dayTime, taskFlowNumber, terms} from './domain';
+import {api, associationUsage, can, decode, fmt, isStaffPending, localMinute as dayTime, staffPending, taskFlowNumber, terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import './admin-portal.css';
 import SupplierContactDirectory from './SupplierContactDirectory';
@@ -89,8 +90,7 @@ function WorkspaceState({loading,error}) {
 
 function Dashboard({workspace,loading,error}) {
   const {data,navigate} = useApp();
-  const reviewTasks = (data.tasks||[]).filter(task=>task.state==='REVIEW');
-  const reviewMaterials = (data.materials||[]).filter(material=>material.state==='REVIEW').length;
+  const {tasks:reviewTasks,total}=staffPending(data);
   const announcements=(workspace?.announcements || []).filter(a=>a.published_at);
   const preparation=[
     [!(data.catalog_available?.suppliers??data.suppliers?.length),'等待 ERP 同步厂商主数据','供应商管理','查看供应商'],
@@ -100,7 +100,7 @@ function Dashboard({workspace,loading,error}) {
   ].filter(([missing])=>missing);
   return <div className="admin-workspace">
     <div className="admin-metrics"><button type="button" className="admin-metric" onClick={()=>navigate?.(terms.taskList)}>
-      <span>{terms.taskList}</span><strong>{reviewTasks.length+reviewMaterials}</strong>
+      <span>{terms.taskList}</span><strong>{total}</strong>
     </button><button type="button" className="admin-metric ops-home" onClick={()=>navigate?.('运营看板')}>
       <span>运营看板 · 系统巡检</span>
       <strong>{!workspace?.inspection?'查看看板':workspace.inspection.stale?'巡检未更新':
@@ -520,6 +520,9 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
     return ()=>request.abort();
   },[task.id,task.state,task.submitted_at,task.round_token,generation]);
   const record=detail?.task||task;
+  if(!history&&onDecided&&detail&&!isStaffPending(record,data.user)){
+    return <p role="status">该流程已不在你的待办中。请返回列表刷新，或到「流程查询」查看。</p>;
+  }
   const fromSnapshot=detail?.evidence_source==='certification_snapshot';
   const materials=new Map(data.materials.map(row=>[row.id,row]));
   const linked=(detail?.links||[]).map(row=>{
@@ -745,70 +748,11 @@ function Surveys({workspace,loading,error,save}) {
   </div>;
 }
 
-export const bomKey=({project,bom})=>JSON.stringify([project,bom]);
-
-function ItemDossierDownload({item}) {
-  const [suppliers,setSuppliers]=useState([]),[supplier,setSupplier]=useState('');
-  const [busy,setBusy]=useState(false),[error,setError]=useState(null),[notice,setNotice]=useState('');
-  const request=useRef(null);
-  useEffect(()=>()=>request.current?.abort(),[]);
-
-  async function download() {
-    if(request.current)return;
-    const controller=new AbortController();
-    request.current=controller;
-    setBusy(true);setError(null);setNotice('');
-    try {
-      const params=new URLSearchParams({item,export:'dossier'});
-      if(supplier)params.set('supplier',supplier);
-      const {blob,warnings}=await api('/api/item?'+params,undefined,controller.signal,{downloadInfo:true});
-      if(controller.signal.aborted)return;
-      const href=URL.createObjectURL(blob);
-      const link=document.createElement('a');
-      link.href=href;link.download=[item,supplier,'环保资料'].filter(Boolean).join('-')+'.zip';
-      document.body.append(link);link.click();link.remove();
-      window.setTimeout(()=>URL.revokeObjectURL(href),3000);
-      setNotice(warnings?'已下载现有资料。请在 Excel 的「资料提示」查看需核对的内容。':'已下载物料明细及报告。');
-    } catch (e) {
-      if(controller.signal.aborted)return;
-      if(e.suppliers?.length){setSuppliers(e.suppliers);setSupplier('');}
-      else setError(e);
-    } finally {
-      if(!controller.signal.aborted){request.current=null;setBusy(false);}
-    }
-  }
-  return <>
-    {!!suppliers.length&&<label>选择供货供应商
-      <select value={supplier} disabled={busy} onChange={e=>{setSupplier(e.target.value);setError(null);setNotice('');}}>
-        <option value="">请选择供应商</option>
-        {suppliers.map(s=><option key={s.code} value={s.code}>{s.name&&s.name!==s.code?s.name+' · ':''}{s.code}</option>)}
-      </select>
-    </label>}
-    <Btn link disabled={busy||!!suppliers.length&&!supplier} onClick={download}>{busy?'正在打包…':'导出明细及报告'}</Btn>
-    {notice&&<p className="hint" role="status">{notice}</p>}<ErrorText error={error}/>
-  </>;
-}
+export {bomKey} from './ItemLinks';
 
 export function ProductLookup({selectedBom,selectBom,disabled}) {
-  const {data,open} = useApp();
-  const [query,setQuery] = useState('');
-  const needle=query.trim().toLowerCase();
-  const bomCatalog=useCatalog('boms',{q:needle},!!needle);
-  const itemCatalog=useCatalog('items',{q:needle},!!needle);
-  const foundItems=itemCatalog.rows,foundBoms=bomCatalog.rows;
   return <Panel title="按料号或 BOM 查询环保资料">
-    <Field label="料号、品名、BOM 编号或项目" type="search" placeholder="输入编号或名称" value={query} onChange={setQuery}/>
-    {needle&&<div className="admin-product-results" aria-live="polite">
-      {!itemCatalog.loading&&!bomCatalog.loading&&!itemCatalog.error&&!bomCatalog.error&&!foundItems.length&&!foundBoms.length&&<p className="hint">没有匹配的物料或 BOM。</p>}
-      {(!!foundItems.length||itemCatalog.hasColumns)&&<><h4>物料（{itemCatalog.total}）</h4><Table {...itemCatalog.tableFilters} rows={foundItems} cols={['code','description']}
-        actions={item=><><Btn link onClick={()=>open('item',{item:item.code})}>查看环保资料</Btn>
-          {['reader','reviewer'].includes(data.user.role)?<ItemDossierDownload key={item.code} item={item.code}/>:
-            <a href={'/api/item?'+new URLSearchParams({item:item.code,export:'1'})}>导出物料明细</a>}</>}/></>}
-      <CatalogControls catalog={itemCatalog}/>
-      {(!!foundBoms.length||bomCatalog.hasColumns)&&<><h4>项目与 BOM（{bomCatalog.total}）</h4><Table {...bomCatalog.tableFilters} rows={foundBoms} cols={['project','bom']}
-        actions={b=><Btn link disabled={disabled} onClick={()=>selectBom(bomKey(b))}>{bomKey(b)===selectedBom?'查看当前 BOM':'选择并查看'}</Btn>}/></>}
-      <CatalogControls catalog={bomCatalog}/>
-    </div>}
+    <ItemLinks scope="all" selectedBom={selectedBom} selectBom={selectBom} disabled={disabled}/>
   </Panel>;
 }
 

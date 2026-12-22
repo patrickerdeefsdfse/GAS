@@ -150,14 +150,29 @@ class ItemDossierTests(WorkbenchCase):
             self.assertCountEqual([docs.read(n) for n in docs.namelist()],[primary,supplement])
         self.assertEqual([v for n,v in files.items() if n.endswith(".pdf")],[msds])
 
-    def test_unknown_item_and_only_unpublished_material_have_no_download(self):
+    def test_unknown_item_errors_but_no_sources_and_drafts_get_blank_template(self):
         self.get("/api/item",{"item":"missing","export":"dossier"},status=404)
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into item(code,description) values('EMPTY','未关联物料')")
+        with self.get("/api/item",{"item":"EMPTY","export":"dossier"}) as response:
+            self.assertGreater(int(response.headers["X-Item-Export-Warnings"]),0)
+            with zipfile.ZipFile(BytesIO(response.data)) as archive:
+                book=self.book({key:archive.read(key) for key in archive.namelist()})
+            self.assertEqual(book.active["A3"].value,"EMPTY")
+            self.assertEqual(book.active["B3"].value,"未关联物料")
+            self.assertEqual(book.active.max_column,22)
+            self.assertTrue(all(c.value is None for c in book.active[3][2:]))
+            self.assertIn("供货关系",book["资料提示"]["A2"].value)
+        empty=self.book(self.download())
+        self.assertEqual(empty["基础信息"]["B4"].value,SUPPLIER)
+        self.assertIn("模板",empty["资料提示"]["A2"].value)
         with closing(connect(self.database)) as db,db:
             self.material(db)
             db.execute("update material set state='DRAFT' where id='DOC-A'")
             db.execute("update link set valid_revision=0 where material='DOC-A'")
-        missing = self.get("/api/item",{"item":ITEM,"export":"dossier"},status=409)
-        self.assertIn("已发布",missing.get_json()["error"])
+        missing=self.book(self.download())
+        self.assertIn("已发布",missing["资料提示"]["A2"].value)
+        self.assertIsNone(missing.active["D3"].value)
 
     def test_damaged_and_absent_reports_are_identified_without_substituting_a_pdf(self):
         with closing(connect(self.database)) as db,db:
@@ -185,8 +200,20 @@ class ItemDossierTests(WorkbenchCase):
                 self.report(db,code,"MSDS","MSDS-"+code)
             db.execute("update link set weight=12 where material='B'")
         query = {"item":ITEM,"export":"dossier"}
-        ambiguous = self.get("/api/item",query,status=409).get_json()
-        self.assertEqual({s["code"] for s in ambiguous["suppliers"]},{SUPPLIER,other})
+        with self.get("/api/item",query) as response,zipfile.ZipFile(BytesIO(response.data)) as archive:
+            folders={posixpath.dirname(name) for name in archive.namelist()}
+            self.assertEqual(len(folders),2)
+            for folder in folders:
+                content={n:archive.read(n) for n in archive.namelist() if posixpath.dirname(n)==folder}
+                book=self.book(content)
+                supplier=book["基础信息"]["B4"].value
+                self.assertIn(supplier,folder)
+                code,weight={SUPPLIER:("A",5),other:("B",12)}[supplier]
+                self.assertEqual((book.active["D3"].value,book.active["C3"].value),(code,weight))
+                self.assertCountEqual([v for n,v in content.items() if n.endswith(".pdf")],
+                                      [pdf_fixture("ROHS-"+code),pdf_fixture("MSDS-"+code)])
+        self.get("/api/item",{**query,"supplier":"unrelated"},status=409)
+        self.get("/api/item",{**query,"supplier":[SUPPLIER,other]},status=400)
         files = self.download(SUPPLIER)
         self.assertCountEqual([v for n,v in files.items() if n.endswith(".pdf")],
                               [pdf_fixture("ROHS-A"),pdf_fixture("MSDS-A")])

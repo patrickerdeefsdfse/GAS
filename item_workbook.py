@@ -147,6 +147,16 @@ def item_workbook(item, materials, issues):
         for i, record in enumerate(index_rows, 2):
             _add_row(index, i, record)
         index.freeze_panes = "A2"
+    profile=workbook.create_sheet("基础信息")
+    _column_widths(profile,(22,75))
+    _header(profile,1,1,"项目")
+    _header(profile,1,2,"物料与供货信息")
+    for i,(field,label) in enumerate((
+        ("code","物料编码"), ("description","物料名称"), ("supplier_code","供应商编码"), ("supplier_name","供应商名称"),
+        ("english_name","英文名称"), ("category_code","物料分类编码"), ("category_name","物料分类"),
+        ("environment","环保要求"), ("erp_status","ERP 状态码"), ("revision","修订版"), ("organization","所属组织")
+    ),2):
+        _add_row(profile,i,(label,item.get(field)))
     if issues:
         notes = workbook.create_sheet("资料提示")
         _column_widths(notes, (96,))

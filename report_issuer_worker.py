@@ -25,6 +25,7 @@ _SCOPE = """select e.id,e.sha,e.material,e.revision,e.number,e.filename,
     from evidence e join material m on m.id=e.material and m.revision=e.revision
     join supplier_master s on s.code=m.supplier and s.active=1 and s.source='ERP'
     where e.id>? and m.state='REVIEW' and e.kind in ('TEST','ROHS') and length(e.sha)=64
+    and not exists (select 1 from supplier_issuer_target t where t.evidence_id=e.id)
     and e.id=(select n.id from evidence n where n.material=e.material and n.revision=e.revision
               and n.kind in ('TEST','ROHS') order by n.issued desc nulls last,n.id desc limit 1)
     and not exists (select 1 from evidence old where old.sha=e.sha and
@@ -125,7 +126,10 @@ def main(argv=None):
         return 2
     try:
         with closing(connect(os.environ["ENV_DATABASE_URL"])) as db:
+            from supplier_issuer import process
+            uploads = 0 if args.preview else process(db)
             result=run(db,args.after_id,preview=args.preview)
+            result["uploads"]=uploads
     except Exception:
         print("未能检查机构验真队列，请核对数据库及版本。",file=sys.stderr)
         return 2

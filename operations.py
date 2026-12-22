@@ -125,6 +125,10 @@ def register(app, employee):
         elif section=="reviews":
             from review_insights import summary
             result=summary(g.db,now.date().isoformat())
+        elif section=="review-check":
+            from review_insights import check_pending
+            result=check_pending(g.db,request.args.get("subject",""),request.args.get("ref",""),
+                                 request.args.get("revision",""))
         elif section=="suppliers":
             result=suppliers(g.db,now.date())
         elif section=="expiry":

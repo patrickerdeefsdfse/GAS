@@ -134,18 +134,21 @@ def _scope_filter(kind, scope, alias):
     return ("" if scope == "demo" else "not ") + "(" + demo + ")"
 
 
-def _bom_links(codes, scope):
+def _bom_links(codes, scope, parents=()):
     """Use bom(item) and the (project,bom,item) key before grouping the requested items."""
     marks = ",".join("?" for _ in codes)
+    parents=[(item,project,bom) for item,project,bom in parents if item in codes]
+    extra=("union all select * from (values "+",".join("(?,?,?,1)" for _ in parents)+") supplied") if parents else ""
     sql = f"""select b.code,b.project,b.bom,max(b.is_parent) as is_parent from (
         select item as code,project,bom,0 as is_parent from bom where item in ({marks})
         union all
         select bom as code,project,bom,1 as is_parent from bom where project=? and bom in ({marks})
+        {extra}
     ) b where {_scope_filter("boms", scope, "b")} group by b.code,b.project,b.bom"""
-    return sql, (*codes, LEGACY_BOM_PROJECT, *codes)
+    return sql, (*codes, LEGACY_BOM_PROJECT, *codes, *(v for parent in parents for v in parent))
 
 
-def _item_counts(db, records, scope):
+def _item_counts(db, records, scope, parents=()):
     by_code = {row["code"]: row for row in records}
     for record in records:
         record.update(relation_count=0, bom_count=0)
@@ -153,7 +156,7 @@ def _item_counts(db, records, scope):
     for row in rows(db, f"""select r.item,count(*) n from relation r where r.item in ({marks})
             and {_scope_filter("relations", scope, "r")} group by r.item""", *by_code):
         by_code[row["item"]]["relation_count"] = row["n"]
-    links, params = _bom_links(by_code, scope)
+    links, params = _bom_links(by_code, scope, parents)
     for row in rows(db, f"select code,count(*) n from ({links}) linked group by code", *params):
         by_code[row["code"]]["bom_count"] = row["n"]
 
@@ -167,9 +170,16 @@ def page(db, kind, query, *, manage=False, export=False):
     scope = query.get("scope", "all")
     require(scope in ("all", "demo", "formal"), "数据范围无效")
     if hasattr(query, "getlist"):
-        require(all(len(query.getlist(k)) <= 1 for k in ("links", "lookup", "linked_item")), "关联查询参数重复")
+        require(all(len(query.getlist(k)) <= 1 for k in ("links", "lookup", "linked_item","profile")), "关联查询参数重复")
     require("links" not in query or (kind == "items" and query["links"] in ("0", "1")), "物料关联参数无效")
     links = query.get("links") == "1"
+    profile = query.get("profile")=="1"
+    require("profile" not in query or (profile and (links or kind=="relations" and query.get("item")
+            or kind=="boms" and query.get("linked_item"))),"当前查询不支持 ERP 关联资料")
+    parents=[]
+    if profile and kind in ("items","boms"):
+        from erp_item_profile import project_parents
+        parents=project_parents(db, LEGACY_BOM_PROJECT, _scope_filter("boms",scope,"s"))
     lookup = query.get("lookup", "")
     require(not lookup or (links and lookup in ("relation", "bom")), "物料反查方式无效")
     clauses, params = [], []
@@ -177,7 +187,7 @@ def page(db, kind, query, *, manage=False, export=False):
         require(kind == "boms", "当前目录不支持关联物料筛选")
         item = string(query, "linked_item")
         require(item.isprintable(), "物料编码无效")
-        linked, link_params = _bom_links([item], scope)
+        linked, link_params = _bom_links([item], scope, parents)
         source = f"({linked}) x"
         columns = "x.project,x.bom,x.is_parent"
         params.extend(link_params)
@@ -230,9 +240,13 @@ def page(db, kind, query, *, manage=False, export=False):
                 where {_scope_filter("relations", scope, "r")} and {match(term, fields)})""")
         else:
             # Search the project/number once, then include members and legacy parents.
-            clauses.append(f"""x.code in (with matched as (
+            extra=""
+            if parents:
+                extra="union all select * from (values "+",".join("(?,?,?)" for _ in parents)+") supplied"
+                params.extend(v for parent in parents for v in parent)
+            clauses.append(f"""x.code in (with members as (
                 select b.item,b.project,b.bom from bom b where {_scope_filter("boms", scope, "b")}
-                and {match(term, ("b.project", "b.bom"))})
+                {extra}), matched as (select * from members b where {match(term, ("b.project", "b.bom"))})
                 select item from matched union all select bom from matched where project=?)""")
             params.append(LEGACY_BOM_PROJECT)
     elif term:
@@ -326,7 +340,13 @@ def page(db, kind, query, *, manage=False, export=False):
         else:
             total = one(db, f"select count(*) n from {source}{where}", *params)["n"]
         if links and data:
-            _item_counts(db, data, scope)
+            _item_counts(db, data, scope, parents)
+            if profile:
+                from erp_item_profile import describe_items
+                describe_items(db,data,_scope_filter("relations",scope,"r"))
+        if profile and kind=="relations" and data:
+            from erp_item_profile import describe_relations
+            describe_relations(db,data)
         result=dict(rows=data,total=total)
     if kind=="suppliers" and query.get("directory") in ("1","management") and result["rows"]:
         _directory(db,result["rows"],query.get("contact","").strip(),manage)

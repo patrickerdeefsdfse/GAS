@@ -1,0 +1,53 @@
+import React,{useContext,useEffect,useState} from 'react';
+import {api} from './domain';
+import {stagePdf} from './MaterialIntake';
+import {SupplierLanguage} from './SupplierLanguage';
+
+const endpoint='/api/supplier/issuer-check';
+const englishLabels={'自动验真中':'Checking…','等待自动重试':'Waiting to retry','与机构原件完全一致':'Matches the issuer’s original',
+  '原件存在差异，需人工核对':'Differences found. Manual review required.','需人工核验':'Manual review required.'};
+
+export default function SupplierIssuerCheck({file}){
+  const en=useContext(SupplierLanguage)==='en';
+  const [state,setState]=useState(null);
+  useEffect(()=>{
+    if(!file){setState(null);return;}
+    const controller=new AbortController(),signal=controller.signal;
+    let timer;
+    const update=value=>{if(!signal.aborted)setState({file,...value});};
+    update({});
+    async function check(){
+      try{
+        // Draft saves share this upload, so only cancel requests specific to the QR check.
+        const {sha,filename}=await stagePdf(file);
+        if(signal.aborted)return;
+        if(!sha)throw Error('Missing PDF reference');
+        const poll=async attempt=>{
+          const result=attempt===0
+            ?await api(endpoint,{sha,filename:filename||file.name},signal)
+            :await api(endpoint+'?sha='+encodeURIComponent(sha),undefined,signal);
+          if(signal.aborted)return;
+          if(result.status==='COMPLETE'){update({result});return;}
+          if(!['QUEUED','RUNNING'].includes(result.status))throw Error('Unexpected QR check state');
+          update({result,delayed:attempt>=10});
+          if(attempt<10)timer=setTimeout(()=>poll(attempt+1).catch(()=>update({failed:true})),15000);
+        };
+        await poll(0);
+      }catch{update({failed:true});}
+    }
+    check();
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[file]);
+  const {result,failed,delayed}=state&&state.file===file?state:{};
+  const label=en?englishLabels[result?.label]||result?.label:result?.label;
+  return <div className="hint">
+    <p>{en?'Only supported issuers’ QR codes are checked. The PDF is never sent to the issuer. A check does not grant automatic approval.':
+      '仅查询受支持检测机构的二维码，不向机构发送 PDF。核验结果不代表自动审核通过。'}</p>
+    {file&&<p role="status"><strong>{en?'QR check · ':'二维码核验 · '}</strong>
+      {failed?(en?'Check unavailable. You can continue and a reviewer can check the report later.':'暂时无法核验，可继续填报，由员工复核。'):
+        delayed?(en?'Still pending. Continue filling in the form.':'仍在等待核验结果，可继续填报。'):
+        label||(en?'Checking…':'核验中…')}
+      {result?.note&&!delayed&&<>　{result.note}</>}
+    </p>}
+  </div>;
+}

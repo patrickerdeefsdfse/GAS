@@ -14,6 +14,24 @@ from test_supplier_draft import text_pdf
 
 
 class MaterialAutoTests(WorkbenchCase):
+    def test_page_identifiers_and_accreditation_keep_negative_and_mixed_results_manual(self):
+        from material_auto import _accredited, _numbered_page, supported_category, category_reason
+        for stamp in ("第 1 页，共 8 页","Page No. 1 of 8","頁碼：１／８","Page: 1/8"):
+            self.assertTrue(_numbered_page(stamp,1,8), stamp)
+            self.assertFalse(_numbered_page(stamp+" Page 1 of 9",1,8))
+            self.assertFalse(_numbered_page(stamp,2,8))
+        self.assertFalse(_numbered_page("sample 1/8",1,8))
+        stamp = "实验室ＩＳＯ／ＩＥＣ １７０２５认可证书，编号ＣＮＡＳ Ｌ１２３４５号"
+        self.assertTrue(_accredited(stamp))
+        for marker in ("认可失效","未获得 CNAS 认可","不在认可范围","not accredited","accreditation suspended"):
+            self.assertFalse(_accredited(stamp + " " + marker))
+        for marker in ("ISO/IEC 17025 CNAS L12","ISO/IEC 17025 CNAS L12345X",
+                       "ISO/IEC 170250 CNAS L12345","CNAS L12345"):
+            self.assertFalse(_accredited(marker))
+        categories = ["胶粘剂","其他","表面金属镀层","油漆油墨"]
+        self.assertFalse(any(map(supported_category,categories)))
+        self.assertEqual(len(set(map(category_reason,categories))),4)
+
     def prepare(self, *, content="100%", model="CU101", verified=True, accreditation=True, dehp="ND"):
         self.act("standard", a18_policy.company_standard())
         self.act("chemical", {"cas":"7440-50-8", "name":"Copper"})
@@ -58,6 +76,11 @@ class MaterialAutoTests(WorkbenchCase):
 
     def test_verified_pair_preview_publish_and_repeat(self):
         self.prepare()
+        request = dict(section='review-check',subject='material',ref=MATERIAL,revision='1')
+        self.get('/api/operations',request,'vendor',403)
+        result = self.get('/api/operations',request)
+        self.assertEqual(result.json,dict(status='ELIGIBLE',reasons=[]))
+        self.assertIn('no-store',result.headers['Cache-Control'])
         with closing(connect(self.database)) as db, db:
             db.execute("begin immediate")
             count = one(db, "select count(*) as n from notice")
@@ -70,6 +93,9 @@ class MaterialAutoTests(WorkbenchCase):
             self.assertTrue(one(db,"select 1 from audit where action='approve' and actor=?",ACTOR))
             self.assertFalse(one(db,"select 1 from account where name=?",ACTOR))
             self.assertEqual(count,one(db, "select count(*) as n from notice"))
+        self.get('/api/operations',request,status=400)
+        self.assertEqual(self.get('/api/overview').json['materials'][0]['approved_by'],'automatic')
+        self.assertNotIn('approved_by',self.get('/api/overview',user='vendor').json['materials'][0])
 
     def test_exact_weight_fraction_and_approval_history(self):
         from portal import material_review_events
