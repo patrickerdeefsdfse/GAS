@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 from core import connect
 from erp_catalog import page
+from erp_item_profile import makers_for_items
 from erp_legacy_bom import PROJECT
 from erp_record_details import store_reference
 from test_workflows import WorkbenchCase
@@ -82,6 +83,41 @@ class ItemLinksTest(WorkbenchCase):
         self.assertEqual((first["supplier_name"],first["manufacturer_name"],first["model_name"],first["is_default"]),
                          ("合成电子","原厂甲","Clean model",True))
         self.assertNotIn("task_id",second)
+
+    def test_all_manufacturers_and_models_are_paired_before_rendering(self):
+        with closing(connect(self.database)) as db, db:
+            for i in range(13):
+                maker = "M1" if i < 10 else "M2"
+                store_reference(db,"manufacturers",("E",maker,str(i)),dict(
+                    item="E",manufacturer_code=maker,manufacturer_name="原厂"+maker,
+                    brand="共用品牌",model_name=maker+"-"+str(i),model_code=str(i),active=i!=12))
+            data = makers_for_items(db, ["E","D","QA-X"])
+            self.assertEqual(set(data), {"E","D"})
+            self.assertEqual(data["D"], [])
+        page1 = self.items(profile="1", q="E", scope="formal", limit=1)
+        self.assertEqual(page1["total"],1)
+        row = page1["rows"][0]
+        self.assertEqual(row["maker_count"],13)
+        self.assertEqual(row["makers"],data["E"])
+        self.assertTrue(all(m["model_name"].startswith(m["manufacturer_code"]+"-") for m in row["makers"]))
+        self.assertEqual(row["relation_count"],0)
+        self.assertEqual(self.items(profile="1",q="E",scope="formal",limit=1,page=2)["rows"],[])
+
+    def test_commercial_models_keep_their_own_identity_without_assigning_supplier_names(self):
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into relation(item,supplier,mpn,brand,active,exempt) values(?,?,?,?,1,'')",
+                [("A","S01","ALT-"+str(i),"B-"+str(i)) for i in range(12)]+[
+                 ("A","S01","旧 ERP 型号 ID · 095","旧 ERP 厂家编码 · M")])
+            store_reference(db,"sources",("A","S01","M-1","Brand"),{"details":{
+                "manufacturer_code":"X","manufacturer_name":"原厂甲","model_name":"产品1","model_code":"1"}})
+            store_reference(db,"manufacturers",("A","X","1"),dict(item="A",manufacturer_code="X",
+                manufacturer_name="原厂甲",model_code="1",active=True))
+            models = makers_for_items(db, ["A"])["A"]
+        self.assertEqual([m["model_name"] for m in models if m["manufacturer_code"]=="X"], ["产品1"])
+        self.assertEqual({(m["brand"],m["model_name"]) for m in models if m["origin"]=="sources"},
+                         {("Brand","M-2")}|{("B-"+str(i),"ALT-"+str(i)) for i in range(12)})
+        for unexpected in ("QA-Only","旧 ERP","合成电子","S01"):
+            self.assertNotIn(unexpected,str(models))
 
     def test_current_explicit_parent_can_differ_from_bom_number(self):
         with closing(connect(self.database)) as db, db:

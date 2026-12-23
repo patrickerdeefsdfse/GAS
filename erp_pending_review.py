@@ -26,8 +26,8 @@ TTL=300
 LABELS={
     "item":("缺物料档案","请 ERP 核对本行列出的料号，并补推有效物料档案。"),
     "alternate":("替代料匹配不唯一","请 ERP 核对替代标识对应的物料编码和 ERP 源 ID。"),
-    "supplier":("供应商尚未同步","请 ERP 补齐对应供应商档案及源 ID。"),
-    "supplier_conflict":("供应商标识有多个对应","请 ERP 确认唯一厂商代码和源 ID。"),
+    "supplier":("供应商尚未同步","请核对分销商编码 SUPPLIER，并按相同的 CODE 补推供应商档案。"),
+    "supplier_conflict":("旧回执供应商标识待核对","请按分销商编码 SUPPLIER 对应供应商档案 CODE 重新核对。"),
     "supply":("缺精确供货关系","请核对料号、供应商、厂家及型号后同步有效供货关系。"),
     "inactive":("来源停用或免认证","请业务人员核对当前供货状态和认证范围。"),
     "ready":("资料已齐，可人工复核","请按消息号核对适用版本、重复行和下发范围。"),
@@ -62,7 +62,7 @@ def _describe(reason):
     if "替代料" in text and "唯一" in text: return "alternate"
     if "尚未同步" in text and ("物料" in text or "料号" in text) and "供货关系" not in text: return "item"
     if "供应商标识对应多家" in text: return "supplier_conflict"
-    if "供应商编码或源 ID 尚未对应" in text: return "supplier"
+    if text==source.UNKNOWN_SUPPLIER_CODE or "供应商编码或源 ID 尚未对应" in text: return "supplier"
     if "供货关系尚未同步" in text: return "supply"
     if "停用" in text: return "inactive"
     return "other"
@@ -178,8 +178,7 @@ def _gap_report(groups):
             label,n,kinds["syncbom"],kinds["syncpartsupplierrel"],kinds["syncflow"],
             missing,supplier,maker,model_id,model,part_id,maker_id,*example,help_text)])
         if len(sample)<10:
-            # ERP supplier tokens may represent source IDs as well as business
-            # codes. Never enrich them as if the native supplier was known.
+            # Display the received business code unchanged, including leading zeros.
             sample.append(dict(status=label,identifier=missing,raw_supplier=supplier,maker=maker,
                                model_id=model_id,model=model,part_id=part_id,maker_id=maker_id,count=n))
     return dict(total=len(groups),rows=total,counts=counts,top=sample),body.getvalue().encode("utf-8-sig")

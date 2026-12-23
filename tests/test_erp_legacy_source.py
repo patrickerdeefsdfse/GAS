@@ -16,9 +16,9 @@ ITEM={"CODE":"P-1","NAME":"合成物料","ID":"000A","COMPANY":"甲"}
 MF={"ID":"J-M","PART_CODE":"P-1","PART_ID":"000A","MPN_CODE":"MF-01","MPN_ID":"0099",
     "MPN_MODEL_ID":"007","MPN_MODEL_NAME":"M1","MPN_NAME":"合成制造商","MPN_ENABLE":"1"}
 SOURCE={"ID":"J-S","PART":"P-1","PART_ID":"000A","MPN":"MF-01","MPN_ID":"0099","MPN_MODEL_ID":"007",
-        "MPN_MODEL":"M1","SUPPLIER":"00011","SUPPLIER_STATUS":"1","Deault_STATUS":"1","REMARK1":"合成"}
+        "MPN_MODEL":"M1","SUPPLIER":SUP["CODE"],"SUPPLIER_STATUS":"1","Deault_STATUS":"1","REMARK1":"合成"}
 FLOW={"ID":"J-F","PART":"P-1","PART_ID":"000A","MPN":"MF-01","MPN_MODEL_ID":"007",
-      "MPN_MODEL":"M1","SUPPLIER":"00011","TYPE":"1","OWNER":"","CE":""}
+      "MPN_MODEL":"M1","SUPPLIER":SUP["CODE"],"TYPE":"1","OWNER":"","CE":""}
 
 
 class LegacyFlowSourceTests(DatabaseCase):
@@ -40,6 +40,28 @@ class LegacyFlowSourceTests(DatabaseCase):
              "model_name":name,"brand":brand,"manufacturer_name":"合成制造商","active":True}
         result=receive_batch(self.db,"manufacturers",{"batch_id":"catalog-"+model,"records":[row]},USER)
         self.assertEqual(result["status"],"PROCESSED")
+
+    def test_supplier_code_wins_even_when_another_master_has_the_same_internal_id(self):
+        other={**SUP,"CODE":SUP["ID"],"ID":"00022","NAME":"另一家分销商"}
+        self.assertEqual(self.send("syncsupplier","other",other)["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncpartsupplierrel","s",SOURCE,
+                                   {**SOURCE,"SUPPLIER":other["CODE"]})["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","f",{**FLOW,"SUPPLIER":other["CODE"]})["TOTAL_STATUS"],1)
+        self.assertEqual(rows(self.db,"select supplier from task"),[{"supplier":"00011"}])
+        sources=[json.loads(r["payload"]) for r in rows(self.db,"select payload from erp_reference where kind='sources'")]
+        self.assertEqual({s["supplier"]:s["details"]["supplier_id"] for s in sources},
+                         {"S-1":"00011","00011":"00022"})
+
+    def test_missing_code_never_uses_another_suppliers_id_even_with_matching_source(self):
+        self.assertEqual(self.send("syncpartsupplierrel","s",SOURCE)["TOTAL_STATUS"],1)
+        for kind,record in (("syncpartsupplierrel",{**SOURCE,"SUPPLIER_STATUS":"0"}),("syncflow",FLOW)):
+            with self.subTest(kind=kind):
+                pending=self.send(kind,"only-id",{**record,"SUPPLIER":SUP["ID"]})
+                self.assertEqual(pending["TOTAL_STATUS"],0)
+                self.assertEqual(pending["ITEMS"][0]["STATUS"],0)
+        self.assertEqual(rows(self.db,"select supplier,active from relation"),[{"supplier":"S-1","active":1}])
+        self.assertEqual(rows(self.db,"select supplier from task"),[])
+        self.assertEqual(rows(self.db,"select * from erp_v2_cert_request"),[])
 
     def test_legacy_envelopes_create_real_source_and_receivable_tasks_without_order(self):
         self.catalog()

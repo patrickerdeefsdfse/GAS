@@ -48,6 +48,7 @@ export function useCatalog(kind,filters={},enabled=true,limit=20) {
   },[url,query,enabled,data,attempt]);
   const current=enabled&&state?.url===url?state:null;
   return {filters,tableFilters,hasColumns:active.length>0,rows:current?.rows||[],total:current?.total||0,loading:enabled&&!current,error:current?.error,
+    supplierChoices:current?.supplier_choices||[],moreSupplierChoices:current?.more_supplier_choices,
     activitySummary:current?.activity_summary,page,limit,setPage:page=>setPosition({key,page}),retry:()=>retry(n=>n+1)};
 }
 

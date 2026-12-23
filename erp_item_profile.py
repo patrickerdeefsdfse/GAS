@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 
-from core import rows
+from core import require, rows
 from erp_legacy_source import MANUFACTURER_LABEL, MODEL_LABEL
 from erp_record_details import reference_key
 
@@ -56,60 +56,97 @@ def _environment(details):
     return "、".join(tags)
 
 
-def _makers(db, codes):
-    # PostgreSQL uses erp_reference_mfg_item. Keep response size bounded even
-    # for items with many registered models, and prefer rows with a real model.
-    def field(name):
-        if isinstance(db,sqlite3.Connection):
-            return f"json_extract(payload,'$.{name}')"
-        return f"(payload::jsonb ->> '{name}')"
+def _source_models(db, codes, relation_scope):
+    # A source's supplier is used only as part of the exact ERP lookup key.
+    # Its name and its enabled state do not describe the manufacturer.
+    found = rows(db, f"""select item,supplier,mpn,brand from relation r
+        where r.item in ({_marks(codes)}) and {relation_scope}
+        order by item,active desc,brand,mpn,supplier""", *codes)
+    for start in range(0, len(found), 400):
+        keys = [(r["item"],r["supplier"],r["mpn"],r["brand"]) for r in found[start:start+400]]
+        refs = _references(db, "sources", keys)
+        for key in keys:
+            item, _, mpn, brand = key
+            d = refs.get(key, {}).get("details", {})
+            maker = dict(manufacturer_code=d.get("manufacturer_code", ""),
+                         manufacturer_name=d.get("manufacturer_name", ""),
+                         brand="" if (brand or "").startswith(MANUFACTURER_LABEL) else brand or "",
+                         model_name=d.get("model_name") or ("" if MODEL_LABEL in (mpn or "") else mpn or ""),
+                         model_code=d.get("model_code", ""))
+            if any(maker.values()):
+                yield item, dict(maker, active=None, origin="sources")
 
-    item = field("item")
-    sql = f"""select payload, model_count from (
-        select payload, count(*) over(partition by {item}) model_count,
-        row_number() over(partition by {item} order by
-            case when {field("active")} in ('false','0') then 1 else 0 end,
-            case when coalesce({field("model_name")},'')='' then 1 else 0 end,
-            {field("manufacturer_code")},record_key) rn
-        from erp_reference where kind='manufacturers' and {item} in ({_marks(codes)})
-        ) listed where rn<=8 order by rn"""
-    for row in rows(db, sql, *codes):
-        ref = json.loads(row["payload"])
-        yield ref["item"], row["model_count"], {
-            k:ref.get(k) for k in ("manufacturer_code","manufacturer_name","brand","model_name","model_code","active")
-        }
+
+def _maker_profiles(db, codes, relation_scope):
+    # Keep item paging outside this query. The PostgreSQL expression matches
+    # erp_reference_mfg_item, including for large lists of BOM children.
+    item = "json_extract(payload,'$.item')" if isinstance(db, sqlite3.Connection) else "(payload::jsonb ->> 'item')"
+    result = {code: [] for code in codes}
+    codes = list(result)
+    for start in range(0, len(codes), 400):
+        batch = codes[start:start+400]
+        sql = f"""select payload from erp_reference
+                  where kind='manufacturers' and {item} in ({_marks(batch)})"""
+        identities, labels, missing_names = {}, set(), {}
+        for row in db.execute(sql, tuple(batch)):
+            ref = json.loads(row["payload"])
+            code = ref["item"]
+            maker = {k:ref.get(k, "") for k in
+                     ("manufacturer_code", "manufacturer_name", "brand", "model_name", "model_code")}
+            maker.update(active=ref.get("active"), origin="manufacturers")
+            result[code].append(maker)
+            identities[code, maker["manufacturer_code"], maker["model_code"]] = maker
+            for field in ("manufacturer_code", "manufacturer_name", "brand"):
+                if maker[field]:
+                    labels.add((code, field, maker[field], maker["model_name"], ""))
+        for code, maker in _source_models(db, batch, relation_scope):
+            mc, model = maker["manufacturer_code"], maker["model_code"]
+            field = "manufacturer_code" if mc else "manufacturer_name" if maker["manufacturer_name"] else "brand"
+            label = (code, field, maker[field], maker["model_name"], model)
+            key = (code, mc, model)
+            if mc and model and key in identities:
+                if not identities[key]["model_name"] and maker["model_name"]:
+                    missing_names.setdefault(key, set()).add(maker["model_name"])
+                continue
+            if label in labels:
+                continue
+            result[code].append(maker)
+            labels.add(label)
+            if mc and model:
+                identities[key] = maker
+        # A source can fill a missing model label only when the full
+        # item/manufacturer/model key agrees and its label is unambiguous.
+        for key, names in missing_names.items():
+            if len(names) == 1:
+                identities[key]["model_name"] = next(iter(names))
+        for code in batch:
+            result[code].sort(key=lambda m: (m["active"] is False,
+                m["manufacturer_code"] or m["manufacturer_name"] or m["brand"], m["model_name"], m["model_code"]))
+    return result
+
+
+def makers_for_items(db, codes, scope="formal"):
+    """Return all manufacturer/model pairs keyed by item, preserving unassigned items."""
+    from erp_catalog import _scope_filter
+    require(scope in ("all", "formal", "demo"), "数据范围无效")
+    visible = (c for c in codes if c and (scope == "all" or c.startswith("QA-") == (scope == "demo")))
+    return _maker_profiles(db, visible, _scope_filter("relations", scope, "r"))
 
 
 def describe_items(db, records, relation_scope):
     items = {r["code"]:r for r in records}
     refs = _references(db,"items",items)
+    profiles = _maker_profiles(db,items,relation_scope)
     for code,record in items.items():
         ref = refs.get(code,{})
         d = ref.get("details",{})
+        makers = profiles[code]
         record.update(english_name=d.get("english_name",""),category_name=d.get("category_name",""),
                       category_code=d.get("category_code",""),revision=d.get("revision",""),
                       organization=d.get("organization",""),erp_status=d.get("status_code",""),
-                      environment=_environment(d),makers=[],maker_count=0)
-    for code,total,maker in _makers(db,items):
-        items[code]["makers"].append(maker)
-        items[code]["maker_count"] = total
-    # Native commercial brand and model can also be provided without a maker
-    # catalog. Exclude legacy aliases which encode IDs, not commercial brands.
-    summaries = {c:([],[]) for c in items}
-    for entry in rows(db, f"""select item,brand,mpn from (select item,brand,mpn,
-            row_number() over(partition by item order by active desc,supplier,brand,mpn) rn
-            from relation r where r.item in ({_marks(items)}) and {relation_scope})
-            listed where rn<=8 order by rn""", *items):
-        brands, models = summaries[entry["item"]]
-        if entry["brand"] and not entry["brand"].startswith(MANUFACTURER_LABEL):
-            brands.append(entry["brand"])
-        if entry["mpn"] and MODEL_LABEL not in entry["mpn"]:
-            models.append(entry["mpn"])
-    for code,record in items.items():
-        brands,models = summaries[code]
-        for maker in record["makers"]:
-            brands.append(maker["brand"] or maker["manufacturer_name"])
-            models.append(maker["model_name"])
+                      environment=_environment(d),makers=makers,maker_count=len(makers))
+        brands = [m["brand"] or m["manufacturer_name"] for m in makers]
+        models = [m["model_name"] for m in makers]
         record["brand"] = "、".join(dict.fromkeys(filter(None,brands)))
         record["model_name"] = "、".join(dict.fromkeys(filter(None,models)))
 

@@ -8,6 +8,7 @@ from datetime import datetime
 from io import BytesIO
 
 from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 
 from core import connect
 from files import store_file
@@ -71,12 +72,13 @@ class ItemDossierTests(WorkbenchCase):
         self.assertEqual(len(files),3)
         self.assertCountEqual([v for k,v in files.items() if k.endswith(".pdf")],[rohs,msds])
         sheet = self.book(files).active
-        self.assertEqual((sheet.max_column,sheet.max_row),(22,4))
+        self.assertEqual((sheet.max_column,sheet.max_row),(34,4))
         self.assertEqual({str(r) for r in sheet.merged_cells.ranges},
-                         {"H1:Q1",*(f"{c}1:{c}2" for c in "ABCDEFGRSTUV")})
+                         {"H1:Q1",*(f"{get_column_letter(i)}1:{get_column_letter(i)}2"
+                                    for i in [*range(1,8),*range(18,35)])})
         self.assertEqual([sheet.cell(1,i).value for i in [*range(1,8),*range(18,23)]],
                          ["物料编码","物料名称","物料重量（g）","均质材料名称","均质材料型号","材料类别","均质材料重量（g）",
-                          "报告编号","报告日期","物质名称","CAS No.","物质含量%"])
+                          "RoHS测试报告编码","RoHS测试报告日期","物质名称","CAS No.","物质含量%"])
         self.assertIn("Test Result",sheet["H1"].value)
         self.assertEqual([c.value for c in sheet[2][7:17]],list(self.results))
         components = {}
@@ -160,7 +162,7 @@ class ItemDossierTests(WorkbenchCase):
                 book=self.book({key:archive.read(key) for key in archive.namelist()})
             self.assertEqual(book.active["A3"].value,"EMPTY")
             self.assertEqual(book.active["B3"].value,"未关联物料")
-            self.assertEqual(book.active.max_column,22)
+            self.assertEqual(book.active.max_column,34)
             self.assertTrue(all(c.value is None for c in book.active[3][2:]))
             self.assertIn("供货关系",book["资料提示"]["A2"].value)
         empty=self.book(self.download())
@@ -225,6 +227,38 @@ class ItemDossierTests(WorkbenchCase):
             self.assertIn(result.status_code,(400,403))
             self.assertTrue(result.is_json)
         self.assertEqual(self.app.test_client().get("/api/item",query_string=query).status_code,401)
+
+    def test_product_routes_export_each_bom_line_and_evidence_without_guessing_source(self):
+        from erp import bom_record
+        from erp_legacy_bom import PROJECT
+        with closing(connect(self.database)) as db,db:
+            self.material(db)
+            for kind in ("TEST","MSDS","REACH","HALOGEN"):
+                self.report(db,"DOC-A",kind,"000-"+kind)
+            db.execute("""insert into evidence_exemption select id,'Pb','6c','合金' from evidence
+                          where material='DOC-A' and kind='TEST'""")
+            db.execute("insert into item values('PRODUCT','整机')")
+            db.execute("insert into item values('SUB','缺供货的子件')")
+            bom_record(db,dict(project=PROJECT,bom="PRODUCT",source_version=1,version="1",components=[
+                dict(item=ITEM,quantity="2.5",unit="g"),dict(item="SUB",quantity="1")]),{"name":"fixture"})
+        for query in ({"item":"PRODUCT"},{"project":PROJECT,"bom":"PRODUCT"}):
+            with self.get("/api/item",{**query,"export":"dossier"}) as response, zipfile.ZipFile(BytesIO(response.data)) as archive:
+                book=self.book({k:archive.read(k) for k in archive.namelist()})
+                self.assertEqual(len([k for k in archive.namelist() if k.endswith(".pdf")]),4)
+                self.assertEqual(book.active.title,"BOM清单")
+                lines=list(book.active.values)[1:]
+                self.assertEqual(lines[0][2],"PRODUCT")
+                self.assertCountEqual([(r[2],r[5]) for r in lines[1:]],[(ITEM,2.5),("SUB",1)])
+                sheet=book["物料明细"]
+                detail=next(r for r in list(sheet.values)[2:] if r[0]==ITEM)
+                self.assertEqual(detail[17],"000-TEST")
+                self.assertEqual(detail[22],2.5)
+                self.assertIn("6c",detail[24])
+                self.assertEqual(detail[25:29],("000-REACH",datetime(2026,1,2),"000-HALOGEN",datetime(2026,1,2)))
+                self.assertEqual(detail[30],SUPPLIER)
+                self.assertIsNone(next(r[17] for r in list(sheet.values)[2:] if r[0]=="SUB"))
+        self.get("/api/item",{"export":"dossier","project":PROJECT,"bom":"PRODUCT","supplier":SUPPLIER},status=400)
+        self.get("/api/item",{"export":"dossier","project":PROJECT,"bom":"PRODUCT","scope":"demo"},status=400)
 
     def test_draft_revision_cannot_supply_a_new_report_or_new_material_identity(self):
         with closing(connect(self.database)) as db,db:

@@ -5,7 +5,7 @@ import {useCatalog,CatalogControls} from './Catalog';
 import {certificationOrigin,statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
-import {api, associationUsage, can, decode, fmt, isStaffPending, localMinute as dayTime, staffPending, taskFlowNumber, terms} from './domain';
+import {api, associationUsage, decode, fmt, isStaffPending, localMinute as dayTime, staffPending, taskFlowNumber, terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import './admin-portal.css';
 import SupplierContactDirectory from './SupplierContactDirectory';
@@ -371,9 +371,8 @@ function SupplierExport({catalog}) {
 }
 
 function Suppliers({workspace,loading,error,save}) {
-  const {data,open} = useApp();
   const [selected,setSelected] = useState('');
-  const [contactSupplier,setContactSupplier] = useState('');
+  const [contactSupplier,setContactSupplier] = useState({key:0});
   const [trainingSupplier,setTrainingSupplier] = useState('');
   const trainingSection=useRef(null),contactSection=useRef(null);
   function locate(ref){requestAnimationFrame(()=>ref.current?.scrollIntoView({block:'start'}));}
@@ -415,7 +414,7 @@ function Suppliers({workspace,loading,error,save}) {
         columnLabels={{...tables.supplier,contact_names:'联系人',activity_label:'活跃状态',display_login:'最近登录',display_action:'最近业务操作'}} actions={s=><div className="supplier-list-actions">
           {manages&&<Btn link onClick={()=>setDetailCode(s.supplier_code)}>活跃明细</Btn>}
           {workspace?.can_manage&&<Btn link onClick={()=>setSelected(s.supplier_code)}>{s.account_name?'编辑账号':'开通账号'}</Btn>}
-          <Btn link onClick={()=>{setContactSupplier(s.supplier_code);locate(contactSection)}}>查看联系人</Btn>
+          <Btn link onClick={()=>{setContactSupplier(prev=>({key:prev.key+1,code:s.supplier_code,name:s.name}));locate(contactSection)}}>查看联系人</Btn>
           <Btn link onClick={()=>{setTrainingSupplier(s.supplier_code);locate(trainingSection)}}>查看培训档案</Btn>
         </div>}/>
       <CatalogControls catalog={catalog}/>
@@ -424,11 +423,7 @@ function Suppliers({workspace,loading,error,save}) {
       onChange={catalog.retry} save={save}/>}
     <div ref={trainingSection}><SupplierLearningFile supplier={trainingSupplier}/></div>
     <div ref={contactSection}><Panel title="环保联系人">
-      <div className="admin-inline-fields">
-        <Field label="供应商代码" value={contactSupplier} placeholder="全部供应商" onChange={setContactSupplier}/>
-        {can(data,'contact')&&<Btn onClick={()=>open('action',{action:'contact',supplier:contactSupplier})}>新增联系人</Btn>}
-      </div>
-      <SupplierContactDirectory key={contactSupplier} supplier={contactSupplier} management/>
+      <SupplierContactDirectory key={contactSupplier.key} supplier={contactSupplier.code} supplierName={contactSupplier.name} management/>
     </Panel></div>
   </div>;
 }
@@ -756,41 +751,118 @@ export function ProductLookup({selectedBom,selectBom,disabled}) {
   </Panel>;
 }
 
+const sourceKey=r=>JSON.stringify([r.supplier,r.mpn,r.brand]);
+const pendingIssue=r=>r.task_id&&['OPEN','REVIEW'].includes(r.task_status);
+const completeSource=r=>[r.supplier,r.mpn,r.brand].every(v=>typeof v==='string'&&v.trim()&&v.length<=1000);
+function issueLabel(r){
+  const state=pendingIssue(r)?'已有流程 '+(r.flow_no||'#'+r.task_id):!completeSource(r)?'资料不全':'';
+  return [r.supplier,r.supplier_name,r.source_brand||r.manufacturer_name||r.brand,r.model_name||r.mpn,state].filter(Boolean).join(' · ');
+}
+
+function ErpCheckMessage({text}){
+  const [notice,setNotice]=useState('');
+  async function copy(){
+    try{await navigator.clipboard.writeText(text);setNotice('已复制，可发给 ERP 同事。');}
+    catch{setNotice('浏览器未允许复制，请手动复制上方文字。');}
+  }
+  return <div className="hint">
+    <span>{text}</span> <Btn link onClick={copy}>复制 ERP 核对说明</Btn> <span role="status">{notice}</span>
+  </div>;
+}
+
 export function ManualIssue() {
-  const {data,refresh} = useApp();
-  const [item,setItem] = useState('');
-  const [source,setSource] = useState('');
-  const [reason,setReason] = useState('');
-  const itemId=useId();
+  const {data,refresh,navigate}=useApp();
+  const [item,setItem]=useState('');
+  const [source,setSource]=useState('');
+  const [reason,setReason]=useState('');
+  const [receipt,setReceipt]=useState(null);
+  const [showFeedback,setShowFeedback]=useState(false);
+  const itemId=useId(),hintId=useId();
   const form=useSubmit();
   const reviewer=data.user.role==='reviewer';
-  const itemOptions=useCatalog('items',{q:item.trim()},reviewer&&!!item.trim());
-  const sourceOptions=useCatalog('relations',{item:item.trim(),eligible:'1'},reviewer&&!!item.trim());
-  if (data.user.role!=='reviewer') return null;
-  if (!data.catalog_available?.relations) return <Panel title="补发物料环保认证">
-    <p className="empty">ERP 同步有效的物料和供货关系后，可在此为漏发的认证任务补发。</p>
-  </Panel>;
+  const code=item.trim(),enabled=reviewer&&!!code;
+  // The overview flag can be absent or stale. Check this exact item in the live catalog.
+  const itemOptions=useCatalog('items',{q:code},enabled);
+  const sourceOptions=useCatalog('relations',{item:code,eligible:'1',profile:'1'},enabled,100);
+  const missing=enabled&&!sourceOptions.loading&&!sourceOptions.error&&!sourceOptions.total;
+  const allSources=useCatalog('relations',{item:code},missing);
+  if(!reviewer)return null;
   const sources=sourceOptions.rows;
-  const selected=sources.find(r=>source===JSON.stringify([r.supplier,r.mpn,r.brand]));
+  const available=sources.filter(r=>completeSource(r)&&!pendingIssue(r));
+  const only=available.length===1&&sourceOptions.total===sources.length?available[0]:null;
+  const selected=source?sources.find(r=>sourceKey(r)===source):only;
+  const focus=selected||(sources.length===1?sources[0]:null);
+  const pending=focus&&pendingIssue(focus);
+  const itemMatch=itemOptions.rows.find(i=>i.code===code);
+  const flowId=receipt?.task_id||(pending&&focus.task_id);
+  const flowNo=receipt?.number||focus?.flow_no||'#'+flowId;
+  const incomplete=focus&&!completeSource(focus);
+  const reading=sourceOptions.loading||missing&&(allSources.loading||itemOptions.loading);
+  const failed=sourceOptions.error||missing&&allSources.error;
+  let check='';
+  if(missing&&!reading&&!failed){
+    const reason=allSources.total
+      ?allSources.rows.some(r=>r.active)?'存在供货关系，但供应商已停用':'供货关系或对应供应商已停用'
+      :itemMatch?'尚未匹配到供货关系':'未查到有效供货来源';
+    check='GPM 物料 '+code+' '+reason+'。请核对 ERP 的分销商代码（SUPPLIER 对应 CODE）、启用状态、制造商和型号，并通过 SyncPartSupplierRel 同步有效供货关系。';
+  }else if(incomplete&&!pending){
+    check='GPM 物料 '+code+' 的供货资料不全。请 ERP 核对并补齐供应商代码、品牌和厂家型号后重新同步。';
+  }
+  const hint=!code?'请输入完整物料编码，或从候选中选择。':
+    reading?'正在核对物料和供货关系…':failed?'供货关系读取失败，请重新读取。':
+    flowId?'该来源已有认证任务，不能重复下发。':
+    missing&&!itemMatch&&!allSources.total&&!itemOptions.error?
+      (itemOptions.total?'请从候选中选择完整物料编码。':'未找到该物料，请核对完整料号。'):
+    check?'暂无法下发，请先核对 ERP 数据。':
+    !selected?'请选择供货来源，核对供应商、品牌和厂家型号。':
+    !reason.trim()?'请填写补发原因。':'';
+  function reset(){
+    setReason('');setReceipt(null);setShowFeedback(false);
+  }
+  function changeItem(value){
+    setItem(value);
+    if(value.trim()!==code){
+      setSource('');reset();itemOptions.setPage(1);sourceOptions.setPage(1);
+    }
+  }
+  async function issue(){
+    const result=await api('/api/admin/manual_issue',{item:code,supplier:selected.supplier,mpn:selected.mpn,brand:selected.brand,reason:reason.trim()});
+    setReason('');
+    let updated,warning='';
+    try{updated=await refresh();}catch{warning=' 列表刷新失败，请稍后刷新查看。';}
+    const number=result.flow_no||taskFlowNumber(updated?.tasks?.find(task=>task.id===result.task_id))||result.task_id;
+    setReceipt({...result,number});
+    return (result.existing?'已有待办任务 '+number+'。':'任务 '+number+' 已下发。')+warning;
+  }
   return <Panel title="补发物料环保认证">
-    <p className="hint">ERP 未下发时可在这里选择有效供货来源，注明补发原因。</p>
-    <form className="admin-inline-fields" onSubmit={e=>form.submit(e,async()=>{
-      const result=await api('/api/admin/manual_issue',{item:item.trim(),supplier:selected.supplier,mpn:selected.mpn,brand:selected.brand,reason:reason.trim()});
-      setReason('');
-      const updated=await refresh();
-      const number=result.flow_no||taskFlowNumber(updated?.tasks?.find(task=>task.id===result.task_id))||result.task_id;
-      return result.existing?`已有待办任务 ${number}。`:`任务 ${number} 已下发。`;
-    })}>
-      <Field label="物料编码" value={item} onChange={value=>{setItem(value);setSource('');}} list={itemId} required/>
+    <p className="hint">ERP 漏发时可手动补发。只有一条可用来源时自动选中，核对后点击“下发任务”。</p>
+    <form className="admin-inline-fields" onSubmit={e=>{
+      if(hint||form.busy)return e.preventDefault();
+      setShowFeedback(true);form.submit(e,issue);
+    }}>
+      <Field label="物料编码" value={item} disabled={form.busy} onChange={changeItem} list={itemId} required/>
       <datalist id={itemId}>{itemOptions.rows.map(i=><option key={i.code} value={i.code}>{i.description}</option>)}</datalist>
-      <Field label="供货来源" required value={source} onChange={setSource} options={[[ '','请选择'],...sources.map(r=>[JSON.stringify([r.supplier,r.mpn,r.brand]),[r.supplier,r.supplier_name,r.brand,r.mpn].filter(Boolean).join(" · ")])]}/>
-      <Field label="补发原因" value={reason} required maxLength={1000} onChange={setReason}/>
-      <button disabled={form.busy||!selected||!reason.trim()}>{form.busy?'正在下发…':'下发任务'}</button>
+      <Field label="供货来源" required disabled={form.busy||!sources.length} value={selected?sourceKey(selected):''}
+        onChange={value=>{setSource(value);reset();}} options={[[ '',sources.length?'请选择':reading?'正在读取…':!code?'请先输入物料编码':'暂无可选来源'],
+          ...sources.map(r=>[sourceKey(r),issueLabel(r)])]}/>
+      <Field label="补发原因" value={reason} required maxLength={1000} disabled={form.busy||!selected||!!flowId||incomplete}
+        onChange={value=>{setReason(value);setShowFeedback(false);}}/>
+      <button disabled={form.busy||!!hint} aria-describedby={hintId}>{form.busy?'正在下发…':'下发任务'}</button>
     </form>
-    {itemOptions.total>itemOptions.limit&&<div aria-label="候选物料"><CatalogControls catalog={itemOptions}/></div>}
-    {item.trim()&&<CatalogControls catalog={sourceOptions}/>}
-    {item.trim()&&!sourceOptions.loading&&!sourceOptions.error&&!sources.length&&<p className="hint">没有匹配的有效供货来源。</p>}
-    {form.feedback}
+    <p id={hintId} className="hint" role="status">
+      {itemMatch&&<span>{itemMatch.description}　</span>}
+      {pending&&!receipt&&<span>{statusName({state:focus.task_status,returned:focus.returned})}　</span>}
+      {hint}
+      {flowId&&<Btn link onClick={()=>navigate(terms.history,{task:flowId})}>查看流程 {flowNo}</Btn>}
+      {code&&!reading&&!failed&&<Btn quiet disabled={form.busy} onClick={()=>{
+        reset();setSource('');sourceOptions.retry();itemOptions.retry();if(missing)allSources.retry();
+      }}>刷新供货关系</Btn>}
+    </p>
+    {check&&<ErpCheckMessage key={check} text={check}/>}
+    {(itemOptions.error||itemOptions.total>itemOptions.limit)&&<div aria-label="候选物料"><CatalogControls catalog={itemOptions}/></div>}
+    {code&&!sourceOptions.loading&&<CatalogControls catalog={sourceOptions}/>}
+    {missing&&allSources.error&&<CatalogControls catalog={allSources}/>}
+    {showFeedback&&form.feedback}
   </Panel>;
 }
 

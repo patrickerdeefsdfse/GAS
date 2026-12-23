@@ -61,6 +61,11 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(p==='/api/catalog/items'){
         lists.push(params);
         if(params.scope==='demo')return result([{code:'QA-SAMPLE',description:'演示件',relation_count:0,bom_count:0}]);
+        if(params.q==='MULTI'){
+          const makers=Array.from({length:12},(_,i)=>({manufacturer_code:i<10?'X':'Y',
+            manufacturer_name:i<10?'甲厂':'乙厂',brand:'同品牌',model_name:'PART-'+String(i).padStart(2,'0'),active:true}));
+          return result([{...item,code:'MULTI',makers,maker_count:makers.length}]);
+        }
         const match=params.lookup==='relation'?supplier_name:params.lookup==='bom'?bom:code;
         return result(!params.q||match.includes(params.q)?[item]:[]);
       }
@@ -179,6 +184,27 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.equal(await page.evaluate(()=>window.itemOpened),code);
     await page.locator('.erp-item-detail').getByRole('button',{name:'选择并查看'}).click();
     assert.equal(await page.evaluate(()=>window.pickedBom),JSON.stringify([project,bom]));
+    for(const selector of ['.erp-item-detail','.admin-product-results']){
+      const downloadBom=page.locator(selector).getByRole('button',{name:'导出该 BOM 明细及报告'});
+      await Promise.all([page.waitForEvent('download'),downloadBom.click()]);
+      assert.deepEqual(downloads.at(-1),{scope:'all',export:'dossier',project,bom});
+    }
+    await page.getByRole('searchbox',{name:'料号、品名、BOM 编号或项目'}).fill('MULTI');
+    await page.getByText(/共 1 个料号，按料号分页/).waitFor();
+    const toggles=page.getByRole('button',{name:'MULTI'});
+    assert.equal(await toggles.count(),2);
+    const firstMaker=await toggles.first().evaluate(el=>el.closest('tr').innerText);
+    const secondMaker=await toggles.last().evaluate(el=>el.closest('tr').innerText);
+    assert.match(firstMaker,/甲厂/);
+    assert.match(firstMaker,/PART-00[\s\S]+PART-09/);
+    assert.doesNotMatch(firstMaker,/乙厂|PART-10/);
+    assert.match(secondMaker,/乙厂/);
+    assert.match(secondMaker,/PART-10[\s\S]+PART-11/);
+    assert.doesNotMatch(secondMaker,/甲厂|PART-09/);
+    await toggles.last().click();
+    await page.locator('.erp-item-detail').getByText('供货关系 · MULTI').waitFor();
+    assert.equal(await toggles.first().getAttribute('aria-expanded'),'false');
+    assert.equal(await toggles.last().getAttribute('aria-expanded'),'true');
     assert.deepEqual(errors,[]);
     console.log('ERP item, supply and BOM navigation passed');
   }finally{await browser.close();}

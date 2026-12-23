@@ -15,10 +15,10 @@ from test_workflows import DatabaseCase
 ERP = {"name": "erp-retry-fixture", "role": "integration"}
 SUPPLIER = {"CODE": "S-1", "ID": "00011", "NAME": "合成供应商", "STATUS": "1"}
 SOURCE = {"ID": "101", "PART": "C", "PART_ID": "id-C", "MPN": "MF-1",
-          "MPN_MODEL_ID": "007", "MPN_MODEL": "M1", "SUPPLIER": "00011",
+          "MPN_MODEL_ID": "007", "MPN_MODEL": "M1", "SUPPLIER": SUPPLIER["CODE"],
           "SUPPLIER_STATUS": "1", "Deault_STATUS": "1"}
 FLOW = {"ID": "102", "PART": "C", "PART_ID": "id-C", "MPN": "MF-1",
-        "MPN_MODEL_ID": "007", "MPN_MODEL": "M1", "SUPPLIER": "00011", "TYPE": "1"}
+        "MPN_MODEL_ID": "007", "MPN_MODEL": "M1", "SUPPLIER": SUPPLIER["CODE"], "TYPE": "1"}
 
 
 def bom(parent, child="C", job="100"):
@@ -79,6 +79,20 @@ class AutoRetryTests(DatabaseCase):
         self.assertEqual(one(self.db, archive), original)
         self.assertEqual(self.retry(apply=True)["applied"], 0)
         self.assertEqual(reference(self.db, "bom", (PROJECT, "P1"))["source_version"], 1)
+        self.assert_no_dispatch()
+
+    def test_replay_waits_for_the_exact_code_and_only_creates_that_distributor_source(self):
+        self.items("C")
+        self.send("syncsupplier","supplier",SUPPLIER)
+        code=SUPPLIER["ID"]
+        self.send("syncpartsupplierrel","pending-source",{**SOURCE,"SUPPLIER":code})
+        self.send("syncflow","pending-flow",{**FLOW,"SUPPLIER":code})
+        self.assertEqual(self.retry(apply=True)["applied"],0)
+        self.assertEqual(rows(self.db,"select supplier from relation"),[])
+        self.send("syncsupplier","matching-code",{**SUPPLIER,"CODE":code,"ID":"00022"})
+        self.assertEqual(self.retry(apply=True)["applied"],1)
+        self.assertEqual(rows(self.db,"select supplier from relation"),[{"supplier":code}])
+        self.assertEqual(self.result("pending-flow")["pending"],1)
         self.assert_no_dispatch()
 
     def test_duplicate_sources_resolve_once_and_never_send_pending_flow(self):

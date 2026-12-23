@@ -5,13 +5,14 @@ import shutil
 import tempfile
 import zipfile
 
-from core import _weight_total, catalog_links, latest, one, rows
+from core import _weight_total, catalog_links, one, rows
+from dossier_evidence import dossier_reports
 from files import evidence_bytes, report_pdf_signature, stored_file_bytes
 from substances import material_components
 
 
-KINDS = {"TEST": "RoHS", "MSDS": "MSDS"}
-GROUP_FILES = {"TEST": "RoHS-测试报告.zip", "MSDS": "MSDS-安全数据表.zip"}
+KINDS = {"TEST": "RoHS", "MSDS": "MSDS", "REACH": "REACH", "HALOGEN": "无卤"}
+GROUP_FILES = {k: v + ("-安全数据表.zip" if k=="MSDS" else "-测试报告.zip") for k,v in KINDS.items()}
 
 
 def filename_part(value, fallback):
@@ -60,7 +61,7 @@ def published_materials(db, item, supplier, issues):
         if material["material_weight_g"] is None:
             issues.append(f"{mid} 第 {revision} 版的使用位置重量不完整，均质材料重量已留空。")
         material["components"] = material_components(db, mid, revision)
-        material["reports"] = latest(db, mid, revision)
+        material["reports"] = dossier_reports(db, mid, revision)
         material["attachment_names"] = {}
         selected.append(material)
     return selected
@@ -71,7 +72,7 @@ def attachment_refs(db, material, kind, issues):
     primary = material["reports"].get(kind)
     if primary:
         yield primary
-    else:
+    elif kind in ("TEST", "MSDS"):
         issues.append(f"{material['name']}（{material['id']} 第 {material['revision']} 版）缺少 {label} 主报告。")
     yield from rows(db, """select f.filename,f.sha from material_file_version f
                            where f.material=? and f.revision=? and f.kind=? and f.slot<>'primary' and f.sha<>''
@@ -122,11 +123,16 @@ def write_report_group(db, archive, materials, kind, issues, folder=""):
         material["attachment_names"][kind] = "\n".join(prefix + n for n in material["attachment_names"][kind])
 
 
-def dossier_package(db, item, suppliers, issues, scope="all"):
+def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier=False, project="", bom=""):
+    from bom_export_rows import export_rows
     from item_workbook import item_workbook
     from erp_item_profile import describe_items
     from erp_catalog import _scope_filter
 
+    if not single_supplier:
+        structure = export_rows(db, item["code"], project=project, bom=bom, scope=scope)
+        if structure[0]["bom"]:
+            return _bom_package(db, structure, scope, issues)
     stem = filename_part(item["code"], "物料")
     describe_items(db,[item],_scope_filter("relations",scope,"r"))
     package = tempfile.TemporaryFile()
@@ -148,10 +154,94 @@ def dossier_package(db, item, suppliers, issues, scope="all"):
                         notes.append("当前范围未找到供货关系或材料关联，请核对 ERP 供货来源。")
                     notes.append("此料号尚无可导出的已发布均质材料。「物料明细」仅为待补模板，空白检测值不代表未检出或合规。")
                 profile={**item,"supplier_code":supplier,"supplier_name":source["name"]}
+                if not single_supplier:
+                    profile["bom_note"]="未找到以此料号为母件的 BOM，仅导出料号本身。若为产品，请先核对 ERP 的母件和版本。"
                 archive.writestr(folder+stem+"-物料明细.xlsx",item_workbook(profile,materials,notes))
                 issues.extend(notes)
         package.seek(0)
         return package, stem + "-环保资料.zip"
+    except BaseException:
+        package.close()
+        raise
+
+
+def _bom_profiles(db, codes, scope):
+    """Batch master data. Only load a material breakdown for an actual link."""
+    from erp_catalog import _scope_filter
+    from erp_item_profile import describe_items
+    items, sources = {}, {}
+    for start in range(0, len(codes), 300):
+        block = codes[start:start+300]
+        marks = ",".join("?" for _ in block)
+        profiles = rows(db, f"select code,description from item where code in ({marks})", *block)
+        if profiles:
+            describe_items(db, profiles, _scope_filter("relations", scope, "r"))
+            items.update((r["code"], r) for r in profiles)
+        data = rows(db, f"""with sources as (
+            select item,supplier,active,0 as linked from relation r where item in ({marks})
+              and {_scope_filter("relations", scope, "r")}
+            union all select l.item,m.supplier,0,1 from link l join material m on m.id=l.material
+              where l.item in ({marks}) and m.state<>'DELETED')
+            select x.item,x.supplier,max(x.active) as enabled,max(x.linked) as linked,
+                   s.name,s.active from sources x left join supplier_master s on s.code=x.supplier
+             where x.supplier<>'' group by x.item,x.supplier,s.name,s.active order by x.item,x.supplier""",
+            *block, *block)
+        for r in data:
+            if scope=="all" or r["supplier"].startswith("QA-")== (scope=="demo"):
+                sources.setdefault(r["item"], {})[r["supplier"]] = r
+    return items, sources
+
+
+def _bom_package(db, structure, scope, issues):
+    from item_workbook import item_workbook
+    codes = list(dict.fromkeys(row["item"] for row in structure if row["item"]))
+    profiles, sources = _bom_profiles(db, codes, scope)
+    seen, entries, unique = {}, [], {}
+    for index, row in enumerate(structure, 1):
+        code = row["item"]
+        chosen = row["selected_supplier"]
+        pool = sources.get(code, {})
+        options = [chosen] if chosen else ([] if row["selection_out_of_scope"] else list(pool))
+        if row["note"]:
+            issues.append(f"{row['bom']} {code} {row['note']}")
+        for pos, supplier in enumerate(options or [""]):
+            source = pool.get(supplier, {})
+            key = (code, supplier)
+            if key not in seen:
+                notes = []
+                materials = published_materials(db, code, supplier, notes) if source.get("linked") else []
+                if not supplier and code and not row["selection_out_of_scope"]:
+                    notes.append("未找到供货关系或材料关联。")
+                elif supplier and not source.get("enabled"):
+                    notes.append("未找到有效供货关系，请核对来源。")
+                if supplier and not materials:
+                    notes.append("暂无已发布的均质材料，检测值留空。")
+                issues.extend(f"{code} {supplier} {note}" for note in notes)
+                seen[key] = materials
+                for material in materials:
+                    unique[(material["id"],material["revision"])] = material
+            label = ("BOM 已指定" if chosen else "候选（未指定）" if supplier else "未获取")
+            if supplier and not source.get("enabled"):
+                label += " · 供货待核对"
+            entry = {**profiles.get(code, {"code":code, "description":""}), **row,
+                     "index":index, "first":not pos, "source_status":label,
+                     "supplier_code":supplier, "supplier_name":source.get("name") or "",
+                     "supplier_status":{1:"启用",0:"停用"}.get(source.get("active"),"")}
+            entries.append((entry, seen[key]))
+    first = entries[0][0]
+    stem = filename_part(first["code"] or first["bom"], "产品")
+    package = tempfile.TemporaryFile()
+    try:
+        with zipfile.ZipFile(package, "w") as archive:
+            if unique:
+                for kind in KINDS:
+                    write_report_group(db, archive, unique.values(), kind, issues)
+                for materials in seen.values():
+                    for m in materials:
+                        m["attachment_names"] = unique[(m["id"],m["revision"])]["attachment_names"]
+            archive.writestr(stem+"-物料明细.xlsx", item_workbook(first, [], issues, entries=entries))
+        package.seek(0)
+        return package, stem+"-BOM环保资料.zip"
     except BaseException:
         package.close()
         raise

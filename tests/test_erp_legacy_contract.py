@@ -52,7 +52,7 @@ class LegacyERPContract(DatabaseCase):
         self.assertEqual(self.post("ReturnFlow",query),[])
 
         flow={"ID":"T-JOB","PART_ID":itemid,"PART":item,"MPN":maker,"MPN_MODEL_ID":modelid,
-              "MPN_MODEL":model,"SUPPLIER":vid,"OWNER":"","CE":"","TYPE":"0"}
+              "MPN_MODEL":model,"SUPPLIER":vendor,"OWNER":"","CE":"","TYPE":"0"}
         imports=[
             ("SyncSupplier",[{"ID":vid,"CODE":vendor,"NAME":"合成供应商","ADDRESS":"","STATUS":"1",
                               "REMARK":"","REMARK1":"","REMARK2":"","REMARK3":""}]),
@@ -63,7 +63,7 @@ class LegacyERPContract(DatabaseCase):
                                 "MPN_CODE":maker,"MPN_NAME":"合成制造商","MPN_MODEL_ID":modelid,
                                 "MPN_MODEL_NAME":model,"MPN_ENABLE":1,"COMPANY":"联调"}]),
             ("SyncPartSupplierRel",[{"ID":"T-SREL","PART_ID":itemid,"PART":item,"MPN":maker,
-                                     "MPN_MODEL_ID":modelid,"MPN_MODEL":model,"SUPPLIER":vid,
+                                     "MPN_MODEL_ID":modelid,"MPN_MODEL":model,"SUPPLIER":vendor,
                                      "SUPPLIER_STATUS":"1","Deault_STATUS":"1"}]),
             ("SyncBom",[{"PARENT_PART_ID":"000086","PARENT_PART":parent,"ITEMS":[
                 {"PART":item,"PART_ID":itemid,"NUM":"2.5000","UNIT":"pcs","REPLACE":["000087"],

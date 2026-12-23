@@ -69,14 +69,21 @@ def literal_search(text):
     return "%" + text.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
 
 
-def survey_targets(query):
-    """The search list and the bulk picker must use exactly the same two fields."""
+def survey_targets(query, master="x"):
+    """Match only supplier codes and names across directories and bulk pickers."""
     if hasattr(query, "getlist"):
         require(len(query.getlist("target_q"))==1, "请只输入一组供应商关键词")
     term = query["target_q"].strip()
     require(len(term)<=200 and (not term or term.isprintable()), "请输入不超过 200 字的供应商编码或名称")
     pattern = literal_search(term)
-    return "(lower(x.code) like ? escape '!' or lower(x.name) like ? escape '!')", (pattern,pattern)
+    return f"(lower({master}.code) like ? escape '!' or lower({master}.name) like ? escape '!')", (pattern,pattern)
+
+
+def _management_filter(master):
+    return f"""{master}.active=1 and substr({master}.code,1,2) not in ('31','00')
+               and (substr({master}.code,1,1)<>'9' or {master}.code='902762')
+               and not exists(select 1 from supplier_directory_review d
+                   where d.supplier={master}.code and d.supplier_name={master}.name)"""
 
 
 def active_supplier_codes(db, query):
@@ -214,11 +221,7 @@ def page(db, kind, query, *, manage=False, export=False):
         # Restrict only the employee management screen, before totals, activity and export.
         # ERP master records and the recipient pickers keep the complete supplier catalog.
         require(kind in ("suppliers","directory-contacts"), "当前目录不支持供应商管理筛选")
-        master="x" if kind=="suppliers" else "sm"
-        clauses.append(f"""{master}.active=1 and substr({master}.code,1,2) not in ('31','00')
-                        and (substr({master}.code,1,1)<>'9' or {master}.code='902762')
-                        and not exists(select 1 from supplier_directory_review d
-                            where d.supplier={master}.code and d.supplier_name={master}.name)""")
+        clauses.append(_management_filter("x" if kind=="suppliers" else "sm"))
 
     def match(text, names):
         pattern = literal_search(text)
@@ -251,12 +254,20 @@ def page(db, kind, query, *, manage=False, export=False):
             params.append(LEGACY_BOM_PROJECT)
     elif term:
         clauses.append(match(term, search_fields.values()))
+    choices = None
     if "target_q" in query:
-        require(kind=="suppliers", "当前目录不支持供应商筛选")
-        clause, args = survey_targets(query)
+        directory = kind=="directory-contacts" and query.get("directory")=="management"
+        require(kind=="suppliers" or directory, "当前目录不支持供应商筛选")
+        clause, args = survey_targets(query, "sm" if directory else "x")
         if query["target_q"].strip():
             clauses.append(clause)
             params.extend(args)
+            if directory:
+                # Include firms with no contacts yet. Contact filters must never narrow
+                # multiple matching firms to a single, misleading target for creation.
+                choices = rows(db, f"""select sm.code,sm.name from supplier_master sm
+                    where {_management_filter("sm")} and {_scope_filter("suppliers",scope,"sm")} and {clause}
+                    order by sm.code limit 11""", *args)
     filters = {}
     if "columns" in query:
         allowed = set(search_fields)
@@ -348,6 +359,9 @@ def page(db, kind, query, *, manage=False, export=False):
             from erp_item_profile import describe_relations
             describe_relations(db,data)
         result=dict(rows=data,total=total)
+    if choices is not None:
+        result["supplier_choices"] = choices[:10]
+        result["more_supplier_choices"] = len(choices)>10
     if kind=="suppliers" and query.get("directory") in ("1","management") and result["rows"]:
         _directory(db,result["rows"],query.get("contact","").strip(),manage)
     return result

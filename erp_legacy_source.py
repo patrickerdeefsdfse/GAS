@@ -19,6 +19,7 @@ class MissingMapping(Exception):
 MANUFACTURER_LABEL="旧 ERP 厂家编码 · "
 MODEL_LABEL="旧 ERP 型号 ID · "
 LEGACY_IDENTITIES="legacy-source-identities"
+UNKNOWN_SUPPLIER_CODE="供应商编码尚未同步，请按 SUPPLIER 对应的 CODE 同步供应商档案。"
 
 
 def labeled(prefix,value):
@@ -54,13 +55,10 @@ def catalog_rows(db,kind,filters):
 
 def identify_supplier(db,value):
     need(value,"缺少供应商编码 SUPPLIER。")
-    candidates={r["code"] for r in catalog_rows(db,"suppliers",[("details.erp_id",value)])
-                if one(db,"select 1 from supplier_master where code=?",r["code"])}
-    if one(db,"select 1 from supplier_master where code=?",value):
-        candidates.add(value)
-    need(candidates,"供应商编码或源 ID 尚未对应已同步的供应商，请先同步供应商档案。")
-    need(len(candidates)==1,"该供应商标识对应多家已登记的供应商，请核对源 ID 和编码。")
-    return next(iter(candidates))
+    # Both SyncPartSupplierRel and SyncFlow send SyncSupplier.CODE. A different
+    # company's internal ID can have exactly the same digits as this code.
+    need(one(db,"select 1 from supplier_master where code=?",value),UNKNOWN_SUPPLIER_CODE)
+    return value
 
 
 def _record(kind,db,identity):
@@ -221,8 +219,10 @@ def project_source(db,row,user):
                 details[target]=value
         if catalog.get("model_code"):
             details["model_code"]=catalog["model_code"]
-        if text(row,"SUPPLIER")!=native["supplier"]:
-            details["supplier_id"]=text(row,"SUPPLIER")
+        # Keep the matched master's internal ID for reference only.
+        supplier_id=_record("suppliers",db,{"code":native["supplier"]}).get("details",{}).get("erp_id")
+        if supplier_id:
+            details["supplier_id"]=supplier_id
         flags={binary(row,k) for k in ("Deault_STATUS","DEAULT_STATUS","DEFAULT_STATUS")
                if row.get(k) is not None and row.get(k)!=""}
         require(len(flags)<=1,"默认供应商标记互不一致。")

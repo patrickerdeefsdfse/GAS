@@ -38,10 +38,35 @@ class PendingReviewTests(unittest.TestCase):
 
     def message(self,kind,msg,rows,reason,*,revision="one"):
         raw=json.dumps({"REQUESTS":rows})
-        result=json.dumps({"pending":len(rows),"rows":[{"row":n,"status":"PENDING","reason":reason} for n in range(1,len(rows)+1)]})
+        result=json.dumps({"applied":0,"failed":0,"pending":len(rows),
+                           "rows":[{"row":n,"status":"PENDING","reason":reason} for n in range(1,len(rows)+1)]})
         self.db.execute("""insert into erp_legacy_message(kind,message_id,digest,raw_payload,received_at,row_count,result)
                         values(?,?,?,?,?,?,?)""",(kind,msg,revision,raw,self.stamp,len(rows),result))
         self.db.commit()
+
+    def test_old_id_collision_receipts_are_preserved_but_reassessed_by_code(self):
+        from erp_legacy import receipt
+        from erp_record_details import store_reference
+        self.db.execute("insert into item values ('P','Part')")
+        for code,erp_id in (("0011","0022"),("0022","0033")):
+            self.db.execute("insert into supplier_master(code,name,address,source,synced_at) values(?,?,'','ERP','')",
+                            (code,code))
+            store_reference(self.db,"suppliers",code,{"code":code,"details":{"erp_id":erp_id}})
+        source={"PART":"P","MPN":"MC","MPN_MODEL_ID":"05","SUPPLIER_STATUS":"1"}
+        self.message("syncpartsupplierrel","old",[{**source,"SUPPLIER":"0022"}],
+                     "该供应商标识对应多家已登记的供应商，请核对源 ID 和编码。")
+        self.message("syncflow","old-flow",[{**source,"ID":"1","TYPE":"1","SUPPLIER":"0033"}],
+                     "供应商编码或源 ID 尚未对应已同步的供应商，请先同步供应商档案。")
+        archived=list(self.db.execute("select result from erp_legacy_message order by id"))
+        info=self.client.get(self.base).get_json()
+        self.assertEqual(info["recorded"],{"supplier_conflict":1,"supplier":1})
+        self.assertEqual({r["kind"]:r["counts"] for r in info["current"]},
+                         {"SyncPartSupplierRel":{"ready":1},"SyncFlow":{"supplier":1}})
+        self.assertEqual(info["gaps"]["top"][0]["identifier"],"0033")
+        self.assertEqual(list(self.db.execute("select result from erp_legacy_message order by id")),archived)
+        self.assertEqual(receipt(self.db,{"API_NAME":"SyncPartSupplierRel","MESSAGE_ID":"old"})["DATA"]["TOTAL_STATUS"],0)
+        for table in ("relation","task"):
+            self.assertEqual(self.db.execute(f"select count(*) from {table}").fetchone()[0],0)
 
     def test_rechecks_receipt_with_current_masters_and_never_dispatches(self):
         self.db.execute("insert into item values ('P','Parent'),('C','Child')")

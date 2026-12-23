@@ -1555,22 +1555,29 @@ def app_for(path, ticket=None):
             from item_dossier import dossier_package, dossier_sources
             if not employee():
                 return jsonify(error="仅员工可下载物料明细及报告"),403
-            code=string(request.args,"item")
-            item=one(g.db,"select code,description from item where code=?",code)
-            if not item:
-                return jsonify(error="料号不存在"),404
             scope=request.args.get("scope","all")
             require(scope in ("formal","demo","all") and all(len(request.args.getlist(k))<=1 for k in
-                    ("scope","item","supplier","export")),"物料导出参数无效。")
-            require(scope=="all" or code.startswith("QA-")== (scope=="demo"),"此料号不在当前数据范围内。")
-            suppliers=dossier_sources(g.db,code,scope)
+                    ("scope","item","supplier","export","project","bom")),"物料导出参数无效。")
+            project=bom=""
+            if "project" in request.args or "bom" in request.args:
+                require("item" not in request.args and "supplier" not in request.args,"请选择项目和 BOM 或单个料号导出。")
+                project,bom=string(request.args,"project"),string(request.args,"bom")
+                item,suppliers={"code":""},[]
+            else:
+                code=string(request.args,"item")
+                item=one(g.db,"select code,description from item where code=?",code)
+                if not item:
+                    return jsonify(error="料号不存在"),404
+                require(scope=="all" or code.startswith("QA-")== (scope=="demo"),"此料号不在当前数据范围内。")
+                suppliers=dossier_sources(g.db,code,scope)
             if "supplier" in request.args:
                 selected=string(request.args,"supplier")
                 suppliers=[s for s in suppliers if s["code"]==selected]
                 if not suppliers:
                     return jsonify(error="此料号未关联所选供应商，请刷新供货关系后重新选择。"),409
             issues=[]
-            package,filename=dossier_package(g.db,item,suppliers,issues,scope)
+            package,filename=dossier_package(g.db,item,suppliers,issues,scope,
+                single_supplier="supplier" in request.args,project=project,bom=bom)
             response=send_file(package,as_attachment=True,download_name=filename,mimetype="application/zip")
             response.headers["X-Item-Export-Warnings"]=str(len(issues))
             response.call_on_close(package.close)

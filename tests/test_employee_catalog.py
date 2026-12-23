@@ -124,6 +124,47 @@ class EmployeeCatalogTest(DatabaseCase):
             db.execute("insert into contact(supplier,name,email,phone) values('OTHER','测试','other@example.invalid','13800000000')")
         self.assertEqual(get('directory-contacts',supplier='0023')['total'],1)
 
+    def test_directory_supplier_search_keeps_scope_pagination_and_add_target_separate(self):
+        with closing(connect(self.database)) as db,db:
+            account(db,"read",secrets.token_urlsafe(24),"reader","")
+            companies=[(f"051{i:03}",f"示例Alpha%_厂{i}") for i in range(22)]
+            companies+=[("051022","示例Alpha%_厂待核实"),("051023","示例Alpha%_厂未登记"),
+                        ("311111","示例Alpha%_厂间采"),("911111","示例Alpha%_厂费用"),("001111","示例Alpha%_厂个人")]
+            db.executemany("insert into supplier_master(code,name,address,source,synced_at,active) values(?,?,'','ERP','',1)",companies)
+            db.executemany("insert into contact(supplier,name,email,job) values(?,?,?,'质量')",
+                           [(code,"示例联系人"+code,code+"@example.invalid") for code,_ in companies if code not in ("051022","051023")])
+            db.execute("insert into supplier_reference_contact(supplier,supplier_name,name,email,batch) values('051022','示例Alpha%_厂待核实','参考','ref@example.invalid','trial')")
+        endpoint="/api/catalog/directory-contacts"
+        def get(term,client=self.client,**filters):
+            return client.get(endpoint,query_string=dict(directory="management",target_q=term,**filters))
+        result=get(" alpha%_ ",page=2).json
+        self.assertEqual(result["total"],23)
+        self.assertEqual([r["supplier"] for r in result["rows"]],["051020","051021","051022"])
+        self.assertTrue(result["more_supplier_choices"])
+        self.assertEqual(len(result["supplier_choices"]),10)
+        self.assertEqual(get("05102",q="021@example").json["total"],1)
+        self.assertEqual(len(get("05102",q="021@example").json["supplier_choices"]),4)
+        self.assertEqual(get("05102",supplier="051020",q="质量").json["total"],1)
+        self.assertEqual(get("05102",columns=json.dumps({"name":"示例"})).json["total"],2)
+        missing=get("未登记").json
+        self.assertEqual(missing["total"],0)
+        self.assertEqual(missing["supplier_choices"],[dict(code="051023",name="示例Alpha%_厂未登记")])
+        for term in ("停用厂","示例联系人","间采","费用","个人","alpha%ZZ"):
+            self.assertEqual(get(term).json["supplier_choices"],[])
+        self.assertEqual(get("示例",scope="demo").json["supplier_choices"],[])
+        self.assertEqual(get("示例",scope="demo").json["total"],0)
+        self.assertEqual(get("x"*201).status_code,400)
+        self.assertEqual(self.client.get(endpoint+"?directory=management&target_q=a&target_q=b").status_code,400)
+        for user in ("read","vendor","machine"):
+            client=self.app.test_client()
+            sign_in_fixture(client,self.database,user)
+            response=get("051022",client)
+            if user=="read":
+                self.assertEqual(response.json["total"],0)
+                self.assertNotIn("ref@example.invalid",response.text)
+            else:
+                self.assertEqual(response.status_code,403)
+
     def test_survey_selection_matches_visible_code_and_name_only(self):
         with closing(connect(self.database)) as db, db:
             for i in range(23):
