@@ -232,6 +232,9 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         await dialog.getByRole('button',{name:'停止后续下载'}).click();
         await page.waitForTimeout(900);
         assert.equal(saved.length,initial+1);
+        const [resumed]=await Promise.all([page.waitForEvent('download'),dialog.getByRole('button',{name:'继续下载'}).click()]);
+        await verifyDownload(resumed,1);
+        assert.equal(saved.length,initial+2);
       }else{
         const second=await page.waitForEvent('download');
         await verifyDownload(second,1);

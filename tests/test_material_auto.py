@@ -74,6 +74,94 @@ class MaterialAutoTests(WorkbenchCase):
                     '2026-12-17' from evidence where id=?""",(self.report,))
         self.act("submit", {"material":MATERIAL}, "vendor")
 
+    def legacy_submission(self, **kwargs):
+        self.prepare(**kwargs)
+        with closing(connect(self.database)) as db,db:
+            db.execute("delete from flow_review_archive where ref=? and subject='material'",(MATERIAL,))
+            db.execute("update flow_review_stage set reviewer='review' where subject='material'")
+        detail = self.get("/api/material",{"material":MATERIAL},"vendor").json
+        return dict(material=MATERIAL,revision=1,basis=detail["reconfirmation_basis"])
+
+    def test_supplier_reconfirms_legacy_material_without_fabricating_old_snapshot(self):
+        payload = self.legacy_submission()
+        old = self.get("/api/overview",user="vendor").json["materials"][0]
+        self.assertTrue(old["archive_gap"])
+        self.assertNotIn("reconfirmation_basis",self.get("/api/material",{"material":MATERIAL}).json)
+        report = self.get("/api/operations",{"section":"reviews"}).json
+        self.assertEqual(report["missing_material_archives"],1)
+        self.assertEqual(report["archive_cases"][0]["ref"],MATERIAL)
+        self.assertIn("请供应商",report["archive_cases"][0]["follow_up"])
+        with closing(connect(self.database)) as db,db:
+            self.assertEqual(review_material(db,MATERIAL)["status"],"MANUAL")
+        for user in ("review","other"):
+            self.act("reconfirm_material",payload,user,400)
+        self.act("reconfirm_material",dict(payload,revision=2),"vendor",400)
+        self.act("reconfirm_material",dict(payload,basis="stale"),"vendor",400)
+        self.act("reconfirm_material",payload,"vendor")
+        self.act("reconfirm_material",payload,"vendor",400)
+        self.assertNotIn("archive_gap",self.get("/api/overview",user="vendor").json["materials"][0])
+        self.assertEqual(self.get("/api/operations",{"section":"reviews"}).json["missing_material_archives"],0)
+        with closing(connect(self.database)) as db,db:
+            event = one(db,"select * from flow_review_archive where subject='material'")
+            self.assertEqual((event["actor"],event["action"],event["revision"]),("vendor","submit",1))
+            self.assertIn("重新送审",json.loads(event["snapshot"])["note"])
+            self.assertEqual(one(db,"select count(*) n from audit where action='submit'")["n"],2)
+            current = one(db,"select reviewer,round_token from flow_review_stage where subject='material'")
+            self.assertEqual(current["reviewer"],"review")
+            self.assertNotEqual(current["round_token"],old["review_round"])
+            self.assertEqual(review_material(db,MATERIAL)["status"],"ELIGIBLE")
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+
+    def test_reconfirmation_preserves_legacy_drafts_and_requires_manual_rectification(self):
+        from core import audit
+        payload = self.legacy_submission()
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into material_draft_form(material,revision,fields) values(?,1,'{}')",(MATERIAL,))
+        self.act("reconfirm_material",payload,"vendor",400)
+        with closing(connect(self.database)) as db,db:
+            self.assertEqual(one(db,"select fields from material_draft_form where material=?",MATERIAL)["fields"],"{}")
+            db.execute("delete from material_draft_form where material=?",(MATERIAL,))
+            audit(db,"review","reject",dict(material=MATERIAL))
+            audit(db,"vendor","submit",dict(material=MATERIAL,revision=1))
+        self.assertNotIn("archive_gap",self.get("/api/overview",user="vendor").json["materials"][0])
+        self.assertNotIn("reconfirmation_basis",self.get("/api/material",{"material":MATERIAL},"vendor").json)
+        self.act("reconfirm_material",payload,"vendor",400)
+        self.assert_manual()
+
+    def test_legacy_hint_requires_matching_submit_event_in_both_portals(self):
+        self.legacy_submission()
+        with closing(connect(self.database)) as db,db:
+            db.execute("delete from audit where action='submit'")
+        self.assertNotIn("archive_gap",self.get("/api/overview",user="vendor").json["materials"][0])
+        self.assertNotIn("reconfirmation_basis",self.get("/api/material",{"material":MATERIAL},"vendor").json)
+        report = self.get("/api/operations",{"section":"reviews"}).json
+        self.assertEqual(report["missing_material_archives"],1)
+        self.assertIn("审核员",report["archive_cases"][0]["follow_up"])
+
+    def test_material_reconfirmation_rechecks_inputs_and_respects_employee_claim(self):
+        payload = self.legacy_submission()
+        with closing(connect(self.database)) as db,db:
+            db.execute("update material set model='changed' where id=?",(MATERIAL,))
+        self.act("reconfirm_material",payload,"vendor",400)
+        current=self.get("/api/material",{"material":MATERIAL},"vendor").json
+        self.post("/api/reviews/start",dict(material=MATERIAL,revision=1))
+        self.act("reconfirm_material",dict(payload,basis=current["reconfirmation_basis"]),"vendor",400)
+        self.assertNotIn("reconfirmation_basis",self.get("/api/material",{"material":MATERIAL},"vendor").json)
+        with closing(connect(self.database)) as db,db:
+            self.assertIsNone(one(db,"select 1 from flow_review_archive where subject='material'"))
+
+    def test_reconfirmation_never_waives_required_composition_or_issuer_evidence(self):
+        payload = self.legacy_submission(verified=False)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update composition set ppm=100 where material=?",(MATERIAL,))
+        current=self.get("/api/material",{"material":MATERIAL},"vendor").json
+        self.act("reconfirm_material",dict(payload,basis=current["reconfirmation_basis"]),"vendor",400)
+        with closing(connect(self.database)) as db,db:
+            self.assertIsNone(one(db,"select 1 from flow_review_archive where subject='material'"))
+            db.execute("update composition set ppm=1000000 where material=?",(MATERIAL,))
+        self.act("reconfirm_material",payload,"vendor")
+        self.assert_manual()
+
     def test_verified_pair_preview_publish_and_repeat(self):
         self.prepare()
         request = dict(section='review-check',subject='material',ref=MATERIAL,revision='1')

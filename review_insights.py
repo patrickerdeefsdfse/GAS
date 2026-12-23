@@ -182,6 +182,10 @@ def summary(db, today):
                    round_exists=bool(stage and stage["present"]))
     flow_review.fill_reviewers(db, waiting)
     reasons, owners, cases = Counter(), {}, []
+    from portal import reconfirmable_submissions
+    archive_gaps = []
+    eligible = reconfirmable_submissions(db, (r for r in waiting if r["subject"]=="material"
+                    and (r["action"]!="submit" or r["submitted_revision"]!=r["revision"])))
     for row in waiting:
         reason = _hint(row)
         reasons[reason] += 1
@@ -191,9 +195,19 @@ def summary(db, today):
         workload[row["subject"]+"s"] += 1
         workload["pending"] += 1
         workload["started"] += int(row["started"])
+        missing = row["subject"]=="material" and (
+            row["action"]!="submit" or row["submitted_revision"]!=row["revision"])
+        case = dict(subject=row["subject"],ref=str(row["id"]),code=row.get("flow_no") or str(row["id"]),
+                    supplier=row["supplier"],revision=row.get("revision"),owner=owner,reason=reason)
+        if missing:
+            # Count this separately even if a category or an existing claim takes precedence.
+            case["archive_gap"] = True
+            case["follow_up"] = ("请供应商在均质库核对送审资料" if row["id"] in eligible
+                                 else "由审核员核对原件")
+            archive_gaps.append(case)
         if len(cases) < 100:
-            cases.append(dict(subject=row["subject"],ref=str(row["id"]),code=row.get("flow_no") or str(row["id"]),
-                              supplier=row["supplier"],revision=row.get("revision"),owner=owner,reason=reason))
+            cases.append(case)
     return dict(**history,pending=len(waiting),cases=cases,
+                missing_material_archives=len(archive_gaps),archive_cases=archive_gaps[:100],
                 owners=sorted(owners.values(),key=lambda x:(-x["pending"],x["owner"])),
                 reasons=[dict(reason=reason,count=n) for reason,n in reasons.most_common()])

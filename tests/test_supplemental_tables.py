@@ -2,7 +2,8 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from report_vision import _merge_drafts, recommended_pages, validated_response
+from ai_review import AIInvalidResponse, AIUnavailable
+from report_vision import _merge_drafts, extract_automatically, recommended_pages, validated_response
 from supplemental_results import assay_table
 from supplier_draft import extract_draft, report_fields, vision_candidates
 from supplier_interpretation import _limits, attach, verify
@@ -118,3 +119,63 @@ class SupplementalTableTests(TestCase):
         supplement={"records":[],"fields":{k:{"value":"conflicting transcription","page":4} for k in fields}}
         merged,_=_merge_drafts(draft,[supplement],"HALOGEN")
         self.assertEqual(merged["fields"],fields)
+
+    def test_bilingual_columns_bracket_units_and_embedded_results(self):
+        table=("檢測項目 Test Item(s)  限值 Limit [mg/kg]  方法檢出限 MDL [ppm]  結果 Result(s) [mg/kg]\n"
+               "Chlorine (Cl)  900  5  7ppm\nBromine  900  5  N.D. mg/kg")
+        result=assay_table("HALOGEN",[(2,"",table)])
+        self.assertEqual([(r["key"],r["value"],r["limit_raw"],r["mdl_raw"]) for r in result["records"]],
+                         [("Cl",7,"900 mg/kg","5 ppm"),("Br","ND","900 mg/kg","5 ppm")])
+        for wrong in ("限值 Result(s)","結果 Limit(s)","方法檢出限 Result(s)"):
+            self.assertFalse(assay_table("HALOGEN",[(2,"",table.replace("結果 Result(s)",wrong))])["records"])
+        reach="CAS编号  检测结果/Test Results [wt%]\n120-12-7  0.12"
+        row,=assay_table("REACH",[(4,"",reach)])["records"]
+        self.assertEqual((row["key"],row["value"],row["source_unit"]),("SVHC-004",1200,"wt%"))
+        for raw,unit,value in (("0.12 wt%","",1200),("0.12 wt%","ppm",None),("<5 ppm","",None),
+                               ("N.D. mg/kg","ppm","ND"),("0.1%","",None),("900 ppm","vol%",None)):
+            entry=dict(cas="120-12-7",raw=raw,unit=unit)
+            rows,_=validated_response(dict(sample_scope="single",rows=[entry]),"REACH",3)
+            self.assertEqual(rows[0]["value"],value,(raw,unit))
+
+    def test_rohs_table_numeric_cells_and_result_units_are_not_limits(self):
+        table={"headers":["Test Item","Limit [mg/kg]","MDL [ppm]","Result [ppm]"],
+               "rows":[["Pb",1000,5,10.5],["Hg",1000,5,"N.D. mg/kg"],["Cd",100,1,0],
+                       ["BBP",1000,1,True],["DEHP",1000,1]]}
+        rows,_=validated_response({"test_tables":[table]},"TEST",2,whole_report=True)
+        self.assertEqual([(r["key"],r["value"],r["limit_raw"],r["mdl_raw"]) for r in rows],
+                         [("Pb",10.5,"1000 mg/kg","5 ppm"),("Hg","ND","1000 mg/kg","5 ppm"),("Cd",0,"100 mg/kg","1 ppm")])
+        plain=dict(headers=["Test Item","Result"],rows=[["Pb","19 mg/kg"],["Hg","20"],["Cd","<0.05 ppm"]])
+        rows,_=validated_response({"test_tables":[plain]},"TEST",3,whole_report=True)
+        self.assertEqual([(r["key"],r["value"]) for r in rows],[("Pb",19)])
+        conflict={**table,"rows":[["Pb",1000,5,"19 μg/cm²"]]}
+        rows,_=validated_response({"test_tables":[conflict]},"TEST",2,whole_report=True)
+        self.assertFalse(any(r["value"] is not None for r in rows))
+
+    def test_partial_read_prioritizes_unparsed_tables_and_scans_without_permission_changes(self):
+        pages=[(1,"","Test Results"),(2,"","Test results"),(3,"","Test results"),
+               (4,"","Test Item  Unit  Result\nChlorine  ppm  9"),(5,"","Bromine (Br) 10ppm")]
+        draft=assay_table("HALOGEN",pages)
+        draft.update(vision_candidates=vision_candidates("HALOGEN",pages,[6],draft["records"],6),page_count=6)
+        self.assertEqual(recommended_pages(draft,"HALOGEN"),[])
+        selected=recommended_pages({**draft,"vision_auto_allowed":True},"HALOGEN")
+        self.assertEqual(selected,[5,6,1])
+
+    def test_invalid_first_response_does_not_discard_later_table_or_hide_failed_page(self):
+        local=dict(vision_auto_allowed=True,read_status="NO_TEXT_LAYER",page_count=2,records=[],fields={})
+        row=assay_table("HALOGEN",[(2,"","Item  Result (ppm)  Limit\nChlorine  12  900")])
+        with patch("report_vision.extract_vision",side_effect=[AIInvalidResponse("bad response"),{**row,"fields":{}}]):
+            result=extract_automatically(b"synthetic","HALOGEN",local)
+        self.assertEqual(result["model_status"],"PARTIAL")
+        self.assertEqual(result["model_completed_pages"],[2])
+        summary=signed("HALOGEN",result)
+        self.assertEqual(summary["unread_pages"],[1])
+        self.assertEqual(summary["readings"][0]["value"],12)
+        self.assertEqual(summary["preliminary"]["status"],"pending")
+        with patch("report_vision.extract_vision",side_effect=AIUnavailable("busy")) as remote:
+            result=extract_automatically(b"synthetic","REACH",local)
+            remote.assert_called_once()
+        self.assertEqual(result["model_status"],"UNAVAILABLE")
+        with patch("report_vision.extract_vision",return_value=dict(records=[],fields={"number":{"value":"TEST"}})):
+            result=extract_automatically(b"synthetic","REACH",local)
+        self.assertEqual(result["read_status"],"METADATA_ONLY")
+        self.assertIn("手动填报",result["warning"])

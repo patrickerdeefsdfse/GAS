@@ -23,7 +23,8 @@ function EmployeeResources({id}){
   function download(){
     run(()=>api(base+'/tasks/'+encodeURIComponent(id)+'/resources-index'),({items})=>{
       if(!Array.isArray(items)||!items.length)return '本次调查暂无可下载的资料。';
-      setFiles(items.map(doc=>({name:doc.filename,url:filesUrl(doc.id)})));
+      setFiles(items.map(doc=>({name:doc.download_name||doc.filename,
+        url:filesUrl(doc.id)+(doc.download_name?'?named=1':'')})));
     });
   }
   return <>

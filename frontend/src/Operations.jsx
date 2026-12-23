@@ -9,7 +9,7 @@ const interfaces={syncflow:'认证申请',syncsupplier:'供应商',syncpart:'物
 const labels={code:'编码',company:'供应商名称',waiting:'待提交',overdue:'已逾期',reviewing:'员工待审',
   decided:'已首审',passed:'首次通过',returned:'首次驳回',late_rate:'待提交逾期率',pass_rate:'一次通过率',return_rate:'首审驳回率',
   vendor_code:'供应商编码',mid:'均质材料编码',version:'版本',report_kind:'报告类型',expires_on:'失效日期',days_left:'剩余天数',
-  owner:'负责人',materials:'均质待审',tasks:'物料待审',pending:'合计待审',started:'已接手',reason:'首项核对提示',
+  follow_up:'归档处理建议',owner:'负责人',materials:'均质待审',tasks:'物料待审',pending:'合计待审',started:'已接手',reason:'首项核对提示',
   category:'流程',revision:'版本',approved_at:'自动通过时间',positions:'使用位置数',issues:'核对结果',material_name:'均质名称',rohs:'RoHS 失效日',msds:'MSDS 失效日',
   day:'巡检日',alerts:'需关注',errors:'服务端错误',slow:'耗时 ≥ 2 秒',erp:'ERP 待核对行',requests:'应用请求量',
   label:'流程',automatic:'AI 通过',manual:'人工通过',rejected:'驳回',approved:'合计通过'};
@@ -65,6 +65,8 @@ function Health({check:c}){
 function Reviews({data:d}){
   const {navigate}=useApp();
   const [check,setCheck]=useState(null);
+  const [gapsOnly,setGapsOnly]=useState(false);
+  const visible=gapsOnly?d.archive_cases:d.cases,total=gapsOnly?d.missing_material_archives:d.pending;
   const display=r=>({...r,category:r.subject==='material'?'均质材料':'物料',vendor_code:r.supplier});
   async function inspect(row){
     if(check?.busy)return;
@@ -93,14 +95,20 @@ function Reviews({data:d}){
       <div className="actions"><Btn onClick={()=>navigate('待办任务')}>办理待审任务</Btn><Btn quiet onClick={()=>navigate('流程查询')}>查阅历史流程</Btn></div>
     </Panel>
     <Panel title="负责人工作量"><Table rows={d.owners} cols={['owner','materials','tasks','pending','started']} columnLabels={labels}/></Panel>
-    <Panel title="逐单核对">{d.pending>d.cases.length&&<p className="hint">展示前 {d.cases.length} 条。全部记录请到待办任务查看。</p>}
+    <Panel title="逐单核对">
+      {d.missing_material_archives>0&&<div className="actions">
+        <strong className="ops-warn">缺少本轮送审归档的均质材料 {d.missing_material_archives} 份</strong>
+        <Btn quiet onClick={()=>{setGapsOnly(!gapsOnly);setCheck(null);}}>{gapsOnly?'显示全部待审':'只看缺归档材料'}</Btn>
+      </div>}
+      {gapsOnly&&<p className="hint">同一份材料可能还需要核对类别、用途或检测结果。供应商可在「均质库」点「核对送审资料」，确认后重新送审。已由员工接手或无法重提的材料请人工核对。</p>}
+      {total>visible.length&&<p className="hint">展示前 {visible.length} 条。全部记录请到待办任务查看。</p>}
       {check&&<div role="status" className="gap-note"><strong>{check.code} · 自动审核条件</strong>
         {check.busy?' 正在核对…':check.error?<ErrorText error={check.error}/>:
           check.status==='ELIGIBLE'?<p>当前符合自动审核条件，等待定时任务复核。检查不会签批流程。</p>:
             <ul>{check.reasons.map((reason,i)=><li key={i}>{reason}</li>)}</ul>}</div>}
-      <SearchTable rows={d.cases.map(display)} actions={r=>r.ref&&
+      <SearchTable key={String(gapsOnly)} rows={visible.map(display)} actions={r=>r.ref&&
         <Btn link disabled={check?.busy} onClick={()=>inspect(r)}>查看自动审核条件</Btn>}
-        cols={['code','category','revision','vendor_code','owner','reason']} columnLabels={labels} searchPlaceholder="搜索编号、供应商编码、负责人或原因"/>
+        cols={['code','category','revision','vendor_code','owner','reason',...(gapsOnly?['follow_up']:[])]} columnLabels={labels} searchPlaceholder="搜索编号、供应商编码、负责人或原因"/>
     </Panel>
   </>;
 }

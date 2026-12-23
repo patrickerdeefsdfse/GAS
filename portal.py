@@ -106,6 +106,47 @@ def material_submission_id(db, material, revision):
     return submitted["id"] if submitted else None
 
 
+def reconfirmable_submissions(db, materials):
+    """Return only unclaimed, previously submitted revisions without a saved event.
+
+    The supplier list, employee guidance and write path must agree. Group lookups so
+    opening the library does not load every supplier's evidence or repeat audit scans.
+    """
+    keyed = {flow_review.subject(m)[1]:m for m in materials}
+    result = {}
+    keys = list(keyed)
+    for offset in range(0,len(keys),400):
+        refs = keys[offset:offset+400]
+        marks = ",".join("?" for _ in refs)
+        pending = {keyed[r["ref"]]["id"]:(keyed[r["ref"]],r["round_token"]) for r in
+                   rows(db,f"""select s.ref,s.round_token from flow_review_stage s
+                        where s.subject='material' and s.ref in ({marks}) and s.started_at is null
+                          and s.round_token<>'' and not exists(select 1 from flow_rectification f
+                              where f.subject=s.subject and f.ref=s.ref)""",*refs)}
+        if not pending:
+            continue
+        marks = ",".join("?" for _ in pending)
+        key,rev = _audit_field(db,"material"),_audit_field(db,"revision")
+        for r in rows(db,f"""select m.id,m.revision,m.supplier,max(a.id) as submitted
+              from material m join audit a on {key}=m.id
+              where m.id in ({marks}) and m.state='REVIEW'
+              and a.action in ('submit','approve','reject','撤回材料审核')
+              and (cast({rev} as text)=cast(m.revision as text) or {rev} is null)
+              and not exists(select 1 from material_draft_form d where d.material=m.id and d.revision=m.revision)
+              and not exists(select 1 from flow_review_archive h where h.subject='material'
+                             and h.ref=m.id and h.supplier=m.supplier and h.revision=m.revision)
+              and not exists(select 1 from gate g where g.supplier=m.supplier and g.frozen=1)
+              and not exists(select 1 from supplier_master v where v.code=m.supplier and v.active=0)
+              group by m.id,m.revision,m.supplier
+              having count(case when a.action in ('reject','approve') then 1 end)=0
+                 and max(case when a.action='submit' and ({rev} is not null or m.revision=1)
+                              then a.id end)=max(a.id)""",*pending):
+            m,token = pending[r["id"]]
+            if m["supplier"]==r["supplier"] and m["revision"]==r["revision"]:
+                result[r["id"]] = (token,r["submitted"])
+    return result
+
+
 def material_review_events(db, material_id):
     labels = {"submit":"提交审核", "approve":"审核通过", "reject":"审核退回", "revise":"发起更新","撤回材料审核":"撤回材料审核"}
     key = _audit_field(db,"material")
@@ -173,6 +214,9 @@ def material_flow_context(db, materials, supplier=None):
     material_return_context(db, materials)
     waiting={flow_review.subject(m)[1]:m for m in materials if m["state"]=="REVIEW"}
     references=list(waiting)
+    if supplier is not None and waiting:
+        for mid in reconfirmable_submissions(db,waiting.values()):
+            by_id[mid]["archive_gap"]=True
     for start in range(0,len(references),400):
         group=references[start:start+400]
         placeholders=",".join("?" for _ in group)

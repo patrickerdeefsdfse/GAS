@@ -114,6 +114,37 @@ class ItemDossierTests(WorkbenchCase):
             self.assertEqual(single[row[7]],pdf_fixture("COMMON"))
         self.assertNotIn(pdf_fixture("T-C"),single.values())
 
+    def test_direct_renewal_is_owned_bounded_and_cannot_revive_expired_files(self):
+        from employee_downloads import LIFETIME, SECONDS_PER_FILE
+        from test_workflows import account, sign_in_fixture
+        with closing(connect(self.database)) as db, db:
+            self.material(db)
+            self.report(db,"DOC-A","TEST","TEST")
+            account(db,"colleague","SYNTHETIC-passphrase-67","reviewer","")
+        self.clients["colleague"]=self.app.test_client()
+        sign_in_fixture(self.clients["colleague"],self.database,"colleague")
+        result,files=self.direct(item=ITEM)
+        batch=result["lease"]["batch"]
+        url=result["files"][-1]["url"]
+        renew=f"/api/employee-downloads/{batch}/renew"
+        self.assertIn(batch,url)
+        self.assertLessEqual(result["lease"]["seconds"],LIFETIME)
+        self.post(renew,{},user="vendor",status=403)
+        self.post(renew,{},user="colleague",status=404)
+        self.get(url,user="colleague",status=404)
+        with patch("employee_downloads.time") as clock:
+            clock.time.return_value=result["expires"]-20
+            extended=self.post(renew,{}).json
+            self.assertEqual(extended["expires"],result["expires"]+len(files)*SECONDS_PER_FILE)
+            self.assertIsNone(extended["lease"]["batch"])
+            clock.time.return_value=result["expires"]+1
+            with self.get(url) as response:
+                self.assertEqual(response.data,files[result["files"][-1]["name"]])
+            self.assertEqual(self.post(renew,{}).json["expires"],extended["expires"])
+            clock.time.return_value=extended["expires"]
+            self.post(renew,{},status=404)
+            self.get(url,status=404)
+
     def test_screenshot_columns_and_two_exact_originals(self):
         with closing(connect(self.database)) as db,db:
             self.material(db)

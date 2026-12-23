@@ -52,7 +52,7 @@ def connection(store):
 def _create(store):
     store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with connection(store) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0]>=1:
+        if db.execute("PRAGMA user_version").fetchone()[0]>=2:
             return
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
             db.execute("PRAGMA auto_vacuum=INCREMENTAL")
@@ -82,12 +82,18 @@ def _create(store):
             CREATE TABLE IF NOT EXISTS recognized(
                 key TEXT PRIMARY KEY, expires REAL NOT NULL, result TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS recognized_expiry ON recognized(expires);
-            PRAGMA user_version=1;
-            COMMIT;
         """)
+        # Check again under the write lock. Several web workers can open the
+        # existing queue at the same time during an upgrade.
+        if db.execute("PRAGMA user_version").fetchone()[0]<2:
+            db.execute("ALTER TABLE jobs ADD COLUMN cache_key TEXT")
+            db.execute("ALTER TABLE jobs ADD COLUMN stopped_pages INTEGER NOT NULL DEFAULT 0")
+            db.execute("UPDATE jobs SET cache_key=id")
+            db.execute("CREATE UNIQUE INDEX current_reading ON jobs(cache_key) WHERE state<>'cancelled'")
+            db.execute("PRAGMA user_version=2")
 
 
-def job_id(owner, digest, kind="TEST", mode="full"):
+def _cache_key(owner, digest, kind="TEST", mode="full"):
     identity = [EXTRACTOR_VERSION,SUPPLIER_VERSION,MODEL,owner,digest,kind,mode]
     return sha256(json.dumps(identity).encode("utf-8")).hexdigest()
 
@@ -154,7 +160,7 @@ def read_automatically(database, owner, raw, kind, local):
         # Full RoHS is cached by start(); the legacy early-stop reader and MSDS
         # cannot establish whole-report sample or composition coverage.
         return report_vision.extract_automatically(raw,kind,local,legacy=kind=="TEST")
-    key = job_id(owner,digest,kind,"supplement")
+    key = _cache_key(owner,digest,kind,"supplement")
     try:
         _create(store)
         with connection(store) as db:
@@ -180,27 +186,33 @@ def start(database, owner, raw, local, request_id):
     digest = sha256(raw).hexdigest()
     if digest!=local["source_sha"]:
         raise ValueError("原件已变更，请重新读取。")
-    key = job_id(owner, digest)
+    cache_key = _cache_key(owner, digest)
     with connection(store) as db:
+        db.execute("BEGIN IMMEDIATE")
         _purge(db)
-        db.execute("DELETE FROM jobs WHERE id=? AND owner=? AND state='cancelled'",(key,owner))
-        cached = _get_cached(db,key,digest,"TEST")
-        if not cached:
-            previous=db.execute("SELECT result FROM jobs WHERE id=? AND owner=? AND state='done'",(key,owner)).fetchone()
-            if previous and not complete_reading(json.loads(previous["result"]),"TEST"):
-                # All pages may have been visited while a sample or analyte remained unreadable.
-                # An explicit new upload should run recognition again rather than pinning that result.
-                db.execute("DELETE FROM jobs WHERE id=?",(key,))
-        inserted=db.execute("""INSERT INTO jobs(id,owner,state,local,original,total,stamp,request_id,result)
-                      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
-                   (key,owner,"done" if cached else "queued","{}" if cached else json.dumps(local,ensure_ascii=False),
-                    None if cached else raw,local["page_count"],time.time(),request_id,json.dumps(cached,ensure_ascii=False) if cached else None)).rowcount
+        cached = _get_cached(db,cache_key,digest,"TEST")
+        previous=db.execute("""SELECT id,state,result FROM jobs
+                               WHERE cache_key=? AND owner=? AND state<>'cancelled'""",(cache_key,owner)).fetchone()
+        if previous and previous["state"]=="done" and not cached and not complete_reading(json.loads(previous["result"]),"TEST"):
+            # All pages were visited but a sample or analyte remained unreadable.
+            db.execute("DELETE FROM jobs WHERE id=?",(previous["id"],))
+            previous=None
+        if previous:
+            key=previous["id"]
+        else:
+            # A cached document and an individual run have different lifetimes.
+            # Never let an old tab's cancel URL target a later run.
+            key=secrets.token_hex(32)
+            db.execute("""INSERT INTO jobs(id,cache_key,owner,state,local,original,total,stamp,request_id,result)
+                          VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                       (key,cache_key,owner,"done" if cached else "queued","{}" if cached else json.dumps(local,ensure_ascii=False),
+                        None if cached else raw,local["page_count"],time.time(),request_id,json.dumps(cached,ensure_ascii=False) if cached else None))
     wake(database)
     state = status(database, owner, key, include_result=False)
     if cached and state and state["state"]=="done":
         state["recognition_cached"]=True
         record_local_ai(database,"report_vision","cache")
-    elif not inserted and state and state["state"] in ("partial","failed"):
+    elif previous and state and state["state"] in ("partial","failed"):
         # A fresh upload explicitly requests a full read. Retry only pages still in error.
         return retry(database,owner,key,request_id)
     return state
@@ -237,20 +249,31 @@ def _maintain_idle(store):
             raise
 
 
-def status(database, owner, key, *, include_result=True):
+def current(database, owner, digest):
+    """Resume a staged PDF without reattaching a cancelled attempt."""
+    return status(database,owner,_cache_key(owner,digest),include_result=False,by_document=True)
+
+
+def status(database, owner, key, *, include_result=True, by_document=False):
     store = queue_path(database)
     if not store.exists():
         return None
+    _create(store)
     with connection(store) as db:
         db.execute("BEGIN")
-        row = db.execute("""SELECT state,total,stamp,result FROM jobs WHERE id=? AND owner=?""", (key,owner)).fetchone()
+        match = "cache_key=? AND state<>'cancelled'" if by_document else "id=?"
+        row = db.execute(f"""SELECT id,state,total,stamp,result,stopped_pages FROM jobs
+                             WHERE {match} AND owner=?""", (key,owner)).fetchone()
         if not row or (row["state"] in ("partial","failed","done","cancelled") and row["stamp"] <= time.time()-RETENTION):
             return None
+        key = row["id"]
         terminal = row["result"] is not None
         if terminal:
             result = json.loads(row["result"])
             failed = result["model_failed_pages"]
             done = row["total"]
+        elif row["state"]=="cancelled":
+            done,failed = row["stopped_pages"],[]
         else:
             done = db.execute("SELECT count(*) FROM pages WHERE job=?", (key,)).fetchone()[0]
             failed = [p[0] for p in db.execute("SELECT page FROM pages WHERE job=? AND error IS NOT NULL ORDER BY page",(key,))]
@@ -263,9 +286,11 @@ def cancel(database, owner, key):
     store = queue_path(database)
     if not store.is_file():
         return None
+    _create(store)
     with connection(store) as db:
         db.execute("BEGIN IMMEDIATE")
         stopped=db.execute("""UPDATE jobs SET state='cancelled', original=NULL, local='{}',
+                stopped_pages=(SELECT count(*) FROM pages WHERE job=jobs.id),
                 lease=NULL, lease_until=NULL, stamp=? WHERE id=? AND owner=? AND state IN ('queued','running')""",
                 (time.time(),key,owner)).rowcount
         if stopped:
@@ -310,7 +335,7 @@ def _claim(db):
     now = time.time()
     db.execute("BEGIN IMMEDIATE")
     _purge(db)
-    job = db.execute("""SELECT id,original,local,total,request_id,prior_calls FROM jobs WHERE state='queued' OR
+    job = db.execute("""SELECT id,cache_key,original,local,total,request_id,prior_calls FROM jobs WHERE state='queued' OR
                         (state='running' AND (lease_until IS NULL OR lease_until<=?)) ORDER BY stamp LIMIT 1""",(now,)).fetchone()
     if not job:
         return None
@@ -394,7 +419,7 @@ def _read(database, store, job, lease):
                                 original=CASE WHEN ?='done' THEN NULL ELSE original END WHERE id=? AND lease=?""",
                              (state,time.time(),json.dumps(result,ensure_ascii=False),state,key,lease)).rowcount
         if updated and state=="done":
-            _remember(db,key,result,"TEST")
+            _remember(db,job["cache_key"],result,"TEST")
             db.execute("DELETE FROM pages WHERE job=?",(key,))
 
 

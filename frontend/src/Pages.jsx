@@ -409,7 +409,7 @@ export function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
         preview,mode:working?'working':'formal',download:preview?undefined:'files'},controller.signal);
       if (controller.signal.aborted) return;
       if (!preview && Array.isArray(output?.files) && output.files.length) {
-        setResult({files:output.files,warnings:output.warnings,working});
+        setResult({files:output.files,lease:output.lease,warnings:output.warnings,working});
       } else if (output?.ready===false || (preview && output?.ready===true)) {
         // Formal delivery with missing documentation returns the same summary as preview (HTTP 409).
         setResult({ready:output.ready,item_count:output.item_count,gaps:output.gaps});
@@ -444,7 +444,7 @@ export function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
       <Btn quiet disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('formal')}>下载正式资料</Btn>
     </div></>}
     <ErrorText error={error}/>
-    {result?.files && <EmployeeDownloads files={result.files} warnings={result.warnings}
+    {result?.files && <EmployeeDownloads files={result.files} lease={result.lease} warnings={result.warnings}
       title={result.working?'下载资料工作稿':'下载正式资料'} warningText="部分资料待补齐，请查看《资料缺口（工作稿）》清单。" onClose={()=>setResult(null)}/>}
     {result && !result.files && <div aria-live="polite">
       <h3>{result.ready ? '资料齐全，可以正式交付' : '正式资料待补齐，可先下载工作稿'}</h3>

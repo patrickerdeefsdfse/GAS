@@ -29,13 +29,16 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const file=(name,i)=>({name,size:4,url:'/api/employee-downloads/sample/'+i+'/'+encodeURIComponent(name)});
     const work=[file('待补清单.xlsx',1),file('报告.pdf',2)],formal=[file('正式资料.xlsx',3)];
     const task={title:'示例调查',id:'mock',state:'OPEN',supplier:'QA',factories:[],due:'2026-02-01'};
-    const resources=[{id:'2',filename:'CMRT.xlsx'},{id:'4',filename:'填写指南.pdf'}];
+    const resources=[{id:'2',filename:'template.xlsx',download_name:'CMRT-6.6-template.xlsx'},
+      {id:'3',filename:'template.xlsx',download_name:'EMRT-2.1-template.xlsx'},{id:'4',filename:'填写指南.pdf'}];
+    const batch='b'.repeat(32);
+    let renewals=0;
     let state='missing',index={items:[]};
     page.on('pageerror',err=>errors.push(err.message));
     page.on('download',download=>downloads.push(download));
     // Native attachment requests may bypass routing. Serve only the synthetic files on loopback.
     const names=new Map([...work,...formal].map(f=>[f.url,f.name]));
-    for(const f of resources)names.set('/api/minerals/files/'+f.id,f.filename);
+    for(const f of resources)names.set('/api/minerals/files/'+f.id+(f.download_name?'?named=1':''),f.download_name||f.filename);
     server.on('request',(req,res)=>{
       const name=names.get(req.url);
       if(!name){errors.push(req.url);res.writeHead(404);return res.end();}
@@ -51,15 +54,22 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/delivery'){
         const args=req.postDataJSON();posts.push(args);
+        if(state==='large')return route.fulfill({json:{files:Array.from({length:3001},(_,i)=>file(i+'.pdf',i)),
+          lease:{seconds:1800,batch}}});
         if(args.preview)return route.fulfill({json:{ready:true,item_count:1,gaps:[]}});
         if(args.mode==='working')return route.fulfill({json:{files:work,warnings:1}});
         if(state==='missing')return route.fulfill({status:409,json:{ready:false,item_count:1,gaps:[{item:'QA',issue:'报告待补'}]}});
         if(state==='legacy')return route.fulfill({contentType:'application/zip',body:'LEGACY'});
         return route.fulfill({json:{files:formal,warnings:0}});
       }
+      if(p==='/api/employee-downloads/'+batch+'/renew'&&req.method()==='POST'){
+        renewals++;
+        if(renewals===1)return route.fulfill({status:503,json:{error:'暂时不可用'}});
+        return route.fulfill({json:{lease:{seconds:1800,batch}}});
+      }
       if(p==='/api/minerals/tasks/mock')return route.fulfill({json:task});
       if(p==='/api/minerals/tasks/mock/resources-index')return route.fulfill({json:index});
-      if(names.has(p))return route.continue();
+      if(names.has(p+url.search))return route.continue();
       errors.push(p);return route.abort();
     });
     await page.goto(origin);
@@ -91,12 +101,36 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await mineral.click();await wait('本次调查暂无可下载的资料');
     index={items:resources};
     await mineral.click();await dialog.waitFor();
-    assert.deepEqual(await dialog.getByRole('link').allTextContents(),resources.map(f=>f.filename));
+    assert.deepEqual(await dialog.getByRole('link').allTextContents(),resources.map(f=>f.download_name||f.filename));
     assert.doesNotMatch(await dialog.innerText(),/30 分钟/);
+    await Promise.all([page.waitForEvent('download'),dialog.getByRole('link',{name:'EMRT-2.1-template.xlsx'}).click()]);
     await Promise.all([page.waitForEvent('download'),dialog.getByRole('link',{name:'填写指南.pdf'}).click()]);
     await close();
-    assert.deepEqual(downloads.map(d=>d.suggestedFilename()),['待补清单.xlsx','报告.pdf','正式资料.xlsx','填写指南.pdf']);
+    assert.deepEqual(downloads.map(d=>d.suggestedFilename()),['待补清单.xlsx','报告.pdf','正式资料.xlsx','EMRT-2.1-template.xlsx','填写指南.pdf']);
     for(const d of downloads)assert.equal(readFileSync(await d.path(),'utf8'),'TEST');
+    // Advance a synthetic clock instead of writing thousands of files to disk.
+    state='large';
+    await page.evaluate(()=>{
+      const timeout=window.setTimeout;
+      let now=Date.now();
+      Date.now=()=>now;
+      window.sent=[];
+      HTMLAnchorElement.prototype.click=function(){window.sent.push(this.download);};
+      window.setTimeout=(cb,ms,...args)=>{
+        if(ms!==750)return timeout(cb,ms,...args);
+        now+=ms;
+        queueMicrotask(cb);
+      };
+    });
+    await button('下载资料工作稿').click();
+    await button('全部下载').click();
+    await wait('下载链接续期失败');
+    assert.equal(await page.evaluate(()=>window.sent.length),1200);
+    await button('继续下载').click();
+    await wait('已发起 3001 / 3001');
+    assert.equal(renewals,3);
+    assert.deepEqual(await page.evaluate(()=>window.sent),Array.from({length:3001},(_,i)=>i+'.pdf'));
+    await close();
     assert.deepEqual(errors,[]);
     console.log('Employee delivery preview, 409, working files, formal file and mineral attachments passed.');
   } finally {server.close();await browser.close();}

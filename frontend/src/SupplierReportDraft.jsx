@@ -370,7 +370,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
           schedule(misses*1800);
         }else{
           finished=true;
-          setModel(previous=>({job:previous.job,pollError:e.message,cancelUnconfirmed:command==='cancel'}));
+          setModel(previous=>({job:previous.job,pollError:e.message,expired:e.status===404,cancelUnconfirmed:command==='cancel'&&e.status!==404}));
           working.current?.(false);
         }
       }finally{inFlight=false}
@@ -443,6 +443,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
   const supplementing=Boolean(model?.queued||model?.loading||jobId&&!model||file&&canAuto&&view.vision.auto_approved&&!model);
   const job=jobId&&model?.job?.id===jobId?model.job:null;
   const cancelled=job?.state==='cancelled';
+  const canRestart=cancelled||model?.expired;
   const active=(!view&&!error)||Boolean(view&&supplementing);
   const cancellable=model?.loading&&['queued','running'].includes(job?.state);
   const jobLabel={queued:'整份报告等待识别',running:'正在自动识别整份报告',done:'整份报告已识别',
@@ -464,7 +465,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
   const missingReadings=kind==='TEST'?rohsItems.map(([key])=>key).filter(key=>
     !visible.some(row=>row.key===key&&row.value!=null&&!row.issue)):[];
   const missingFields=kind==='TEST'?Object.entries({number:'报告编号',issued:'生效日期',issuer:'检测机构名称'}).filter(([key])=>!prior?.fields?.[key]?.value).map(([,label])=>label):[];
-  const canApplyStaged=Boolean(staged&&!file&&!jobId&&!needChoice&&(onCandidates&&prior?.records?.length||
+  const canApplyStaged=Boolean(staged&&!file&&(!jobId||canRestart)&&!needChoice&&(onCandidates&&prior?.records?.length||
     onFields&&fieldsShown.length));
   const hasCandidates=Boolean(filled||metadataFilled);
   const modelStatus=model?.result?.model_status;
@@ -480,7 +481,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     <h4>{t('AI 辅助识别与填报草稿')}</h4>
     {view&&file&&localPreview?.file===file&&!pageUrl&&<p className="hint">{t('本机文件暂不能直接预览。保存草稿后，可在「草稿附件」打开系统收到的 PDF 原件并对照页码。')}</p>}
     {editable&&view&&!wholeReport&&<button type="button" className="link" disabled={Boolean(model?.loading||model?.queued)} onClick={()=>{if(canAuto)readAutomatically();else retry(n=>n+1);}}>{t('重新识别报告')}</button>}
-    {wholeReport&&view&&view.vision?.available&&(cancelled||staged&&!file&&!jobId)&&<button type="button" className="link" onClick={()=>{
+    {wholeReport&&view&&view.vision?.available&&(canRestart||staged&&!file&&!jobId)&&<button type="button" className="link" onClick={()=>{
       fullRequest.current=sourceIdentity;retry(n=>n+1);
     }}>{t('自动识别整份报告')}</button>}
     {(active||job||view&&model?.pollError)&&<ReadingProgress source={sourceIdentity} stage={stage} active={active} job={job}
@@ -537,7 +538,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       <button type="button" className="link" onClick={()=>requestJob('retry')}>{t('重试未识别的页面')}</button>
     </p>}
     {model?.pollError&&<p className="gap-note" role="alert">{t(model.pollError)}{' '}
-      <button type="button" className="link" onClick={()=>refreshJob(n=>n+1)}>{t('重新获取识别进度')}</button>
+      {!model.expired&&<button type="button" className="link" onClick={()=>refreshJob(n=>n+1)}>{t('重新获取识别进度')}</button>}
     </p>}
     {autoMessage&&<p className="hint" role="status">{t(autoMessage)}</p>}
     {editable&&view&&!canAuto&&!model&&(!wholeReport||view.vision?.block_reason==='model_disabled')&&view.vision?.block_reason!=='page_permission'&&(!view.warning||view.page_count>0)&&<p className="hint" role="status">

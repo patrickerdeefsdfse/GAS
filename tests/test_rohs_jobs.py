@@ -1,6 +1,8 @@
 """Supplier whole-report queue, retries, isolation and interrupted worker recovery."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
+from hashlib import sha256
 from io import BytesIO
 import json
 import sqlite3
@@ -47,17 +49,70 @@ class RohsJobs(WorkbenchCase):
             self.assertEqual(self.post(route+"/cancel",{},"vendor").json["state"],"cancelled")
             with rohs_jobs.connection(store) as db:
                 self.assertIsNone(rohs_jobs._claim(db))
-            self.assertEqual(self.post(self.endpoint,payload,"vendor").json["vision"]["job"]["state"],"queued")
+            restarted=self.post(self.endpoint,payload,"vendor").json["vision"]["job"]
+            self.assertEqual(restarted["state"],"queued")
+            self.assertNotEqual(job["id"],restarted["id"])
+            new_route=self.endpoint+"/jobs/"+restarted["id"]
             with rohs_jobs.connection(store) as db:
                 old=rohs_jobs._claim(db)
+                db.execute("INSERT INTO pages VALUES(?,1,'{}',NULL,0,1)",(restarted["id"],))
+            # A delayed duplicate cancel from window one must not stop window two.
             self.assertEqual(self.post(route+"/cancel",{},"vendor").json["state"],"cancelled")
+            self.assertEqual(self.get(new_route,user="vendor").json["state"],"running")
+            cancelled=self.post(new_route+"/cancel",{},"vendor").json
+            self.assertEqual((cancelled["state"],cancelled["pages_done"],cancelled["pages_total"]),("cancelled",1,3))
+            self.assertEqual(self.get(new_route,user="vendor").json,cancelled)
+            self.assertNotIn("result",cancelled)
             with rohs_jobs.connection(store) as db:
-                self.assertIsNone(db.execute("SELECT original FROM jobs").fetchone()[0])
-            self.post(self.endpoint,payload,"vendor")
+                self.assertFalse(db.execute("SELECT 1 FROM jobs WHERE original IS NOT NULL OR local<>'{}'").fetchone())
+                self.assertFalse(db.execute("SELECT 1 FROM pages").fetchone())
+            latest=self.post(self.endpoint,payload,"vendor").json["vision"]["job"]
             with patch("report_vision.extract_vision") as provider:
                 rohs_jobs._read(self.database,store,*old)
                 provider.assert_not_called()
-            self.assertEqual(self.get(route,user="vendor").json["state"],"queued")
+            self.assertEqual(self.get(new_route,user="vendor").json,cancelled)
+            self.assertEqual(self.get(self.endpoint+"/jobs/"+latest["id"],user="vendor").json["state"],"queued")
+
+    def test_concurrent_restart_resumes_only_one_live_reading_and_cancelled_draft_detaches(self):
+        raw=self.pdf()
+        digest=sha256(raw).hexdigest()
+        local={"source_sha":digest,"page_count":3}
+        def start(request_id):
+            return rohs_jobs.start(self.database,"owner",raw,local,request_id)
+        with patch("rohs_jobs.wake"):
+            first=start("first")
+            self.assertEqual(rohs_jobs.current(self.database,"owner",digest),first)
+            self.assertIsNone(rohs_jobs.current(self.database,"other",digest))
+            rohs_jobs.cancel(self.database,"owner",first["id"])
+            self.assertIsNone(rohs_jobs.current(self.database,"owner",digest))
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                replies=list(workers.map(start,["a","b","c","d"]))
+            self.assertEqual(len({r["id"] for r in replies}),1)
+            self.assertNotEqual(first["id"],replies[0]["id"])
+            self.assertEqual(rohs_jobs.current(self.database,"owner",digest),replies[0])
+
+    def test_upgrade_legacy_queue_preserves_pending_read_and_cache_identity(self):
+        store=rohs_jobs.queue_path(self.database)
+        raw=self.pdf()
+        digest=sha256(raw).hexdigest()
+        key=rohs_jobs._cache_key("owner",digest)
+        store.parent.mkdir(parents=True,exist_ok=True)
+        with rohs_jobs.connection(store) as db:
+            db.executescript("""CREATE TABLE jobs(
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL, local TEXT NOT NULL,
+                original BLOB, total INTEGER NOT NULL, stamp REAL NOT NULL, request_id TEXT,
+                lease TEXT, lease_until REAL, result TEXT, prior_calls INTEGER NOT NULL DEFAULT 0);
+                PRAGMA user_version=1;""")
+            db.execute("""INSERT INTO jobs(id,owner,state,local,original,total,stamp)
+                          VALUES(?,'owner','queued','{}',?,3,0)""",(key,raw))
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(rohs_jobs._create,[store]*4))
+        self.assertEqual(rohs_jobs.current(self.database,"owner",digest)["id"],key)
+        with rohs_jobs.connection(store) as db:
+            claimed,_=rohs_jobs._claim(db)
+        self.assertEqual((claimed["cache_key"],claimed["original"]),(key,raw))
+        rohs_jobs.cancel(self.database,"owner",key)
+        self.assertIsNone(rohs_jobs.current(self.database,"owner",digest))
 
     def test_slow_first_page_does_not_delay_page_three(self):
         third=Event()
@@ -269,7 +324,6 @@ class RohsJobs(WorkbenchCase):
             rohs_jobs.start(self.database,"owner",self.pdf(),{"source_sha":"wrong","page_count":3},"request")
 
     def test_supplement_cache_requires_complete_fields_same_kind_and_owner(self):
-        from hashlib import sha256
         from supplemental_results import KEYS
         raw=self.pdf()
         local={"source_sha":sha256(raw).hexdigest(),"vision_auto_allowed":True}

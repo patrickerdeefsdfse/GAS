@@ -519,7 +519,17 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
         <button type="button" className="review-reject" disabled={actionBusy} onClick={()=>beginDecision('reject')}>{t('驳回')}</button></>}
     </div>}
     <Rectification detail={detail.rectification} record={{material:mid,revision:m.revision}} employee={role==='reviewer'}/>
-    {m.state==='REVIEW'&&role==='supplier'&&<Btn quiet disabled={actionBusy} onClick={async()=>{
+    {m.state==='REVIEW'&&role==='supplier'&&detail.reconfirmation_basis&&!readOnly&&!flowQuery&&
+      <div className="gap-note">
+        <strong>{t('本版缺少送审归档')}</strong>
+        <p>{t('请核对材料信息、成分和报告。确认后按当前时间重新送审，原记录和版本保留。如需修改，请先撤回。')}</p>
+        <Btn disabled={actionBusy} onClick={async()=>{
+          if(window.confirm(t('已核对本版资料并确认重新送审？')+'\n'+mid+' · '+m.name))
+            await updateArchive('reconfirm_material',{material:mid,revision:m.revision,basis:detail.reconfirmation_basis},
+              'material',{material:mid,notice:'已重新送审并归档。'});
+        }}>{t('确认资料并重新送审')}</Btn>
+      </div>}
+    {m.state==='REVIEW'&&role==='supplier'&&!readOnly&&!flowQuery&&<Btn quiet disabled={actionBusy} onClick={async()=>{
       if(window.confirm(t('撤回本次送审并回到可编辑状态？')))await updateArchive('/api/reviews/withdraw',
         {material:mid,revision:m.revision,expected_round:stage?.round_token??null},'packet',{material:mid});
     }}>撤回送审</Btn>}

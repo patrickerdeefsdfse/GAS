@@ -14,6 +14,9 @@ from core import require
 from files import attachment_root
 
 LIFETIME = 30 * 60
+# The browser spaces requests 750 ms apart. Allow for background-tab throttling
+# while keeping an absolute limit even if an old tab keeps asking for extensions.
+SECONDS_PER_FILE = 2
 _ID = re.compile(r"[0-9a-f]{32}")
 _TYPES = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -76,14 +79,16 @@ class EmployeeFiles:
 
     def response(self, warnings=0):
         require(self.items, "暂无可下载的资料。")
-        record = dict(owner=self.owner, role=self.role, expires=int(time.time())+LIFETIME, items=self.items)
+        expires = int(time.time()) + LIFETIME
+        record = dict(owner=self.owner, role=self.role, expires=expires, items=self.items,
+                      limit=expires + (SECONDS_PER_FILE * len(self.items) if len(self.items)>1 else 0))
         # A directory is not accessible as an export before every file is ready.
         with (self.path / "index.json").open("x", encoding="utf-8") as out:
             json.dump(record, out, ensure_ascii=False)
         files = [dict(name=r["name"], size=r["size"], url=url_for("employee_download",
                       batch=self.key, position=r["position"], filename=r["name"]))
                  for r in sorted(self.items, key=lambda x:not x["name"].lower().endswith((".xlsx",".xls")))]
-        reply = jsonify(files=files, warnings=warnings, expires=record["expires"])
+        reply = jsonify(files=files, warnings=warnings, expires=expires, lease=_lease(self.key, record))
         reply.headers["Cache-Control"] = "private, no-store"
         return reply
 
@@ -103,23 +108,61 @@ def file_set(db, user):
         shutil.rmtree(files.path, ignore_errors=True)
 
 
+def _lease(batch, record):
+    return dict(seconds=max(0, int(record["expires"] - time.time())),
+                batch=batch if record["expires"] < record["limit"] else None)
+
+
 def register(app, employee):
-    @app.get("/api/employee-downloads/<batch>/<int:position>/<filename>")
-    def employee_download(batch, position, filename):
-        if not employee():
-            return jsonify(error="仅员工可下载这些资料"), 403
-        def unavailable():
-            return jsonify(error="下载链接已失效或资料不可用，请重新导出。"), 404
+    def unavailable():
+        return jsonify(error="下载链接已失效或资料不可用，请重新导出。"), 404
+
+    def owned_batch(batch):
         if not _ID.fullmatch(batch):
-            return unavailable()
+            return None, None
         folder = _root(g.db) / batch
         try:
             record = json.loads((folder / "index.json").read_text(encoding="utf-8"))
             if record["owner"] != g.user["name"] or record["role"] != g.user["role"]:
-                return unavailable()
+                return None, None
             if record["expires"] <= time.time():
                 shutil.rmtree(folder, ignore_errors=True)
-                return unavailable()
+                return None, None
+            return folder, record
+        except (OSError, ValueError, KeyError, TypeError):
+            return None, None
+
+    @app.post("/api/employee-downloads/<batch>/renew")
+    def renew_employee_download(batch):
+        if not employee():
+            return jsonify(error="仅员工可下载这些资料"), 403
+        folder, record = owned_batch(batch)
+        if not record or "limit" not in record:
+            return unavailable()
+        # A paused batch never renews. Atomic replacement also refreshes the
+        # directory timestamp used by _purge without touching any originals.
+        expires = min(record["limit"], int(time.time()) + LIFETIME)
+        if expires > record["expires"]:
+            record["expires"] = expires
+            temp = folder / (secrets.token_hex(16) + ".tmp")
+            try:
+                with temp.open("x", encoding="utf-8") as out:
+                    json.dump(record, out, ensure_ascii=False)
+                temp.replace(folder / "index.json")
+            finally:
+                temp.unlink(missing_ok=True)
+        reply = jsonify(expires=record["expires"], lease=_lease(batch, record))
+        reply.headers["Cache-Control"] = "private, no-store"
+        return reply
+
+    @app.get("/api/employee-downloads/<batch>/<int:position>/<filename>")
+    def employee_download(batch, position, filename):
+        if not employee():
+            return jsonify(error="仅员工可下载这些资料"), 403
+        folder, record = owned_batch(batch)
+        if not record:
+            return unavailable()
+        try:
             entry = record["items"][position]
             path = folder / str(position)
             if entry["name"] != filename or entry["size"] != path.stat().st_size:

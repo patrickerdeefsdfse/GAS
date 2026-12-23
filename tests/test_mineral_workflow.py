@@ -494,6 +494,23 @@ class MineralWorkflowTests(DatabaseCase):
             self.assertNotIn("Content-Disposition",response.headers)
         self.assertFalse(any(e["action"]=="下载整套调查资料" for e in self.get(path).json["history"]))
 
+    def test_same_template_names_download_with_distinct_employee_names(self):
+        with patch("mineral_survey.validate_template"):
+            for kind,version in (("CMRT","6.6"),("EMRT","2.1")):
+                self.post("/resources",{"kind":kind,"version":version,
+                          "file":(io.BytesIO(kind.encode()),"template.xlsx")},form=True)
+        path=self.issue()
+        docs=self.get(path+"/resources-index").json["items"]
+        self.assertEqual({d["download_name"] for d in docs},
+                         {"CMRT-6.6-template.xlsx","EMRT-2.1-template.xlsx"})
+        for doc in docs:
+            url="/files/"+doc["id"]+"?named=1"
+            response=self.get(url)
+            self.assertIn(doc["download_name"],response.headers["Content-Disposition"])
+            self.assertEqual(response.data,doc["kind"].encode())
+            original=self.get(url,actor="T-MIN-A")
+            self.assertIn("filename=template.xlsx",original.headers["Content-Disposition"])
+
     def test_retire_via_authenticated_app_preserves_pinned_download(self):
         old=self.reference("Q1","Conformant")["id"]
         path=self.issue()

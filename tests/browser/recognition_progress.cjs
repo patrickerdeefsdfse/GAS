@@ -9,11 +9,18 @@ const contents=`
   import {Context} from './ui';
   import {SupplierLanguage} from './SupplierLanguage';
   import MaterialPacket from './MaterialPacket';
+  import SupplierReportDraft from './SupplierReportDraft';
   import './style.css';
   const root=createRoot(document.getElementById('root'));
   const data={user:{role:'supplier',supplier:'QA',name:'test'},today:'2026-12-17',chemicals:[],tasks:[],materials:[]};
   window.show=language=>root.render(<Context.Provider key={language} value={{data,refresh:async()=>{},open:()=>{}}}>
     <SupplierLanguage.Provider value={language}><MaterialPacket/></SupplierLanguage.Provider>
+  </Context.Provider>);
+  window.showStaged=key=>root.render(<Context.Provider key={key} value={{data}}>
+    <SupplierLanguage.Provider value="zh">
+      <SupplierReportDraft kind="TEST" staged={{material:'draft',sha:'b'.repeat(64),url:'/file'}}
+        onFields={fields=>window.applied=fields.number.value}/>
+    </SupplierLanguage.Provider>
   </Context.Provider>);
 `;
 const files=buildSync({stdin:{contents,loader:'jsx',resolveDir:path.resolve(__dirname,'../../frontend/src')},
@@ -26,12 +33,13 @@ const files=buildSync({stdin:{contents,loader:'jsx',resolveDir:path.resolve(__di
     page.setDefaultTimeout(6000);
     const errors=[],requests=[];
     page.on('pageerror',error=>errors.push(error.message));
-    const sha='b'.repeat(64),id='c'.repeat(64),url='/api/supplier/report-draft';
+    const sha='b'.repeat(64),url='/api/supplier/report-draft';
+    let id='c'.repeat(64);
     const result={source_sha:sha,fields:{number:{value:'FROM-PDF'}},records:[
       {key:'Cd',value:'ND',page:1},{key:'Pb',value:'ND',page:2}
     ]};
-    let state,uploads=0,starts=0;
-    const job=()=>({id,state,pages_done:({queued:0,running:1,cancelled:1})[state]??3,pages_total:3,
+    let state,stoppedPages=0,uploads=0,starts=0;
+    const job=()=>({id,state,pages_done:({queued:0,running:1,cancelled:stoppedPages})[state]??3,pages_total:3,
       failed_pages:state==='partial'?[2]:[],...(['partial','done'].includes(state)?{result}:{})});
     await page.route('**/*',route=>{
       const req=route.request(),{origin,pathname:p,searchParams}=new URL(req.url());
@@ -44,12 +52,17 @@ const files=buildSync({stdin:{contents,loader:'jsx',resolveDir:path.resolve(__di
       if(p===url&&searchParams.get('filename')==='msds.pdf')
         return json({source_sha:sha,records:[],fields:{},vision:{available:true,token:'fixture',pages:[1,2,3]}});
       if(p===url){
-        requests.push(req.postDataJSON());
+        const payload=req.postDataJSON();
+        if(payload.draft_material)return json({...result,vision:{available:true,job:job()}});
+        requests.push(payload);
         starts++;
+        id=starts.toString(16).padStart(64,'0');
         return json({source_sha:sha,records:[],fields:{},vision:{available:true,job:job()}});
       }
+      if(p===url+'/jobs/'+id&&state==='expired')return route.fulfill({status:404,json:{error:'识别任务已过期'}});
       if(p===url+'/jobs/'+id&&req.method()==='GET')return json(job());
       if(p===url+'/jobs/'+id+'/cancel'&&req.method()==='POST'){
+        stoppedPages=job().pages_done;
         state='cancelled';
         return json(job());
       }
@@ -80,6 +93,7 @@ const files=buildSync({stdin:{contents,loader:'jsx',resolveDir:path.resolve(__di
       await field('test-Cd').fill('7');
       await panel.getByRole('button',{name:en?'Cancel recognition':'取消识别'}).click();
       await panel.getByText(en?'Recognition cancelled':'已取消识别',{exact:true}).waitFor();
+      assert.match(await panel.locator('.draft-progress').textContent(),en?/0 \/ 3/:/1 \/ 3/);
       assert.equal(await bar.count(),0);
       assert.equal(await field('test-Pb').inputValue(),'');
       state='partial';
@@ -95,6 +109,14 @@ const files=buildSync({stdin:{contents,loader:'jsx',resolveDir:path.resolve(__di
     assert.equal(uploads,2);
     assert.equal(starts,4);
     for(const request of requests)assert.deepEqual(request,{mode:'full',kind:'TEST',staged_pdf:{sha,filename:'report.pdf'}});
+    for(const finalState of ['cancelled','expired']){
+      state=finalState;
+      await page.evaluate(key=>window.showStaged(key),state);
+      await page.getByRole('button',{name:'把识别结果填入草稿'}).click();
+      assert.equal(await page.evaluate(()=>window.applied),'FROM-PDF');
+      assert.equal(await page.getByRole('button',{name:'自动识别整份报告'}).count(),1);
+      assert.equal(await page.getByRole('button',{name:'重新获取识别进度'}).count(),0);
+    }
     assert.deepEqual(errors,[]);
     console.log('PASS: bilingual recognition progress, cancel, restart, retry, upload reuse, preserved entries and MSDS guidance');
   }finally{await browser.close();}

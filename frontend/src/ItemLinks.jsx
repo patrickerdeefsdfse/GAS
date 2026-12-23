@@ -59,7 +59,7 @@ function ItemDossierDownload({item,scope,supplier,project,bom}) {
   }
   return <>
     <Btn link disabled={busy} onClick={download}>{busy?'正在准备…':byBom?'导出该 BOM 明细及报告':supplier?'导出该供应商资料':'导出明细及报告'}</Btn>
-    {result&&<EmployeeDownloads files={result.files} warnings={result.warnings} onClose={()=>setResult(null)}
+    {result&&<EmployeeDownloads files={result.files} lease={result.lease} warnings={result.warnings} onClose={()=>setResult(null)}
       title={[byBom?bom:item,supplier,'环保资料'].filter(Boolean).join(' · ')}/>}
     <ErrorText error={error}/>
   </>;

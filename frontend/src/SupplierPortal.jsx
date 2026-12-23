@@ -399,7 +399,9 @@ function SupplierLibrary({materials}) {
           return ['report_status','flow_status'].includes(column)?<Chip value={row[column]}/>:undefined;
         }}
         actions={row=><>
-          <Btn link onClick={()=>open('material',{material:row.id,readOnly:true})}>{t('查看')}</Btn>
+          {row.archive_gap&&row.state==='REVIEW'&&row.review_round&&!row.under_review
+            ?<Btn link onClick={()=>open('material',{material:row.id})}>{t('核对送审资料')}</Btn>
+            :<Btn link onClick={()=>open('material',{material:row.id,readOnly:true})}>{t('查看')}</Btn>}
           {row.state==='DRAFT'&&<Btn link onClick={()=>open('packet',{material:row.id})}>{t('编辑')}</Btn>}
           {row.state==='PUBLISHED'&&<Btn link onClick={()=>open('material',{material:row.id})}>{t('更新报告')}</Btn>}
           {row.state==='REVIEW'&&<Btn quiet disabled={busy} onClick={()=>withdraw(row)}>{t('撤回送审')}</Btn>}

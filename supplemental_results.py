@@ -72,7 +72,8 @@ _CAS = re.compile(r"(?<!\d)\d{2,7}-\d\d-\d(?!\d)")
 _CAS_DASHES = str.maketrans("‐‑–－","----")
 _PPM = re.compile(r"\b(?:mg\s*/\s*kg|ppm)\b", re.I)
 MASS_PERCENT = re.compile(r"(?:wt\.?\s*%|(?:mass|weight)\s*%|(?:w/w|m/m)\s*%|%\s*(?:\(\s*(?:w/w|m/m)\s*\)|w/w|m/m|by\s+(?:weight|mass))|质量(?:百分比|分数)\s*[%％]?|重量百分比)",re.I)
-_HEADER_UNIT = re.compile(r"\s*\(([^()]+(?:\([^()]*\))?)\)\s*$")
+_HEADER_UNIT = re.compile(r"\s*(?:\(([^()]+(?:\([^()]*\))?)\)|\[([^\[\]]+)\])\s*$")
+_INLINE_READING = re.compile(r"([\d.,]+|N\.?D\.?|N\.?A\.?|N/A|未检出|未檢出)\s*(\D.*)",re.I)
 _MULTI = "报告含多个样品或样品归属不明确，请对照原件填写"
 _CONFLICT = "同一项目有不同读数或单位，请对照原件填写"
 
@@ -126,9 +127,29 @@ def assay_value(raw,unit):
 
 def _column(label):
     match=_HEADER_UNIT.search(label)
-    if match and (_PPM.fullmatch(match[1]) or MASS_PERCENT.fullmatch(match[1])):
-        return label[:match.start()].strip(),match[1]
-    return label,""
+    unit=""
+    if match:
+        printed=(match[1] or match[2]).strip()
+        if _PPM.fullmatch(printed) or MASS_PERCENT.fullmatch(printed):
+            label,unit=label[:match.start()].strip(),printed
+    # Bilingual headings must agree. In particular, "限值 Result" is never a reading.
+    pair=re.fullmatch(r"([\u3400-\u9fff]+)\s*/?\s*([A-Za-z][A-Za-z ().]*)",label)
+    if not pair:
+        pair=re.fullmatch(r"([A-Za-z][A-Za-z ().]*?)\s*/?\s*([\u3400-\u9fff]+)",label)
+    if pair and any(role.fullmatch(pair[1]) and role.fullmatch(pair[2]) for role in _HEADER_ROLES):
+        label=pair[1]
+    return label,unit
+
+
+def split_assay_reading(raw,unit):
+    """Accept a unit printed with the result only if it agrees with any separate unit."""
+    inline=_INLINE_READING.fullmatch(raw)
+    if not inline or not (_PPM.fullmatch(inline[2]) or MASS_PERCENT.fullmatch(inline[2])):
+        return raw,unit
+    if unit and not ((_PPM.fullmatch(unit) and _PPM.fullmatch(inline[2])) or
+                     (MASS_PERCENT.fullmatch(unit) and MASS_PERCENT.fullmatch(inline[2]))):
+        return raw,""
+    return inline[1],inline[2]
 
 
 def assay_row(kind, name, cas, raw, unit, sample, page):
@@ -169,8 +190,12 @@ def assess_rows(records, multiple=False):
     return copies
 
 
-_RESULT = re.compile(r"(?:(?:test(?:ing)?|measured)\s+)?result(?:\(s\)|s)?|检测结果|實測結果|测试结果|实测值|结果",re.I)
-_ITEM = re.compile(r"(?:test(?:ed)?\s*)?item(?:\(s\)|s)?|(?:substance|chemical)(?:\s*name)?|analyte|物质(?:名称)?|测试项目|检测项目|项目",re.I)
+_RESULT = re.compile(r"(?:(?:test(?:ing)?|measured)\s+)?result(?:\(s\)|s)?|检测结果|檢測結果|實測結果|测试结果|測試結果|实测值|结果|結果",re.I)
+_ITEM = re.compile(r"(?:test(?:ed)?\s*)?item(?:\(s\)|s)?|(?:substance|chemical)(?:\s*name)?|analyte|物质(?:名称)?|物質(?:名稱)?|测试项目|測試項目|检测项目|檢測項目|项目|項目",re.I)
+_UNIT = re.compile(r"unit(?:s|\(s\))?|单位|單位",re.I)
+_LIMIT = re.compile(r"limit(?:s|\(s\))?|限值",re.I)
+_MDL = re.compile(r"mdl|loq|检出限|方法检出限|檢出限|方法檢出限",re.I)
+_HEADER_ROLES = (_ITEM,_RESULT,_UNIT,_LIMIT,_MDL)
 _SAMPLE_CODE = r"(?:[A-Z]|SN)-?\d{1,3}(?:-[A-Z])?|\d{3}"
 _SAMPLE = re.compile(rf"(?:sample|样品)(?:\s*(?:no\.?|id|编号))?\s*[:：#]?\s*({_SAMPLE_CODE}|[a-z]*\d+[a-z]*|[a-z])",re.I)
 
@@ -201,7 +226,7 @@ def assay_table(kind,pages):
             columns=[_column(normalize("NFKC",c)) for c in cells]
             labels=[name for name,unit in columns]
             ids=[i for i,c in enumerate(labels) if _ITEM.fullmatch(c)]
-            numbers=[i for i,c in enumerate(labels) if re.fullmatch(r"CAS(?:\s*(?:No\.?|number|RN|号))?",c,re.I)]
+            numbers=[i for i,c in enumerate(labels) if re.fullmatch(r"CAS(?:\s*(?:No\.?|number|RN|号|號|编号|編號))?",c,re.I)]
             if ids or numbers:
                 sample_col=next((i for i,c in enumerate(labels) if re.fullmatch(r"sample\s*(?:no\.?|id)|样品(?:编号|号)",c,re.I)),None)
                 results=[i for i,c in enumerate(labels) if i!=sample_col and (_RESULT.fullmatch(c) or _SAMPLE.fullmatch(c) or re.fullmatch(_SAMPLE_CODE,c))]
@@ -213,7 +238,7 @@ def assay_table(kind,pages):
                 header=None
                 if len(results)>1:
                     multiple=True
-                units=[i for i,c in enumerate(labels) if re.fullmatch(r"unit(?:s|\(s\))?|单位",c,re.I)]
+                units=[i for i,c in enumerate(labels) if _UNIT.fullmatch(c)]
                 if len(results)==1 and len(ids)<=1 and len(numbers)<=1 and len(units)<=1:
                     column=results[0]
                     sample=_SAMPLE.fullmatch(labels[column])
@@ -221,8 +246,8 @@ def assay_table(kind,pages):
                     if sample: known_samples.add(sample)
                     header=(len(cells),ids,numbers,column,units[0] if units else None,
                             columns[column][1],sample or page_sample,sample_col,
-                            next((i for i,c in enumerate(labels) if re.fullmatch(r"limit(?:s|\(s\))?|限值",c,re.I)),None),
-                            next((i for i,c in enumerate(labels) if re.fullmatch(r"mdl|loq|检出限|方法检出限",c,re.I)),None),
+                            next((i for i,c in enumerate(labels) if _LIMIT.fullmatch(c)),None),
+                            next((i for i,c in enumerate(labels) if _MDL.fullmatch(c)),None),
                             [u for _,u in columns])
                 continue
             if any(_RESULT.fullmatch(c) or re.fullmatch(r"(?:detection )?limit(?:s|\(s\))?|MDL|LOQ|参考限值|限值",c,re.I) for c in labels):
@@ -234,11 +259,7 @@ def assay_table(kind,pages):
                 sample=cells[sample_col]
                 known_samples.add(sample)
             unit=cells[unit_col] if unit_col is not None else default_unit
-            raw=cells[column]
-            if (inline:=re.fullmatch(r"([\d.,]+|ND|NA|N/D)\s*(\D.*)",raw,re.I)) and (_PPM.fullmatch(inline[2]) or MASS_PERCENT.fullmatch(inline[2])):
-                raw=inline[1]
-                unit=inline[2] if not unit or (bool(MASS_PERCENT.fullmatch(unit))==bool(MASS_PERCENT.fullmatch(inline[2])) and
-                                                (_PPM.fullmatch(unit) or MASS_PERCENT.fullmatch(unit))) else ""
+            raw,unit=split_assay_reading(cells[column],unit)
             if default_unit and bool(MASS_PERCENT.fullmatch(default_unit))!=bool(MASS_PERCENT.fullmatch(unit)):
                 unit=""
             name=cells[ids[0]] if ids else ""

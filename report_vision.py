@@ -14,7 +14,7 @@ from ai_review import AIInvalidResponse, AIUnavailable, KEY_FORMAT, _bounded_fil
 from files import MAX_REPORT_BYTES, report_pdf_signature
 from prompt_templates import supplier_report_guidance
 from reports import ROHS_KEYS, permits_report_page, printed_group_key, rohs_not_detected, table_reading_key, test_key
-from supplemental_results import KEYS as ASSAYS, ambiguous_samples, assay_row, assess_rows
+from supplemental_results import KEYS as ASSAYS, ambiguous_samples, assay_row, assess_rows, split_assay_reading
 from workflow import cas_ok
 
 KINDS = ("MSDS","TEST","HALOGEN","REACH")
@@ -90,7 +90,7 @@ _PROMPTS.update({kind: _COMMON + _FIELD_PROMPT + '若明确标注结论，照录
                  '如 wt%、% (w/w)、vol% 或单独 %，原样保留，不猜质量基准、不自行换算；限值与检出限另有单位时一并照录。'
                  '氯、溴、氟仅单独项目，SVHC 按报告逐项列出。有总括声明但无明确逐项原始检测值时 rows=[]。'
                  '格式 {"sample_scope":"single","fields":{"number":null,"issued":null,"issuer":null,"conclusion":null},'
-                 '"rows":[{"name":"原文名","cas":"","sample":"","raw":"原始读数","unit":"原始单位"}]}。'
+                 '"rows":[{"name":"原文名","cas":"","sample":"","raw":"原始读数","unit":"原始单位","mdl":null,"limit":null}]}。'
                  for kind in ("HALOGEN", "REACH")})
 
 _SUPPLIER_PAGE_CONTRACT = (
@@ -199,7 +199,10 @@ _COLUMN_NAMES={
     "limit":("limit","limit(s)","限值","限量"),
 }
 _COLUMN_ROLE={label:role for role,labels in _COLUMN_NAMES.items() for label in labels}
-_HEADER_UNIT=re.compile(r"\s*\(\s*(mg\s*/\s*kg|ppm|[µμu]g\s*/\s*cm\^?2)\s*\)\s*$",re.I)
+_MASS_OR_AREA=r"mg\s*/\s*kg|ppm|[µμu]g\s*/\s*cm\^?2"
+_HEADER_UNIT=re.compile(rf"\s*(?:\(\s*({_MASS_OR_AREA})\s*\)|\[\s*({_MASS_OR_AREA})\s*\])\s*$",re.I)
+_INLINE_RESULT=re.compile(r"((?:\d+(?:\.\d+)?|\.\d+)|N\.?D\.?|未检出|未檢出|Negative|阴性|陰性)"
+                          r"\s*(mg\s*/\s*kg|ppm|[μµu]g\s*/\s*cm(?:²|\^?2))",re.I)
 _SAMPLE_CODE=r"(?:[a-z]{1,2}-?\d{1,8}(?:-[a-z])?|\d{1,8})"
 _SAMPLE_HEADER=re.compile(rf"(?:result(?:\(s\)|s)?\s*[:：/\s]\s*)?(?:sample\s+)?({_SAMPLE_CODE})",re.I)
 _TABLE_SAMPLE=re.compile(r"(?:sample\s*(?:id|no\.?|number)|样品(?:编号|号)|樣品(?:編號|號))\s*[:：]\s*"
@@ -219,6 +222,11 @@ def _column_role(header):
     return None
 
 
+def _unit_dimension(text):
+    cleaned=normalize("NFKC",text).casefold().replace(" ","")
+    return "ppm" if cleaned=="mg/kg" else cleaned.replace("μ","u").replace("^","")
+
+
 def _table_rows(tables,page,*,groups_only=False,declared_samples=None,table_cells=None):
     """Read exact intersections; never use a limit or detection limit as the sample value."""
     if not isinstance(tables,list):
@@ -233,7 +241,7 @@ def _table_rows(tables,page,*,groups_only=False,declared_samples=None,table_cell
                 or not isinstance(body,list)):
             continue
         labels=[_column_role(h) or normalize("NFKC",h).strip().casefold() for h in headers]
-        header_units=[m[1] if (m:=_HEADER_UNIT.search(normalize("NFKC",h))) else "" for h in headers]
+        header_units=[m[1] or m[2] if (m:=_HEADER_UNIT.search(normalize("NFKC",h))) else "" for h in headers]
         if labels.count("item")!=1:
             continue
         item=labels.index("item")
@@ -266,8 +274,12 @@ def _table_rows(tables,page,*,groups_only=False,declared_samples=None,table_cell
         # The response is size-bounded by _request_json. Congener lists can
         # push the phthalate rows and even conflicting repeats past row 30.
         for cells in body:
-            if (not isinstance(cells,list) or len(cells)!=len(headers)
-                    or not all(isinstance(cell,str) and len(cell)<=160 for cell in cells)):
+            if not isinstance(cells,list) or len(cells)!=len(headers):
+                continue
+            # JSON numbers are common in result, limit and MDL cells. A missing
+            # cell or a boolean is not a number and cannot shift the columns.
+            cells=[str(cell) if type(cell) in (int,float) else cell for cell in cells]
+            if not all(isinstance(cell,str) and len(cell)<=160 for cell in cells):
                 continue
             label=" ".join(cells[item].split())
             key=printed_group_key(label) if groups_only else table_reading_key(label.rstrip("▼").strip())
@@ -282,20 +294,16 @@ def _table_rows(tables,page,*,groups_only=False,declared_samples=None,table_cell
                 raw=cells[index].strip()
                 if raw in ("","-","–","—"):
                     continue
-                if not units and not mdl and not header_units[index] and not rohs_not_detected(key,raw):
-                    continue
                 unit=cells[units[0]].strip() if units else header_units[index]
                 if units and header_units[index]:
-                    def dimension(text):
-                        cleaned=normalize("NFKC",text).casefold().replace(" ","")
-                        return "mass" if cleaned in ("ppm","mg/kg") else cleaned.replace("μ","u").replace("^","")
-                    if unit and dimension(unit)!=dimension(header_units[index]):
+                    if unit and _unit_dimension(unit)!=_unit_dimension(header_units[index]):
                         continue
                     unit=unit or header_units[index]
-                if not unit:
-                    attached=re.fullmatch(r"(\d+(?:\.\d+)?)\s*(mg\s*/\s*kg|ppm|[μµu]g\s*/\s*cm(?:²|\^?2))",raw,re.I)
-                    if attached:
-                        raw,unit=attached.groups()
+                attached=_INLINE_RESULT.fullmatch(raw)
+                if attached and (not unit or _unit_dimension(unit)==_unit_dimension(attached[2])):
+                    raw,unit=attached.groups()
+                if not units and not mdl and not unit and not rohs_not_detected(key,raw):
+                    continue
                 try:
                     def bound(cell):
                         body=cells[cell].strip()
@@ -442,6 +450,7 @@ def _assay_rows(result,kind,page):
             fields=[_str(entry,key,limit) for key,limit in (("name",500),("cas",180),("raw",90),("unit",40),("sample",40))]
         except ValueError:
             continue
+        fields[2],fields[3]=split_assay_reading(fields[2],fields[3])
         if row:=assay_row(kind,*fields,page):
             row.update(mdl_raw=_constraint(entry,"mdl"),limit_raw=_constraint(entry,"limit"),cas=fields[1])
             records.append(row)
@@ -935,7 +944,7 @@ def extract_automatically(original,kind,local, *, legacy=False):
             except (AIUnavailable,ValueError) as exc:
                 errors[page]=str(exc)
         return summarize_rohs_pages(local,results,errors,unrendered=unrendered)
-    supplements, attempted, unrendered = [], [], []
+    supplements, attempted, unrendered, completed = [], [], [], []
     merged = local
     filled = False
     error = ""
@@ -943,6 +952,7 @@ def extract_automatically(original,kind,local, *, legacy=False):
         attempted.append(page)
         try:
             supplements.append(extract_vision(original,kind,page,automatic=True,legacy=legacy))
+            completed.append(page)
         except PageRenderError as exc:
             unrendered.append(page)
             error = f"第 {page} 页：{exc}"
@@ -953,7 +963,7 @@ def extract_automatically(original,kind,local, *, legacy=False):
             break
         except AIInvalidResponse as exc:
             error=f"第 {page} 页：{exc}"
-            if kind=="TEST":
+            if kind=="TEST" or kind in ASSAYS:
                 continue
             break
         except (AIUnavailable,ValueError) as exc:
@@ -968,7 +978,13 @@ def extract_automatically(original,kind,local, *, legacy=False):
     else:
         status="UNAVAILABLE" if error else "NO_RELIABLE_ROWS"
     warning = ("已补读原件，请对照所标页码核对识别结果。" if filled and not local.get("records") else local.get("warning",""))
-    return {**local,**merged,"model_pages":attempted,"model_unrendered_pages":unrendered,"model_status":status,"model_error":error,"warning":warning,
+    coverage={}
+    if kind in ASSAYS:
+        # Keep failed pages in the signed summary even if a later table was legible.
+        coverage={"model_completed_pages":completed,"model_failed_pages":sorted(set(attempted)-set(completed))}
+        if filled and not merged["records"]:
+            warning="未找到能可靠对应的检测结果，请手动填报。"
+    return {**local,**merged,**coverage,"model_pages":attempted,"model_unrendered_pages":unrendered,"model_status":status,"model_error":error,"warning":warning,
             "read_source":"combined" if filled else "local",
             "read_status":"EXTRACTED" if merged.get("records") else "METADATA_ONLY" if merged.get("fields") else local["read_status"]}
 

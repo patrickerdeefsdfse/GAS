@@ -1197,7 +1197,7 @@ def app_for(path, ticket=None):
                     preflight={key:value for key,value in draft.items() if key!="vision"}
                     job=rohs_jobs.start(path,owner,raw,preflight,request_id())
                 elif "draft_material" in payload:
-                    job=rohs_jobs.status(path,owner,rohs_jobs.job_id(owner,draft["source_sha"]),include_result=False)
+                    job=rohs_jobs.current(path,owner,draft["source_sha"])
                 else:
                     job=None
                 if job:
@@ -1700,6 +1700,10 @@ def app_for(path, ticket=None):
         draft_files=draft.pop("_files",{}) if draft is not None else {}
         if draft is not None and not employee():
             draft.pop("claim_details",None)
+        if m["state"]=="REVIEW" and g.user["role"]=="supplier":
+            from workflow import reconfirmation_basis
+            if basis:=reconfirmation_basis(g.db,m,g.user):
+                archived["reconfirmation_basis"]=basis
         review_events=retained(events)
         material_records=material_history(g.db,mid)
         if g.user["role"]=="supplier":

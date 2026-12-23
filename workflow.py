@@ -15,7 +15,7 @@ from a17_policy import VERSION as A17_VERSION, company_standard as a17_company_s
 import a18_policy
 from a17_bounds import cr6_nd_unit, nd_applications, resolve_a17_nd, same_stored_bound, validate_nd_bounds
 
-SUPPLIER_ACTIONS = {"material","delete_material","composition","evidence","link","batch_link","submit","revise","contact","remove_contact","surveys","receive","preview"}
+SUPPLIER_ACTIONS = {"material","delete_material","composition","evidence","link","batch_link","submit","reconfirm_material","revise","contact","remove_contact","surveys","receive","preview"}
 INTEGRATION_ACTIONS = {"item","relation","order","change","gate_check","bom","bom_source","supplier_sync"}
 MAPPING = {"item","description","project","bom","customer","version","verdict","material","name","supplier",
            "grams","report","msds","surveys","cas","composition","test_values","material_revision","unit",
@@ -56,6 +56,21 @@ def material_review_token(db, material):
         if others:=other_component_lines(db,mid,rev):
             contents["other_components"]=others
     return hashlib.sha256(js(contents).encode("utf-8")).hexdigest()
+
+
+def reconfirmation_basis(db, material, user):
+    """A historical submit audit alone cannot stand in for the supplier's snapshot."""
+    from flow_review_archive import _contents
+    from portal import reconfirmable_submissions
+
+    if (user["role"]!="supplier" or user["supplier"]!=material["supplier"]
+            or material["state"]!="REVIEW"):
+        return None
+    original = reconfirmable_submissions(db,[material]).get(material["id"])
+    if not original:
+        return None
+    # Only the opaque digest leaves the server. Never accept a snapshot from the client.
+    return hashlib.sha256(js([user["name"],original,_contents(db,material)]).encode()).hexdigest()
 
 
 def check_optional_reports(db, material, revision, *, submitting=False):
@@ -820,13 +835,22 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         check_optional_reports(db,m["id"],m["revision"])
         record_a17_review(db,m,d,actor,reports,(task["id"],active["round_token"],customer))
         result["approval_versions"]=versions
-    elif action in ("submit","approve","reject","revise"):
+    elif action in ("submit","reconfirm_material","approve","reject","revise"):
         m = get_material(db,string(d,"material"),user)
         mid,rev,state = m["id"],m["revision"],m["state"]
         if action=="revise":
             result = supplier_revision(db, m, d, actor)
         else:
             require(state==("DRAFT" if action=="submit" else "REVIEW"),"审核状态冲突")
+            confirming = action=="reconfirm_material"
+            if confirming:
+                require(role=="supplier" and type(d.get("revision")) is int and d["revision"]==rev,
+                        "仅供应商可确认本厂当前版本的送审资料")
+                basis = reconfirmation_basis(db,m,user)
+                require(basis and d.get("basis")==basis,"送审资料或审核状态已变化，请重新打开档案核对")
+                # Use the ordinary submit checks, with a new timestamp and an explicit note.
+                action = "submit"
+                d = dict(material=mid,revision=rev,correction_note="供应商核对当前资料后重新送审，补充本版送审归档")
             if "revision" in d:
                 require(type(d["revision"]) is int and d["revision"]==rev, "材料修订已变化，请重新打开档案")
             if action in ("approve","reject") and (user.get("require_review_token") or "review_token" in d):
@@ -864,8 +888,15 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                 if action=="submit":
                     check_composition_total(db,mid,rev)
                     from portal import material_returned, material_review_events
-                    flow_review.resubmit(db,m,d,legacy_return=bool(user.get("require_rohs10") and
-                                                            material_returned(m,material_review_events(db,mid))))
+                    if confirming:
+                        # Invalidate open decisions while preserving any assigned reviewer.
+                        from history import utc_now
+                        db.execute("""update flow_review_stage set round_token=?
+                                      where subject=? and ref=? and started_at is null""",
+                                   (utc_now(),*flow_review.subject(m)))
+                    else:
+                        flow_review.resubmit(db,m,d,legacy_return=bool(user.get("require_rohs10") and
+                                                                material_returned(m,material_review_events(db,mid))))
                     if user.get("require_rohs10") and one(db,"select 1 from composition where material=? and revision=? and cas='/'",mid,rev):
                         save_other_remark(db,mid,rev,None,required=True)
                         require(not one(db,"select 1 from composition_other_line where material=? and revision=? and trim(remark)=''",mid,rev),

@@ -1052,7 +1052,7 @@ def register_minerals(app, employee, authorize_account):
 
     def visible_file(ident):
         audience()
-        meta=one(g.db,"select task,filename,active,submitted,sha,kind from mineral_file where id=?",ident)
+        meta=one(g.db,"select task,filename,active,submitted,sha,kind,version from mineral_file where id=?",ident)
         if not meta: abort(404)
         if meta["task"] is None:
             if not employee() and not resource_visible_to_supplier(g.db,ident,supplier()):
@@ -1071,6 +1071,14 @@ def register_minerals(app, employee, authorize_account):
         if not visible: abort(404)
         return meta,task
 
+    def resource_download_name(doc):
+        # Keep the original extension and derive the prefix only from the
+        # published resource, never from a filename supplied in the URL.
+        stem,ext=doc["filename"].rsplit(".",1)
+        name=f'{doc["kind"]}-{doc["version"]}-{stem}'
+        name=re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]',"_",name)
+        return name.encode("utf-8")[:205].decode("utf-8","ignore")+"."+ext
+
     @app.get(prefix+"/files/<ident>")
     def mineral_download(ident):
         meta,task=visible_file(ident)
@@ -1086,13 +1094,21 @@ def register_minerals(app, employee, authorize_account):
                 _event(g.db,task,"下载调查附件",meta["filename"],update_progress=False)
             else:
                 audit(g.db,g.user["name"],"下载矿产调查资料",{"file":ident})
-        return send_file(io.BytesIO(bytes(blob["data"])),as_attachment=True,download_name=meta["filename"])
+        named=not task and employee() and request.args.get("named")=="1"
+        return send_file(io.BytesIO(bytes(blob["data"])),as_attachment=True,
+                         download_name=resource_download_name(meta) if named else meta["filename"])
 
     @app.get(prefix+"/tasks/<ident>/resources-index")
     def mineral_resource_index(ident):
         task=lookup(ident)
-        return jsonify(items=[{key:doc[key] for key in ("id","kind","version","filename")}
-                              for doc in resources_for_task(g.db,task)])
+        items=[{key:doc[key] for key in ("id","kind","version","filename")}
+               for doc in resources_for_task(g.db,task)]
+        if employee():
+            names=[doc["filename"].casefold() for doc in items]
+            for doc,name in zip(items,names):
+                if names.count(name)>1:
+                    doc["download_name"]=resource_download_name(doc)
+        return jsonify(items=items)
 
     @app.get(prefix+"/tasks/<ident>/resources.zip")
     def mineral_resource_zip(ident):
