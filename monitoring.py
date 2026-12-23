@@ -97,10 +97,12 @@ def audit_detail(action, value):
         return {"notice": "详细内容无法解析"}
     if action != MCP_AUDIT_ACTION:
         return redact_detail(value)
-    from mcp_platform import TOOLS
+    from mcp_platform import TOOLS, audit_target
 
     tool, rid, success = (value.get(key) for key in ("tool", "request_id", "success"))
+    target = audit_target(tool, value.get("target"))
     return {
+        **({"target":target} if target else {}),
         "tool": tool if isinstance(tool, str) and tool in TOOLS else HIDDEN,
         "request_id": rid if isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{32}", rid) else HIDDEN,
         "success": success if type(success) is bool else None,

@@ -42,6 +42,8 @@ _NAME_LABEL = re.compile(r"成[分份](?:之中英文)?名[称稱]?|\bsubstance\
 _PERCENT_LABEL = re.compile(r"含量|[浓濃]度|[重質]量\s*(?:百分比|%)|\bweigh(?:t)?\s*%|\bcontent\b", re.I)
 _TEXT_MASS = re.compile(r"重量\s*%|質量百分比|\bweigh(?:t)?\s*%", re.I)
 _RANGE_CELL = re.compile(rf"\s+({_CONTENT.pattern})\s*$", re.I)
+_POSSIBLE_INGREDIENT = re.compile(r"\d\s*(?:%|wt\.?\s*%|ppm\b|mg\s*/\s*kg)|\d{3}-\d{3}-\d\b|"
+                                  r"confidential|trade\s*secret|proprietary|保密|机密|未披露|未公开", re.I)
 
 
 def _normalized(value):
@@ -106,7 +108,12 @@ def _row(line, page, implied_unit, components, content_first=False, formula_colu
         # These forms give name, concentration, then CAS. Some PDFs provide
         # only one space between the last two columns when the % is present.
         tail=match or (re.search(rf"\s+({_HIDDEN})\s*$",line,re.I) if cas_ix is not None else None)
-        if tail is None or line[tail.end():].strip():
+        if tail is None:
+            return None
+        # Some forms append a hazard classification after the CAS column.
+        # Never guess if the trailing text contains another amount or identifier.
+        extra=line[tail.end():].strip()
+        if extra and (_POSSIBLE_INGREDIENT.search(extra) or _CONTENT.fullmatch(extra)):
             return None
         raw=tail.group().strip()
         before=line[:tail.start()].rstrip()
@@ -165,15 +172,27 @@ def _row(line, page, implied_unit, components, content_first=False, formula_colu
     return row
 
 
-def _extract(pages):
+def _unresolved(page,message):
+    return dict(name=None,cas=None,content=None,component=None,page=page,read_source="TEXT",
+                issues=[message],status="缺项／待核对",component_table=False,mass_basis=False)
+
+
+def _extract(pages, *, image_pages=()):
     """Limit suggestions to the disclosed composition, not exposure or regulatory lists."""
     records, in_section, table, unit, components = [], False, False, None, False
     mass_basis = non_mass_basis = content_first = formula_column = False
     for page, text in pages:
+        section_page=in_section
         lines = _normalized(text).splitlines()
         for index, raw in enumerate(lines):
             line = raw.strip()
-            if not line or len(line) > 420:
+            if not line:
+                continue
+            if len(line)>420:
+                if in_section and (_CAS_INLINE.search(line) or _POSSIBLE_INGREDIENT.search(line)):
+                    records.append(_unresolved(page,"成分行过长，请核对原件"))
+                    if len(records)>=_MAX_ROWS:
+                        return records
                 continue
             section = _section(line)
             heading = (_COMPOSITION.search(line) or _COMPOSITION_ALT.search(line)) and not _CAS_INLINE.search(line)
@@ -181,17 +200,19 @@ def _extract(pages):
                 if not in_section:
                     unit, components = None, False
                 in_section, table = True, False
+                section_page=True
                 continue
             if section and _STOP.search(line[:160]):
                 in_section, table = False, False
                 continue
             if not in_section:
                 continue
-            if section and not (_CAS_INLINE.search(line) or _CONTENT_HEAD.search(line)):
+            candidate=bool(_CAS_INLINE.search(line) or _POSSIBLE_INGREDIENT.search(line))
+            if section and not (candidate or _CONTENT_HEAD.search(line)):
                 in_section, table = False, False
                 continue
             cas_header=_CAS_HEAD.search(line) or _CAS_LABEL.search(line)
-            if cas_header:
+            if cas_header and not candidate:
                 surrounding = re.sub(r"\s+", " ", " ".join(lines[max(0, index-2):index+3])).strip()
                 # Some sheets label the concentration column with just its unit.
                 # Never infer the header from units on a nearby ingredient row.
@@ -222,9 +243,10 @@ def _extract(pages):
                     elif ppm:
                         unit = "ppm"
                 continue
-            if not table:
-                continue
-            row = _row(raw, page, unit, components,content_first,formula_column)
+            row = _row(raw, page, unit, components,content_first,formula_column) if table else None
+            if not row and (candidate or (table and len(_COLS.split(line))>=3 and
+                                        any(_CONTENT.fullmatch(cell) for cell in _COLS.split(line)))):
+                row=_unresolved(page,"疑似成分行未能可靠配对，请核对原件")
             if row:
                 other_basis = non_mass_basis or bool(_OTHER_BASIS.search(row["content"] or ""))
                 row["mass_basis"] = not other_basis and (mass_basis or bool(_MASS_BASIS.search(row["content"] or "")))
@@ -232,8 +254,12 @@ def _extract(pages):
                     row["non_mass_basis"] = True
                 row["component_table"] = components
                 records.append(row)
-                if len(records) == _MAX_ROWS:
+                if len(records) >= _MAX_ROWS:
                     return records
+        if section_page and page in image_pages:
+            records.append(_unresolved(page,"成分章节含图片，请核对是否另有成分或含量"))
+            if len(records)>=_MAX_ROWS:
+                return records
     return records
 
 
@@ -303,11 +329,13 @@ def _read_pdf():
         numbers = "、".join(str(number) for number in range(1, len(pdf.pages)+1))
         print(json.dumps({"records": [], "warning": f"第 {numbers} 页无可读文字，无法从文字层提取成分表。请打开原件人工核对。"}))
         return
-    pages, sparse, total = [], [], 0
+    pages, sparse, total, image_pages = [], [], 0, set()
     for number, page in enumerate(pdf.pages, start=1):
         if _image_only_page(page):
             sparse.append(number)
             continue
+        if len(page.images):
+            image_pages.add(number)
         text = page.extract_text(extraction_mode="layout", layout_mode_space_vertically=False) or ""
         total += len(text)
         if total > 500_000:
@@ -316,7 +344,7 @@ def _read_pdf():
             sparse.append(number)
         else:
             pages.append((number, text))
-    records = _extract(pages)
+    records = _extract(pages,image_pages=image_pages)
     warning = None
     if sparse:
         warning = "第 " + "、".join(map(str,sparse)) + " 页无可读文字，请打开原件人工核对。"

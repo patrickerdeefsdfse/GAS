@@ -96,6 +96,9 @@ def seed(db, path):
 
 
 def app_for(path, ticket=None):
+    from report_capacity import ReportCapacity
+    from rohs_jobs import QueueBusy
+    capacity=ReportCapacity()
     app=Flask(__name__, static_folder="static",static_url_path="/assets")
     if os.environ.get("ENV_TRUST_PROXY") == "1":
         from werkzeug.middleware.proxy_fix import ProxyFix
@@ -215,7 +218,8 @@ def app_for(path, ticket=None):
         if request.method == "POST" and not (multipart_report or mineral_binary):
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
-        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "automatic_issuer_check", "import_components", "stage_material_pdf", "rd_import")
+        writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "automatic_issuer_check", "import_components", "stage_material_pdf", "rd_import",
+            "upload_weighing_photo", "report_job", "renew_employee_download", "merge_supplier_page")
                     or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
         if request.endpoint=="leave_suggestion" and multipart_report:
             writable=False  # The receiver validates attachments before taking a write lock.
@@ -285,6 +289,13 @@ def app_for(path, ticket=None):
                 erp_access=request.view_args.get("action")=="change"
             if not (user["role"]=="reader" and read_access or user["role"]=="integration" and erp_access):
                 return jsonify(error="此接口不在当前对接账号的授权范围"),403
+
+        if request.method=="POST" and not capacity.allow(request.endpoint,user):
+            return jsonify(error="当前请求较多，请稍后再试。"),429,{"Retry-After":"60"}
+
+    @app.errorhandler(QueueBusy)
+    def report_queue_busy(exc):
+        return jsonify(error="识别队列繁忙，请稍后重试，仍可对照原件手动填写。"),429,{"Retry-After":"60"}
 
     @app.after_request
     def finish(response):
@@ -810,6 +821,13 @@ def app_for(path, ticket=None):
             result["inspection"]=current(check_clock.now(BEIJING),brief=True)
         return jsonify(result)
 
+    @app.get("/api/admin/supplier-gaps")
+    def supplier_master_gaps():
+        if not employee() or g.erp_scope or g.user["role"]!="reviewer":
+            return jsonify(error="需要供应商账号管理权限"),403
+        from erp_catalog import missing_supplier_masters
+        return jsonify(missing_supplier_masters(g.db,request.args.get("q","")))
+
     @app.post("/api/admin/suppliers.xlsx")
     def download_supplier_directory():
         if not employee() or g.erp_scope or g.user["role"]!="reviewer":
@@ -933,7 +951,7 @@ def app_for(path, ticket=None):
         g.db.commit()
         try:
             with capture_ai_calls(path):
-                return jsonify(model_review_guide(report))
+                return jsonify(capacity.advice(g.user["name"],card["basis"],report,model_review_guide))
         except AIUnavailable:
             return jsonify(error="模型暂时不可用，可继续按页面的报告差异和原件依据审核"),503
 
@@ -1195,7 +1213,10 @@ def app_for(path, ticket=None):
                 owner=recognition_owner()
                 if mode=="full" and enabled and draft.get("vision_auto_allowed") and draft.get("page_count"):
                     preflight={key:value for key,value in draft.items() if key!="vision"}
-                    job=rohs_jobs.start(path,owner,raw,preflight,request_id())
+                    tenant=owner
+                    if g.user.get("supplier"):
+                        tenant=hmac.new(app.secret_key,js(["rohs-tenant",g.user["supplier"]]).encode(),hashlib.sha256).hexdigest()
+                    job=rohs_jobs.start(path,owner,raw,preflight,request_id(),tenant=tenant)
                 elif "draft_material" in payload:
                     job=rohs_jobs.current(path,owner,draft["source_sha"])
                 else:
@@ -1227,7 +1248,9 @@ def app_for(path, ticket=None):
             return jsonify(error="当前账号无权识别报告信息"),403
         from rohs_identity import read_identity
         try:
-            fields=read_identity(g.db,g.user,report_id)
+            from monitoring import capture_ai_calls
+            with capture_ai_calls(path):
+                fields=read_identity(g.db,g.user,report_id)
         except ValueError as exc:
             raise Problem("未能读取报告，请核对原件。") from exc
         return jsonify(fields=fields)
@@ -1763,7 +1786,8 @@ def app_for(path, ticket=None):
     @app.get("/api/cas")
     def cas():
         internal()
-        found=impact(g.db,request.args["q"])
+        found=impact(g.db,request.args["q"],export=request.args.get("export")=="1",
+                     preview=request.args.get("preview")=="1")
         if request.args.get("export")=="1":
             headers=["cas","substance","material","name","supplier","revision","current_revision","history",
                      "state","ppm","item","bom","project"]

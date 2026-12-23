@@ -215,6 +215,8 @@ def connect(path, timeout=None):
         return Postgres(str(path), timeout=timeout)
     db = sqlite3.connect(path, timeout=12 if timeout is None else timeout)
     db.row_factory = sqlite3.Row
+    db.create_function("regexp", 2, lambda pattern, value: bool(re.search(pattern, value or "")),
+                       deterministic=True)
     db.execute("pragma foreign_keys=on")
     return db
 

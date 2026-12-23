@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from flask import abort, g, jsonify, request, send_file
 
 from core import Problem, audit, business_mail_contacts_for, hide_internal_actors, js, notify, one, require, rows
-from erp_catalog import literal_search
+from erp_catalog import business_supplier_filter, literal_search
 from mineral_excel import parse_report, parse_reference, parse_supplier_codes, export_rows, validate_template
 from mineral_manufacturers import manufacturer_rows
 from mineral_iqc import iqc_status
@@ -503,10 +503,14 @@ def register_minerals(app, employee, authorize_account):
 
     def selected_suppliers(codes, *, include_manufacturers=True, include_contacts=True):
         info = {}
+        # A QA recipient must be selected explicitly, never as part of a live batch.
+        explicit_test = len(codes)==1 and codes[0].upper().startswith("QA-")
+        eligible = business_supplier_filter("x",g.db,include_test=explicit_test)
         for i in range(0,len(codes),300):
             part = codes[i:i+300]
             marks = ",".join("?" for _ in part)
-            entries = rows(g.db,f"select code,name from supplier_master where active=1 and code in ({marks})",*part)
+            entries = rows(g.db,f"""select x.code,x.name from supplier_master x
+                                   where x.code in ({marks}) and {eligible}""",*part)
             contacts = business_mail_contacts_for(g.db,[r["code"] for r in entries]) if include_contacts else None
             for r in entries:
                 info[r["code"]] = {**r,"factories":[],"erp_factories":[],"iqc_factories":[]}
@@ -517,7 +521,7 @@ def register_minerals(app, employee, authorize_account):
                     field={"history":"factories","erp":"erp_factories","iqc":"iqc_factories"}[row["origin"]]
                     info[row["code"]][field].append(row["name"])
         absent = [c for c in codes if c not in info]
-        require(not absent,"以下厂商未登记或已停用："+"、".join(absent[:12]))
+        require(not absent,"以下厂商不在当前可下发的业务供应商名录中："+"、".join(absent[:12]))
         return [info[c] for c in codes]
 
     register_mineral_resources(app,staff,selected_suppliers,authorize_account)
@@ -532,9 +536,13 @@ def register_minerals(app, employee, authorize_account):
             require(q,"请输入要查找的原厂名称")
             matched=manufacturer_rows(g.db,_today(),search=q)
         else:
-            matched = rows(g.db,"""select code from supplier_master where active=1 and
-                               (lower(code) like ? escape '!' or lower(name) like ? escape '!') order by code limit 50""",
-                           literal_search(q),literal_search(q))
+            if q.upper().startswith("QA-"):
+                matched = rows(g.db,f"""select x.code from supplier_master x where upper(x.code)=?
+                           and {business_supplier_filter("x",g.db,include_test=True)}""",q.upper())
+            else:
+                matched = rows(g.db,f"""select x.code from supplier_master x where {business_supplier_filter("x",g.db)}
+                               and (lower(x.code) like ? escape '!' or lower(x.name) like ? escape '!') order by x.code limit 50""",
+                               literal_search(q),literal_search(q))
         return jsonify(items=selected_suppliers([r["code"] for r in matched]),iqc=iqc_status(g.db))
 
     @app.post(prefix+"/import-suppliers")
@@ -1074,10 +1082,12 @@ def register_minerals(app, employee, authorize_account):
     def resource_download_name(doc):
         # Keep the original extension and derive the prefix only from the
         # published resource, never from a filename supplied in the URL.
-        stem,ext=doc["filename"].rsplit(".",1)
+        stem,dot,ext=doc["filename"].rpartition(".")
+        if not stem or not re.fullmatch("[A-Za-z0-9]{1,12}",ext):
+            stem,dot,ext=doc["filename"],"",""
         name=f'{doc["kind"]}-{doc["version"]}-{stem}'
         name=re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]',"_",name)
-        return name.encode("utf-8")[:205].decode("utf-8","ignore")+"."+ext
+        return name.encode("utf-8")[:205].decode("utf-8","ignore")+dot+ext
 
     @app.get(prefix+"/files/<ident>")
     def mineral_download(ident):

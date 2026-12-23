@@ -17,6 +17,7 @@ from monitoring import capture_ai_calls, record_local_ai
 from prompt_templates import SUPPLIER_VERSION
 import report_vision
 from ai_review import AIUnavailable, MODEL
+from files import MAX_ROHS_PAGES
 
 
 LOG = logging.getLogger(__name__)
@@ -25,7 +26,16 @@ CACHE_SECONDS = 30 * 86400
 CACHE_MAX_ENTRIES = 512
 CACHE_MAX_RESULT_BYTES = 512 * 1024
 # Bump when extraction, model response validation, or sample merging changes.
-EXTRACTOR_VERSION = "2026-12-23.1"
+EXTRACTOR_VERSION = "2026-12-23.2"
+MAX_PENDING = 64
+MAX_TENANT_JOBS = 4
+TENANT_HOURLY_PAGES = 800
+MAX_QUEUE_BYTES = 1024**3
+
+
+class QueueBusy(Exception):
+    """The original may still be saved and completed manually."""
+
 LEASE_SECONDS = 120
 _drivers = {}
 _guard = Lock()
@@ -52,7 +62,7 @@ def connection(store):
 def _create(store):
     store.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with connection(store) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0]>=2:
+        if db.execute("PRAGMA user_version").fetchone()[0]>=3:
             return
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone():
             db.execute("PRAGMA auto_vacuum=INCREMENTAL")
@@ -91,6 +101,15 @@ def _create(store):
             db.execute("UPDATE jobs SET cache_key=id")
             db.execute("CREATE UNIQUE INDEX current_reading ON jobs(cache_key) WHERE state<>'cancelled'")
             db.execute("PRAGMA user_version=2")
+        if db.execute("PRAGMA user_version").fetchone()[0]<3:
+            db.execute("ALTER TABLE jobs ADD COLUMN tenant TEXT")
+            db.execute("UPDATE jobs SET tenant=owner")
+            db.execute("CREATE INDEX jobs_tenant ON jobs(tenant,state)")
+            db.execute("""CREATE TABLE service_turn(
+                         tenant TEXT PRIMARY KEY, last_start REAL NOT NULL)""")
+            db.execute("CREATE TABLE page_usage(tenant TEXT, stamp REAL, pages INTEGER)")
+            db.execute("CREATE INDEX usage_expiry ON page_usage(stamp)")
+            db.execute("PRAGMA user_version=3")
 
 
 def _cache_key(owner, digest, kind="TEST", mode="full"):
@@ -180,7 +199,24 @@ def read_automatically(database, owner, raw, kind, local):
     return result
 
 
-def start(database, owner, raw, local, request_id):
+def _reserve(db, tenant, pages, extra_bytes=0):
+    # Serialised by the same SQLite transaction as enqueue/retry, across all workers.
+    count,active=db.execute("""SELECT count(*),count(CASE WHEN tenant=? THEN 1 END)
+        FROM jobs WHERE state IN ('queued','running')""",(tenant,)).fetchone()
+    if count>=MAX_PENDING or active>=MAX_TENANT_JOBS or not 1<=pages<=MAX_ROHS_PAGES:
+        raise QueueBusy
+    if extra_bytes:
+        used=db.execute("PRAGMA page_count").fetchone()[0]-db.execute("PRAGMA freelist_count").fetchone()[0]
+        if used*db.execute("PRAGMA page_size").fetchone()[0]+extra_bytes>MAX_QUEUE_BYTES:
+            raise QueueBusy
+    used=db.execute("SELECT coalesce(sum(pages),0) FROM page_usage WHERE tenant=?",(tenant,)).fetchone()[0]
+    if used+pages>TENANT_HOURLY_PAGES:
+        raise QueueBusy
+    db.execute("INSERT INTO page_usage VALUES(?,?,?)",(tenant,time.time(),pages))
+
+
+def start(database, owner, raw, local, request_id, *, tenant=None):
+    tenant=tenant or owner
     store = queue_path(database)
     _create(store)
     digest = sha256(raw).hexdigest()
@@ -203,9 +239,12 @@ def start(database, owner, raw, local, request_id):
             # A cached document and an individual run have different lifetimes.
             # Never let an old tab's cancel URL target a later run.
             key=secrets.token_hex(32)
-            db.execute("""INSERT INTO jobs(id,cache_key,owner,state,local,original,total,stamp,request_id,result)
-                          VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                       (key,cache_key,owner,"done" if cached else "queued","{}" if cached else json.dumps(local,ensure_ascii=False),
+            encoded="{}" if cached else json.dumps(local,ensure_ascii=False)
+            if not cached:
+                _reserve(db,tenant,local["page_count"],len(raw)+len(encoded.encode()))
+            db.execute("""INSERT INTO jobs(id,cache_key,owner,tenant,state,local,original,total,stamp,request_id,result)
+                          VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                       (key,cache_key,owner,tenant,"done" if cached else "queued",encoded,
                         None if cached else raw,local["page_count"],time.time(),request_id,json.dumps(cached,ensure_ascii=False) if cached else None))
     wake(database)
     state = status(database, owner, key, include_result=False)
@@ -219,6 +258,8 @@ def start(database, owner, raw, local, request_id):
 
 
 def _purge(db):
+    db.execute("DELETE FROM page_usage WHERE stamp<=?",(time.time()-3600,))
+    db.execute("DELETE FROM service_turn WHERE last_start<=?",(time.time()-86400,))
     db.execute("DELETE FROM jobs WHERE state IN ('done','partial','failed','cancelled') AND stamp<=?", (time.time()-RETENTION,))
     db.execute("DELETE FROM recognized WHERE expires<=?",(time.time(),))
 
@@ -306,10 +347,12 @@ def retry(database, owner, key, request_id):
     with connection(store) as db:
         db.execute("BEGIN IMMEDIATE")
         _purge(db)
-        row = db.execute("SELECT state FROM jobs WHERE id=? AND owner=?", (key,owner)).fetchone()
+        row = db.execute("SELECT state,tenant,total FROM jobs WHERE id=? AND owner=?", (key,owner)).fetchone()
         if not row:
             return None
         if row["state"] in ("partial","failed"):
+            remaining=db.execute("SELECT count(*) FROM pages WHERE job=? AND error IS NOT NULL",(key,)).fetchone()[0]
+            _reserve(db,row["tenant"] or owner,remaining or row["total"])
             failed_calls = db.execute("SELECT sum(calls) FROM pages WHERE job=? AND error IS NOT NULL",(key,)).fetchone()[0] or 0
             db.execute("DELETE FROM pages WHERE job=? AND error IS NOT NULL", (key,))
             db.execute("""UPDATE jobs SET result=NULL,state='queued',stamp=?,request_id=?,prior_calls=prior_calls+?
@@ -335,11 +378,17 @@ def _claim(db):
     now = time.time()
     db.execute("BEGIN IMMEDIATE")
     _purge(db)
-    job = db.execute("""SELECT id,cache_key,original,local,total,request_id,prior_calls FROM jobs WHERE state='queued' OR
-                        (state='running' AND (lease_until IS NULL OR lease_until<=?)) ORDER BY stamp LIMIT 1""",(now,)).fetchone()
+    job = db.execute("""SELECT j.id,j.cache_key,j.original,j.local,j.total,j.request_id,j.prior_calls,
+                        coalesce(j.tenant,j.owner) AS group_id FROM jobs j
+                        LEFT JOIN service_turn t ON t.tenant=coalesce(j.tenant,j.owner)
+                        WHERE (j.state='queued' OR (j.state='running' AND coalesce(j.lease_until,0)<=?))
+                        AND NOT EXISTS(SELECT 1 FROM jobs r WHERE r.state='running'
+                            AND r.tenant=coalesce(j.tenant,j.owner) AND r.lease_until>?)
+                        ORDER BY coalesce(t.last_start,0),j.stamp,j.id LIMIT 1""",(now,now)).fetchone()
     if not job:
         return None
     lease = secrets.token_hex(16)
+    db.execute("INSERT OR REPLACE INTO service_turn VALUES(?,?)",(job["group_id"],now))
     db.execute("UPDATE jobs SET state='running',lease=?,lease_until=? WHERE id=?",(lease,now+LEASE_SECONDS,job["id"]))
     return job,lease
 

@@ -62,7 +62,8 @@ CATALOGS = {
 def catalog_availability(db):
     return {kind: bool(one(db, f"select 1 as present from {table} limit 1"))
             for kind, table in (("items", "item"), ("boms", "bom"), ("relations", "relation where active=1"),
-                                ("suppliers", "supplier_master"), ("active_suppliers", "supplier_master where active=1"))}
+                                ("suppliers", "supplier_master"),
+                                ("active_suppliers", "supplier_master x where "+business_supplier_filter("x", db)))}
 
 
 def literal_search(text):
@@ -79,18 +80,65 @@ def survey_targets(query, master="x"):
     return f"(lower({master}.code) like ? escape '!' or lower({master}.name) like ? escape '!')", (pattern,pattern)
 
 
-def _management_filter(master):
-    return f"""{master}.active=1 and substr({master}.code,1,2) not in ('31','00')
-               and (substr({master}.code,1,1)<>'9' or {master}.code='902762')
-               and not exists(select 1 from supplier_directory_review d
-                   where d.supplier={master}.code and d.supplier_name={master}.name)"""
+def _material_vendor(code, name, db):
+    # SyncSupplier has no natural-person flag. Only classify person-shaped 00
+    # names, including the observed employee-number and locality suffixes.
+    # Leave uncertain/organizational names in the directory for review.
+    op = "~" if isinstance(db, Postgres) else "regexp"
+    person = "^[一-鿿]{2,4}([0-9]+|[（(][一-鿿]{1,4}[）)]){0,1}$"
+    company = "(公司|厂|店|商行|集团|中心|银行|商贸|科技|电子|电器|五金|电气|材料|实业|合作社|门市|经营部|事务所|研究院|工作室)"
+    return f"""substr({code},1,2)<>'31'
+               and (substr({code},1,1)<>'9' or {code}='902762')
+               and not (substr({code},1,2)='00' and trim({name}) {op} '{person}'
+                        and not (trim({name}) {op} '{company}'))"""
+
+
+def business_supplier_filter(master, db, *, include_test=False):
+    """Current ERP status and material scope only. MES history never excludes a firm."""
+    formal = "" if include_test else f" and {master}.source<>'内部测试'"
+    return (f"{master}.active=1{formal} and "
+            + _material_vendor(master+".code", master+".name", db))
+
+
+def _directory_filter(master, db, term):
+    # Allow an exact QA code for internal tests, never add tests to select-all.
+    code = term.strip().upper()
+    test = code.startswith("QA-")
+    clause = business_supplier_filter(master, db, include_test=test)
+    if test:
+        return clause + f" and ({master}.source<>'内部测试' or upper({master}.code)=?)", (code,)
+    return clause, ()
+
+
+def missing_supplier_masters(db, term):
+    """Show recent inspections independently. A receipt never grants an ERP identity."""
+    from datetime import timedelta
+    from mineral_iqc import _today
+    today=_today()
+    clause,args=survey_targets({"target_q":term},"f")
+    records=rows(db, f"""with inspections as (
+            select supplier,supplier_name,day from mineral_iqc_unmatched
+            union all
+            select supplier,supplier_name,day from mineral_iqc_candidate
+        ), f as (
+            select supplier code, supplier_name name, max(day) last_day
+            from inspections i
+            where day between ? and ? and trim(supplier)<>'' and {_material_vendor('i.supplier','i.supplier_name',db)}
+              and not exists(select 1 from supplier_master s where s.code=i.supplier)
+            group by supplier,supplier_name
+        )
+        select f.code,f.name,f.last_day,count(*) over() as total
+        from f where {clause} order by f.code,f.name limit 100""",
+        (today-timedelta(days=364)).isoformat(),today.isoformat(),*args)
+    return {"total":records[0]["total"] if records else 0,"rows":records}
 
 
 def active_supplier_codes(db, query):
-    sql = "select x.code from supplier_master x where x.active=1"
-    params = ()
+    rule, params = _directory_filter("x", db, query.get("target_q",""))
+    sql = "select x.code from supplier_master x where "+rule
     if "target_q" in query:
-        clause,params = survey_targets(query)
+        clause,args = survey_targets(query)
+        params += args
         require(query["target_q"].strip(), "请先输入供应商编码或名称，再选择匹配的供应商")
         sql += " and "+clause
     codes=[row["code"] for row in rows(db,sql+" order by x.code",*params)]
@@ -217,11 +265,14 @@ def page(db, kind, query, *, manage=False, export=False):
     except (ValueError, TypeError):
         raise Problem("页码或每页条数无效") from None
     require(1 <= number <= 100000000 and 1 <= limit <= 100, "页码或每页条数无效")
-    if query.get("directory")=="management":
-        # Restrict only the employee management screen, before totals, activity and export.
-        # ERP master records and the recipient pickers keep the complete supplier catalog.
+    if query.get("directory")=="management" or (kind=="suppliers" and "target_q" in query):
+        # Apply before pagination, activity counts, contact lookup and export.
+        # Keep the raw ERP reconciliation catalog independent.
         require(kind in ("suppliers","directory-contacts"), "当前目录不支持供应商管理筛选")
-        clauses.append(_management_filter("x" if kind=="suppliers" else "sm"))
+        term = query.get("target_q") or query.get("q" if kind=="suppliers" else "supplier","")
+        rule, values = _directory_filter("x" if kind=="suppliers" else "sm", db, term)
+        clauses.append(rule)
+        params.extend(values)
 
     def match(text, names):
         pattern = literal_search(text)
@@ -266,8 +317,8 @@ def page(db, kind, query, *, manage=False, export=False):
                 # Include firms with no contacts yet. Contact filters must never narrow
                 # multiple matching firms to a single, misleading target for creation.
                 choices = rows(db, f"""select sm.code,sm.name from supplier_master sm
-                    where {_management_filter("sm")} and {_scope_filter("suppliers",scope,"sm")} and {clause}
-                    order by sm.code limit 11""", *args)
+                    where {rule} and {_scope_filter("suppliers",scope,"sm")} and {clause}
+                    order by sm.code limit 11""", *values, *args)
     filters = {}
     if "columns" in query:
         allowed = set(search_fields)

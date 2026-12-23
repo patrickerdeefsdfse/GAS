@@ -370,6 +370,32 @@ function SupplierExport({catalog}) {
   </div>;
 }
 
+function MissingSupplierMasters({query}) {
+  const [response,setResponse]=useState(null);
+  const term=query.trim();
+  useEffect(()=>{
+    const controller=new AbortController();
+    const timer=setTimeout(async()=>{
+      try{
+        const result=await api('/api/admin/supplier-gaps?q='+encodeURIComponent(term),undefined,controller.signal);
+        if(!controller.signal.aborted)setResponse({term,result});
+      }catch(error){if(!controller.signal.aborted)setResponse({term,error});}
+    },term?300:0);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[term]);
+  if(response?.term!==term)return null;
+  if(response.error)return <p role="status" className="hint">暂未取得 MES 缺档清单，ERP 名单可正常查询。</p>;
+  const {total,rows}=response.result;
+  if(!total)return null;
+  return <details className="supplier-gaps" key={term} open={Boolean(term)}>
+    <summary>MES 有送检记录，待补 ERP 主档（{total} 条）</summary>
+    <p className="hint">按厂商代码或名称搜索。以下记录来自近一年已同步的送检数据，未计入正式名单。请由 ERP 补发供应商主档，核准后再开通账号。</p>
+    {total>rows.length&&<p>仅列出前 {rows.length} 条，请输入代码或名称缩小范围。</p>}
+    <Table rows={rows} cols={['code','name','last_day']}
+      columnLabels={{code:'厂商代码',name:'MES 供应商名称',last_day:'最近送检日期'}}/>
+  </details>;
+}
+
 function Suppliers({workspace,loading,error,save}) {
   const [selected,setSelected] = useState('');
   const [contactSupplier,setContactSupplier] = useState({key:0});
@@ -395,7 +421,7 @@ function Suppliers({workspace,loading,error,save}) {
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
     <Panel title="供应商账号与主数据">
-      <p className="hint">仅显示有效供应商。已隐藏间采、费用类和个人供应商，蓝色河谷（902762）保留。</p>
+      <p className="hint">从 ERP 全量主档筛选启用厂商，排除 31 开头的间采、00 开头的个人和 9 开头的费用类厂商，保留蓝色河谷（902762）。不要求有送检、供货或联系人记录。内部测试请搜索完整 QA 编码。</p>
       {manages&&catalog.activitySummary&&<div className="admin-metrics activity-counts">{activityFilters.map(([code,title])=>
         <button type="button" className="admin-metric" aria-pressed={activity===code} key={code}
           onClick={()=>setActivity(code===activity?'all':code)}><span>{title}</span><strong>{catalog.activitySummary[code]??0}</strong></button>)}</div>}
@@ -410,6 +436,7 @@ function Suppliers({workspace,loading,error,save}) {
         {manages&&<Field label="账号活跃度" value={activity} onChange={setActivity} options={[['all','全部'],...activityFilters]}/>}
       </div>
       {manages&&<SupplierExport catalog={catalog}/>}
+      {manages&&<MissingSupplierMasters query={supplierQuery}/>}
       <Table {...catalog.tableFilters} rows={suppliers} cols={['supplier_code','name',...(manages?['activity_label','display_login','display_action']:[]),'address','source','synced_at','supplier_status','contact_names',...(manages?['account_status','contact_confirmed']:[])]}
         columnLabels={{...tables.supplier,contact_names:'联系人',activity_label:'活跃状态',display_login:'最近登录',display_action:'最近业务操作'}} actions={s=><div className="supplier-list-actions">
           {manages&&<Btn link onClick={()=>setDetailCode(s.supplier_code)}>活跃明细</Btn>}
@@ -612,7 +639,7 @@ function Surveys({workspace,loading,error,save}) {
   const fileHelp=useId();
   const form=useSubmit();
   const term=query.trim();
-  const catalog=useCatalog('suppliers',{active:'1',target_q:term,order:'name'},!!workspace?.can_manage);
+  const catalog=useCatalog('suppliers',{active:'1',directory:'management',target_q:term,order:'name'},!!workspace?.can_manage);
   const suppliers=catalog.rows;
   const hasEligible=data.catalog_available?.active_suppliers;
   const [selecting,setSelecting]=useState(false),[selectionError,setSelectionError]=useState('');
@@ -708,7 +735,7 @@ function Surveys({workspace,loading,error,save}) {
             仅选搜索结果{term&&!catalog.loading?'（'+catalog.total+' 家）':''}</Btn>
           <Btn link onClick={()=>selectScope(true)}>全选所有启用供应商</Btn>
         </div>
-        <p className="hint">逐家勾选可跨页累加。「仅选搜索结果」用所有匹配项替换已选名单。全选所有启用供应商会忽略搜索条件。</p>
+        <p className="hint">全选范围与供应商管理的正式名单一致，忽略搜索条件。逐家勾选可跨页累加，「仅选搜索结果」会替换已选名单。内部测试请搜索完整 QA 编码并单独下发。</p>
         <div className="admin-supplier-picker" role="group" aria-label="可选供应商">{suppliers.map(s=><label key={s.code} className="check">
           <input type="checkbox" checked={picked.has(s.code)} onChange={e=>toggle(s.code,e.target.checked,s.name)}/>
           {s.name} · {s.code}

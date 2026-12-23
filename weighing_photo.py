@@ -91,12 +91,19 @@ def register(app, employee):
         if not task:
             return jsonify(error="任务不存在"),404
         require(task["received"] and task["state"] == "OPEN", "仅已签收且待提交的物料认证任务可上传称重照片。")
+        g.db.commit()
         uploads = request.files.getlist("file")
         require(request.mimetype == "multipart/form-data" and len(uploads) == 1 and not request.form,
                 "请选择一张物料称重照片。")
         filename, mime, content = _image(uploads[0])
         digest = hashlib.sha256(content).hexdigest()
-        # app.before_request serializes mutation with task_submit and task_edit.
+        # Decode outside the writer transaction. Check ownership and state again
+        # under the same lock used by task_submit and task_edit.
+        g.db.execute("begin immediate")
+        task = _task(task_id)
+        if not task:
+            return jsonify(error="任务不存在"),404
+        require(task["received"] and task["state"] == "OPEN", "仅已签收且待提交的物料认证任务可上传称重照片。")
         previous = photo(g.db, task_id)
         if previous and previous["sha"] == digest and previous["filename"] == filename:
             require_photo(g.db, task_id)

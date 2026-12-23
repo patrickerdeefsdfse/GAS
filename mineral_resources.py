@@ -15,6 +15,7 @@ from werkzeug.datastructures import FileStorage
 
 from upload_gateway import TSD, TSD_MESSAGE
 from core import Problem, audit, one, require, rows
+from erp_catalog import business_supplier_filter
 from mineral_excel import MAX_BYTES, MAX_ROWS, _table, read_mineral_upload as validate_upload
 from mineral_iqc import NO_FACTORY, iqc_status
 
@@ -185,7 +186,7 @@ def iqc_recipients(db,codes,today):
                    select trim(name) from supplier_master where source='ERP'
                    group by trim(name) having count(*)>1))) then 1 else 0 end deliverable
              from candidates i left join supplier_master s on s.code=i.supplier
-               and s.active=1 and trim(s.name)=i.supplier_name and s.source='ERP'
+               and {business_supplier_filter("s",db)} and trim(s.name)=i.supplier_name and s.source='ERP'
              order by i.supplier,i.supplier_name,i.factory""",*params,NO_FACTORY,*params)
         for r in records:
             company=found.setdefault(r["supplier"],{}).setdefault(r["supplier_name"],{})
@@ -208,23 +209,28 @@ def iqc_recipients(db,codes,today):
 
 def preview(db, entries, selected_suppliers, *, iqc_only=False):
     codes=[e["code"] for e in entries if not e["reason"]]
-    if iqc_only:
-        known=iqc_recipients(db,codes,datetime.now(ZoneInfo("Asia/Shanghai")).date())
-    else:
-        known={}
-        for start in range(0,len(codes),300):
-            part=codes[start:start+300]
-            marks=",".join("?" for _ in part)
-            known.update((r["code"],r["active"]) for r in rows(db,
-                "select code,active from supplier_master where code in ("+marks+")",*part))
+    explicit_test = not iqc_only and len(codes)==1 and codes[0].upper().startswith("QA-")
+    eligible = business_supplier_filter("x",db,include_test=explicit_test)
+    masters={}
+    for start in range(0,len(codes),300):
+        part=codes[start:start+300]
+        marks=",".join("?" for _ in part)
+        masters.update((r["code"],r) for r in rows(db,f"""select x.code,x.active,
+            case when {eligible} then 1 else 0 end eligible from supplier_master x where x.code in ({marks})""",*part))
+    known=iqc_recipients(db,codes,datetime.now(ZoneInfo("Asia/Shanghai")).date()) if iqc_only else masters
     valid=[]
     issues=[]
     duplicates=0
     for entry in entries:
         code,reason=entry["code"],entry["reason"]
-        if not reason and code not in known:
+        master=masters.get(code)
+        # Keep unmatched/disabled MES receipts as non-deliverable references.
+        # Do not let an out-of-scope company invalidate the other rows.
+        if not reason and master and master["active"] and not master["eligible"]:
+            reason="测试厂商须单独输入完整 QA 编码" if code.upper().startswith("QA-") else "该厂商不在业务供应商名录中"
+        elif not reason and code not in known:
             reason="MES 近一年未匹配到来料检验记录" if iqc_only else "未找到该供应商，请核对编码"
-        elif not reason and not known[code]:
+        elif not reason and not iqc_only and not master["active"]:
             reason="供应商已停用"
         if reason:
             issues.append({**entry,"reason":reason})

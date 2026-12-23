@@ -24,6 +24,20 @@ COMPARISON = {"records":[{"substance":"铅 (Pb)","comparison":"有差异","repor
 
 
 class CompanyGatewayRequestTest(unittest.TestCase):
+    def test_image_and_sample_label_are_data_separate_from_transcription_rules(self):
+        body=json.dumps({"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}).encode()
+        with patch.object(ai_review,"build_opener") as opener:
+            opener.return_value.open.return_value=nullcontext(BytesIO(body))
+            ai_review._request_json("tk-fixture-placeholder","fixed rule","report_vision",dict,
+                                    image="data:image/png;base64,AA==",image_context="fixture-sample")
+        system,user=json.loads(opener.return_value.open.call_args.args[0].data)["messages"]
+        self.assertEqual(system["role"],"system")
+        self.assertIn("fixed rule",system["content"])
+        self.assertNotIn("fixture-sample",system["content"])
+        self.assertEqual(user["role"],"user")
+        self.assertEqual(user["content"][0]["text"],"fixture-sample")
+        self.assertEqual(user["content"][1]["type"],"image_url")
+
     def test_invalid_diagnostics_separate_token_limit_from_invalid_data_without_logging_the_reply(self):
         def validate(_):
             raise ValueError("private fixture content")

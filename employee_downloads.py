@@ -1,5 +1,7 @@
 """Short-lived, employee-owned download sets. Business originals are never pruned here."""
 from contextlib import contextmanager
+import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -11,12 +13,16 @@ import time
 from flask import g, jsonify, send_file, url_for
 
 from core import require
-from files import attachment_root
+from files import MAX_REPORT_BYTES, attachment_root, evidence_bytes
 
 LIFETIME = 30 * 60
 # The browser spaces requests 750 ms apart. Allow for background-tab throttling
 # while keeping an absolute limit even if an old tab keeps asking for extensions.
 SECONDS_PER_FILE = 2
+MAX_ACTIVE_PER_EMPLOYEE = 20
+MAX_TEMP_BYTES = 1024 * 1024 * 1024
+MAX_BATCH_BYTES = 64 * 1024 * 1024
+MAX_BATCH_FILES = 20000
 _ID = re.compile(r"[0-9a-f]{32}")
 _TYPES = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -47,6 +53,47 @@ def _purge(root):
             continue  # Another worker may already have cleaned up this entry.
 
 
+@contextmanager
+def _allocation_lock(root):
+    """Coordinate short reservations and index replacements across workers."""
+    with (root / ".allocation.lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield  # Closing this descriptor releases the lock.
+
+
+def _reserve(root, owner):
+    # An in-flight batch counts at its full allowance until its index is published.
+    # This avoids holding a global lock while generating Excel or reading reports.
+    used = active = 0
+    for entry in root.iterdir():
+        if not _ID.fullmatch(entry.name) or entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            marker = entry / "owner"
+            index = entry / "index.json"
+            if marker.is_file():
+                active += marker.read_text("utf-8") == owner
+            elif index.is_file():  # Still-valid downloads created before this upgrade.
+                active += json.loads(index.read_text("utf-8")).get("owner") == owner
+            if not index.is_file():
+                used += MAX_BATCH_BYTES
+            else:
+                used += sum(p.stat().st_size for p in entry.iterdir() if p.is_file())
+        except FileNotFoundError:
+            continue  # A failed or expired export is being removed.
+        except (ValueError, OSError):
+            used += MAX_BATCH_BYTES
+    require(active < MAX_ACTIVE_PER_EMPLOYEE, "当前有效的下载批次已达上限，请使用已有下载链接，或待链接过期后重新导出。")
+    require(used + MAX_BATCH_BYTES <= MAX_TEMP_BYTES and shutil.disk_usage(root).free >= 2 * MAX_BATCH_BYTES,
+            "下载暂存空间不足，请稍后再试或联系管理员。")
+
+
 class EmployeeFiles:
     def __init__(self, root, user):
         self.key = secrets.token_hex(16)
@@ -56,11 +103,10 @@ class EmployeeFiles:
         self.role = user["role"]
         self.items = []
         self.used = set()
+        self.staged_bytes = 0
 
-    def writestr(self, name, data):
-        """Return the actual flat filename so workbook references stay accurate."""
-        if isinstance(data, str):
-            data = data.encode("utf-8")
+    def _name(self, name):
+        require(len(self.items) < MAX_BATCH_FILES, "单次下载文件数过多，请缩小范围后分批导出。")
         suffix = Path(name).suffix.lower()
         require(suffix in _TYPES, "该资料无法单独下载，请联系管理员。")
         stem = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", name[:-len(suffix)]).strip(" .")
@@ -71,10 +117,30 @@ class EmployeeFiles:
             index += 1
             filename = f"{stem}-{index}{suffix}"
         self.used.add(filename.casefold())
+        return filename
+
+    def _stage(self, key, data):
+        self.staged_bytes += len(data)
+        require(self.staged_bytes <= MAX_BATCH_BYTES, "单次导出的清单过大，请缩小范围后分批导出。")
+        with (self.path / key).open("xb") as out:
+            out.write(data)
+
+    def writestr(self, name, data):
+        """Return the actual flat filename so workbook references stay accurate."""
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        filename = self._name(name)
         position = len(self.items)
-        with (self.path / str(position)).open("xb") as out:
-            size = out.write(data)
-        self.items.append(dict(name=filename, size=size, position=position))
+        self._stage(str(position), data)
+        self.items.append(dict(name=filename, size=len(data), position=position))
+        return filename
+
+    def original(self, name, sha, size, evidence_id=None):
+        """Reference only an original already verified for this export's scope."""
+        require(re.fullmatch("[0-9a-f]{64}", sha or "") and name.lower().endswith(".pdf")
+                and 0 < size <= MAX_REPORT_BYTES, "报告原件无法下载，请联系管理员。")
+        filename = self._name(name)
+        self.items.append(dict(name=filename, size=size, position=len(self.items), sha=sha, evidence_id=evidence_id))
         return filename
 
     def response(self, warnings=0):
@@ -83,8 +149,9 @@ class EmployeeFiles:
         record = dict(owner=self.owner, role=self.role, expires=expires, items=self.items,
                       limit=expires + (SECONDS_PER_FILE * len(self.items) if len(self.items)>1 else 0))
         # A directory is not accessible as an export before every file is ready.
-        with (self.path / "index.json").open("x", encoding="utf-8") as out:
-            json.dump(record, out, ensure_ascii=False)
+        self._stage("index.tmp", json.dumps(record, ensure_ascii=False).encode("utf-8"))
+        with _allocation_lock(self.path.parent):
+            (self.path / "index.tmp").replace(self.path / "index.json")
         files = [dict(name=r["name"], size=r["size"], url=url_for("employee_download",
                       batch=self.key, position=r["position"], filename=r["name"]))
                  for r in sorted(self.items, key=lambda x:not x["name"].lower().endswith((".xlsx",".xls")))]
@@ -97,8 +164,15 @@ class EmployeeFiles:
 def file_set(db, user):
     root = _root(db)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _purge(root)
-    files = EmployeeFiles(root, user)
+    with _allocation_lock(root):
+        _purge(root)
+        _reserve(root, user["name"])
+        files = EmployeeFiles(root, user)
+        try:
+            files._stage("owner", files.owner.encode("utf-8"))
+        except BaseException:
+            shutil.rmtree(files.path, ignore_errors=True)
+            raise
     try:
         yield files
     except BaseException:
@@ -111,6 +185,32 @@ def file_set(db, user):
 def _lease(batch, record):
     return dict(seconds=max(0, int(record["expires"] - time.time())),
                 batch=batch if record["expires"] < record["limit"] else None)
+
+
+def _original(db, entry):
+    """Return the same verified open stream. Legacy inline PDFs stay in the DB."""
+    digest, size = entry["sha"], entry["size"]
+    if not re.fullmatch("[0-9a-f]{64}", digest) or not 0 < size <= MAX_REPORT_BYTES:
+        raise ValueError("报告索引无效")
+    eid = entry.get("evidence_id")
+    if eid is not None:
+        row = db.execute("select sha,length(data) from evidence where id=?", (eid,)).fetchone()
+        if not row or row[0] != digest:
+            raise ValueError("报告原件已变更")
+        if row[1]:
+            if row[1] != size:
+                raise ValueError("报告原件大小不符")
+            return BytesIO(evidence_bytes(db, eid))
+    path = attachment_root(db) / digest[:2] / (digest + ".pdf")
+    stream = path.open("rb")
+    try:
+        if os.fstat(stream.fileno()).st_size != size or hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("报告原件摘要不一致")
+        stream.seek(0)
+        return stream
+    except BaseException:
+        stream.close()
+        raise
 
 
 def register(app, employee):
@@ -136,6 +236,13 @@ def register(app, employee):
     def renew_employee_download(batch):
         if not employee():
             return jsonify(error="仅员工可下载这些资料"), 403
+        try:
+            with _allocation_lock(_root(g.db)):
+                return renew(batch)
+        except OSError:
+            return unavailable()
+
+    def renew(batch):
         folder, record = owned_batch(batch)
         if not record or "limit" not in record:
             return unavailable()
@@ -162,15 +269,25 @@ def register(app, employee):
         folder, record = owned_batch(batch)
         if not record:
             return unavailable()
+        stream = None
         try:
             entry = record["items"][position]
-            path = folder / str(position)
-            if entry["name"] != filename or entry["size"] != path.stat().st_size:
+            if entry["name"] != filename:
                 return unavailable()
-            response = send_file(path.resolve(), as_attachment=True, download_name=filename,
+            if "sha" in entry:
+                stream = _original(g.db, entry)
+                source = stream
+            else:
+                source = (folder / str(position)).resolve()
+                if entry["size"] != source.stat().st_size:
+                    return unavailable()
+            response = send_file(source, as_attachment=True, download_name=filename,
                                  mimetype=_TYPES[Path(filename).suffix.lower()], etag=False,
                                  conditional=False, max_age=0)
+            response.content_length = entry["size"]
         except (OSError, ValueError, IndexError, KeyError, TypeError):
+            if stream is not None:
+                stream.close()
             return unavailable()
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"

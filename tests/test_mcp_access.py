@@ -1,10 +1,15 @@
 """Exercise the IAM-to-DSH credential boundary and normal workflow reads."""
 import json
+import os
 import time
 from contextlib import closing
+from unittest.mock import patch
 
 from core import connect, one
 from iam_auth import bind_employee
+from iam_directory import synchronize
+from mcp_platform import audit_target
+from test_iam_directory import page, profile
 from flask import session
 from test_workflows import WorkbenchCase
 
@@ -26,6 +31,8 @@ class MCPAccessTests(WorkbenchCase):
         return self.app.test_client().post("/mcp",json={"jsonrpc":"2.0","id":9,"method":method,"params":params or {}},
             headers={"Authorization":"Bearer "+token,"Accept":"application/json, text/event-stream",**headers})
 
+    @patch.dict(os.environ,{"ENV_IAM_EXTERNAL_ORIGIN":"","ENV_IAM_PUBLIC_ORIGIN":"https://gpm.megmeet.com",
+                            "ENV_GPM_SPLIT_PORTS":"0"})
     def test_iam_issuance_isolated_revoke_rotate_and_audit(self):
         employee=self.iam("mcp-test")
         other=self.iam("mcp-colleague")
@@ -53,7 +60,8 @@ class MCPAccessTests(WorkbenchCase):
         with closing(connect(self.database)) as db:
             record=one(db,"select actor,detail from audit where action='MCP 工具调用'")
             self.assertEqual(record["actor"],"iam:mcp-test")
-            self.assertEqual(set(json.loads(record["detail"])),{"tool","success","request_id"})
+            self.assertEqual(json.loads(record["detail"]),{"tool":"env_task_status","success":True,
+                                                          "request_id":ok_id,"target":{"task_id":task}})
             self.assertNotEqual(one(db,"select digest from mcp_employee_credential")["digest"],token)
         missing=self.rpc(token,"tools/call",{"name":"env_task_status","arguments":{"task_id":task+1000}})
         self.assertEqual(missing.status_code,200)
@@ -64,7 +72,8 @@ class MCPAccessTests(WorkbenchCase):
         self.assertEqual((failed["actor"],failed["status"],failed["outcome"]),("iam:mcp-test",200,"异常"))
         self.assertNotIn(ok_id,{row["request_id"] for row in requests})
         audit_errors=self.get("/api/monitoring",{"kind":"audit","status":"error"}).get_json()["records"]
-        self.assertIn({"tool":"env_task_status","success":False,"request_id":bad_id},[row["detail"] for row in audit_errors])
+        self.assertIn({"tool":"env_task_status","success":False,"request_id":bad_id,
+                       "target":{"task_id":task+1000}},[row["detail"] for row in audit_errors])
         self.assertNotIn(ok_id,{row["detail"].get("request_id") for row in audit_errors})
         self.assertEqual(self.rpc(token,Origin="https://unexpected.invalid").status_code,403)
         self.assertEqual(self.rpc(token,Origin="https://gpm.megmeet.com").status_code,200)
@@ -75,6 +84,59 @@ class MCPAccessTests(WorkbenchCase):
         self.assertEqual(self.rpc(rotated).status_code,200)
         self.issue(employee,"revoke")
         self.assertEqual(self.rpc(rotated).status_code,401)
+
+    def test_mcp_directory_refresh_revokes_once_and_reactivation_requires_reissue(self):
+        name = "mcp-directory"
+        token = self.issue(self.iam(name)).get_json()["token"]
+        with closing(connect(self.database)) as db:
+            def refresh(status, date="2026-05-01 12:00:00"):
+                account = dict(profile(name,status=status),app_account__update_time=date)
+                synchronize(db,lambda *args:page([account]))
+                value = one(db,"select credential_version as v from account where name=?", "iam:"+name)["v"]
+                db.commit()
+                return value
+            first = refresh(1)
+            self.assertEqual(refresh(0,"2026-04-30 12:00:00"),first)
+            self.assertEqual(self.rpc(token).status_code,200)
+            self.assertEqual(refresh(2),first+1)
+            self.assertEqual(self.rpc(token).status_code,401)
+            self.assertEqual(refresh(2),first+1)
+            self.assertEqual(refresh(1),first+1)
+            self.assertEqual(self.rpc(token).status_code,401)
+            fresh = self.issue(self.iam(name)).get_json()["token"]
+            self.assertEqual(self.rpc(fresh).status_code,200)
+            with db:
+                db.execute("update iam_directory_account set status=0 where account_no=?", (name,))
+            self.assertEqual(self.rpc(fresh).status_code,401)
+            self.assertEqual(refresh(1),first+2)
+            self.assertEqual(self.rpc(fresh).status_code,401)
+
+    def test_employee_origin_and_independent_budgets(self):
+        employee = self.iam("mcp-origin")
+        token = self.issue(employee).get_json()["token"]
+        expected = "https://gpm.megmeet.com:7443"
+        with patch.dict(os.environ, {"ENV_IAM_PUBLIC_ORIGIN":"https://gpm.megmeet.com",
+                                     "ENV_IAM_EXTERNAL_ORIGIN":"single:"+expected, "ENV_GPM_SPLIT_PORTS":"0"}):
+            self.assertEqual(employee.get("/api/mcp/platform").get_json()["endpoint"],expected+"/mcp")
+        with patch.dict(os.environ, {"ENV_IAM_PUBLIC_ORIGIN":"https://gpm.megmeet.com",
+                                     "ENV_IAM_EXTERNAL_ORIGIN":"single:"+expected}):
+            self.assertEqual(employee.get("/api/mcp/platform").get_json()["endpoint"],expected+"/mcp")
+            self.assertEqual(self.rpc(token,Origin=expected).status_code,200)
+            self.assertEqual(self.rpc(token,Origin="https://gpm.megmeet.com:7442").status_code,403)
+        self.app.config["MCP_CERT_PER_EMPLOYEE_MINUTE"]=1
+        params={"name":"env_certification_status","arguments":{"item":"P-1","supplier":"S-1"}}
+        self.assertEqual(self.rpc(token,"tools/call",params).status_code,200)
+        busy = self.rpc(token,"tools/call",params)
+        self.assertEqual(busy.status_code,429)
+        self.assertIn("Retry-After",busy.headers)
+        self.assertEqual(self.rpc(token).status_code,200)
+        other = self.issue(self.iam("mcp-next")).get_json()["token"]
+        self.assertEqual(self.rpc(other,"tools/call",params).status_code,200)
+
+    def test_audit_identifiers_only(self):
+        self.assertEqual(audit_target("env_workflow_tasks",{"order_no":"PO-1","text":"ignored"}),{"order_no":"PO-1"})
+        self.assertEqual(audit_target("env_material_status",{"material":"Bearer redacted"}),{})
+        self.assertEqual(audit_target("env_task_status",{"task_id":"1"}),{})
 
     def test_account_guard_expiry_and_wrong_scope(self):
         employee=self.iam("mcp-identity")

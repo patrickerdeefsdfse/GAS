@@ -1,4 +1,4 @@
-"""Read IAM's account directory into an independent cache. Login and ACLs never use this cache."""
+"""Refresh IAM directory status and revoke access on deactivation without granting roles."""
 import base64
 import hashlib
 import hmac
@@ -196,6 +196,17 @@ def install(db):
             db.execute(statement)
 
 
+def _employee_status(db, first_sync=False):
+    """Only locally bound IAM accounts can have workbench credentials."""
+    return {row[0]: (row[1] == 1 or (row[1] is None and first_sync), bool(row[2]))
+            for row in db.execute("""
+                select a.name,d.status,k.name as issued from account a
+                left join iam_directory_account d on d.account_no=substr(a.name,5)
+                left join mcp_employee_credential k on k.name=a.name and k.account_version=a.credential_version
+                where substr(a.name,1,4)='iam:' and a.supplier='' and a.role in ('reader','reviewer')
+            """)}
+
+
 def synchronize(db, fetch, *, full=False, size=1000):
     # Fetch every page before beginning the write transaction.
     checkpoint = db.execute("select watermark_ms,last_sync_at from iam_directory_checkpoint where singleton=1").fetchone()
@@ -215,6 +226,7 @@ def synchronize(db, fetch, *, full=False, size=1000):
                             (watermark, synced, previous, previous_sync))
         if result.rowcount != 1:
             raise DirectoryError("另一批 IAM 目录已同步，请重试")
+        before = _employee_status(db, first_sync=not previous_sync)
         db.executemany("""insert into iam_directory_account(account_no,display_name,status,source_created_at,source_updated_at)
             values(?,?,?,?,?) on conflict(account_no) do update set
                 display_name=coalesce(nullif(excluded.display_name,''),iam_directory_account.display_name),
@@ -223,6 +235,14 @@ def synchronize(db, fetch, *, full=False, size=1000):
                 source_updated_at=coalesce(excluded.source_updated_at,iam_directory_account.source_updated_at)
             where iam_directory_account.source_updated_at is null or excluded.source_updated_at is null
                   or excluded.source_updated_at>=iam_directory_account.source_updated_at""", records)
+        # Compare the effective state after stale updates have been ignored. Also
+        # retire pre-upgrade credentials held by already disabled accounts, even
+        # if this refresh reactivates them. Repeated snapshots are idempotent.
+        after = _employee_status(db)
+        revoke = [(name,) for name, (active, issued) in before.items()
+                  if (active and name in after and not after[name][0]) or (not active and issued)]
+        if revoke:
+            db.executemany("update account set credential_version=credential_version+1 where name=?", revoke)
     return {"mode": "full" if since is None else "incremental", "pages": pages,
             "received": len(records), "watermark_ms": watermark, "last_sync_at": synced}
 

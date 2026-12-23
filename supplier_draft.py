@@ -10,7 +10,7 @@ from datetime import date,datetime
 from io import BytesIO
 from pathlib import Path
 
-from files import MAX_REPORT_BYTES, decode_report_pdf as decode_pdf, report_pdf_signature
+from files import MAX_REPORT_BYTES, MAX_ROHS_PAGES, decode_report_pdf as decode_pdf, report_pdf_signature
 from reports import REPORT_KINDS
 
 
@@ -392,6 +392,8 @@ def _run(kind, *, pages_only=False):
     if pdf.is_encrypted and not pdf.decrypt(""):
         return _empty("原件需要打开密码。请向出具方索取可直接打开的版本。","PASSWORD_REQUIRED")
     page_count=len(pdf.pages)
+    if kind=="TEST" and not 1<=page_count<=MAX_ROHS_PAGES:
+        return _empty("RoHS 报告自动识别支持 1 至 128 页，超出范围请对照原件填写。","PAGE_LIMIT")
     if page_count<1 or (kind!="TEST" and page_count>60):
         return _empty("当前可读取 1 至 60 页的报告，请对照原件填写。","PAGE_LIMIT")
     permissions=pdf.user_access_permissions if pdf.is_encrypted else None
@@ -433,7 +435,8 @@ def _run(kind, *, pages_only=False):
     if not pages:
         return {**_empty(no_text,"NO_TEXT_LAYER"),**page_access}
     if kind=="MSDS":
-        records=_extract([(number,layout) for number,_,layout in pages])
+        image_pages={number for number,_,_ in pages if len(pdf.pages[number-1].images)}
+        records=_extract([(number,layout) for number,_,layout in pages],image_pages=image_pages)
         result=dict(records=records,samples=[],warning="" if records else "未找到可读取的成分表，请人工填报。")
     elif kind=="TEST":
         result=rohs_draft(pages)
@@ -470,6 +473,7 @@ def _run(kind, *, pages_only=False):
     if skipped:
         result["warning"]=(result["warning"]+" 第 "+ "、".join(map(str,skipped))+" 页没有可用文字层，请查看原件。").strip()
     result.update(page_access)
+    result["text_completed_pages"]=[number for number,_,_ in pages]
     result["vision_candidates"]=vision_candidates(kind,pages,skipped,result["records"],page_count,result["fields"])
     return result
 

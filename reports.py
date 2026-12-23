@@ -275,7 +275,8 @@ def _table_readings(tables):
     for key, results in candidates.items():
         value, page, specimen, fields = results[0]
         origin = dict(zip(("unit","raw"),fields))
-        if len({"ND" if rohs_not_detected(key,result[0]) else result[0] for result in results}) > 1:
+        mixed_units=key=="Cr6+" and len({"g/cm" in _normalize(r[3][0] or "") for r in results if r[3]})>1
+        if mixed_units or len({"ND" if rohs_not_detected(key,result[0]) else result[0] for result in results}) > 1:
             notes[key] = {"page":page,"sample":specimen,"note": "原件同一项目出现不同结果，请核对测试方法及适用样品。"}
         elif value is None:
             notes[key] = {**origin, "page": page, "sample": specimen, "note": "原件单位或结果形式不适合直接比较。"}
@@ -343,7 +344,8 @@ def _selected_sample(original, sample):
         origin = {"sample":sample, "page":first.get("page"), "unit":first.get("unit"), "raw":first.get("raw")}
         if any(row.get("issue") or row.get("value") is None for row in matches):
             notes[key] = {**origin, "note":"该样品的原文单位或读数需要人工核对。"}
-        elif len({"ND" if rohs_not_detected(key,row["value"]) else row["value"] for row in matches}) != 1:
+        elif ((key=="Cr6+" and len({"g/cm" in _normalize(r.get("unit") or "") for r in matches})>1)
+              or len({"ND" if rohs_not_detected(key,row["value"]) else row["value"] for row in matches}) != 1):
             notes[key] = {**origin, "note":"该样品含多个不同读数，请人工核对。"}
         else:
             readings[key] = {**origin, "value":first["value"], "source":"TABLE"}
@@ -377,9 +379,11 @@ def compare_report(db, report_id):
         actual, filled, source = reading.get("value"), entered.get(key), reading.get("source")
         both_nd = rohs_not_detected(key,actual) and rohs_not_detected(key,filled)
         outcome = "缺少填报" if filled is None else "人工核对" if actual is None else "一致" if actual == filled or both_nd else "有差异"
-        if key=="Cr6+" and isinstance(filled,str) and filled.endswith(" µg/cm²") and (
-                not both_nd or _normalize(reading.get("unit") or "") in ("ppm","mg/kg")):
-            outcome="人工核对面积单位和原件"
+        if key=="Cr6+" and filled is not None:
+            entered_area="g/cm" in _normalize(str(filled))
+            source_area=any("g/cm" in _normalize(str(v)) for v in (reading.get("unit"),actual,reading.get("raw")))
+            if entered_area!=source_area or (entered_area and not both_nd):
+                outcome="人工核对面积单位和原件"
         if filled is None and required is not None and key not in required:
             outcome = "选测未填"
         comparisons.append({

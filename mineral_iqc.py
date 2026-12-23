@@ -185,6 +185,7 @@ def _mes_day(day):
     # A new day is published only after all pages reconcile. Never store or
     # print personnel, lot, inspection details, brands or the original vendor.
     data, seen, total = [], {}, None
+    adjacent = 0
     deadline = time.monotonic()+720
     retried = False
     names = ("供应商代码","供应商名称","送检时间")
@@ -247,7 +248,13 @@ def _mes_day(day):
                 stamp = _received_at(current)
             except IQCError:
                 raise _PageError(page,"送检时间无效") from None
-            if stamp.date()==day+timedelta(days=1) and stamp.time()==datetime.min.time():
+            if stamp.date()==day+timedelta(days=1):
+                # MES filters receive_date but exposes 送检时间. A few records
+                # cross midnight. Never attribute them to the requested day.
+                if stamp.time()!=datetime.min.time():
+                    adjacent += 1
+                    if adjacent > 5 or adjacent*10 > total:
+                        raise _PageError(page,"送检时间超出当日范围，跨日比例或条数异常")
                 continue
             if stamp.date()!=day:
                 raise _PageError(page,"送检时间超出当日范围")
@@ -255,7 +262,9 @@ def _mes_day(day):
         if len(seen)==total:
             break
     _check(len(seen)==(total or 0),_INCOMPLETE)
-    return {"structuredContent":data,"source":"query_iqc"}
+    if adjacent and not data:
+        raise _PageError(page,"送检时间超出当日范围")
+    return {"structuredContent":data,"source":"query_iqc","adjacent_excluded":adjacent}
 
 
 def fetch(day):
@@ -539,7 +548,8 @@ def synchronize(db,day,result,*,preview=True):
                 db.executemany("""delete from mineral_iqc_unmatched
                                   where day=? and supplier=? and supplier_name=? and factory=?""",
                                [(day.isoformat(),code,name,factory) for code,name,factory,via in pairs if via=="code"])
-    return dict(day=day.isoformat(),records=len(data),skipped=sum(skipped.values()),skip_reasons=dict(skipped),
+    return dict(day=day.isoformat(),records=len(data),adjacent_excluded=result.get("adjacent_excluded",0),
+                skipped=sum(skipped.values()),skip_reasons=dict(skipped),
                 candidates=len(pairs),written=0 if preview else len(pairs),unmatched=len(unmatched),preview=preview)
 
 
@@ -582,9 +592,10 @@ def _reconcile_cached(db, today):
     return len(eligible)
 
 
-def _checkpoint(state, completed, retry, erp_retries, day_failures, network):
+def _checkpoint(state, completed, retry, erp_retries, day_failures, network, adjacent):
     progress = dict(completed=sorted(completed),retry=retry,erp_retries=erp_retries,
-                    day_failures=day_failures,connection_retry=sorted(network),unmatched_version=2)
+                    day_failures=day_failures,connection_retry=sorted(network),unmatched_version=2,
+                    adjacent_excluded=adjacent)
     with tempfile.NamedTemporaryFile(dir=state.parent,delete=False) as file:
         file.write(json.dumps(progress).encode())
         file.flush()
@@ -607,6 +618,8 @@ def _backfill(url, count, *, preview):
                and all(isinstance(s,str) for s in stored["completed"])
                and isinstance(stored.get("retry"),dict) and all(type(v) is int for v in stored["retry"].values()))
         window = {d.isoformat() for d in days}
+        adjacent = {k:v for k,v in stored.get("adjacent_excluded",{}).items()
+                    if k in window and type(v) is int and v>0}
         completed = set(stored["completed"]) & window
         retry = {k:v for k,v in stored["retry"].items() if k in window and k not in completed}
         attempts = stored.get("erp_retries",{})
@@ -671,6 +684,10 @@ def _backfill(url, count, *, preview):
                 # Only a valid empty result at least two days old is final.
                 if "error" not in summary:
                     day_failures.pop(key,None)
+                    if summary.get("adjacent_excluded"):
+                        adjacent[key]=summary["adjacent_excluded"]
+                    else:
+                        adjacent.pop(key,None)
                 network.discard(key)
                 if interrupted:
                     # A network outage does not mean that this day's data is invalid.
@@ -697,7 +714,7 @@ def _backfill(url, count, *, preview):
                 else:
                     retry[key] = int(time.time())+delay*3600
                     summary["retry_hours"] = delay
-                _checkpoint(state,completed,retry,erp_retries,day_failures,network)
+                _checkpoint(state,completed,retry,erp_retries,day_failures,network,adjacent)
             if interrupted:
                 break
         return dict(days=results,remaining=len(days)-len(completed),pending_retry=len(retry),

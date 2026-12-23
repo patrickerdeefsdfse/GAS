@@ -4,7 +4,7 @@ import re
 import sqlite3
 
 from core import rows
-from erp_catalog import literal_search
+from erp_catalog import business_supplier_filter, literal_search
 
 
 def _field(db, alias, path):
@@ -136,6 +136,10 @@ def manufacturer_rows(db, today, *, codes=None, search=None):
     params = [*bounds, *extra_params, *(codes or ()), *bounds, *(codes or ()),
               (today-timedelta(days=364)).isoformat(),today.isoformat(),*(codes or ())]
     if search is not None:
-        return rows(db,sql+"select distinct code from names where lower(name) like ? escape '!' order by code limit 50",
+        # Apply the business directory before the limit, without changing how
+        # duplicate identities and historic ERP/IQC evidence are resolved.
+        return rows(db,sql+f"""select distinct n.code from names n join supplier_master x on x.code=n.code
+                    where {business_supplier_filter("x",db)} and lower(n.name) like ? escape '!'
+                    order by n.code limit 50""",
                     *params,literal_search(search))
     return rows(db,sql+"select distinct code,name,origin from names order by code,name,origin",*params)

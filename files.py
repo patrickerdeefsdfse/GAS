@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPORT_RETENTION_POLICY = "permanent"
 MAX_REPORT_BYTES = 20 * 1024 * 1024
+MAX_ROHS_PAGES = 128
 
 
 def report_pdf_signature(data):

@@ -14,11 +14,18 @@ class ReceiptRecheckTests(TestCase):
 
     def issue(self, kind, readings, **values):
         summary=dict(version="1.5",source_sha="test",kind=kind,readings=readings,available_samples=[],
+                     whole_report=True,page_count=1,completed_pages=[1],unread_pages=[],text_completed_pages=[1],
                      fields={key:dict(page=1,value="label") for key in ("number","issued","issuer","sample_name")},
                      preliminary=dict(status="pass",reasons=[]),
                      spec_check=dict(standard="A18",source_sha=a18_policy.SHA256,status="checked",hits=[]))
         source=dict(sha="test",kind=kind,summary_json=json.dumps(summary),values_json=json.dumps(values))
         return _reading_issue(source,{})
+
+    def test_historical_checked_receipt_without_page_evidence_needs_manual_review(self):
+        previous={"source_sha":"test","version":"1.5","kind":"TEST","unread_pages":[],
+                  "spec_check":{"status":"checked","hits":[]}}
+        issue=_reading_issue(dict(kind="TEST",sha="test",summary_json=json.dumps(previous)),{})
+        self.assertIn("逐页",issue)
 
     def test_halogen_combined_report_threshold_and_fluorine_scope_are_rechecked(self):
         for cl,br,f,expected in ((600,450,0,set()), (600,600,0,{"Cl+Br"}), (700,350,0,set()),

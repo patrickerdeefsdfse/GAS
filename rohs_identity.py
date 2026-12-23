@@ -3,6 +3,7 @@ from collections import OrderedDict
 import json
 import re
 import threading
+import time
 from unicodedata import normalize
 
 from core import one, require
@@ -80,10 +81,12 @@ def read_identity(db, user, report_id):
     saved=values(summary.get("fields",{}))
     if not multi and complete(saved):
         return saved
-    key=(material["supplier"],report["sha"],sample,multi)
+    key=(material["supplier"],report["sha"],sample,multi,tuple(sorted(saved.items())))
     with _lock:
-        if key in _cache:
-            return {**_cache[key],**saved}
+        hit=_cache.get(key)
+        if hit and hit[0]>time.monotonic():
+            _cache.move_to_end(key)
+            return dict(hit[1])
     raw=evidence_bytes(db,report_id)
     db.commit()  # No open DB transaction during CPU work or a model call.
     draft=extract_draft(raw,"TEST")
@@ -96,13 +99,12 @@ def read_identity(db, user, report_id):
         try:
             read=vision.read_identity_cover(raw,sample)
         except (AIUnavailable,ValueError):
-            return found
+            read={}
         found={**read,**found}
-    if found:
-        with _lock:
-            _cache[key]=found
-            if len(_cache)>256:
-                _cache.popitem(last=False)
+    with _lock:
+        _cache[key]=(time.monotonic()+(1800 if complete(found) else 60),dict(found))
+        if len(_cache)>256:
+            _cache.popitem(last=False)
     return found
 
 

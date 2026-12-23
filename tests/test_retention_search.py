@@ -138,15 +138,29 @@ class ChemicalContentSearchTest(WorkbenchCase):
     def test_sql_wildcards_are_literal_and_queries_are_validated(self):
         with closing(connect(self.database)) as db, db:
             db.execute("insert into alias values(?,?)", (r"literal%_\marker", CAS))
-        for query in ("%", "_", "\\"):
+        for query in ("al%", "al%_", r"\marker"):
             with self.subTest(query=query):
                 matches = self.get("/api/cas", {"q": query}).get_json()
                 self.assertEqual([match["cas"] for match in matches], [CAS])
                 self.assertEqual(matches[0]["matched_by"], ["alias"])
         self.assertEqual(self.get("/api/cas", {"q": "' OR 1=1 --"}).get_json(), [])
-        for query in ("", "　 ", "x" * 201, "x\x00y"):
+        for query in ("", "　 ", "x" * 201, "x\x00y", "-", "  1 ", "%", "_", "\\", "--", " _- "):
             with self.subTest(query=query):
                 self.get("/api/cas", {"q": query}, status=400)
+
+    def test_preview_discloses_more_and_export_never_silently_truncates(self):
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into chemical(cas,name) values(?,?)", ("7440-43-9","镉"))
+            db.execute("insert into composition values(?,?,?,?)", (MATERIAL, 1, "7440-43-9", 5))
+        query={"q":"74","preview":"1"}
+        with patch("delivery.IMPACT_PREVIEW_ROWS",1):
+            result=self.get("/api/cas",query).get_json()
+            self.assertTrue(result["more"])
+            self.assertEqual(len(result["records"]),1)
+            self.assertEqual(len(self.get("/api/cas",{"q":"74"}).get_json()),2)
+            with patch("delivery.IMPACT_EXPORT_ROWS",1):
+                error=self.get("/api/cas",{**query,"export":"1"},status=400)
+                self.assertIn("超过 1 行",error.get_json()["error"])
 
     def test_revision_fallback_is_explicit_and_current_content_wins(self):
         self.publish()
@@ -256,3 +270,10 @@ class ChemicalContentSearchTest(WorkbenchCase):
             self.assertEqual(len(found), 501)
             self.assertLess(counted.candidate_rows, 510)
             self.assertEqual(counted.queries, 3)
+            preview = impact(db,"批量物质",preview=True)
+            self.assertEqual(len(preview["records"]),500)
+            self.assertTrue(preview["more"])
+            self.assertEqual(impact(db,"批量物质",export=True),found)
+            with patch("delivery.IMPACT_EXPORT_ROWS",500):
+                with self.assertRaisesRegex(ValueError,"超过 500 行"):
+                    impact(db,"批量物质",export=True)

@@ -8,7 +8,7 @@ from core import COMPANY, one, rows
 from engineer_report import TITLES, _saved_reading, _unit
 from reports import ROHS_KEYS, rohs_not_detected, test_key
 from supplemental_results import CATALOG
-from supplier_interpretation import _spec, report_conclusion_status
+from supplier_interpretation import _spec, detection_issues, report_conclusion_status
 
 
 def _sources(db, ids):
@@ -17,9 +17,10 @@ def _sources(db, ids):
     for start in range(0, len(ids), 400):
         batch = ids[start:start + 400]
         marks = ",".join("?" for _ in batch)
-        records = rows(db, f"""select e.id,e.kind,e.material,e.revision,e.sha,e.number,e.values_json,r.summary_json,
+        records = rows(db, f"""select e.id,e.kind,e.material,e.revision,e.sha,e.number,e.values_json,r.summary_json,m.class as category,
             exists(select 1 from evidence_exemption x where x.evidence_id=e.id) as claimed
             from evidence e left join supplier_report_reading r on r.evidence_id=e.id
+            left join material m on m.id=e.material
             where e.id in ({marks})""", *batch)
         result.update((row["id"], row) for row in records)
     return result
@@ -49,12 +50,21 @@ def _reading_issue(source, report):
     summary = json.loads(source["summary_json"] or "{}")
     kind = source["kind"]
     sample = report.get("sample") or ""
+    count=summary.get("page_count")
+    completed=summary.get("completed_pages")
+    if (summary.get("whole_report") is not True or type(count) is not int or not 1<=count<=1000
+            or not isinstance(completed,list) or len(completed)!=count
+            or any(type(p) is not int or p!=index for index,p in enumerate(completed,1))
+            or summary.get("unread_pages")!=[]):
+        return "缺少完整的逐页识别记录，请重新识别全本或人工核实"
     if (not summary.get("version") or not source["sha"] or summary.get("source_sha") != source["sha"]
             or summary.get("kind") != kind or summary.get("unread_pages")
             or (summary.get("sample") or "") != sample
             or len(summary.get("available_samples") or []) > 1 and sample not in summary["available_samples"]):
         return "原件识别不完整或样品、版本待确认"
     fields = summary.get("fields") or {}
+    if any(not _located(field) or field["page"]>count for field in fields.values()):
+        return "原件字段页码待确认"
     if not all(_located(fields.get(k)) for k in ("number", "issuer", "issued")):
         return "原件编号、机构或签发日期待确认"
     if not sample and not any(_located(fields.get(k)) for k in ("sample_name", "material_name", "sample_model")):
@@ -62,6 +72,8 @@ def _reading_issue(source, report):
     conclusion = (fields.get("conclusion") or {}).get("value")
     if conclusion and report_conclusion_status(conclusion) != "pass":
         return "原件结论待核实"
+    if report.get("conclusion") and report_conclusion_status(report["conclusion"])!="pass":
+        return "供应商登记的报告结论待核实"
     spec = summary.get("spec_check") or {}
     if (spec.get("standard") != "A18" or spec.get("source_sha") != SHA256
             or spec.get("status") != "checked" or spec.get("hits")):
@@ -73,7 +85,7 @@ def _reading_issue(source, report):
     for row in summary.get("readings") or []:
         key = test_key(row.get("key") or "")
         value, issue = _saved_reading(kind, key, row)
-        if (issue or not _located(dict(value=value, page=row.get("page")))
+        if (issue or not _located(dict(value=value, page=row.get("page"))) or row["page"]>count
                 or (row.get("sample") or "") != sample or key in observed):
             return "原件读数、页码或样品待确认"
         observed.add(key)
@@ -96,6 +108,13 @@ def _reading_issue(source, report):
             return "原件读数或单位待确认"
     if not required or required != observed or summary.get("additional_readings"):
         return "原件检测项不完整"
+    if (all(r.get("read_source")=="MODEL" for r in validated) or any(
+            r.get("read_source")=="MODEL" and r["page"] not in (summary.get("text_completed_pages") or [])
+            for r in validated)):
+        return "模型读数缺少原件文字层佐证，需人工核实"
+    bounds=detection_issues(kind,validated,source.get("category"))
+    if bounds:
+        return bounds[0]
     # A signed receipt predating a rule fix can legitimately say "checked". Re-evaluate
     # current A18 on its immutable readings without rewriting the supplier's archive.
     if _spec(validated,[],[],"A18")["status"]!="checked":

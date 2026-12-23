@@ -102,6 +102,7 @@ def get_brief(db, database, review):
             status, retry_at = "ready", 0
         except AIUnavailable:
             status, text, retry_at = "unavailable", "", int(time.time()) + 120
+        db.execute("begin immediate")
         changed = db.execute("""update certification_ai_brief set state=?,text=?,retry_at=?
                                 where task_id=? and basis=? and lease=?""",
                              (status, text, retry_at, task, cache_basis, lease)).rowcount

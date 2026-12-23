@@ -176,15 +176,40 @@ function CasPage() {
     const url = '/api/cas?q='+encoded;
     setError(null); setBusy(true); setResult(null);
     try {
-      const [records,master] = await Promise.all([api(url,undefined,controller.signal),
+      const [preview,master] = await Promise.all([api(url+'&preview=1',undefined,controller.signal),
         api('/api/chemicals?q='+encoded,undefined,controller.signal)]);
-      if (!controller.signal.aborted) setResult({url, records:records.map(r => ({
+      if (!controller.signal.aborted) setResult({url, more:preview.more, exportLimit:preview.export_limit,
+        records:(preview.records ?? preview).map(r => ({
         ...r, source_revision:r.revision, history:Boolean(r.history),
       })), chemicals:master.chemicals});
     } catch (err) {
       if (!controller.signal.aborted) setError(err);
     } finally {
       if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  async function exportImpact() {
+    if (!result || busy) return;
+    const controller=new AbortController();
+    request.current=controller;
+    setError(null);setBusy(true);
+    try {
+      const response=await fetch(result.url+'&export=1',{signal:controller.signal});
+      if(!response.ok || !response.headers.get('Content-Type')?.includes('spreadsheetml.sheet')) {
+        const info=await response.json().catch(()=>({}));
+        throw new Error(info.error || '导出未完成，请稍后重试。');
+      }
+      const file=await response.blob();
+      if(controller.signal.aborted)return;
+      const url=URL.createObjectURL(file);
+      const link=document.createElement('a');
+      link.href=url;link.download='cas-impact.xlsx';
+      document.body.appendChild(link);link.click();link.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    } catch (err) {
+      if(!controller.signal.aborted)setError(err);
+    } finally {
+      if(!controller.signal.aborted)setBusy(false);
     }
   }
   function chooseChemicalFile(file) {
@@ -216,12 +241,13 @@ function CasPage() {
     <Panel title="化学物质影响范围"><form className="toolbar" onSubmit={search}>
       <Field label="CAS 号或物质名称" value={query} onChange={changeQuery} placeholder="例如 7439、铅或 Lead" list={options} required maxLength={200}/>
       <datalist id={options}>{data.chemicals.map(r => <option key={r.cas} value={r.cas}>{r.name}</option>)}</datalist>
-      <button disabled={busy || !query.trim()} type="submit">{busy ? '查询中…' : '查询'}</button>
-    </form><p className="hint">按 CAS 号或物质名称查询字典，以及成分涉及的材料、料号及项目。<Btn link onClick={()=>{setQuery('/');return search(null,'/')}}>查看其它（/）</Btn></p><ErrorText error={error}/>
+      <button disabled={busy || !query.trim()} type="submit">{busy && !result ? '查询中…' : '查询'}</button>
+    </form><p className="hint">输入至少两位 CAS 数字或物质名称，支持单个汉字，如铅。<Btn link onClick={()=>{setQuery('/');return search(null,'/')}}>查看其它（/）</Btn></p><ErrorText error={error}/>
     {result && <>
+      {result.more && <p role="status">当前仅预览 {result.records.length} 行。可缩小查询范围或下载完整清单，单次最多导出 {result.exportLimit} 行。</p>}
+      <Btn link disabled={busy} onClick={exportImpact}>{busy?'导出中…':'下载影响清单（Excel）'}</Btn>
       <Table rows={result.records} cols={['cas','substance','material','name','supplier','ppm','source_revision','current_revision','state','history','item','bom','project']}
         actions={r => <Btn link onClick={() => open('material',{material:r.material})}>材料档案</Btn>}/>
-      <a href={result.url+'&export=1'}>下载影响清单（Excel）</a>
     </>}</Panel>
     <Panel title="CAS 主数据">
       <div hidden={Boolean(result)}><CasCatalogBrowse key={catalogVersion}/></div>
@@ -502,8 +528,8 @@ function SuppliersPage() {
   const suppliers = rows=>rows.map(s => ({...s, supplier_code:s.code, synced_at:dateTime(s.synced_at)}));
   return <>
     <Actions names={['supplier_sync','contact']}/>
-    <Panel title="供应商主数据"><CatalogTable kind="suppliers" prepare={suppliers} cols={['supplier_code','name','address','source','synced_at']}/></Panel>
-    <Panel title="环保联系人"><SupplierContactDirectory/></Panel>
+    <Panel title="供应商主数据"><CatalogTable kind="suppliers" filters={{directory:'management'}} prepare={suppliers} cols={['supplier_code','name','address','source','synced_at']}/></Panel>
+    <Panel title="环保联系人"><SupplierContactDirectory management/></Panel>
   </>;
 }
 

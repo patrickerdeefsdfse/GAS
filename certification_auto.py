@@ -53,7 +53,7 @@ def run_materials(path, *, apply=False, cursor=None):
         db.rollback()
         for item in batch:
             try:
-                preview = review_material(db,item["id"])
+                preview = review_material(db,item["id"],release_preview=True)
                 db.rollback()
                 if apply and preview["status"] == "ELIGIBLE":
                     with db:

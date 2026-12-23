@@ -14,6 +14,8 @@ from report_comparison import compare_pdfs, ComparisonUnavailable
 
 ACTOR = "系统 · 上传扫码验真"
 _JOB = "select * from supplier_issuer_job where supplier=? and sha=?"
+PREVIEW_PER_SUPPLIER = 12
+PREVIEW_GLOBAL = 512
 
 
 def _now():
@@ -30,7 +32,23 @@ def _public(job):
     return dict(status=state,label=label,note=job["message"],checked_at=job["checked_at"])
 
 
-def _queue(db, supplier, sha):
+def _preview_full(db, supplier):
+    # The POST runs in the application's short write transaction. Bound the
+    # scan, and never count submitted reports or the permanent result history.
+    unbound = """select 1 from supplier_issuer_job j where j.state<>'COMPLETE'
+                 and not exists (select 1 from supplier_issuer_target t
+                                 where t.supplier=j.supplier and t.sha=j.sha)"""
+    return (one(db, unbound+" and j.supplier=? limit 1 offset ?", supplier, PREVIEW_PER_SUPPLIER-1)
+            or one(db, unbound+" limit 1 offset ?", PREVIEW_GLOBAL-1))
+
+
+def _queue(db, supplier, sha, *, preview=False):
+    if preview:
+        existing=one(db,_JOB,supplier,sha)
+        if existing:
+            return existing
+        if _preview_full(db,supplier):
+            return None
     now=_now().isoformat()
     db.execute("""insert into supplier_issuer_job(supplier,sha,state,created_at,available_at)
                values(?,?,'QUEUED',?,?) on conflict(supplier,sha) do nothing""",(supplier,sha,now,now))
@@ -45,7 +63,10 @@ def register(app):
             return jsonify(error="仅供应商可以核验本厂上传的原件。"),403
         if request.method=="POST":
             upload=staged_pdf(g.db,g.user["name"],request.get_json())
-            return jsonify(_public(_queue(g.db,supplier,upload["sha"])))
+            job=_queue(g.db,supplier,upload["sha"],preview=True)
+            if job is None:
+                return jsonify(error="预览核验繁忙，请稍后重试。可继续填报，提交后仍会自动核验。"),429,{"Retry-After":"60"}
+            return jsonify(_public(job))
         sha=request.args.get("sha","")
         job=one(g.db,_JOB,supplier,sha) if re.fullmatch("[0-9a-f]{64}",sha) else None
         if not job:
@@ -111,6 +132,27 @@ def _inspect(db,sha):
         return "UNAVAILABLE","暂时无法读取原件或完成机构比对，请稍后核对。","","",None,None
 
 
+def _next_job(db, now):
+    # The oldest eligible supplier goes next. Each completed attempt, including
+    # a delayed retry, moves that supplier behind all others already waiting.
+    # Persisted timestamps keep the order across workers and timer invocations.
+    return one(db, """with ready as (
+                select supplier,min(available_at) as waiting_since from supplier_issuer_job
+                where state<>'COMPLETE' and available_at<=? group by supplier
+            ), turn as (
+                select r.supplier from ready r join supplier_issuer_job h on h.supplier=r.supplier
+                group by r.supplier,r.waiting_since
+                having max(case when h.state='RUNNING' and h.available_at>? then 1 else 0 end)=0
+                order by case when max(h.checked_at)>r.waiting_since then max(h.checked_at)
+                              else r.waiting_since end,r.supplier limit 1
+            )
+            select j.supplier,j.sha,j.attempts from supplier_issuer_job j join turn on turn.supplier=j.supplier
+            where j.state<>'COMPLETE' and j.available_at<=?
+            order by case when exists (select 1 from supplier_issuer_target t
+                                      where t.supplier=j.supplier and t.sha=j.sha) then 0 else 1 end,
+                     j.available_at,j.created_at,j.sha limit 1""", now,now,now)
+
+
 def process(db,limit=4):
     # One short lease per job. No database transaction while decoding or contacting an issuer.
     done=0
@@ -118,17 +160,20 @@ def process(db,limit=4):
         now=_now()
         with db:
             db.execute("begin")
-            job=one(db,"""select supplier,sha,attempts from supplier_issuer_job
-                    where state<>'COMPLETE' and available_at<=? order by available_at limit 1""",now.isoformat())
+            job=_next_job(db,now.isoformat())
         if not job:
             break
         key=job["supplier"],job["sha"]
         attempt=job["attempts"]+1
         with db:
             db.execute("begin immediate")
+            now=_now()
             claimed=db.execute("""update supplier_issuer_job set state='RUNNING',attempts=?,available_at=?
-                            where supplier=? and sha=? and attempts=? and state<>'COMPLETE' and available_at<=?""",
-                        (attempt,(now+timedelta(minutes=8)).isoformat(),*key,attempt-1,now.isoformat()))
+                            where supplier=? and sha=? and attempts=? and state<>'COMPLETE' and available_at<=?
+                            and not exists (select 1 from supplier_issuer_job busy
+                                where busy.supplier=? and busy.state='RUNNING' and busy.available_at>?)""",
+                        (attempt,(now+timedelta(minutes=8)).isoformat(),*key,attempt-1,now.isoformat(),
+                         job["supplier"],now.isoformat()))
             if claimed.rowcount!=1:
                 continue
         outcome,message,issuer,digest,official,details=_inspect(db,job["sha"])

@@ -7,7 +7,8 @@ const contents=`
   import React from 'react';
   import {createRoot} from 'react-dom/client';
   import {Context} from './ui';
-  import {SupplierLanguage} from './SupplierLanguage';
+  import {SupplierLanguage,supplierText} from './SupplierLanguage';
+  window.translate=text=>supplierText('en',text);
   import MaterialPacket from './MaterialPacket';
   import SupplierReportDraft from './SupplierReportDraft';
   import './style.css';
@@ -75,6 +76,18 @@ const files=buildSync({stdin:{contents,loader:'jsx',resolveDir:path.resolve(__di
     await page.goto('https://offline.invalid/');
     await page.addStyleTag({content:files.find(f=>f.path.endsWith('.css')).text});
     await page.addScriptTag({content:files.find(f=>f.path.endsWith('.js')).text});
+    for(const message of [
+      'RoHS 报告自动识别支持 1 至 128 页，超出范围请对照原件填写。',
+      '识别队列繁忙，请稍后重试，仍可对照原件手动填写。','当前请求较多，请稍后再试。',
+      '预览核验繁忙，请稍后重试。可继续填报，提交后仍会自动核验。',
+      '成分行过长，请核对原件','疑似成分行未能可靠配对，请核对原件','成分章节含图片，请核对是否另有成分或含量',
+      '第 2 页：本页处理未完成，请重试。（共 3 页未完成）','第 2、5 页没有可用文字层，请查看原件。',
+      '整份报告等待识别','整份报告已处理，部分页面待核对','重新获取识别进度',
+    ]){
+      const translated=await page.evaluate(text=>window.translate(text),message);
+      assert.doesNotMatch(translated,/[\u3400-\u9fff]/);
+      assert.deepEqual(translated.match(/\d+/g),message.match(/\d+/g));
+    }
     const field=key=>page.locator('[data-entry="'+key+'"]');
     const upload=(kind,name)=>field(kind+'-file').setInputFiles({name,mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n')});
     const panel=page.locator('[id$="-report-TEST"] .report-draft');

@@ -529,6 +529,34 @@ export const flowEnglish = {
   "读取原件时出现异常，请重新取得 PDF 或稍后重试。": "Reading the original failed. Obtain a new PDF or try again later.",
   "页面读取服务暂时不可用，请稍后重试。": "The page reader is unavailable. Try again later.",
   "本页处理未完成，请重试。": "The page could not be processed. Try again.",
+  "识别队列繁忙，请稍后重试，仍可对照原件手动填写。": "The report reader is busy. Try again later or enter the values manually from the original.",
+  "当前请求较多，请稍后再试。": "The service is busy. Try again shortly.",
+  "预览核验繁忙，请稍后重试。可继续填报，提交后仍会自动核验。": "Preview checks are busy. Try again later or continue filling in the form. Your report will still be checked automatically after submission.",
+  "原件已变更，请重新读取。": "The original has changed. Read it again.",
+  "同一报告的总页数不一致，请重新识别": "The page counts for this report differ. Read the report again.",
+  "原件设置了文字提取限制。可向出具方获取允许提取文字的版本，或对照原件填写。": "This PDF restricts text extraction. Request a version that allows extraction or enter the values manually from the original.",
+  "原件限制复制文字，允许按页打印，可使用模型补读报告页。": "The PDF restricts copying but allows printing. You can use AI to read individual pages.",
+  "页面生成预览超时。": "The page preview timed out.",
+  "这一页无法生成可读的预览图。": "A readable preview could not be created for this page.",
+  "所选页码超出可读取的报告范围。": "The selected page is outside the readable range.",
+  "报告页面正在准备中，请稍后重试": "The report pages are being prepared. Try again shortly.",
+  "报告补读返回了无效字段": "The report reader returned invalid fields.",
+  "报告补读返回格式无效": "The report reader returned an invalid response.",
+  "请提供报告识别参数": "Specify the report reading options.",
+  "报告识别参数格式无效": "The report reading options have an invalid format.",
+  "报告识别参数无效": "The report reading options are invalid.",
+  "报告读取方式无效": "Choose a valid reading mode.",
+  "请确认所选原件页用于模型补读": "Confirm that AI may read the selected page of the original.",
+  "请重新选择报告原件": "Select the original report again.",
+  "成分行过长，请核对原件": "This composition row is too long to read. Check the original.",
+  "疑似成分行未能可靠配对，请核对原件": "The ingredient and its concentration could not be reliably matched. Check the original.",
+  "成分章节含图片，请核对是否另有成分或含量": "Check the images in the composition section for additional ingredients or concentrations.",
+  "含量缺失或单位、范围未能确认": "The concentration is missing or its unit or range is unclear.",
+  "物质名称在原件中未披露或未识别": "The substance name was undisclosed or could not be read.",
+  "同一行有多个 CAS 号，未自动配对，请对照原件": "This row contains multiple CAS numbers. Match each one manually against the original.",
+  "识别到的 CAS 校验位无效，请核对原件": "The CAS check digit is invalid. Check the original.",
+  "成分行达到显示上限，请核对完整原件。": "The row display limit has been reached. Check the full original.",
+  "未可靠识别到成分行，请对照成分章节人工补充；空白不代表未检出。": "No ingredient rows could be verified. Enter them from the composition section. A blank value does not mean ND.",
   "当前未记录设备类别，已超过清单中最早的适用期限": "Equipment category unknown; the earliest listed expiry date has passed",
   "材料类别不适用": "Not applicable to this material category",
   "条款已到期": "Exemption expired",
@@ -540,6 +568,12 @@ export const flowEnglish = {
 export function translateFlowMessage(value, t) {
   if (typeof value !== 'string') return value;
   let match;
+  if ((match=/^RoHS 报告自动识别支持 1 至 (\d+) 页，超出范围请对照原件填写。$/.exec(value)))
+    return 'Automatic reading supports RoHS reports of 1 to '+match[1]+' pages. For other reports, enter the values manually from the original.';
+  if ((match=/^第 (\d+) 页：(.+?)(?:（共 (\d+) 页未完成）)?$/.exec(value)))
+    return 'Page '+match[1]+'. '+t(match[2])+(match[3]?' A total of '+match[3]+' pages could not be read.':'');
+  if ((match=/^(?:(.+) )?第 (\d+(?:、\d+)*) 页(?:没有可用文字层，请查看原件|无可读文字，请打开原件人工核对|无可读文字，无法从文字层提取成分表。请打开原件人工核对)。(?: (.+))?$/.exec(value)))
+    return (match[1]?t(match[1])+' ':'')+'No readable text on '+(match[2].includes('、')?'pages ':'page ')+match[2].replaceAll('、',', ')+'. Check the original.'+(match[3]?' '+t(match[3]):'');
   if ((match=/^退出登录未完成。([\s\S]+)$/.exec(value)))return t('退出登录未完成。')+' '+t(match[1]);
   if ((match=/^(SVHC-\d+) 用途备注$/.exec(value)))return match[1]+' use notes';
   if ((match=/^系统自动通过。关联的 (\d+) 种均质材料均已通过，(\d+) 份检测报告验真及原件识别核对通过，A18 判定符合，无需豁免。$/.exec(value)))

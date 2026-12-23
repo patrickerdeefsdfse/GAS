@@ -63,7 +63,9 @@ def export_supplier_directory(db, query):
             all(isinstance(v,str) and len(v)<=4096 and "\x00" not in v for v in query.values()),
             "供应商导出条件无效，请重新筛选")
     require(query.get("active","") in ("","1","0"),"供应商状态无效")
-    records=page(db,"suppliers",query,manage=True,export=True)
+    # The management export defaults to the business directory, even for clients
+    # omitting the selector. Explicit legacy ERP reconciliation retains its scope.
+    records=page(db,"suppliers",{"directory":"management",**query},manage=True,export=True)
     book=Workbook(write_only=True)
     book.properties.creator="麦格米特"
     sheet=book.create_sheet("供应商管理")

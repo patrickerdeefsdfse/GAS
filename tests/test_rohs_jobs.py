@@ -91,6 +91,32 @@ class RohsJobs(WorkbenchCase):
             self.assertNotEqual(first["id"],replies[0]["id"])
             self.assertEqual(rohs_jobs.current(self.database,"owner",digest),replies[0])
 
+    def test_budget_is_shared_across_accounts_without_exposing_their_job(self):
+        def enqueue(owner,raw,tenant,count=3):
+            return rohs_jobs.start(self.database,owner,raw,dict(source_sha=sha256(raw).hexdigest(),
+                page_count=count),"req",tenant=tenant)
+        with patch("rohs_jobs.wake"),patch("rohs_jobs.MAX_TENANT_JOBS",2):
+            first=enqueue("alice",b"a","A")
+            self.assertEqual(first["id"],enqueue("alice",b"a","A")["id"])
+            enqueue("bob",b"b","A")
+            with self.assertRaises(rohs_jobs.QueueBusy):
+                enqueue("dave",b"c","A")
+            other=enqueue("carol",b"d","B")
+            self.assertIsNone(rohs_jobs.status(self.database,"bob",first["id"]))
+            store=rohs_jobs.queue_path(self.database)
+            with rohs_jobs.connection(store) as db:
+                self.assertEqual(rohs_jobs._claim(db)[0]["id"],first["id"])
+            with rohs_jobs.connection(store) as db:
+                self.assertEqual(rohs_jobs._claim(db)[0]["id"],other["id"])
+            with rohs_jobs.connection(store) as db:
+                self.assertIsNone(rohs_jobs._claim(db))
+            with self.assertRaises(rohs_jobs.QueueBusy):
+                enqueue("alice",b"too-many","C",129)
+            with patch("rohs_jobs.MAX_QUEUE_BYTES",1),self.assertRaises(rohs_jobs.QueueBusy):
+                enqueue("alice",b"full","C")
+            with patch("rohs_jobs.TENANT_HOURLY_PAGES",4),self.assertRaises(rohs_jobs.QueueBusy):
+                enqueue("carol",b"bigger","B")
+
     def test_upgrade_legacy_queue_preserves_pending_read_and_cache_identity(self):
         store=rohs_jobs.queue_path(self.database)
         raw=self.pdf()

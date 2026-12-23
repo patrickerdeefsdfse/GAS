@@ -1,9 +1,11 @@
 """Verify protocol negotiation and public projections against the real workflow database."""
 import json
 from contextlib import closing
+from unittest.mock import patch
 
 from test_workflows import WorkbenchCase, ITEM, MATERIAL, ORDER, RELATION, SUPPLIER
-from core import connect, one
+from core import ReportChecks, connect, one
+from files import stored_file_bytes
 from mcp_platform import SUPPORTED_VERSIONS, catalogue, dispatch
 
 
@@ -87,3 +89,27 @@ class McpWorkflowTests(WorkbenchCase):
             for bad in ({}, {"task_id":True}, {"task_id":-1}, {"task_id":1,"extra":"no"}):
                 self.call(db, "env_task_status", bad, success=False)
             self.call(db, "env_material_status", {"material": "missing"}, success=False)
+
+    def test_erp_projection_ignores_fixtures(self):
+        self.make_order()
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into qa_fixture_source(item,supplier) values(?,?)",(ITEM,SUPPLIER))
+            self.assertEqual(self.call(db,"env_certification_status",RELATION)["sources"],[])
+
+    def test_original_checks_are_reused_by_digest_only_for_one_read(self):
+        self.setup_material()
+        self.publish()
+        with closing(connect(self.database)) as db,db:
+            eid = one(db,"select id from evidence where material=? limit 1",MATERIAL)["id"]
+            second = db.execute("""insert into evidence(material,revision,kind,number,sha,data)
+                                   select material,revision,kind,'COPY',sha,data from evidence where id=?""",(eid,)).lastrowid
+            with patch("core.stored_file_bytes",wraps=stored_file_bytes) as verify:
+                checks=ReportChecks()
+                checks.verify(db,eid)
+                checks.verify(db,second)
+                self.assertEqual(verify.call_count,1)
+                ReportChecks().verify(db,eid)
+                self.assertEqual(verify.call_count,2)
+                db.execute("update evidence set data=? where id=?",(b"changed",second))
+                with self.assertRaises(ValueError):
+                    checks.verify(db,second)

@@ -4,13 +4,16 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from contextlib import closing
 from datetime import datetime, timezone
 
 from flask import Response, g, jsonify, request, session
 
 from core import audit, connect, one
+from iam_auth import _external_origin, active_employee
 from mcp_platform import SUPPORTED_VERSIONS, TOOLS, catalogue, dispatch
 from monitoring import MCP_AUDIT_ACTION, request_id
 
@@ -20,7 +23,37 @@ TTL = 30 * 24 * 3600
 
 
 def _public_origin():
-    return os.environ.get("ENV_IAM_PUBLIC_ORIGIN", "").strip().rstrip("/") or ORIGIN
+    configured = os.environ.get("ENV_IAM_PUBLIC_ORIGIN", "").strip().rstrip("/") or ORIGIN
+    employee = ORIGIN + ":7443"
+    if configured in (ORIGIN, ORIGIN + ":443") and (
+            os.environ.get("ENV_GPM_SPLIT_PORTS") == "1" or _external_origin() == "single:" + employee):
+        return employee
+    return configured
+
+
+class _RequestBudget:
+    """Worker-local token buckets. Never retain credentials or create an entry per invalid token."""
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._buckets = OrderedDict()
+
+    def allow(self, key, per_minute):
+        with self._lock:
+            now = time.monotonic()
+            while self._buckets and next(iter(self._buckets.values()))[0] <= now - 60:
+                self._buckets.popitem(last=False)
+            if key not in self._buckets and len(self._buckets) >= 8192:
+                return False
+            last, left = self._buckets.get(key, (now, per_minute))
+            left = min(per_minute, left + (now-last)*per_minute/60)
+            allowed = left >= 1
+            self._buckets[key] = (now, left - int(allowed))
+            self._buckets.move_to_end(key)
+            return allowed
+
+
+def _limited():
+    return jsonify(error="MCP 请求较多，请稍后再试"),429,{"Retry-After":"5"}
 
 
 def _dsh_patch(endpoint):
@@ -54,6 +87,11 @@ def credential_info(db, name):
 
 
 def register_mcp(app, database):
+    budget = _RequestBudget()
+    app.config.setdefault("MCP_PER_IP_MINUTE", 300)
+    app.config.setdefault("MCP_PER_EMPLOYEE_MINUTE", 60)
+    app.config.setdefault("MCP_CERT_PER_EMPLOYEE_MINUTE", 12)
+
     @app.get("/api/mcp/platform")
     def mcp_catalog():
         if not iam_employee(g.user):
@@ -86,6 +124,8 @@ def register_mcp(app, database):
 
     @app.route("/mcp",methods=["GET","POST"],provide_automatic_options=False)
     def mcp_rpc():
+        if not budget.allow(("peer", request.remote_addr or "unknown"), app.config["MCP_PER_IP_MINUTE"]):
+            return _limited()
         if "Origin" in request.headers and request.headers["Origin"] != _public_origin():
             return jsonify(error="来源无效"),403
         if request.query_string:
@@ -99,9 +139,12 @@ def register_mcp(app, database):
             user=one(g.db,"""select a.name,a.role,a.supplier from mcp_employee_credential k join account a on k.name=a.name
                             where k.digest=? and k.expires_epoch>? and k.account_version=a.credential_version
                             and a.enabled=1 and a.role in ('reviewer','reader') and a.supplier=''""",digest,int(time.time()))
-        if not user or not user["name"].startswith("iam:"):
+        if (not user or not user["name"].startswith("iam:")
+                or not active_employee(g.db, user["name"], include_legacy=True)):
             return jsonify(error="个人 MCP 凭据无效、已撤销或已过期"),401,{"WWW-Authenticate":'Bearer realm="gas-mcp"'}
         g.user=user
+        if not budget.allow(("employee", user["name"]), app.config["MCP_PER_EMPLOYEE_MINUTE"]):
+            return _limited()
         if request.method != "POST":
             return Response(status=405,headers={"Allow":"POST"})
         version=request.headers.get("MCP-Protocol-Version")
@@ -118,13 +161,17 @@ def register_mcp(app, database):
             payload=json.loads(raw.decode("utf-8"))
         except (ValueError,RecursionError):
             return jsonify({"jsonrpc":"2.0","id":None,"error":{"code":-32700,"message":"无效的 JSON 消息"}}),400
-        result,status=dispatch(g.db,user,payload)
-        g.mcp_rpc_failed = bool(result and ("error" in result or result.get("result",{}).get("isError")))
         if isinstance(payload,dict) and payload.get("method")=="tools/call" and isinstance(payload.get("params"),dict):
             name=payload["params"].get("name")
             if isinstance(name,str) and name in TOOLS:
-                g.mcp_activity={"tool":name,"success":bool(result and "result" in result and not g.mcp_rpc_failed),
-                                "request_id":request_id()}
+                g.mcp_activity={"tool":name,"success":False,"request_id":request_id()}
+                if name == "env_certification_status" and not budget.allow(
+                        ("certificate", user["name"]), app.config["MCP_CERT_PER_EMPLOYEE_MINUTE"]):
+                    return _limited()
+        result,status=dispatch(g.db,user,payload,activity=getattr(g,"mcp_activity",None))
+        g.mcp_rpc_failed = bool(result and ("error" in result or result.get("result",{}).get("isError")))
+        if hasattr(g,"mcp_activity"):
+            g.mcp_activity["success"]=bool(result and "result" in result and not g.mcp_rpc_failed)
         return (jsonify(result),status) if result is not None else Response(status=status)
 
 

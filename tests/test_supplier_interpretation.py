@@ -74,7 +74,8 @@ class SupplierReadingTests(WorkbenchCase):
     def test_signed_page_supplement_recalculates_reach_and_preserves_sample_boundaries(self):
         digest="a"*64
         def reading(key,value,page,sample="S1",sha=digest):
-            draft=dict(source_sha=sha,samples=[sample] if sample else [],records=[dict(key=key,sample=sample,
+            draft=dict(source_sha=sha,read_source="vision",page_count=3,model_completed_pages=[page],
+                       samples=[sample] if sample else [],records=[dict(key=key,sample=sample,
                        value=value,raw=str(value),unit="ppm",page=page,issue="",mdl_raw="1",limit_raw="")])
             attach(draft,"REACH",self.app.secret_key)
             return next(iter(draft["interpretations"].values()))
@@ -86,6 +87,9 @@ class SupplierReadingTests(WorkbenchCase):
         for prior,count in [(None,1),(original,2)]:
             merged=merge(prior,addition)
             summary=json.loads(merged["interpretations"]["S1"]["data"])
+            self.assertFalse(summary["whole_report"])
+            self.assertEqual(summary["completed_pages"],[2] if prior is None else [1,2])
+            self.assertEqual(summary["unread_pages"],[1,3] if prior is None else [3])
             self.assertEqual(len(summary["readings"]),count)
             self.assertEqual(summary["preliminary"]["status"],"fail")
             self.assertEqual([(r["key"],r["page"]) for r in summary["preliminary"]["reasons"]
@@ -129,6 +133,36 @@ class SupplierReadingTests(WorkbenchCase):
 
 
 class SupplierVerdictTests(TestCase):
+    def test_signed_whole_report_requires_known_page_count_and_all_successful_pages(self):
+        for change,complete,unread,whole in (
+                (dict(text_completed_pages=[1,2,3]),[1,2,3],[],True),
+                (dict(text_completed_pages=[1,3]),[1,3],[2],False),
+                (dict(text_completed_pages=[1,2,3],model_completed_pages=[2]),[2],[1,3],False),
+                (dict(model_completed_pages=[1,2,3],model_failed_pages=[2]),[1,3],[2],False),
+                (dict(model_completed_pages=[1,2,3]),[1,2,3],[],True),
+                (dict(read_source="vision",page_count=1,model_completed_pages=[1]),[1],[],False),
+                (dict(model_pages=[1,2]),[],[1,2,3],False),
+                (dict(page_count=None),[],[],False)):
+            with self.subTest(change=change):
+                data=dict(source_sha="a"*64,page_count=3)
+                data.update(change)
+                attach(data,"TEST",b"qa")
+                signed=json.loads(data["interpretations"][""]["data"])
+                self.assertEqual((signed["completed_pages"],signed["unread_pages"],signed["whole_report"]),
+                                 (complete,unread,whole))
+
+    def test_nd_mass_bounds_include_category_packaging_and_fluorine(self):
+        from supplier_interpretation import detection_issues
+        def nd(key,mdl):
+            return dict(key=key,raw="N.D.",value="ND",unit="ppm",mdl_raw=mdl,limit_raw="1000")
+        self.assertTrue(detection_issues("TEST",[nd("Cd","10")],"塑胶"))
+        self.assertFalse(detection_issues("TEST",[nd("Cd","10")],"金属"))
+        self.assertTrue(detection_issues("TEST",[nd("Cd","1 µg/cm²")],"金属"))
+        bundle=[nd("Cd","3"),nd("Cr6+","20"),nd("Hg","10"),nd("Pb","18")]
+        self.assertIn("包装",detection_issues("TEST",bundle,"塑胶")[0])
+        self.assertTrue(detection_issues("HALOGEN",[nd("F","60")]))
+        self.assertFalse(detection_issues("HALOGEN",[nd("F","2")]))
+
     def test_plain_nd_and_qualified_results_are_distinct_from_company_scope_checks(self):
         def limits(key,cas):
             return [{"number":4,"scope":"电池","ppm":40,"limit_text":"40 ppm","kind":"numeric","reference":"4.1"},
@@ -140,7 +174,7 @@ class SupplierVerdictTests(TestCase):
             source=json.loads(result["interpretations"][""]["data"])
             self.assertEqual(source["preliminary"]["status"],"pass")
             self.assertEqual([h["type"] for h in source["spec_check"]["hits"]],["pending_scope"])
-            for raw,bound,expected in [("N.D.","1000","pass"),("N.D.","","pass"),("<LOQ","1100","pending"),
+            for raw,bound,expected in [("N.D.","1000","pending"),("N.D.","","pass"),("<LOQ","1100","pending"),
                                        ("<MDL","1000","pending"),("<LOQ","5","pass"),("<LOQ","","pending")]:
                 with self.subTest(raw=raw, bound=bound):
                     result["records"][1].update(raw=raw,mdl_raw=bound)

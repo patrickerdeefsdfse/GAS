@@ -126,6 +126,16 @@ class MESInspectionTransport(unittest.TestCase):
                 filters=[dict(field="receive_date",operator="between",value=[str(self.day),str(tomorrow)])],
                 page=page,page_size=2))
 
+    def test_small_midnight_spill_is_counted_for_pagination_but_not_imported(self):
+        batch=[inspection(self.day,str(i),50) for i in range(49)]
+        batch.insert(0,inspection(self.day+timedelta(days=1),"next",50))
+        self.http.return_value.getresponse.return_value=self.response(batch)
+        with patch("mineral_iqc._MES_PAGE",50):
+            answer=iqc.fetch(self.day)
+        self.assertEqual(answer["adjacent_excluded"],1)
+        self.assertEqual(len(iqc.records(answer)),49)
+        self.assertTrue(all(row["送检时间"].startswith(str(self.day)) for row in iqc.records(answer)))
+
     def test_receipt_without_manufacturer_field_does_not_break_the_page(self):
         row = inspection(self.day,"A",2)
         del row["厂家"]

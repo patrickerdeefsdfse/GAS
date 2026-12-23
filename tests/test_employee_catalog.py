@@ -129,7 +129,7 @@ class EmployeeCatalogTest(DatabaseCase):
             account(db,"read",secrets.token_urlsafe(24),"reader","")
             companies=[(f"051{i:03}",f"示例Alpha%_厂{i}") for i in range(22)]
             companies+=[("051022","示例Alpha%_厂待核实"),("051023","示例Alpha%_厂未登记"),
-                        ("311111","示例Alpha%_厂间采"),("911111","示例Alpha%_厂费用"),("001111","示例Alpha%_厂个人")]
+                        ("311111","示例Alpha%_厂间采"),("911111","示例Alpha%_厂费用"),("001111","王小明")]
             db.executemany("insert into supplier_master(code,name,address,source,synced_at,active) values(?,?,'','ERP','',1)",companies)
             db.executemany("insert into contact(supplier,name,email,job) values(?,?,?,'质量')",
                            [(code,"示例联系人"+code,code+"@example.invalid") for code,_ in companies if code not in ("051022","051023")])
@@ -149,7 +149,7 @@ class EmployeeCatalogTest(DatabaseCase):
         missing=get("未登记").json
         self.assertEqual(missing["total"],0)
         self.assertEqual(missing["supplier_choices"],[dict(code="051023",name="示例Alpha%_厂未登记")])
-        for term in ("停用厂","示例联系人","间采","费用","个人","alpha%ZZ"):
+        for term in ("停用厂","示例联系人","间采","费用","王小明","alpha%ZZ"):
             self.assertEqual(get(term).json["supplier_choices"],[])
         self.assertEqual(get("示例",scope="demo").json["supplier_choices"],[])
         self.assertEqual(get("示例",scope="demo").json["total"],0)

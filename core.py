@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
 from pathlib import Path
-from files import evidence_bytes
+from files import evidence_bytes, stored_file_bytes
 from reports import effective_expiry, rohs_not_detected, test_key
 from a18_policy import CONTROLLED_VERSIONS, applies_to as controlled_rule_applies
 from a17_bounds import cr6_nd_unit, resolve_a17_nd
@@ -608,6 +608,22 @@ def coverage_gaps(rules, material_class, details, customer=COMPANY, path=None, *
     return gaps
 
 
+class ReportChecks(dict):
+    """One read transaction only. Distinct rows can refer to the same archived PDF."""
+    def __init__(self):
+        super().__init__()
+        self._verified_files = set()
+
+    def verify(self, db, eid):
+        row = one(db, "select sha from evidence where id=? and coalesce(length(data),0)=0", eid)
+        if not row:
+            # Legacy inline bytes are independent of any archive with the same name.
+            evidence_bytes(db, eid)
+        elif row["sha"] not in self._verified_files:
+            stored_file_bytes(db, row["sha"])
+            self._verified_files.add(row["sha"])
+
+
 def checked_reports(db, mid, rev, checked, *, review_supplemental=False):
     available = {}
     issues = []
@@ -632,7 +648,10 @@ def checked_reports(db, mid, rev, checked, *, review_supplemental=False):
         eid = report["id"]
         if eid not in checked:
             try:
-                evidence_bytes(db,eid)
+                if isinstance(checked, ReportChecks):
+                    checked.verify(db, eid)
+                else:
+                    evidence_bytes(db,eid)
                 checked[eid] = None
             except (ValueError, OSError):
                 checked[eid] = f"{mid}：{kind} 报告 {report['number']} 原件缺失、不可读或摘要不一致"

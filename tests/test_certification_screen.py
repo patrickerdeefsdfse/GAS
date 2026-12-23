@@ -25,6 +25,7 @@ class CertificationScreenTests(WorkbenchCase):
                    (self.report, "测试检测机构", "合格"))
         fields = dict(number=row["number"], issued=row["issued"], issuer="测试检测机构", sample_name="TEST-ALLOY")
         summary = dict(version="1.5", source_sha=row["sha"], kind="TEST", sample="", available_samples=[],
+                       page_count=2,completed_pages=[1,2],whole_report=True,unread_pages=[],
                        fields={key:dict(value=value, page=1) for key,value in fields.items()},
                        spec_check=dict(standard="A18", source_sha=a18_policy.SHA256, status="checked", hits=[]),
                        preliminary=dict(status="pass", reasons=[]),
@@ -82,6 +83,10 @@ class CertificationScreenTests(WorkbenchCase):
             self.bind_issuer(db)
             for patch in (
                 dict(source_sha="stale"), dict(unread_pages=[1]),
+                dict(whole_report=False),dict(page_count=None),dict(completed_pages=[1]),dict(completed_pages=[1,1]),
+                dict(page_count=1,completed_pages=[1]),
+                dict(readings=[dict(row,read_source="MODEL") for row in summary["readings"]]),
+                dict(readings=[dict(row,mdl_raw="80 ppm") if row["key"]=="Cd" else row for row in summary["readings"]]),
                 dict(preliminary=dict(status="pending", reasons=[dict(reason="unverified_bound", key="Hg")])),
                 dict(readings=summary["readings"][:-1]),
                 dict(readings=[dict(row, value=1) if row["key"] == "Pb" else row for row in summary["readings"]]),

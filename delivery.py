@@ -52,10 +52,20 @@ def supplemental_rows(assays, evidence):
                    source["number"],source["filename"],source["path"],source["sha256"],assay["issued"],assay["expires"]]
 
 
-def impact(db, query):
-    require(isinstance(query, str) and len(query) <= 400, "请输入 1 至 200 字的物质名称、别名或 CAS 内容")
+IMPACT_PREVIEW_ROWS = 500
+IMPACT_EXPORT_ROWS = 20000
+IMPACT_QUERY_HINT = "请至少输入两个字母、数字或汉字，也可以输入单个汉字如铅，或用 / 查看其它成分。"
+
+
+def impact(db, query, *, export=False, preview=False):
+    require(isinstance(query, str) and len(query) <= 400, "物质名称、别名或 CAS 查询内容不能超过 200 字。")
     term = unicodedata.normalize("NFKC", query).casefold().strip()
-    require(0 < len(term) <= 200 and term.isprintable(), "请输入 1 至 200 字的物质名称、别名或 CAS 内容")
+    require(len(term) <= 200 and term.isprintable() and (term == "/" or re.fullmatch(r"[\u3400-\u9fff]", term)
+            or sum(c.isalnum() for c in term) >= 2), IMPACT_QUERY_HINT)
+    # Preserve the original array contract for integrations. New UI requests
+    # explicitly opt in to previews with a flag indicating further matches.
+    preview = preview and not export
+    limit = IMPACT_EXPORT_ROWS if export else IMPACT_PREVIEW_ROWS if preview else 1000
     # Normalize in Python so SQLite and PostgreSQL agree on full-width text and Unicode casefold.
     # Substring matching treats %, _ and backslash literally; user input never becomes SQL syntax.
     matches = {}
@@ -82,11 +92,17 @@ def impact(db, query):
                 match["by"].add(field)
                 match["terms"].add(value)
     found = []
-    chemical_ids = sorted(set(matches)|({"/"} if other_names else set()))
+    chemical_ids = sorted(matches)
     # Batch the joined lookup, rather than running one query per substance/material.
     # Keep within the traditional SQLite parameter limit without a database-specific extension.
-    for start in range(0, len(chemical_ids), 500):
-        batch = chemical_ids[start:start + 500]
+    # Filter other substances before the LIMIT, so an unrelated "/" row cannot
+    # crowd out the exact names found above. Use disjoint batches with one budget.
+    targets = [("c.cas", chemical_ids)]
+    if other_names and "/" not in matches:
+        targets.append(("ol.name", sorted(other_names)))
+    for column, batch in ((column, values[i:i+500]) for column, values in targets for i in range(0, len(values), 500)):
+        if len(found) > limit:
+            break
         placeholders = ",".join("?" for _ in batch)
         found.extend(rows(db,"""select distinct c.cas,m.id material,m.name,m.supplier,m.state,coalesce(ol.ppm,c.ppm) as ppm,
              ol.name as other_name,ol.line_no,
@@ -95,7 +111,7 @@ def impact(db, query):
              left join composition_other_line ol on ol.material=c.material and ol.revision=c.revision and ol.cas=c.cas
              join material m on m.id=c.material
              left join link l on l.material=m.id left join bom b on b.item=l.item
-             where m.state<>'DELETED' and c.cas in (""" + placeholders + """) and (
+             where m.state<>'DELETED' and """ + column + """ in (""" + placeholders + """) and (
                c.revision=m.revision or (
                  m.state<>'PUBLISHED' and c.revision=coalesce((
                    select max(h.revision) from material_revision h where h.material=m.id and h.revision<m.revision),m.revision-1)
@@ -105,9 +121,13 @@ def impact(db, query):
                                   where n.material=m.id and n.revision=m.revision and n.cas=c.cas
                                   and (n.cas<>'/' or coalesce(nol.name,'')=coalesce(ol.name,'')))
                )
-             )""", *batch))
+             ) order by material,l.item,b.project,b.bom,c.cas,ol.line_no limit ?""", *batch, limit + 1 - len(found)))
+    more = len(found) > limit
+    if more and not preview:
+        require(False, f"影响清单超过 {limit} 行，请缩小查询范围后再导出。" if export
+                else f"影响清单超过 {limit} 行，请缩小查询范围或导出 Excel。")
     results=[]
-    for record in found:
+    for record in found[:limit]:
         matched=matches.get(record["cas"])
         if not matched and record["other_name"] not in other_names:
             continue
@@ -119,8 +139,9 @@ def impact(db, query):
         record["composition_source"] = "previous_revision_fallback" if record["history"] else "current_revision"
         record["history_note"] = "修订尚未发布，当前修订未填写此物质，展示上一修订成分供追溯；不代表当前已认证。" if record["history"] else None
         results.append(record)
-    return sorted(results, key=lambda record: (record["material"] or "",record["item"] or "",record["project"] or "",
-                                               record["bom"] or "",record["cas"],record["line_no"] or 0))
+    results.sort(key=lambda record: (record["material"] or "",record["item"] or "",record["project"] or "",
+                                     record["bom"] or "",record["cas"],record["line_no"] or 0))
+    return {"records": results, "more": more, "export_limit": IMPACT_EXPORT_ROWS} if preview else results
 
 
 def item_export(db, item):
@@ -419,7 +440,9 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                             return summary,None
                         ref["path"]=None
                     else:
-                        ref["path"] = write_file(ref["path"], original)
+                        ref["path"] = (files.original(prefix + ref["path"], ref["sha256"], len(original), eid)
+                                       if files is not None else write_file(ref["path"], original))
+                        del original
                 manifest.append(dict(customer=customer,version=version,folder=folder,
                                      generated_at=datetime.now(timezone.utc).isoformat(),
                                      reports=[evidence[eid] for eid in sorted(evidence)]))

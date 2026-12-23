@@ -62,6 +62,7 @@ class MaterialAutoTests(WorkbenchCase):
             fields = dict(number=row["number"], issued=today, issuer="Synthetic Labs", sample_name="Copper",
                           sample_model="CU101", supplier_name="Demo Metals", conclusion="Pass")
             self.summary = dict(version="1.5", source_sha=row["sha"], kind="TEST", sample="", available_samples=[],
+                page_count=1,completed_pages=[1],whole_report=True,unread_pages=[],
                 fields={key:dict(value=value,page=1) for key,value in fields.items()},
                 spec_check=dict(standard="A18", source_sha=a18_policy.SHA256, status="checked", hits=[]),
                 preliminary=dict(status="pass", reasons=[]),
@@ -270,6 +271,8 @@ class MaterialAutoTests(WorkbenchCase):
         with closing(connect(self.database)) as db, db:
             s = self.summary
             for update in (dict(source_sha="stale"),dict(unread_pages=[1]),
+                           dict(whole_report=False),dict(completed_pages=[]),
+                           dict(readings=[dict(r,read_source="MODEL") for r in s["readings"]]),
                         dict(readings=s["readings"][:-1]),
                         dict(fields={k:v for k,v in s["fields"].items() if k!="conclusion"}),
                         dict(readings=[dict(r,value=5000) if r["key"]=="Pb" else r for r in s["readings"]]),

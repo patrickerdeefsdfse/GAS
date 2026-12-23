@@ -884,9 +884,13 @@ def create_survey(db, data, actor):
     require(isinstance(suppliers, list) and suppliers and
             all(isinstance(code, str) and code for code in suppliers), "请选择有效供应商")
     suppliers = list(dict.fromkeys(suppliers))
-    active = {row["code"] for row in rows(db, "select code from supplier_master where active=1")}
+    from erp_catalog import business_supplier_filter
+    # An internal test recipient may only be selected by itself, never alongside real firms.
+    single_test = len(suppliers)==1 and suppliers[0].upper().startswith("QA-")
+    rule = business_supplier_filter("s", db, include_test=single_test)
+    active = {row["code"] for row in rows(db, f"select s.code from supplier_master s where {rule}")}
     for code in suppliers:
-        require(code in active, f"供应商 {code} 无效或已停用")
+        require(code in active, f"供应商 {code} 无效或已停用，或不在业务供应商名录内，请重新选择")
     batch_id = db.execute("insert into survey_batch(title,prompt,due,created_at,author) values(?,?,?,?,?)",
                           (title, prompt, due, utc_now(), actor)).lastrowid
     for filename, sha, content in attachment_uploads(data.get("new_attachments", []), "调查"):

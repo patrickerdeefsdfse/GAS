@@ -9,6 +9,18 @@ from msds_review import _extract, all_pages_without_text, read_msds
 
 
 class MsdsExtractionTest(unittest.TestCase):
+    def test_late_hazard_column_and_unparsed_ingredients_are_visible_to_reviewers(self):
+        rows=_extract([(1,"""3. Composition/information on ingredients
+Chemical name    Content (wt %)    CAS No.    Hazards
+Copper           90%               7440-50-8   H410
+Other            10%               Unknown     H360
+Resin            EC 200-123-1      Proprietary
+4. First aid measures""")], image_pages={1})
+        self.assertEqual((rows[0]["cas"],rows[0]["content"]),("7440-50-8","90%"))
+        self.assertEqual(len(rows),4)
+        self.assertTrue(all(row["issues"] for row in rows[1:]))
+        self.assertIn("图片",rows[-1]["issues"][0])
+
     def test_bilingual_concentration_before_cas_is_not_a_single_fixed_value(self):
         rows=_extract([(1,"""3. 成分/组成信息 COMPOSITION / INFORMATION ON INGREDIENTS
                成份名称                含量

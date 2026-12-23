@@ -16,7 +16,7 @@ const fs=require('node:fs');
       page.on('pageerror',err=>errors.push(err.message));
       await page.goto(base+'?page='+encodeURIComponent('供应商管理'));
       const panel=page.locator('section.panel').filter({hasText:'供应商账号与主数据'}).first();
-      const table=panel.locator('table.workbench-table').first();
+      const table=panel.locator('table.workbench-table').last();
       const button=panel.getByRole('button',{name:'导出筛选结果（Excel）'});
       await table.getByText('=2+2',{exact:true}).first().waitFor();
       if(role==='READER'){
@@ -48,6 +48,16 @@ const fs=require('node:fs');
         expected.all.push(...await rows());
       }
       await save('all',41);
+      const search=panel.getByLabel('搜索厂商代码、账号或名称');
+      await search.fill('530014');
+      const gaps=panel.locator('.supplier-gaps');
+      await gaps.getByText('模拟缺档厂商',{exact:true}).waitFor();
+      assert.equal(await gaps.getByRole('button',{name:'开通账号'}).count(),0);
+      await search.fill('模拟缺档厂商');
+      await gaps.getByText('530014',{exact:true}).waitFor();
+      await search.fill('');
+      await panel.getByText('导出全部匹配的 41 家供应商，包含其他页。').waitFor();
+      assert.ok(expected.all.some(row=>row[0]==='010001'));
       await panel.getByLabel('按联系人筛选供应商').fill('小李');
       await panel.getByLabel('搜索厂商代码、账号或名称').fill('体验电子');
       assert.equal(await panel.getByLabel('供应商状态').count(),0);

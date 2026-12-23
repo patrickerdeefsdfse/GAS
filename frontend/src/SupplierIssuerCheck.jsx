@@ -1,7 +1,7 @@
 import React,{useContext,useEffect,useState} from 'react';
 import {api} from './domain';
 import {stagePdf} from './MaterialIntake';
-import {SupplierLanguage} from './SupplierLanguage';
+import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 
 const endpoint='/api/supplier/issuer-check';
 const englishLabels={'自动验真中':'Checking…','等待自动重试':'Waiting to retry','与机构原件完全一致':'Matches the issuer’s original',
@@ -9,12 +9,14 @@ const englishLabels={'自动验真中':'Checking…','等待自动重试':'Waiti
 
 export default function SupplierIssuerCheck({file}){
   const en=useContext(SupplierLanguage)==='en';
+  const t=useSupplierText();
   const [state,setState]=useState(null);
   useEffect(()=>{
     if(!file){setState(null);return;}
     const controller=new AbortController(),signal=controller.signal;
     let timer;
     const update=value=>{if(!signal.aborted)setState({file,...value});};
+    const failedCheck=error=>update(error?.status===429?{busy:true}:{failed:true});
     update({});
     async function check(){
       try{
@@ -30,21 +32,22 @@ export default function SupplierIssuerCheck({file}){
           if(result.status==='COMPLETE'){update({result});return;}
           if(!['QUEUED','RUNNING'].includes(result.status))throw Error('Unexpected QR check state');
           update({result,delayed:attempt>=10});
-          if(attempt<10)timer=setTimeout(()=>poll(attempt+1).catch(()=>update({failed:true})),15000);
+          if(attempt<10)timer=setTimeout(()=>poll(attempt+1).catch(failedCheck),15000);
         };
-        await poll(0);
+        await poll(0).catch(failedCheck);
       }catch{update({failed:true});}
     }
     check();
     return ()=>{clearTimeout(timer);controller.abort();};
   },[file]);
-  const {result,failed,delayed}=state&&state.file===file?state:{};
+  const {result,failed,delayed,busy}=state&&state.file===file?state:{};
   const label=en?englishLabels[result?.label]||result?.label:result?.label;
   return <div className="hint">
     <p>{en?'Only supported issuers’ QR codes are checked. The PDF is never sent to the issuer. A check does not grant automatic approval.':
       '仅查询受支持检测机构的二维码，不向机构发送 PDF。核验结果不代表自动审核通过。'}</p>
     {file&&<p role="status"><strong>{en?'QR check · ':'二维码核验 · '}</strong>
-      {failed?(en?'Check unavailable. You can continue and a reviewer can check the report later.':'暂时无法核验，可继续填报，由员工复核。'):
+      {busy?t('预览核验繁忙，请稍后重试。可继续填报，提交后仍会自动核验。'):
+        failed?(en?'Check unavailable. You can continue and a reviewer can check the report later.':'暂时无法核验，可继续填报，由员工复核。'):
         delayed?(en?'Still pending. Continue filling in the form.':'仍在等待核验结果，可继续填报。'):
         label||(en?'Checking…':'核验中…')}
       {result?.note&&!delayed&&<>　{result.note}</>}

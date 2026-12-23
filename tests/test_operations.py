@@ -108,6 +108,13 @@ class Metrics(DatabaseCase):
         self.assertEqual([r["total"] for r in result["buckets"]],[1,2,2,2,2])
         self.assertEqual((result["count"],result["rows"][0]["version"]),(9,1))
 
+    def test_erp_reminder_excludes_weekend_and_uses_latest_receipt(self):
+        friday=datetime(2026,12,18,9,tzinfo=checks.BEIJING)
+        receipts=[dict(latest=(friday-timedelta(days=3)).isoformat()),dict(latest=friday.isoformat())]
+        self.assertIsNone(checks.erp_silence(receipts,friday+timedelta(hours=72,minutes=-1)))
+        self.assertIn("12-18 09:00",checks.erp_silence(receipts,friday+timedelta(hours=72)))
+        self.assertIsNone(checks.erp_silence([],friday))
+
     def test_alerts_and_last_24_hours_omit_business_payloads(self):
         db=self.db
         epoch=int(NOW.timestamp())

@@ -102,7 +102,8 @@ def _report_files(db, group, materials, kind, issues, prefix=""):
                 original_name = (ref["filename"] or "").replace("\\", "/").rsplit("/", 1)[-1]
                 stem = re.sub(r"\.pdf$", "", original_name, flags=re.IGNORECASE)
                 name = f"{label}-{len(names)+1:02d}-{filename_part(stem, label)}.pdf"
-                saved = group.writestr(prefix+name, data)
+                saved = (group.original(prefix+name, sha, len(data), ref.get("id"))
+                         if prefix else group.writestr(name, data))
                 del data
                 names[sha] = saved or name
             if names[sha] not in member_names:

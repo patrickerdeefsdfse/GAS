@@ -48,8 +48,10 @@ def _saved_reading(kind,key,row):
     value,issue=row.get("value"),row.get("issue") or ""
     raw=row.get("raw")
     if (value is None and kind=="TEST" and rohs_not_detected(key,raw)
-            and issue in ("请核对原文限定符、单位或读数","原件单位或结果形式无法直接填入 ppm 栏")
-            and _unit(row.get("unit")) in ("","-","—","/","ppm","ug/cm2","ug/cm^2")):
+            and issue=="请核对原文限定符、单位或读数"
+            and _unit(row.get("unit")) in ("","-","—","/","ppm")
+            and _unit(row.get("source_unit")) in ("","-","—","/","ppm")
+            and "g/cm" not in _unit(raw)):
         # Older readings retained the printed qualifier before the parser supported it.
         return raw,""
     return value,issue
@@ -95,6 +97,10 @@ def _discrepancies(report, metadata, selected, reading, values):
         unit=row.get("unit") or ""
         both_nd=(report.get("kind")=="TEST" and rohs_not_detected(key,value) and rohs_not_detected(key,form_value))
         unit_diff=bool(unit and _unit(unit)!=_unit(form_unit) and (not both_nd or entered!=form_value))
+        if key=="Cr6+" and any("g/cm" in _unit(v) for v in (unit,row.get("source_unit"),raw,value,entered)):
+            area_entered="g/cm" in _unit(entered)
+            area_reported=any("g/cm" in _unit(v) for v in (unit,row.get("source_unit"),raw,value))
+            unit_diff=area_entered!=area_reported or _unit(unit)=="ppm" or _unit(row.get("source_unit"))=="ppm"
         if issue or (not both_nd and _value(value)!=_value(form_value)) or unit_diff:
             finding=dict(field=key,reported=f"{_display(raw)} {row.get('source_unit') or unit}".strip(),
                          entered=f"{entered} {form_unit}" if entered is not None and form_value==entered else _display(entered),
@@ -117,7 +123,7 @@ def declared_readings(report):
 
 def review_report(db,report,today):
     from supplemental_results import CATALOG
-    from supplier_interpretation import read_saved
+    from supplier_interpretation import detection_issues, read_saved
     kind=report["kind"]
     metadata=one(db,"select issuer,conclusion from report_metadata where evidence_id=?",report["id"]) or {}
     selected=one(db,"select sample from evidence_sample where evidence_id=?",report["id"]) or {}
@@ -142,6 +148,17 @@ def review_report(db,report,today):
     elif report_conclusion_status(metadata.get("conclusion"))=="fail":
         negative=dict(source="供应商登记的报告",page=None)
     reasons=list(dict.fromkeys(filter(None,[reading.get("remark_text"),reading.get("supplier_note")])))
+    if not negative:
+        for label,value in (("原件",source_conclusion.get("value")),("供应商登记的报告",metadata.get("conclusion"))):
+            if value and report_conclusion_status(value)!="pass":
+                findings.append(dict(field="报告自身结论",reported=label,entered=str(value),
+                                     page=source_conclusion.get("page"),reason="结论须人工确认",unconfirmed=True))
+    if any(r.get("mdl_raw") for r in reading.get("readings",[])):
+        category=(one(db,"select class from material where id=?",report.get("material")) or {}).get("class")
+        for warning in detection_issues(kind,reading["readings"],category):
+            reasons.append(warning)
+            findings.append(dict(field="检出限",reported=warning,entered="待核实",page=None,
+                                 reason=warning,unconfirmed=True))
     has_reading=bool(reading.get("version"))
     preliminary=reading.get("preliminary") or {}
     prelim_reasons=preliminary.get("reasons") or []
@@ -153,7 +170,7 @@ def review_report(db,report,today):
             if not issue and rohs_not_detected(key,read) and rohs_not_detected(key,(values or {}).get(key)):
                 confirmed_nd.add(key)
     nd_only=bool(prelim_reasons) and all(
-        reason.get("reason") in ("detection_limit","no_report_limit","unresolved") and reason.get("key") in confirmed_nd
+        reason.get("reason") in ("no_report_limit","unresolved") and reason.get("key") in confirmed_nd
         or reason.get("reason")=="incomplete_panel" and reason.get("keys") and set(reason["keys"])<=confirmed_nd
         for reason in prelim_reasons)
     check_initial=(preliminary.get("status") in ("conditional","fail") or preliminary.get("status")=="pending" and not nd_only)

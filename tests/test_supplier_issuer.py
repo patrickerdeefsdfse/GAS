@@ -3,7 +3,7 @@ from contextlib import closing
 import base64
 from unittest.mock import patch
 from core import connect,one
-from supplier_issuer import process
+from supplier_issuer import _queue,process
 from test_workflows import WorkbenchCase, MATERIAL, pdf_fixture
 
 
@@ -23,6 +23,51 @@ class UploadIssuerTests(WorkbenchCase):
 
     def check(self,report):
         return self.get(f"/api/evidence/{report}/authenticity").json
+
+    @patch("supplier_issuer.PREVIEW_PER_SUPPLIER",1)
+    def test_preview_capacity_does_not_block_saved_report_or_duplicate(self):
+        first=self.start("WAIT")
+        ref=self.post("/api/material-intake/pdf",{"filename":"supplier.pdf",
+            "data":base64.b64encode(pdf_fixture("SAVED")).decode("ascii")},"vendor").json
+        full=self.post(self.url,ref,"vendor",429)
+        self.assertIn("Retry-After",full.headers)
+        self.assertEqual(self.post(self.url,first,"vendor").json["status"],"QUEUED")
+        report=self.upload("TEST","SAVED",{"Pb":123})
+        with closing(connect(self.database)) as db,patch("report_issuer._lookup",
+            return_value=("MANUAL","需要人工确认","华测","d"*64,None)) as fetch:
+            self.assertEqual(process(db,limit=1),1)
+            fetch.assert_called_once_with(pdf_fixture("SAVED"))
+            self.assertEqual(one(db,"select count(*) n from supplier_issuer_job")["n"],2)
+        self.assertEqual(self.post(self.url,ref,"vendor").json["status"],"COMPLETE")
+        self.assertEqual(self.check(report)["automatic"]["status"],"MANUAL")
+
+    @patch("supplier_issuer.PREVIEW_GLOBAL",2)
+    def test_global_preview_capacity_ignores_completed_history(self):
+        with closing(connect(self.database)) as db,db:
+            self.assertTrue(_queue(db,"A","a"*64,preview=True))
+            self.assertTrue(_queue(db,"B","b"*64,preview=True))
+            self.assertIsNone(_queue(db,"C","c"*64,preview=True))
+            db.execute("update supplier_issuer_job set state='COMPLETE' where supplier='B'")
+            self.assertTrue(_queue(db,"C","c"*64,preview=True))
+
+    def test_workers_rotate_across_invocations_and_preserve_live_leases(self):
+        with closing(connect(self.database)) as db:
+            with db:
+                for tenant,digest in (("A","1"),("A","2"),("A","3"),("B","4"),("B","5")):
+                    _queue(db,tenant,digest*64)
+                    db.execute("update supplier_issuer_job set available_at=? where sha=?",
+                               ("2001-01-0"+digest,digest*64))
+            seen=[]
+            def inspect(connection,digest):
+                seen.append(digest[0])
+                if digest[0]=="2":
+                    with closing(connect(self.database)) as concurrent:
+                        self.assertEqual(process(concurrent,limit=2),1)
+                return "MANUAL","待核对","华测","d"*64,None,None
+            with patch("supplier_issuer._inspect",side_effect=inspect):
+                for _ in range(4):
+                    self.assertEqual(process(db,limit=1),1)
+            self.assertEqual(seen,list("14253"))
 
     def test_uploaded_first_then_attached_and_scoped(self):
         ref=self.start("UP1")

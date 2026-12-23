@@ -222,6 +222,60 @@ class MineralResourcesTest(DatabaseCase):
         self.assertEqual(result.json["valid_count"],1)
         self.assertEqual(result.json["duplicate_count"],1999)
 
+    def test_new_mineral_targets_use_business_directory_without_changing_receipts(self):
+        client=self.resource_client()
+        sign_in_fixture(client,self.database,"uploader")
+        today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+        codes={"310001":"间采公司","900001":"费用公司","000009":"王小明",
+               "902762":"蓝色河谷","530014":"正式厂商","QA-SAMPLE":"测试厂商"}
+        with self.db:
+            for code,name in codes.items():
+                self.db.execute("insert into supplier_master(code,name,source,address,synced_at,active) values(?,?,?,'','',1)",
+                                (code,name,"内部测试" if code.startswith("QA-") else "ERP"))
+                self.db.execute("insert into mineral_iqc_candidate values(?,?,?,'共同原厂','code','sync')",
+                                (today,code,name))
+            self.db.execute("""insert into supplier_directory_review(supplier,supplier_name,reason,batch)
+                            values('530014','正式厂商','近两年无送检记录','history')""")
+        base="/api/minerals/suppliers"
+        def search(q,by="supplier"):
+            result=client.get(base,query_string={"q":q,"by":by})
+            self.assertEqual(result.status_code,200,result.json)
+            return {r["code"] for r in result.json["items"]}
+        for code in ("310001","900001","000009","C"):
+            self.assertEqual(search(code),set())
+        self.assertEqual(search("共同原厂","factory"),{"530014","902762"})
+        self.assertEqual(search("QA-SAMPLE"),{"QA-SAMPLE"})
+        self.assertEqual(search("qa-sample"),{"QA-SAMPLE"})
+        self.assertNotIn("QA-SAMPLE",search(""))
+        result=client.post(base+"/preview",json={"codes":"\n".join(codes)},headers=HEADERS)
+        self.assertEqual(result.status_code,200,result.json)
+        self.assertEqual([r["code"] for r in result.json["items"]],["902762","530014"])
+        self.assertEqual([r["code"] for r in result.json["issues"]],["310001","900001","000009","QA-SAMPLE"])
+        qa=client.post(base+"/preview",json={"codes":"QA-SAMPLE"},headers=HEADERS)
+        self.assertEqual([r["code"] for r in qa.json["items"]],["QA-SAMPLE"])
+        workbook=Workbook()
+        workbook.active.append(["供应商编码"])
+        for code in list(codes)[:-1]:
+            workbook.active.append([code])
+        stream=BytesIO()
+        workbook.save(stream)
+        workbook.close()
+        stream.seek(0)
+        result=client.post(base+"/preview",headers=HEADERS,data={"file":(stream,"调查.xlsx")})
+        self.assertEqual(result.status_code,200,result.json)
+        self.assertEqual([r["code"] for r in result.json["items"]],["902762","530014"])
+        self.assertEqual(result.json["invalid_count"],3)
+        # Re-evaluate all recipients at issuance. A changed supplier must not
+        # create even a partial batch. Existing IQC observations are untouched.
+        with self.db:
+            self.db.execute("update supplier_master set active=0 where code='530014'")
+        for code in ("530014","310001","900001","000009","QA-SAMPLE"):
+            result=client.post("/api/minerals/tasks",headers=HEADERS,json={"title":"调查",
+                "suppliers":[{"code":c,"factories":["共同原厂"]} for c in ("902762",code)]})
+            self.assertEqual(result.status_code,400,result.json)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_task")["n"],0)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_iqc_candidate")["n"],len(codes))
+
     def test_binary_gateway_preserves_preview_and_never_bypasses_validation(self):
         self.seed_iqc()
         path="/api/minerals/suppliers/preview"

@@ -53,6 +53,50 @@ def service_results(now):
     return result
 
 
+def erp_silence(receipts, now):
+    # Only complete weekday time counts. No expected schedule is implied
+    # for any one interface, e.g. there may be no new PCNs or orders.
+    stamps=[]
+    for rec in receipts:
+        try:
+            dt=datetime.fromisoformat(rec["latest"])
+            if dt.tzinfo:
+                stamps.append(dt.astimezone(BEIJING))
+        except (ValueError,TypeError):
+            continue
+    now=now.astimezone(BEIJING)
+    if not stamps or now.weekday()>=5:
+        return None
+    last=max(stamps)
+    tick=last
+    elapsed=timedelta()
+    while tick<now and elapsed<timedelta(days=1):
+        end=min(now,tick.replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=1))
+        if tick.weekday()<5:
+            elapsed+=end-tick
+        tick=end
+    if elapsed>=timedelta(days=1):
+        return f"ERP 已有 24 小时未收到新报文（不计周末，上次 {last:%m-%d %H:%M}），请核对推送计划"
+
+
+def iqc_warning():
+    from mineral_iqc import _STATE
+    try:
+        state=json.loads(Path(os.environ.get("ENV_MES_IQC_STATE_FILE",_STATE)).read_bytes())
+        if not isinstance(state,dict):
+            return
+        failed=len(state.get("day_failures",{}))
+        extra=state.get("adjacent_excluded",{})
+        if failed:
+            yield f"MES 来料有 {failed} 个日期待完整性重试"
+        if extra:
+            yield f"MES 来料有 {len(extra)} 天共 {sum(extra.values())} 条次日送检记录未计入当日，需核对"
+    except FileNotFoundError:
+        return
+    except (OSError,ValueError,TypeError):
+        yield "MES 来料回补进度暂不可读"
+
+
 def collect(db, now, services):
     start = int(now.timestamp())-86400
     http = one(db, """select count(*) requests, count(case when status>=500 then 1 end) errors,
@@ -95,6 +139,10 @@ def collect(db, now, services):
         warn(f"{legacy} 条旧报告仍缺原件","历史报告")
     if erp:
         warn(f"ERP 回执仍有 {erp:,} 行待核对","ERP 联调")
+    if gap:=erp_silence(receipts,now):
+        warn(gap,"ERP 联调")
+    for message in iqc_warning():
+        warn(message,"冲突矿产调查")
     return dict(checked=now.astimezone(BEIJING).isoformat(timespec="seconds"),services=services,alerts=alerts,
                 erp=erp,receipts=receipts,pcn=pcn,http=http,ai=ai,backup=backup["message"],legacy=legacy,**notes)
 

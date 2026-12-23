@@ -1,8 +1,9 @@
 """Employee workflow summaries exposed through a stateless MCP server."""
 import json
+import re
 import sqlite3
 
-from core import Problem, one, rows
+from core import Problem, ReportChecks, one, production_source_sql, rows
 from erp import certification_status, workflow_state
 
 
@@ -56,10 +57,11 @@ def task_status(db, args):
 def certificate(db, args):
     # Bound source enumeration before running the ERP validity checks per source.
     filters = [key for key in ("item", "supplier", "brand", "mpn") if key in args]
-    where = " and ".join(f"{key}=?" for key in filters)
-    if len(rows(db, f"select 1 from relation where {where} limit 26", *(args[k] for k in filters))) > 25:
+    where = " and ".join(f"r.{key}=?" for key in filters)
+    sql = f"select 1 from relation r where {where} and {production_source_sql('r')} limit 26"
+    if len(rows(db, sql, *(args[k] for k in filters))) > 25:
         raise Problem("符合条件的供货来源超过 25 个，请补充品牌或制造商型号")
-    result = certification_status(db, args)
+    result = certification_status(db, args, for_erp=True, checked=ReportChecks())
     # The ERP response may gain additional fields without changing what DSH can read.
     fields = ("mpn", "brand", "active", "task_id", "workflow_state", "certification_state",
               "approved_at", "report_valid_until", "issued_on", "received_on", "due_on")
@@ -132,7 +134,25 @@ def validate(schema, args):
     return args
 
 
-def dispatch(db, user, payload):
+def audit_target(tool, fields):
+    """Keep only bounded business identifiers, even when displaying an older log."""
+    keys = {"env_workflow_tasks": ("item","order_no"), "env_task_status": ("task_id",),
+            "env_certification_status": ("item","supplier","mpn","brand"), "env_material_status": ("material",)}
+    if not isinstance(fields, dict) or not isinstance(tool, str):
+        return {}
+    target = {}
+    for key in keys.get(tool, ()):
+        value = fields.get(key)
+        if key == "task_id":
+            if type(value) is int and 0 < value <= 2**53-1:
+                target[key] = value
+        elif (isinstance(value, str) and re.fullmatch(r"[\w./()（） +#-]{1,120}", value)
+              and not re.search(r"gas_mcp_|bearer\s|\beyJ[\w-]+\.", value, re.I)):
+            target[key] = value
+    return target
+
+
+def dispatch(db, user, payload, *, activity=None):
     """Handle one decoded Streamable HTTP message; caller authenticates and checks its HTTP envelope."""
     ident = payload.get("id") if isinstance(payload, dict) else None
     valid_id = type(ident) is int and abs(ident) <= 2**53-1 or isinstance(ident, str) and len(ident) <= 256
@@ -174,6 +194,10 @@ def dispatch(db, user, payload):
             return error(-32602, "未知工具")
         try:
             args = validate(spec["inputSchema"], params.get("arguments", {}))
+            if activity is not None:
+                fields = {args["by"]:args["value"]} if name == "env_workflow_tasks" else args
+                if target := audit_target(name, fields):
+                    activity["target"] = target
             data = TOOLS[name][-1](db, args)
         except Problem as exc:
             result = {"isError": True, "content": [{"type": "text", "text": str(exc)}]}

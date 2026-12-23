@@ -388,6 +388,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
   }
   useEffect(()=>()=>{
     modelRequest.current?.abort();
+    if(modelRequest.current)working.current?.(false);
     modelRequest.current=null;
   },[kind,file,saved,stagedMaterial,stagedSha]);
 

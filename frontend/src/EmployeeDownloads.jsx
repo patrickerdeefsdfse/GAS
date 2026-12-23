@@ -92,7 +92,7 @@ export default function EmployeeDownloads({files,lease,warnings,warningText='资
     }
     if(!permanent)schedule(lease);
     return ()=>{clearTimeout(timer.current);clearTimeout(expiry.current);request.current?.abort();node.close();};
-  },[count,permanent,lease]);
+  },[count,permanent,lease?.batch,lease?.seconds]);
 
   return createPortal(<dialog className="employee-downloads" ref={dialog} aria-labelledby={heading}
     onCancel={e=>{e.preventDefault();onClose();}}>

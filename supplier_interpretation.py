@@ -28,12 +28,18 @@ def _conclusion_pattern(chinese, english):
 
 _CONCLUSIONS={
     "pass":_conclusion_pattern(r"(?:符合|合格)",r"(?:pass|passed|compliant)"),
-    "fail":_conclusion_pattern(r"(?:不符合|不合格)",r"(?:fail|failed|not compliant|non-compliant)"),
+    "fail":_conclusion_pattern(r"(?:不符合(?:要求|标准|規定|规定)?|不合格|未通过|未通過)",
+                               r"(?:fail(?:ed)?|not\s+(?:compliant|pass(?:ed)?)|non[- ]compliant|n\.?g\.?)"),
 }
 
 
 def report_conclusion_status(text):
     literal=str(text or "").strip().casefold()
+    # A note reference does not turn a negative result into an ambiguous one.
+    # Keep mixed verdicts and conditional passes out of both definite classes.
+    if re.fullmatch(r"(?:fail(?:ed)?|n\.?g\.?|不合格|不符合(?:要求)?)\s*[(（]\s*"
+                    r"(?:see\s+notes?|详见备注|见备注|备注|见注|注)\s*[\d.]*\s*[)）]",literal):
+        return "fail"
     return next((status for status,pattern in _CONCLUSIONS.items() if pattern.fullmatch(literal)),None)
 
 
@@ -106,6 +112,67 @@ def _amount(raw, unit, source_unit=None):
     return Decimal(match[1])
 
 
+def _has_bound(row):
+    return row.get("mdl_raw") is not None and str(row["mdl_raw"]).strip() not in ("","-","—","/")
+
+
+def _bound(row):
+    text=re.sub(r"\s*\((?:MDL|LOD|LOQ)\)\s*$","",str(row.get("mdl_raw") or ""),flags=re.I)
+    return _amount(text,row.get("unit") or "",row.get("source_unit"))
+
+
+def detection_issues(kind, readings, category=None):
+    """Check printed ND bounds against A18, without turning ND into a measured zero.
+
+    A standalone material has no guaranteed end use. Check the company's applicable
+    numeric rules and combined limits, leaving ambiguous readings for the reviewer.
+    """
+    from a18_policy import applications_for, applies_to, company_standard
+    from reports import rohs_not_detected, test_key
+    amounts, bounds, issues={},set(),[]
+    for row in readings:
+        key=test_key(row.get("key") or "")
+        value=row.get("value")
+        unit=row.get("unit") or ""
+        if type(value) in (int,float) and _MASS.fullmatch(unit):
+            amounts[key]=Decimal(str(value))
+            continue
+        if not _has_bound(row) or not (rohs_not_detected(key,value) or non_detect_marker(value,key)=="ND"):
+            continue
+        bound=_bound(row)
+        if bound is None or bound<=0 or not _MASS.fullmatch(unit):
+            issues.append(f"{key} 的检出限或计量单位需核实")
+            continue
+        bounds.add(key)
+        amounts[key]=bound
+        printed=_amount(row.get("limit_raw"),unit,row.get("source_unit"))
+        if printed is not None and bound>=printed:
+            issues.append(f"{key} 的检出限达到或高于报告限值")
+    if not bounds:
+        return issues
+    rules=[]
+    if kind=="TEST":
+        for rule in company_standard()["rules"]:
+            if rule["ppm"] is not None and (not category or any(
+                    applies_to("A18",rule,category,use) for use in applications_for(category))):
+                rules.append((rule["substances"],rule["ppm"],rule["scope"]))
+    elif kind=="HALOGEN":
+        # A18 §4.1 item 71 requires declaration of the fluorine source above 50 ppm.
+        rules.append((["F"],50,"氟来源申报"))
+        for name in ("Cl","Br","Cl+Br"):
+            try:
+                limits=_limits(name,"")
+            except (OSError, ValueError):
+                return [*issues,"无法读取 A18 受控目录，无卤检出限需人工核实"]
+            for limit in limits:
+                if limit.get("ppm") is not None:
+                    rules.append((name.split("+"),limit["ppm"],"无卤"))
+    for keys,limit,scope in rules:
+        if bounds.intersection(keys) and sum(amounts.get(key,0) for key in keys)>=Decimal(str(limit)):
+            issues.append(f"{scope} {' + '.join(keys)} 的检出限或合计上界达到或高于 {limit:g} ppm，需核实")
+    return list(dict.fromkeys(issues))
+
+
 def _preliminary(kind, readings, fields, incomplete, exemptions, extras=()):
     reasons = []
     known_failure = False
@@ -123,12 +190,12 @@ def _preliminary(kind, readings, fields, incomplete, exemptions, extras=()):
         limit = _amount(row.get("limit_raw"),unit,row.get("source_unit"))
         if value=="ND" or (kind=="TEST" and key=="Cr6+" and value=="Negative"):
             marker=str(row.get("raw") or "").upper().replace(" ","")
-            if marker in {"<LOQ","<MDL","<LOD"}:
-                detection_limit=re.sub(r"\s*\((?:MDL|LOD|LOQ)\)\s*$","",str(row.get("mdl_raw") or ""),flags=re.I)
-                mdl = _amount(detection_limit,unit,row.get("source_unit"))
-                if limit is None or mdl is None:
+            qualified=marker in {"<LOQ","<MDL","<LOD"}
+            if qualified or _has_bound(row):
+                mdl = _bound(row)
+                if (qualified and limit is None) or mdl is None or mdl<=0:
                     reasons.append({"reason":"unverified_bound","key":key,"page":row.get("page")})
-                elif mdl>=limit:
+                elif limit is not None and mdl>=limit:
                     reasons.append({"reason":"loq_above_limit" if marker=="<LOQ" and mdl>limit else "detection_limit",
                                     "key":key,"page":row.get("page")})
             if kind=="HALOGEN" and limit is None:
@@ -268,9 +335,30 @@ def _remark(hits, en=False):
     return ("; " if en else "；").join(selected)+((f" (+{omitted})" if en else f" 等{len(parts)}项") if omitted else "")
 
 
+def _coverage(draft):
+    """Only a server-side, complete pass can supply evidence for automatic approval."""
+    count=draft.get("page_count")
+    if type(count) is not int or not 1<=count<=1000:
+        return dict(page_count=None,completed_pages=[],whole_report=False,
+                    unread_pages=draft.get("model_failed_pages") or [],text_completed_pages=[])
+    expected=set(range(1,count+1))
+    def pages(field):
+        return {p for p in draft.get(field) or [] if type(p) is int and p in expected}
+    text=pages("text_completed_pages")
+    # A partial model run must not silently use the preflight text pass to
+    # fill pages the model never processed or could not read.
+    visual="model_completed_pages" in draft or draft.get("model_pages") or draft.get("model_failed_pages")
+    complete=pages("model_completed_pages") if visual else text
+    complete=complete-pages("model_failed_pages")-pages("model_unrendered_pages")
+    unread=sorted(expected-complete)
+    whole=not unread and draft.get("read_source") not in ("vision","merge")
+    return dict(page_count=count,completed_pages=sorted(complete),whole_report=whole,
+                unread_pages=unread,text_completed_pages=sorted(text))
+
+
 def _summary(draft,kind,sample,version):
     records=[{**{k:r.get(k) for k in ("key","raw","value","unit","source_unit","page","sample","issue","cas","limit_raw","mdl_raw")},
-              **({"read_source":"MODEL"} if kind=="TEST" and r.get("read_source")=="MODEL" else {})}
+              **({"read_source":"MODEL"} if r.get("read_source")=="MODEL" else {})}
              for r in draft.get("records",[]) if r.get("sample","")==sample]
     observations=draft.get("observations",[])
     extras=[r for r in observations if r["type"]=="assay" and r.get("sample","")==sample]
@@ -278,10 +366,11 @@ def _summary(draft,kind,sample,version):
     applicable_claims=[e for e in claims if e.get("sample")==sample or len(draft.get("samples",[]))<=1]
     fields={k:{name:v[name] for name in ("value","page") if name in v} for k,v in draft.get("fields",{}).items()
             if k in ("number","issued","expires","issuer","conclusion","supplier_name","sample_name","material_name","sample_model") and isinstance(v,dict)}
-    incomplete=bool(draft.get("model_failed_pages") or draft.get("supplemental_ambiguous"))
+    coverage=_coverage(draft)
+    incomplete=bool(coverage["unread_pages"] or draft.get("supplemental_ambiguous"))
     spec=_spec(records,extras,claims,version)
     return dict(version=SUPPLIER_VERSION.removeprefix("V"),source_sha=draft["source_sha"],kind=kind,sample=sample,available_samples=draft.get("samples",[]),fields=fields,
-                unread_pages=draft.get("model_failed_pages") or [],
+                **coverage,
                 readings=records,additional_readings=extras,conclusion_raw=fields.get("conclusion",{}).get("value"),
                 preliminary=_preliminary(kind,records,fields,incomplete,applicable_claims,extras),spec_check=spec,
                 remark_text=_remark(spec["hits"]),remark_en=_remark(spec["hits"],True))
@@ -352,12 +441,16 @@ def merge_supplemental_readings(kind,digest,prior,page,secret,db):
         exemptions=[dict(type="exemption",code=h["key"],key=h.get("substance"),sample=h.get("sample",""),
                          page=h["page"],quote=h["quote"]) for h in s["spec_check"]["hits"] if h["type"]=="exemption"]
         return dict(records=records,samples=s["available_samples"],fields=s["fields"],unread_pages=s.get("unread_pages",[]),
+                    page_count=s.get("page_count"),completed_pages=s.get("completed_pages",[]),
                     supplemental_ambiguous=groups is not None,observations=[*s["additional_readings"],*exemptions])
     addition=reconstruct(page)
     previous=reconstruct(prior) if prior is not None else {}
     merged,_=_merge_drafts(previous,[addition],kind)
-    merged["source_sha"]=digest
-    if previous.get("unread_pages") or addition["unread_pages"]:
+    counts={s["page_count"] for s in (previous,addition) if s.get("page_count")}
+    require(len(counts)<=1,"同一报告的总页数不一致，请重新识别")
+    merged.update(source_sha=digest,read_source="merge",page_count=next(iter(counts),None),
+                  model_completed_pages=sorted(set(previous.get("completed_pages",[]))|set(addition["completed_pages"])))
+    if not counts:
         merged["model_failed_pages"]=sorted(set(previous.get("unread_pages",[]))|set(addition["unread_pages"]))
     attach(merged,kind,secret,db=db)
     return merged

@@ -1,11 +1,13 @@
 """The employee item download must keep each spreadsheet row tied to its source PDFs."""
 import hashlib
 import json
+import os
 import posixpath
 import zipfile
 from contextlib import closing
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import patch
 
 from openpyxl import load_workbook
@@ -113,6 +115,51 @@ class ItemDossierTests(WorkbenchCase):
             self.assertEqual(single[row[6]],pdf_fixture("T-"+row[1]))
             self.assertEqual(single[row[7]],pdf_fixture("COMMON"))
         self.assertNotIn(pdf_fixture("T-C"),single.values())
+
+    def test_direct_budget_reserves_concurrent_generations_without_leaking_partial_files(self):
+        from core import Problem
+        from employee_downloads import MAX_BATCH_BYTES, _root, file_set
+        alice = {"name":"Alice","role":"reviewer"}
+        bob = {"name":"Bob","role":"reviewer"}
+        with closing(connect(self.database)) as db:
+            with patch("employee_downloads.MAX_ACTIVE_PER_EMPLOYEE",1), file_set(db, alice) as active:
+                with self.assertRaisesRegex(Problem,"批次"):
+                    with file_set(db, alice):
+                        self.fail("active batch did not reserve an employee slot")
+                with patch("employee_downloads.MAX_TEMP_BYTES",MAX_BATCH_BYTES):
+                    with self.assertRaisesRegex(Problem,"暂存空间"):
+                        with file_set(db, bob):
+                            self.fail("unfinished generation did not reserve storage")
+                with patch("employee_downloads.MAX_BATCH_BYTES",10):
+                    with self.assertRaisesRegex(Problem,"清单过大"):
+                        active.writestr("report.xlsx",b"12345678901")
+            self.assertFalse(list(p for p in _root(db).iterdir() if p.is_dir()))
+
+    def test_direct_references_originals_without_copy_and_refuses_changed_file(self):
+        from employee_downloads import _root
+        with closing(connect(self.database)) as db,db:
+            self.material(db)
+            data=self.report(db,"DOC-A","TEST","ON-DISK")
+            sha=store_file(db,data)
+            db.execute("update evidence set data=? where sha=?",(b"",sha))
+            root=_root(db)
+        result,files=self.direct(item=ITEM)
+        self.assertIn(data,files.values())
+        batch=result["lease"]["batch"]
+        folder=root/batch
+        pdf=next(row for row in result["files"] if row["name"].endswith(".pdf"))
+        self.assertNotIn("sha",pdf)
+        self.assertNotIn(sha,pdf["url"])
+        self.assertFalse((folder/pdf["url"].split("/")[4]).exists())
+        path=Path(os.environ["ENV_ATTACHMENT_DIR"])/sha[:2]/(sha+".pdf")
+        # Verify a same-size corruption is detected even after the list is created.
+        path.write_bytes(b"!" + data[1:])
+        self.get(pdf["url"],status=404)
+        with patch("employee_downloads.time") as clock, patch("employee_downloads.Path.replace", side_effect=FileNotFoundError):
+            clock.time.return_value=result["expires"]-5
+            self.post(f"/api/employee-downloads/{batch}/renew",{},status=404)
+        self.assertFalse(list(folder.glob("*.tmp")))
+        self.assertTrue(path.exists())
 
     def test_direct_renewal_is_owned_bounded_and_cannot_revive_expired_files(self):
         from employee_downloads import LIFETIME, SECONDS_PER_FILE
@@ -236,6 +283,8 @@ class ItemDossierTests(WorkbenchCase):
         with zipfile.ZipFile(BytesIO(nested)) as docs:
             self.assertCountEqual([docs.read(n) for n in docs.namelist()],[primary,supplement])
         self.assertEqual([v for n,v in files.items() if n.endswith(".pdf")],[msds])
+        _,direct=self.direct(item=ITEM)
+        self.assertCountEqual([v for n,v in direct.items() if n.endswith(".pdf")],[primary,supplement,msds])
 
     def test_unknown_item_errors_but_no_sources_and_drafts_get_blank_template(self):
         self.get("/api/item",{"item":"missing","export":"dossier"},status=404)

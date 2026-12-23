@@ -59,6 +59,25 @@ class SupplierExportTests(DatabaseCase):
         self.assertEqual(sheet.auto_filter.ref,"A1:L"+str(sheet.max_row))
         return sheet
 
+    def test_recent_inspections_without_master_are_read_only_and_outside_export(self):
+        from mineral_iqc import _today
+        route="/api/admin/supplier-gaps"
+        with closing(connect(self.database)) as db,db:
+            day=_today().isoformat()
+            for code in ("530014","530020","319999","009999","930011","902762"):
+                db.execute("""insert into mineral_iqc_unmatched(day,supplier,supplier_name,factory,reason,synced_at)
+                              values(?,?,?,?,?,?)""",(day,code,"送检企业"+code,"工厂","供应商无唯一匹配",day))
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('530020','停用','','ERP','',0)")
+        response=self.client.get(route).get_json()
+        self.assertEqual([r["code"] for r in response["rows"]],["530014","902762"])
+        self.assertEqual(self.client.get(route,query_string={"q":"送检企业5300"}).get_json()["total"],1)
+        with closing(connect(self.database)) as db,db:
+            self.assertIsNone(db.execute("select code from supplier_master where code='530014'").fetchone())
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('530014','送检企业530014','','ERP','',1)")
+        self.assertEqual(self.client.get(route,query_string={"q":"530014"}).get_json()["total"],0)
+        sign_in_fixture(self.client,self.database,"reader")
+        self.assertEqual(self.client.get(route).status_code,403)
+
     def test_columns_dates_and_formulas(self):
         sheet=self.download(activity="all",directory="1")
         self.assertEqual(list(sheet.values)[0],("供应商编码","供应商名称","活跃状态","最近登录","最近业务操作","地址",
@@ -110,6 +129,7 @@ class SupplierExportTests(DatabaseCase):
 
     def test_management_scope_filters_before_paging_totals_contacts_and_export(self):
         with closing(connect(self.database)) as db,db:
+            db.execute("update supplier_master set name='张三' where substr(code,1,2)='00'")
             for code in ("319999","900001","902762","9027620","531111","531112","QA-TEST"):
                 db.execute("insert into supplier_master(code,name,source,active,address,synced_at) values (?,?,'ERP',?,'','')",
                            (code,"示例厂 "+code,int(code!="531112")))
@@ -136,9 +156,47 @@ class SupplierExportTests(DatabaseCase):
         self.assertEqual(catalog("directory-contacts",directory="management")["total"],3)
         self.assertEqual(catalog("directory-contacts",directory="management",supplier="00000")["total"],0)
         self.assertEqual(catalog("directory-contacts",supplier="00000")["total"],1)
-        self.assertEqual(catalog(target_q="319999",active=1)["total"],1)
+        self.assertEqual(catalog(target_q="319999",active=1)["total"],0)
         self.assertEqual(catalog(q="531112")["total"],1)
         self.assertEqual(catalog()["total"],12)
+
+    def test_business_roster_from_all_masters_matches_contacts_export_and_survey(self):
+        fixtures = [
+            ("00121","林明"),("00122","周小明（深圳）"),("00123","张三12345"),
+            ("00124","华兴电子"),("00125","新明科技有限公司"),("00126","Factory"),
+            ("319001","间采公司"),("900002","费用公司"),("902762","蓝色河谷"),
+            ("530014","新同步厂商"),("530020","无送检资料"),("530021","停用厂商"),
+            ("QA-INTERNAL","内部测试厂商")]
+        with closing(connect(self.database)) as db,db:
+            for code,name in fixtures:
+                source="内部测试" if code.startswith("QA-") else "ERP"
+                db.execute("insert into supplier_master(code,name,source,active,address,synced_at) values (?,?,?,?,'','')",
+                           (code,name,source,int(code!="530021")))
+                db.execute("insert into contact(supplier,name,email,job) values(?,?,?,'质量')",
+                           (code,name,code+"@example.invalid"))
+            db.execute("insert into supplier_directory_review values(?,?,?,?)",
+                       ("530020","无送检资料","old","近两年无送检记录"))
+        want={"00124","00125","00126","902762","530014","530020"}
+        codes={c for c,_ in fixtures}
+        def get(kind,**query):
+            return self.client.get("/api/catalog/"+kind,query_string=query).get_json()
+        for kind,field in (("suppliers","code"),("directory-contacts","supplier")):
+            visible=get(kind,directory="management",limit=100)["rows"]
+            self.assertEqual({v[field] for v in visible}&codes,want)
+        self.assertEqual(set(get("active-supplier-codes")["codes"])&codes,want)
+        self.assertEqual({r[0] for r in list(self.download().values)[1:]}&codes,want)
+        self.assertEqual(get("active-supplier-codes",target_q="QA-IN")["total"],0)
+        self.assertEqual(get("active-supplier-codes",target_q="qa-internal")["codes"],["QA-INTERNAL"])
+        self.assertEqual(get("directory-contacts",directory="management",target_q="QA-INTERNAL")["total"],1)
+        self.assertEqual(get("suppliers",directory="management",q="QA-INTERNAL")["total"],1)
+        for code in ("00121","319001","900002","530021","QA-INTERNAL"):
+            result=self.client.post("/api/admin/survey",headers=HEADERS,json={
+                "title":"名录复核","prompt":"测试","due":"2099-01-01","suppliers":["530014",code]})
+            self.assertEqual(result.status_code,400)
+            self.assertIn("名录",result.json["error"])
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("select count(*) from survey_batch").fetchone()[0],0)
+            self.assertEqual(db.execute("select count(*) from supplier_master").fetchone()[0],len(fixtures)+5)
 
     def test_role_validation_and_invalid_filter_fail_closed(self):
         for name in ("reader","machine","00000"):

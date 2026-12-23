@@ -19,7 +19,8 @@ class BilingualConclusionTests(TestCase):
             ("pass",("PASS","passed","符合","合格","Compliant","符合 PASS","合格 (PASS)",
                      "PASS / 符合","符合/ Pass","passed（合格）","合格／Compliant")),
             ("fail",("不合格","不符合","Fail","failed","Not compliant","non-compliant",
-                     "不合格 FAIL","Failed / 不符合","不符合（Not compliant）","non-compliant (不合格)")),
+                     "不合格 FAIL","Failed / 不符合","不符合（Not compliant）","non-compliant (不合格)",
+                     "Not Pass","not passed","NG","不符合要求","Fail (see note)","不合格（见备注）")),
         ):
             for label in labels:
                 with self.subTest(label=label):
@@ -30,7 +31,7 @@ class BilingualConclusionTests(TestCase):
                       "符合 / FAIL","不合格 PASS","不符合 (Compliant)","PASS/FAIL","合格 / 不合格",
                       "PASS / 符合 / FAIL","部分项目合格","有条件符合 PASS","符合/ Pass（限样品1）",
                       "PASS (符合) subject to confirmation","PASS with exemption 7(a)","符合（豁免）",
-                      "不符合（豁免后符合）","not passed","PASS PDF","PASS / 合格*"):
+                      "不符合（豁免后符合）","PASS PDF","PASS / 合格*"):
             with self.subTest(label=label):
                 self.assertIsNone(report_conclusion_status(label))
 

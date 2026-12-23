@@ -20,10 +20,14 @@ class EngineerReadingsTest(unittest.TestCase):
                     unit="µg/cm²",sample="A",page=2)
         report={"kind":"TEST"}
         reading={"sample":"A","readings":[source]}
-        self.assertEqual(_discrepancies(report,{},"A",reading,{"Cr6+":"ND"}),[])
+        self.assertTrue(_discrepancies(report,{},"A",reading,{"Cr6+":"ND"})[0]["unconfirmed"])
         conflict=_discrepancies(report,{},"A",reading,{"Cr6+":0.2})[0]
         self.assertEqual(conflict["field"],"Cr6+")
-        self.assertNotIn("unconfirmed",conflict)
+        self.assertTrue(conflict["unconfirmed"])
+        confirmed={**source,"value":"Negative","issue":""}
+        reading["readings"]=[confirmed]
+        self.assertTrue(_discrepancies(report,{},"A",reading,{"Cr6+":"ND"}))
+        self.assertEqual(_discrepancies(report,{},"A",reading,{"Cr6+":"ND µg/cm²"}),[])
         reading["readings"]=[{**source,"issue":"同一样品同一检测项读数不一致，请对照原页"}]
         self.assertTrue(_discrepancies(report,{},"A",reading,{"Cr6+":"ND"})[0]["unconfirmed"])
         reading["readings"]=[{**source,"key":"Cd","unit":"ppm","value":"Negative","issue":""}]
@@ -36,6 +40,13 @@ class EngineerReadingsTest(unittest.TestCase):
         for entered in ("不符合","部分项目合格"):
             with self.subTest(entered=entered):
                 self.assertEqual(_discrepancies(report,{"conclusion":entered},"",reading,{})[0]["field"],"报告自身结论")
+
+    def test_chromium_nd_conflicting_mass_and_area_sources_require_review(self):
+        from reports import _table_readings
+        columns=[("Cr6+","ND","A","mg/kg","ND"),("Cr6+","Negative","A","µg/cm²","Negative")]
+        readings,notes,_=_table_readings([("SGS",2,(columns,["A"],False))])
+        self.assertFalse(readings)
+        self.assertIn("Cr6+",notes)
 
     def test_converted_reach_concentration_compares_ppm_and_shows_original_percent(self):
         reading={"readings":[dict(key="SVHC",raw="0.15",source_unit="wt%",unit="ppm",value=1500,page=2)]}

@@ -37,6 +37,11 @@ def main():
             subprocess.run(["node", str(frontend/"node_modules/vite/bin/vite.js"), "build",
                             "--outDir", app.static_folder], cwd=frontend, check=True)
         with closing(connect(dbpath)) as db, db:
+            from mineral_iqc import _today
+            db.execute("""insert into mineral_iqc_unmatched(day,supplier,supplier_name,factory,reason,synced_at)
+                         values(?,'530014','模拟缺档厂商','原厂','供应商无唯一匹配','')""",(_today().isoformat(),))
+            db.execute("""insert into supplier_directory_review(supplier,supplier_name,batch,reason)
+                         values('010001','体验电子 010001','old','近两年无送检记录')""")
             for role in ("reviewer","reader"):
                 account(db,"qa-"+role,secrets.token_urlsafe(24),role)
             for i in range(42):

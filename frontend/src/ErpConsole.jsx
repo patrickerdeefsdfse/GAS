@@ -263,7 +263,8 @@ export default function ErpConsole() {
       {view==='orders'&&<p className="hint">订单事件记录接收时的处理结果。点击「查看流程」可核对当前流程状态。</p>}
       {view==='items'?<ItemLinks key={scope+':'+version} scope={scope}/>:view==='legacy'?<LegacyInbox version={version} select={select}/>:listState.loading?<p className="hint" role="status">正在读取 ERP 记录…</p>:
         listState.error?<><ErrorText error={listState.error}/><Btn quiet onClick={()=>setVersion(value=>value+1)}>重试读取</Btn></>:
-          masterCatalog?<CatalogTable key={view+':'+scope} kind={masterCatalog} filters={{scope}}
+          masterCatalog?<CatalogTable key={view+':'+scope} kind={masterCatalog}
+            filters={{scope,...(masterCatalog==='suppliers'&&scope==='formal'?{directory:'management'}:{})}}
             prepare={records=>overviewRows({[masterCatalog]:records},view)} cols={columns} mobileColumns={mobileColumns}
             columnLabels={columnLabels} actions={rowAction}/>:<SearchTable key={view+':'+scope} rows={rows} cols={columns} mobileColumns={mobileColumns}
             columnLabels={view==='legacy'?legacyLabels:columnLabels} filters={listFilters} actions={rowAction}

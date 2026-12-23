@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 from unicodedata import normalize
 
 
@@ -48,11 +49,13 @@ def _read_pdf(kind):
     pdf = PdfReader(BytesIO(sys.stdin.buffer.read(MAX_REPORT_BYTES+1)),strict=True)
     if pdf.is_encrypted or not 1<=len(pdf.pages)<=60:
         return
-    pages = []
+    pages, image_pages = [], set()
     size = 0
     for i,page in enumerate(pdf.pages,1):
         if _image_only_page(page) or page.get("/Annots") or list(page.cropbox)!=list(page.mediabox):
             return
+        if kind=="MSDS" and len(page.images):
+            image_pages.add(i)
         text = page.extract_text(extraction_mode="layout",layout_mode_space_vertically=False) or ""
         size += len(text)
         if size>500000 or not text.strip() or "\ufffd" in text:
@@ -62,7 +65,7 @@ def _read_pdf(kind):
         pages.append((i,text,text))
     result = dict(identity=text_identity(pages),pages=len(pages))
     if kind=="MSDS":
-        result.update(dates=read_dates(pages),records=_extract([(i,text) for i,text,_ in pages]))
+        result.update(dates=read_dates(pages),records=_extract([(i,text) for i,text,_ in pages],image_pages=image_pages))
     else:
         text = "\n".join(p[1] for p in pages)
         result["accredited"] = _accredited(text)
@@ -89,30 +92,45 @@ import workflow
 
 ACTOR = "GPM自动审核"
 _CACHE = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+_PDF_SLOTS = threading.BoundedSemaphore(2)
 
 
 class _NeedsPreview(Exception):
     """Retry outside the writer transaction with the exact current originals."""
 
 
-def _document(db, report, *, cache_only):
+def _document(db, report, *, cache_only, release_preview=False):
     # checked_reports already revalidated the bytes. Keep only bounded structured results,
     # so the locked recheck does not need to start another PDF reader.
     key = (report["kind"],report["sha"])
-    if key in _CACHE:
-        _CACHE.move_to_end(key)
-    else:
-        if cache_only:
-            raise _NeedsPreview
+    with _CACHE_LOCK:
+        if key in _CACHE:
+            _CACHE.move_to_end(key)
+            return _CACHE[key]
+    if cache_only:
+        raise _NeedsPreview
+    original=evidence_bytes(db,report["id"])
+    # Only the scheduled worker owns this read transaction. The publish pass
+    # always rechecks everything under the write lock, without any subprocess.
+    if release_preview:
+        db.rollback()
+    if not _PDF_SLOTS.acquire(timeout=1):
+        raise _NeedsPreview
+    try:
         process = subprocess.run([sys.executable,str(Path(__file__).resolve()),"--read",report["kind"]],
-                                 input=evidence_bytes(db,report["id"]),stdout=subprocess.PIPE,
+                                 input=original,stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL,timeout=12,check=False)
         require(not process.returncode and 0<len(process.stdout)<=131072,
                 report["kind"]+" 原件页码、完整性或文字层需人工核实")
-        _CACHE[key] = json.loads(process.stdout)
+        result=json.loads(process.stdout)
+    finally:
+        _PDF_SLOTS.release()
+    with _CACHE_LOCK:
+        _CACHE[key] = result
         if len(_CACHE)>64:
             _CACHE.popitem(last=False)
-    return _CACHE[key]
+    return result
 
 
 def _name(value):
@@ -142,11 +160,12 @@ def _mass_ppm(content):
     return value if 0 < value <= 1000000 else None
 
 
-def _msds(db,m,report,composition,*,cache_only):
-    source = _document(db,report,cache_only=cache_only)
+def _msds(db,m,report,composition,*,cache_only,release_preview=False):
+    source = _document(db,report,cache_only=cache_only,release_preview=release_preview)
     _identity(m,source["identity"],"MSDS")
     require(source["dates"].get("issued",{}).get("value")==report["issued"],"MSDS 生效日期缺失或不一致")
     records = source["records"]
+    require(not any(row.get("issues") for row in records),"MSDS 成分章节有未确认的成分行或图片，需人工核实")
     require(0<len(records)<100 and len(records)==len(composition),"MSDS 成分明细不完整或条数不一致")
     seen = set()
     for row in records:
@@ -162,7 +181,7 @@ def _msds(db,m,report,composition,*,cache_only):
                 "MSDS 含量为区间、单位不明或与申报占比不一致")
 
 
-def _test(db,m,report,*,cache_only):
+def _test(db,m,report,*,cache_only,release_preview=False):
     result = review_report(db,report,date.today().isoformat())
     auth = result["third_party"]
     require(auth["status"] in ("IDENTICAL","STAMP_VERIFIED") and not auth["pending"] and not auth["blocking"],
@@ -185,7 +204,8 @@ def _test(db,m,report,*,cache_only):
     require(report_conclusion_status(fields.get("conclusion",{}).get("value"))=="pass"
             and (not result["conclusion"] or report_conclusion_status(result["conclusion"])=="pass"),
             "RoHS 报告结论不完整或不一致")
-    document = _document(db,report,cache_only=cache_only)
+    document = _document(db,report,cache_only=cache_only,release_preview=release_preview)
+    require(summary["page_count"]==document["pages"],"RoHS 识别页数与原件不一致")
     require(document["accredited"],"未能从已验真报告确认实验室认可标识")
     _identity(m,document["identity"],"RoHS 原件")
     require(all(0<f["page"]<=document["pages"] for f in fields.values()),"RoHS 原件字段页码需核实")
@@ -219,7 +239,7 @@ def category_reason(category):
     return "请人工核对材料类别、实际用途和适用条款"
 
 
-def _screen(db,m,*,cache_only):
+def _screen(db,m,*,cache_only,release_preview=False):
     mid,rev = m["id"],m["revision"]
     workflow.material_basics(m)
     require(not one(db,"select 1 from gate where supplier=? and frozen=1",m["supplier"])
@@ -257,7 +277,7 @@ def _screen(db,m,*,cache_only):
     require(composition and all(r["ppm"]>0 and workflow.cas_ok(cas) for cas,r in composition.items())
             and sum(Decimal(str(r["ppm"])) for r in composition.values())==1000000,
             "申报 CAS 或成分含量待核实，须合计 100%")
-    values = _test(db,m,reports["TEST"],cache_only=cache_only)
+    values = _test(db,m,reports["TEST"],cache_only=cache_only,release_preview=release_preview)
     # Even where A18 only requires four metals, never ignore a problematic voluntary result.
     for _,_,_,rule in rules:
         if rule["substances"][0] in ("PBB","PBDE","DEHP","DBP","BBP","DIBP"):
@@ -269,11 +289,11 @@ def _screen(db,m,*,cache_only):
                                  {"test":reports["TEST"],"composition":reports["MSDS"]},mid,rev,a17_application=use)
         require(details and all(row["verdict"]=="PASS" and not row.get("required_scopes") for row in details),
                 "A18 检测或成分判据未全部符合，需核对"+use+"用途")
-    _msds(db,m,reports["MSDS"],composition,cache_only=cache_only)
+    _msds(db,m,reports["MSDS"],composition,cache_only=cache_only,release_preview=release_preview)
     return {k:v["id"] for k,v in reports.items()}
 
 
-def review_material(db, material_id, *, apply=False):
+def review_material(db, material_id, *, apply=False, release_preview=False):
     """The applying caller holds the application write lock. Never approve against a prior preview."""
     m = one(db,"select * from material where id=? and state='REVIEW'",material_id)
     if not m:
@@ -282,7 +302,7 @@ def review_material(db, material_id, *, apply=False):
     if not stage or not stage["round_token"] or stage["started_at"] is not None:
         return dict(status="SKIPPED",reasons=["送审轮次不存在或已有员工开始审核"])
     try:
-        evidence = _screen(db,m,cache_only=apply)
+        evidence = _screen(db,m,cache_only=apply,release_preview=release_preview and not apply)
     except _NeedsPreview:
         return dict(status="SKIPPED",reasons=["当前原件尚未完成预读，等待下轮复核"])
     except Problem as exc:

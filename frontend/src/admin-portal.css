@@ -1,3 +1,13 @@
+.supplier-gaps {
+  margin: 10px 0 14px;
+  padding: 10px 14px;
+  background: #fff9ed;
+  border: 1px solid #ead5ad;
+  border-radius: 8px;
+}
+.supplier-gaps > summary {cursor: pointer; color: #794b11; font-weight: 600;}
+.supplier-gaps[open] > summary {margin-bottom: 8px;}
+
 .admin-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
