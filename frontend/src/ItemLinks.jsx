@@ -3,6 +3,7 @@ import {CatalogControls,useCatalog} from './Catalog';
 import {api,terms} from './domain';
 import {Btn,ErrorText,Field,SearchTable,Table,useApp} from './ui';
 import {statusName} from './TaskCenter';
+import EmployeeDownloads from './EmployeeDownloads';
 
 export const columnLabels={batch_id:'批次编号',batch_kind:'数据类型',received_at:'接收时间',data_scope:'数据范围',
   outcome:'处理结果',task:terms.flowNumber,row_count:'总行数',result_counts:'逐行统计',row:'原报文行号',item_count:'成员数',
@@ -34,7 +35,7 @@ export function useErpRead(url,version) {
 }
 
 function ItemDossierDownload({item,scope,supplier,project,bom}) {
-  const [busy,setBusy]=useState(false),[error,setError]=useState(null),[notice,setNotice]=useState('');
+  const [busy,setBusy]=useState(false),[error,setError]=useState(null),[result,setResult]=useState(null);
   const request=useRef(null);
   const byBom=Boolean(project&&bom);
   useEffect(()=>()=>request.current?.abort(),[]);
@@ -43,19 +44,12 @@ function ItemDossierDownload({item,scope,supplier,project,bom}) {
     if(request.current)return;
     const controller=new AbortController();
     request.current=controller;
-    setBusy(true);setError(null);setNotice('');
+    setBusy(true);setError(null);
     try {
-      const params=new URLSearchParams({scope,export:'dossier',...(byBom?{project,bom}:{item})});
+      const params=new URLSearchParams({scope,export:'dossier',download:'files',...(byBom?{project,bom}:{item})});
       if(!byBom&&supplier)params.set('supplier',supplier);
-      const {blob,warnings}=await api('/api/item?'+params,undefined,controller.signal,{downloadInfo:true});
-      if(controller.signal.aborted)return;
-      const href=URL.createObjectURL(blob);
-      const link=document.createElement('a');
-      const prefix=byBom?[project,bom]:[item,supplier];
-      link.href=href;link.download=[...prefix,'环保资料'].filter(Boolean).join('-')+'.zip';
-      document.body.append(link);link.click();link.remove();
-      window.setTimeout(()=>URL.revokeObjectURL(href),3000);
-      setNotice(warnings?'已下载，请查阅表内「资料提示」':'已下载物料明细及报告。');
+      const payload=await api('/api/item?'+params,undefined,controller.signal);
+      if(!controller.signal.aborted)setResult(payload);
     } catch (e) {
       if(controller.signal.aborted)return;
       setError(e);
@@ -64,8 +58,10 @@ function ItemDossierDownload({item,scope,supplier,project,bom}) {
     }
   }
   return <>
-    <Btn link disabled={busy} onClick={download}>{busy?'正在打包…':byBom?'导出该 BOM 明细及报告':supplier?'导出该供应商资料':'导出明细及报告'}</Btn>
-    {notice&&<p className="hint" role="status">{notice}</p>}<ErrorText error={error}/>
+    <Btn link disabled={busy} onClick={download}>{busy?'正在准备…':byBom?'导出该 BOM 明细及报告':supplier?'导出该供应商资料':'导出明细及报告'}</Btn>
+    {result&&<EmployeeDownloads files={result.files} warnings={result.warnings} onClose={()=>setResult(null)}
+      title={[byBom?bom:item,supplier,'环保资料'].filter(Boolean).join(' · ')}/>}
+    <ErrorText error={error}/>
   </>;
 }
 
@@ -107,7 +103,7 @@ function ItemDetails({item,scope,selectBom,disabled}) {
     <h3>供货关系 · {code}</h3>
     {(!sources.loading&&!sources.error||sources.hasColumns)&&<Table label="供货关系" rows={sourceRows} cols={Object.keys(sourceHeaders)}
       columnLabels={sourceHeaders} {...sources.tableFilters}
-      actions={r=><ItemDossierDownload key={r.supplier} item={code} supplier={r.supplier} scope={scope}/>}
+      actions={r=><ItemDossierDownload key={JSON.stringify([scope,code,r.supplier])} item={code} supplier={r.supplier} scope={scope}/>}
       empty={sources.loading?'正在读取…':sources.error?'读取失败，请重试或清除筛选。':noSupplier+' 请核对 ERP 物料与供应商关系推送。'}
       renderCell={(key,row)=>{
         if(key==='supplier')return row.supplier;
@@ -128,7 +124,7 @@ function ItemDetails({item,scope,selectBom,disabled}) {
     <h3>关联 BOM</h3>
     {(!boms.loading&&!boms.error||boms.hasColumns)&&<Table label="关联 BOM" rows={boms.rows} cols={['project','bom','is_parent']}
       actions={selectBom&&(b=><><Btn link disabled={disabled} onClick={()=>selectBom(bomKey(b))}>选择并查看</Btn>
-        <ItemDossierDownload key={bomKey(b)} project={b.project} bom={b.bom} scope={scope}/></>)}
+        <ItemDossierDownload key={scope+bomKey(b)} project={b.project} bom={b.bom} scope={scope}/></>)}
       {...boms.tableFilters} columnLabels={{is_parent:'物料位置'}} empty={boms.loading?'正在读取…':boms.error?'读取失败，请重试或清除筛选。':
         '当前范围内未找到该料号作为母件或子件的 BOM。请核对 ERP 母件编号、子件清单和 BOM 同步回执。'}
       renderCell={(key,row)=>key==='is_parent'?(row.is_parent?'母件':'子件'):key==='bom'?
@@ -192,7 +188,7 @@ export default function ItemLinks({scope,selectedBom,selectBom,disabled}){
     {rows.length>catalog.rows.length&&<p className="hint">每家制造商单独一行，同一料号的供货关系和 BOM 数量按料号统计。共 {catalog.total} 个料号，按料号分页。</p>}
     {enabled&&(!catalog.loading&&!catalog.error||catalog.hasColumns)&&<Table label="物料与供货、BOM" cols={Object.keys(headers)}
       columnLabels={headers} rows={rows} {...catalog.tableFilters} compactColumns={Object.keys(headers)}
-      actions={row=><ItemDossierDownload key={row.rowKey} item={row.code} scope={scope}/>}
+      actions={row=><ItemDossierDownload key={scope+row.rowKey} item={row.code} scope={scope}/>}
       empty={catalog.loading?'正在读取…':'当前范围内没有匹配的物料。'}
       renderCell={(key,row)=>key==='code'?<button type="button" className="link erp-item-toggle"
         aria-expanded={expanded===row.rowKey} onClick={()=>expand(expanded===row.rowKey?null:row.rowKey)}>{row.code}</button>:
@@ -203,7 +199,7 @@ export default function ItemLinks({scope,selectedBom,selectBom,disabled}){
       {(!!bomCatalog.rows.length||bomCatalog.hasColumns)&&<><h4>项目与 BOM（{bomCatalog.total}）</h4>
         <Table label="项目与 BOM" {...bomCatalog.tableFilters} rows={bomCatalog.rows} cols={['project','bom']}
           actions={b=><><Btn link disabled={disabled} onClick={()=>selectBom(bomKey(b))}>{bomKey(b)===selectedBom?'查看当前 BOM':'选择并查看'}</Btn>
-            <ItemDossierDownload key={bomKey(b)} project={b.project} bom={b.bom} scope={scope}/></>}/></>}
+            <ItemDossierDownload key={scope+bomKey(b)} project={b.project} bom={b.bom} scope={scope}/></>}/></>}
       <CatalogControls catalog={bomCatalog}/>
     </div>}
   </>;

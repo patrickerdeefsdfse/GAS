@@ -6,6 +6,7 @@ import zipfile
 from contextlib import closing
 from datetime import datetime
 from io import BytesIO
+from unittest.mock import patch
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
@@ -59,6 +60,59 @@ class ItemDossierTests(WorkbenchCase):
         book = load_workbook(BytesIO(files[name]))
         self.addCleanup(book.close)
         return book
+
+    def direct(self, **query):
+        result = self.get("/api/item", {"export":"dossier","download":"files",**query}).get_json()
+        files = {}
+        self.assertTrue(result["files"][0]["name"].endswith(".xlsx"))
+        for entry in result["files"]:
+            name = entry["name"]
+            self.assertNotIn(name,files)
+            self.assertEqual(posixpath.basename(name),name)
+            self.assertTrue(name.endswith((".xlsx",".pdf")))
+            with self.get(entry["url"]) as response:
+                self.assertIn("attachment",response.headers["Content-Disposition"])
+                self.assertIn("no-store",response.headers["Cache-Control"])
+                self.assertNotEqual(response.mimetype,"application/zip")
+                files[name] = response.data
+                self.assertEqual(entry["size"],len(response.data))
+        return result, files
+
+    def test_direct_empty_product_download_is_one_readable_workbook(self):
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into item values('R07030867','测试电源')")
+        result, files = self.direct(item="R07030867",scope="formal")
+        self.assertEqual(list(files),["R07030867-物料明细.xlsx"])
+        self.assertGreater(result["warnings"],0)
+        self.assertEqual(self.book(files).active["A3"].value,"R07030867")
+        url=result["files"][0]["url"]
+        self.get(url,user="vendor",status=403)
+        from employee_downloads import _root
+        with closing(connect(self.database)) as db:
+            folder=_root(db)/url.split("/")[3]
+        self.assertTrue(folder.is_dir())
+        with patch("employee_downloads.time") as clock:
+            clock.time.return_value=result["expires"]+1
+            self.get(url,status=404)
+        self.assertFalse(folder.exists())
+
+    def test_direct_flat_originals_keep_index_and_supplier_separation(self):
+        other="合成供应商 B"
+        self.act("relation",{**RELATION,"supplier":other,"active":True},"erp")
+        with closing(connect(self.database)) as db,db:
+            for mid in ("A","B","C"):
+                self.material(db,mid,other if mid=="C" else SUPPLIER)
+                self.report(db,mid,"TEST","T-"+mid,filename="同名测试.pdf")
+                self.report(db,mid,"MSDS","COMMON")
+        _,files=self.direct(item=ITEM)
+        self.assertEqual(len(files),7)
+        self.assertEqual(sum(k.endswith(".xlsx") for k in files),2)
+        _,single=self.direct(item=ITEM,supplier=SUPPLIER)
+        self.assertEqual(len(single),4)
+        for row in list(self.book(single)["报告索引"].values)[1:]:
+            self.assertEqual(single[row[6]],pdf_fixture("T-"+row[1]))
+            self.assertEqual(single[row[7]],pdf_fixture("COMMON"))
+        self.assertNotIn(pdf_fixture("T-C"),single.values())
 
     def test_screenshot_columns_and_two_exact_originals(self):
         with closing(connect(self.database)) as db,db:
@@ -242,6 +296,10 @@ class ItemDossierTests(WorkbenchCase):
             bom_record(db,dict(project=PROJECT,bom="PRODUCT",source_version=1,version="1",components=[
                 dict(item=ITEM,quantity="2.5",unit="g"),dict(item="SUB",quantity="1")]),{"name":"fixture"})
         for query in ({"item":"PRODUCT"},{"project":PROJECT,"bom":"PRODUCT"}):
+            _,files=self.direct(**query)
+            self.assertEqual(self.book(files).active.title,"BOM清单")
+            self.assertCountEqual([v for n,v in files.items() if n.endswith(".pdf")],
+                                  [pdf_fixture("000-"+k) for k in ("TEST","MSDS","REACH","HALOGEN")])
             with self.get("/api/item",{**query,"export":"dossier"}) as response, zipfile.ZipFile(BytesIO(response.data)) as archive:
                 book=self.book({k:archive.read(k) for k in archive.namelist()})
                 self.assertEqual(len([k for k in archive.namelist() if k.endswith(".pdf")]),4)

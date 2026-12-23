@@ -1,11 +1,13 @@
 """Regression checks for disk-backed delivery, failures and concurrent writers."""
 import io
+import hashlib
 import json
 import os
 import stat
 import tempfile
 import threading
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 from test_workflows import BOM, ITEM, WorkbenchCase
@@ -38,6 +40,35 @@ class DeliveryStreamTest(WorkbenchCase):
         self.assertTrue(any("原件缺失" in g["issue"] for g in response.get_json()["gaps"]))
         self.assertEqual(len(opened), 1)
         self.assertTrue(opened[0].closed)
+
+    def test_employee_delivery_downloads_are_individual_and_keep_gaps(self):
+        payload = dict(self.prepare_delivery(), download="files")
+        root = Path(os.environ["ENV_ATTACHMENT_DIR"]).parent/"direct"
+        with patch.dict(os.environ, ENV_EXPORT_DIR=str(root)):
+            preview=self.post("/api/delivery",{**payload,"preview":True}).get_json()
+            self.assertTrue(preview["ready"])
+            self.assertFalse(root.exists())
+            with patch("delivery.evidence_bytes", side_effect=ValueError("原件缺失")):
+                self.post("/api/delivery", payload, status=409)
+                self.assertFalse(list(root.rglob("index.json")))
+                draft=self.post("/api/delivery",{**payload,"mode":"working"}).get_json()
+                self.assertGreater(draft["warnings"],0)
+                self.assertTrue(any("资料缺口" in f["name"] for f in draft["files"]))
+            result=self.post("/api/delivery",payload).get_json()
+            self.assertEqual(result["warnings"],0)
+            files={}
+            for f in result["files"]:
+                self.assertNotIn("/",f["name"])
+                with self.get(f["url"]) as reply:
+                    self.assertNotEqual(reply.mimetype,"application/zip")
+                    self.assertEqual(len(reply.data),f["size"])
+                    files[f["name"]]=reply.data
+            manifest=json.loads(files["交付索引.json"])
+            self.assertEqual(len(manifest[0]["reports"]),2)
+            for entry in manifest[0]["reports"]:
+                original=files[entry["path"]]
+                self.assertTrue(original.startswith(b"%PDF"))
+                self.assertEqual(hashlib.sha256(original).hexdigest(),entry["sha256"])
 
     def test_success_streams_real_disk_file_and_closes_on_response_close(self):
         payload = self.prepare_delivery()

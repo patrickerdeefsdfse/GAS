@@ -1,6 +1,8 @@
 // Offline ERP navigation: item links are fetched on demand, and scoped to the selected data set.
 const assert=require('node:assert/strict');
 const path=require('node:path');
+const {readFile}=require('node:fs/promises');
+const {createServer}=require('node:http');
 const {chromium}=require('playwright');
 const {buildSync}=require('../../frontend/node_modules/esbuild');
 const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'../../frontend/src'),contents:`
@@ -24,19 +26,42 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
 
 (async()=>{
   const browser=await chromium.launch({headless:true,channel:process.env.GPM_BROWSER_CHANNEL||undefined});
+  const server=createServer();
   try{
     const page=await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(5000);
     const errors=[],lists=[],relations=[],boms=[],members=[],exports=[],downloads=[];
     const code='R009+15',supplier='005001',supplier_name='示例电子有限公司',brand='TestBrand',mpn='MPN-718';
     const project='示例工程 A & B',bom='BOM-42/1',component='COMPONENT-001';
+    const attachments=[
+      {name:'环保明细 + 1.xlsx',type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',body:Buffer.from('PK\x03\x04QA spreadsheet')},
+      {name:'测试报告 A.pdf',type:'application/pdf',body:Buffer.from('%PDF-1.4\nQA report\n%%EOF')}
+    ];
+    const manifest=attachments.map(({name,body},i)=>({name,size:body.length,
+      url:'/api/employee-downloads/'+'a'.repeat(32)+'/'+i+'/'+encodeURIComponent(name)}));
+    // Chromium can fetch <a download> attachments outside Playwright's page routes.
+    server.on('request',(req,res)=>{
+      const file=attachments[manifest.findIndex(f=>f.url===req.url)];
+      if(!file)return res.writeHead(404).end();
+      res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.name)});
+      res.end(file.body);
+    });
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    const origin='http://127.0.0.1:'+server.address().port;
+    const saved=[];
+    page.on('download',download=>saved.push(download));
+    async function verifyDownload(download,index){
+      assert.equal(download.suggestedFilename(),attachments[index].name);
+      assert.equal(new URL(download.url()).pathname,manifest[index].url);
+      assert.deepEqual(await readFile(await download.path()),attachments[index].body);
+    }
     const item={code,description:'贴片电阻',english_name:'Chip resistor',environment:'RoHS2.0',erp_status:'ENABLED',
       maker_count:1,makers:[{manufacturer_code:'M-01',manufacturer_name:'示例原厂',model_name:'CAT-06',active:true}],
       brand:'示例原厂',model_name:'CAT-06',relation_count:2,bom_count:1};
     page.on('pageerror',err=>errors.push(err.message));
-    await page.context().setOffline(true);
     await page.route('**/*',route=>{
       const req=route.request(),url=new URL(req.url()),p=url.pathname,params=Object.fromEntries(url.searchParams);
+      if(url.origin!==origin)return route.abort();
       const send=json=>route.fulfill({json});
       const result=rows=>send({rows,total:rows.length,page:1,limit:20});
       if(p==='/api/catalog/supplier-names'&&req.method()==='POST')return send({names:{[supplier]:supplier_name}});
@@ -45,8 +70,9 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(p==='/api/erp-console')return send({batches:[]});
       if(p==='/api/item'&&params.export==='dossier'){
         downloads.push(params);
-        return route.fulfill({contentType:'application/zip',body:'fixture',headers:{'X-Item-Export-Warnings':'1'}});
+        return send({files:params.bom||params.supplier?manifest:manifest.slice(0,1),warnings:1});
       }
+      if(manifest.some(file=>file.url===p))return route.continue();
       if(p==='/api/erp-console/pending-review')return send({
         ...params,as_of:'2026-12-21T00:00:00Z',batch_count:2,pending_count:12,snapshot:'frozen',
         current:[{kind:'SyncFlow',counts:{supply:12}}],recorded:{item:12},
@@ -87,7 +113,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       errors.push(p);
       return route.abort();
     });
-    await page.goto('http://127.0.0.1/');
+    await page.goto(origin);
     await page.addStyleTag({content:files.find(f=>f.path.endsWith('.css')).text});
     await page.addScriptTag({content:files.find(f=>f.path.endsWith('.js')).text});
     const tabs=page.getByRole('group',{name:'ERP 联调数据类别'});
@@ -106,9 +132,16 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       await row.getByText(value,{exact:true}).waitFor();
     const exportAll=page.getByRole('button',{name:'导出明细及报告'});
     const exportOne=page.getByRole('button',{name:'导出该供应商资料'}).first();
-    await Promise.all([page.waitForEvent('download'),exportAll.click()]);
-    assert.deepEqual(downloads[0],{item:code,scope:'formal',export:'dossier'});
-    await page.getByText('已下载，请查阅表内「资料提示」').waitFor();
+    const dialog=page.locator('dialog.employee-downloads');
+    const closeDialog=()=>dialog.getByRole('button',{name:'关闭'}).click();
+    const exportSingle=async()=>{
+      const [download]=await Promise.all([page.waitForEvent('download'),exportAll.click()]);
+      await verifyDownload(download,0);
+      await dialog.getByText(/资料提示/).waitFor();
+      await closeDialog();
+    };
+    await exportSingle();
+    assert.deepEqual(downloads[0],{item:code,scope:'formal',export:'dossier',download:'files'});
     assert.deepEqual([relations,boms,members],[[],[],[]]);
     const toggle=page.getByRole('button',{name:code});
     assert.equal(await toggle.getAttribute('aria-expanded'),'false');
@@ -121,8 +154,14 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await cell('待审核').waitFor();
     await page.getByRole('button',{name:'PN-202612220001 · 详情'}).click();
     assert.equal(await page.evaluate(()=>window.taskOpened),517);
-    await Promise.all([page.waitForEvent('download'),exportOne.click()]);
-    assert.deepEqual(downloads[1],{item:code,scope:'formal',export:'dossier',supplier});
+    await exportOne.click();
+    await dialog.waitFor();
+    assert.equal(await page.locator('table dialog.employee-downloads').count(),0);
+    assert.equal(saved.length,1);
+    const [one]=await Promise.all([page.waitForEvent('download'),dialog.getByRole('link',{name:attachments[1].name}).click()]);
+    await verifyDownload(one,1);
+    await closeDialog();
+    assert.deepEqual(downloads[1],{item:code,scope:'formal',export:'dossier',download:'files',supplier});
     await page.locator('.erp-makers summary').click();
     await cell('M-01').waitFor();
     assert.deepEqual(relations.map(r=>[r.item,r.scope]),[[code,'formal']]);
@@ -177,8 +216,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.evaluate(()=>window.renderPage(true));
     await page.getByRole('searchbox',{name:'料号、品名、BOM 编号或项目'}).fill(code);
     await cell(item.english_name).waitFor();
-    await Promise.all([page.waitForEvent('download'),exportAll.click()]);
-    assert.deepEqual(downloads[2],{item:code,scope:'all',export:'dossier'});
+    await exportSingle();
+    assert.deepEqual(downloads[2],{item:code,scope:'all',export:'dossier',download:'files'});
     await toggle.click();
     await page.getByRole('button',{name:'查看环保资料'}).click();
     assert.equal(await page.evaluate(()=>window.itemOpened),code);
@@ -186,8 +225,21 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.equal(await page.evaluate(()=>window.pickedBom),JSON.stringify([project,bom]));
     for(const selector of ['.erp-item-detail','.admin-product-results']){
       const downloadBom=page.locator(selector).getByRole('button',{name:'导出该 BOM 明细及报告'});
-      await Promise.all([page.waitForEvent('download'),downloadBom.click()]);
-      assert.deepEqual(downloads.at(-1),{scope:'all',export:'dossier',project,bom});
+      await downloadBom.click();
+      const initial=saved.length;
+      const [first]=await Promise.all([page.waitForEvent('download'),dialog.getByRole('button',{name:'全部下载'}).click()]);
+      if(selector==='.erp-item-detail'){
+        await dialog.getByRole('button',{name:'停止后续下载'}).click();
+        await page.waitForTimeout(900);
+        assert.equal(saved.length,initial+1);
+      }else{
+        const second=await page.waitForEvent('download');
+        await verifyDownload(second,1);
+        assert.equal(saved.length,initial+2);
+      }
+      await verifyDownload(first,0);
+      await closeDialog();
+      assert.deepEqual(downloads.at(-1),{scope:'all',export:'dossier',download:'files',project,bom});
     }
     await page.getByRole('searchbox',{name:'料号、品名、BOM 编号或项目'}).fill('MULTI');
     await page.getByText(/共 1 个料号，按料号分页/).waitFor();
@@ -207,5 +259,5 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.equal(await toggles.last().getAttribute('aria-expanded'),'true');
     assert.deepEqual(errors,[]);
     console.log('ERP item, supply and BOM navigation passed');
-  }finally{await browser.close();}
+  }finally{server.close();await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

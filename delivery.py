@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from io import BytesIO
 import json
 import os
@@ -214,7 +215,13 @@ def delivery_actions(summary, guide=None):
     return result
 
 
-def package(db, project, bom, customers, preview, actor, record_audit=True, *, mode="formal"):
+def _file_label(value):
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", text)[:24].strip(" .")
+
+
+def package(db, project, bom, customers, preview, actor, record_audit=True, *, mode="formal", files=None):
+    """Write to an optional caller-owned file set, or return the legacy archive stream."""
     require(mode in ("formal","working"),"请选择有效的资料包类型")
     working=mode=="working"
     require(isinstance(customers,list) and customers and all(isinstance(customer,str) and customer.strip()
@@ -293,13 +300,13 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                 missing=sorted(set(json.loads(tpl["surveys"]))-set(surveys))
                 if missing:
                     gaps.append(dict(customer=customer,item=item,material=mid,issue="缺调查 "+", ".join(missing),category="materials"))
-                files=latest(db,mid,rev)
+                reports=latest(db,mid,rev)
                 if working:
                     for kind in ("TEST","MSDS"):
-                        if not files.get(kind):
+                        if not reports.get(kind):
                             gaps.append(dict(customer=customer,item=item,material=mid,
                                 issue="缺少 "+("RoHS" if kind=="TEST" else kind)+" 报告",category="materials"))
-                report=files.get("TEST")
+                report=reports.get("TEST")
                 claims=[]
                 if report:
                     try:
@@ -310,7 +317,7 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                             continue
                 included=["TEST","MSDS"]
                 for kind in ("HALOGEN","REACH"):
-                    ref=files.get(kind)
+                    ref=reports.get(kind)
                     if not ref:
                         continue
                     readings={k:v for k,v in json.loads(ref["values_json"] or "{}").items()
@@ -336,14 +343,18 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                             claim.get("rationale"),claim.get("expires"),claim.get("customer_acceptance"),
                             claim.get("basis_filename"),claim.get("basis_sha"),claim.get("approved_by")])
                 for kind in included:
-                    if kind not in files:
+                    if kind not in reports:
                         continue
-                    report = files[kind]
+                    report = reports[kind]
                     eid = report["id"]
+                    path = f"reports/{eid}-{report['kind']}.pdf"
+                    if files is not None:
+                        label = _file_label(report["number"] or mid)
+                        path = f"{eid}-{'RoHS' if kind == 'TEST' else kind}-{label}.pdf"
                     ref=evidence.setdefault(eid,{
                         "material": mid, "revision": rev, "number": report["number"],
                         "filename": report["filename"], "sha256": report["sha"],
-                        "path": f"reports/{eid}-{report['kind']}.pdf", "retention": retention_metadata()
+                        "path": path, "retention": retention_metadata()
                     })
                     if working:
                         item_codes=ref.setdefault("items",[])
@@ -352,7 +363,7 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                 values=dict(**base,verdict=None if working and result["verdict"]=="PENDING" else result["verdict"],material=mid,name=l["name"],
                      material_revision=rev,unit=l["unit"],weight=l["weight"],quantity=l["quantity"],
                      model=l["model"],maker=l["maker"],
-                     grams=l["grams"],report=files.get("TEST",{}).get("number"),msds=files.get("MSDS",{}).get("number"),
+                     grams=l["grams"],report=reports.get("TEST",{}).get("number"),msds=reports.get("MSDS",{}).get("number"),
                      surveys=", ".join(surveys),pfas_survey="已登记 PFAS 调查" if "PFAS" in surveys else "尚未登记")
                 values["supplier"]=l["supplier"]
                 if any(field in ("cas","composition") for field in mapping.values()):
@@ -362,25 +373,36 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                         f"{(part['other_name'] or '其它') if part['cas']=='/' else part['cas']} {part['ppm']:g} ppm"
                         +(f"（{part['remark']}）" if part["cas"]=="/" and part["remark"] else "") for part in parts)
                 if "test_values" in mapping.values():
-                    values["test_values"]=test_values_text(files.get("TEST"))
+                    values["test_values"]=test_values_text(reports.get("TEST"))
                 output.append([values[v] for v in mapping.values()])
                 if layout:
-                    layout_materials.append(delivery_material(db,values,l,files,claims))
+                    layout_materials.append(delivery_material(db,values,l,reports,claims))
         plans.append((customer,tpl["version"],mapping,output,evidence,declarations,layout,layout_materials,assays))
     summary=dict(project=project,bom=bom,customers=customers,item_count=len(items),ready=not gaps,gaps=gaps)
     if working:
         summary["mode"]="working"
     if preview or (gaps and not working):
         return summary,None
-    export_dir = Path(os.environ.get("ENV_EXPORT_DIR", attachment_root(db).parent / "exports"))
-    export_dir.mkdir(mode=0o750, parents=True, exist_ok=True)
-    stream = tempfile.TemporaryFile(mode="w+b", dir=export_dir)
+    stream = None
+    if files is None:
+        export_dir = Path(os.environ.get("ENV_EXPORT_DIR", attachment_root(db).parent / "exports"))
+        export_dir.mkdir(mode=0o750, parents=True, exist_ok=True)
+        stream = tempfile.TemporaryFile(mode="w+b", dir=export_dir)
     returning_stream = False
     try:
-        with zipfile.ZipFile(stream,"w",zipfile.ZIP_DEFLATED,allowZip64=True) as z:
+        destination = nullcontext(files) if files is not None else zipfile.ZipFile(stream,"w",zipfile.ZIP_DEFLATED,allowZip64=True)
+        with destination as z:
             manifest=[]
             for n,(customer,version,mapping,output,evidence,declarations,layout,layout_materials,assays) in enumerate(plans,1):
-                folder=f"customer-{n}/"
+                folder = f"customer-{n}/" if files is None else ""
+                prefix = f"客户{n:02d}-{_file_label(customer)}-" if files is not None else ""
+
+                def write_file(name, data):
+                    # Manifest paths are relative to folder. A flat writer may sanitize
+                    # or shorten a filename, so use its final name in every index.
+                    actual = z.writestr(folder + prefix + name, data)
+                    return actual or prefix + name
+
                 for eid in sorted(evidence):
                     ref=evidence[eid]
                     try:
@@ -397,7 +419,7 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                             return summary,None
                         ref["path"]=None
                     else:
-                        z.writestr(folder+ref["path"],original)
+                        ref["path"] = write_file(ref["path"], original)
                 manifest.append(dict(customer=customer,version=version,folder=folder,
                                      generated_at=datetime.now(timezone.utc).isoformat(),
                                      reports=[evidence[eid] for eid in sorted(evidence)]))
@@ -416,36 +438,42 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                         if row.get("verdict")=="PASS" and (None in blocked or row["item"] in blocked):
                             row["verdict"]=None
                     manifest[-1].update(mode="working",ready=not pending,gap_count=len(pending))
-                    z.writestr(folder+"资料缺口（工作稿）.xlsx",spreadsheet(
+                    gap_list = write_file("资料缺口（工作稿）.xlsx",spreadsheet(
                         ["客户","BOM 料号","均质材料","报告编号","待补或待核对事项"],
                         [[customer,g.get("item"),g.get("material"),g.get("report"),g["issue"]] for g in pending]))
-                z.writestr(folder+("资料清单（工作稿）.xlsx" if working else "资料清单.xlsx"),spreadsheet(list(mapping),output))
+                    if files is not None:
+                        manifest[-1]["gap_list"] = gap_list
+                checklist = write_file("资料清单（工作稿）.xlsx" if working else "资料清单.xlsx",spreadsheet(list(mapping),output))
+                if files is not None:
+                    manifest[-1]["checklist"] = checklist
                 if not working:
-                    z.writestr(folder+"符合性声明（DoC）明细.xlsx",spreadsheet(
+                    declaration_details = write_file("符合性声明（DoC）明细.xlsx",spreadsheet(
                         ["客户","项目","BOM","料号","均质材料","修订","系统判定","判据版本","RoHS报告编号",
                          "申报物质","豁免条款号","条款适用条件","适用性说明","有效期至","客户接受情况","依据文件","依据摘要 SHA-256","核定人"],
                         declarations))
+                    if files is not None:
+                        manifest[-1]["declaration_details"] = declaration_details
                 if any(s["readings"] for s in assays.values()):
                     filename="卤素及SVHC检测明细"+("（工作稿）" if working else "")+".xlsx"
-                    z.writestr(folder+filename,spreadsheet(
+                    path_header = "下载文件名" if files is not None else "包内原件路径"
+                    manifest[-1]["supplemental_results"] = write_file(filename,spreadsheet(
                         ["适用物料编码","均质材料编码","材料修订","报告类型","项目编号","中文物质名称","英文物质名称",
-                         "CAS号","填报结果","填报单位","报告编号","原件文件名","包内原件路径","原件SHA-256","生效日期","失效日期"],
+                         "CAS号","填报结果","填报单位","报告编号","原件文件名",path_header,"原件SHA-256","生效日期","失效日期"],
                         supplemental_rows(assays,evidence)))
-                    manifest[-1]["supplemental_results"]=filename
                 if layout:
                     filename=layout+("客户样表（工作稿）.xlsx" if working else "客户样表（交付核对底表）.xlsx")
-                    z.writestr(folder+filename,layout_workbook(layout,layout_materials,working=working))
-                    manifest[-1]["customer_workbook"]=filename
+                    manifest[-1]["customer_workbook"] = write_file(filename,layout_workbook(layout,layout_materials,working=working))
                     if layout=="老板" and not working:
                         declaration="有害物质声明（待复核签署）.docx"
-                        z.writestr(folder+declaration,boss_declaration(layout_materials))
-                        manifest[-1]["unsigned_declaration"]=declaration
+                        manifest[-1]["unsigned_declaration"] = write_file(declaration,boss_declaration(layout_materials))
             z.writestr("工作稿索引.json" if working else "交付索引.json",js(manifest))
         if record_audit:
             audit(db,actor,"下载客户资料工作稿" if working else "客户资料交付",summary)
+        if files is not None:
+            return summary,files
         stream.seek(0)
         returning_stream = True
         return summary,stream
     finally:
-        if not returning_stream:
+        if stream is not None and not returning_stream:
             stream.close()

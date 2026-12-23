@@ -1,5 +1,6 @@
 import {useCatalog,CatalogControls,CatalogTable} from './Catalog';
 import SupplierContactDirectory from './SupplierContactDirectory';
+import EmployeeDownloads from './EmployeeDownloads';
 import Pager from './Pager';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
 import {api, can, decode, localMinute as dateTime,navigationPages,reportLibraryStatus,reportLibraryStatuses,terms} from './domain';
@@ -366,7 +367,7 @@ function DeliveryAdvice({selected,customers}) {
   return <section className="delivery-advice" aria-label="交付补件清单">
     {!list&&<Btn quiet disabled={busy} onClick={generate}>{busy?'正在整理补件清单…':'按负责人整理补件清单'}</Btn>}
     <ErrorText error={error}/>
-    {list?.ready&&<p role="status">重新预检后资料已齐，可再次检查完整性并生成资料包。</p>}
+    {list?.ready&&<p role="status">重新预检后资料已齐，可再次检查完整性并下载正式资料。</p>}
     {list&&!list.ready&&<>
       <h4>交付补件清单</h4>
       <p className="hint">{list.mode==='model'?'DeepSeek 提供通用办理建议，工作台按本次预检归集。':'本次使用系统内置办理建议。'}</p>
@@ -380,7 +381,7 @@ function DeliveryAdvice({selected,customers}) {
   </section>;
 }
 
-function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
+export function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
   const {data, open} = useApp();
   const [customers,setCustomers] = useState([]);
   const [result,setResult] = useState(null);
@@ -403,17 +404,16 @@ function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
     request.current = controller;
     setBusy(true); onBusy(true); setError(null); setResult(null);
     try {
-      const working=action==='working';
+      const working=action==='working', preview=action==='preview';
       const output = await api('/api/delivery',{project:selected.project,bom:selected.bom,customers,
-        preview:action==='preview',mode:working?'working':'formal'},controller.signal);
+        preview,mode:working?'working':'formal',download:preview?undefined:'files'},controller.signal);
       if (controller.signal.aborted) return;
-      if (output instanceof Blob) {
-        const href = URL.createObjectURL(output);
-        const link = document.createElement('a');
-        link.href=href; link.download=working?'环保客户资料工作稿.zip':'环保客户正式资料包.zip'; link.click();
-        window.setTimeout(() => URL.revokeObjectURL(href), 3000);
-        setResult({download:true,working});
-      } else setResult(output);
+      if (!preview && Array.isArray(output?.files) && output.files.length) {
+        setResult({files:output.files,warnings:output.warnings,working});
+      } else if (output?.ready===false || (preview && output?.ready===true)) {
+        // Formal delivery with missing documentation returns the same summary as preview (HTTP 409).
+        setResult({ready:output.ready,item_count:output.item_count,gaps:output.gaps});
+      } else throw Error('未获取到可下载的客户资料，请重试。');
     } catch (err) {
       if (!controller.signal.aborted) setError(err);
     } finally {
@@ -435,17 +435,18 @@ function DeliveryForm({selected,sourceVersion,onBusy,disabled}) {
       {!available.length && <p className="hint">尚无已发布的客户版本。先在「客户模板库」选择基础模板，为交付客户试生成并发布。
         <a href="#customer-template-library">前往客户模板库</a></p>}
     </Group>
-    {canExport&&<><p className="hint">工作稿包含已有资料和待补清单。正式资料包需通过完整性检查。</p>
+    {canExport&&<><p className="hint">工作稿包含已有资料和待补清单。正式资料需通过完整性检查。文件可逐个下载或全部下载。</p>
     {blocked&&<p className="hint" id="delivery-blocked" role="status">{busy||disabled?blocked:
       <a href={!selected?'#delivery-project':!available.length?'#customer-template-library':'#delivery-first-customer'}>{blocked}</a>}</p>}
     <div className="actions">
       <Btn disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('working')}>下载资料工作稿</Btn>
       <Btn quiet disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('preview')}>检查完整性</Btn>
-      <Btn quiet disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('formal')}>下载正式资料包</Btn>
+      <Btn quiet disabled={Boolean(blocked)} title={blocked||undefined} aria-describedby={blocked?'delivery-blocked':undefined} onClick={() => run('formal')}>下载正式资料</Btn>
     </div></>}
     <ErrorText error={error}/>
-    {result?.download && <p className="good" role="status">{result.working?'资料工作稿已生成，可在压缩包内查看待补清单。':'正式资料包已生成。'}</p>}
-    {result && !result.download && <div aria-live="polite">
+    {result?.files && <EmployeeDownloads files={result.files} warnings={result.warnings}
+      title={result.working?'下载资料工作稿':'下载正式资料'} warningText="部分资料待补齐，请查看《资料缺口（工作稿）》清单。" onClose={()=>setResult(null)}/>}
+    {result && !result.files && <div aria-live="polite">
       <h3>{result.ready ? '资料齐全，可以正式交付' : '正式资料待补齐，可先下载工作稿'}</h3>
       <p className="hint">本次核对 {result.item_count} 个料号。</p>
       {result.gaps?.length>0&&<DeliveryAdvice selected={selected} customers={customers}/>}

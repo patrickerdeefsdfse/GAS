@@ -225,7 +225,7 @@ def item_workbook(item, materials, issues, *, entries=None):
     if any(profile.get("makers") for profile, _ in entries):
         _listing(workbook, "制造商明细", ("物料编码","物料名称","制造商编码","制造商名称","品牌","厂家型号","型号编码","型号状态"),
                  (23,42,22,32,25,38,25,15),_makers(entries))
-    if len(index_rows) > 1 or any(".zip / " in (path or "") for entry in index_rows for path in entry[-4:]) or any(r[8] or r[9] for r in index_rows):
+    if len(index_rows) > 1 or any("\n" in (path or "") or ".zip / " in (path or "") for entry in index_rows for path in entry[-4:]) or any(r[8] or r[9] for r in index_rows):
         index = workbook.create_sheet("报告索引")
         _column_widths(index, (18, 30, 25, 24, 26, 10, 58, 58, 58, 58))
         for col, label in enumerate(("物料明细行号", "均质材料编码", "均质材料名称", "均质材料型号",

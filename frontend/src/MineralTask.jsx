@@ -1,8 +1,9 @@
 import Pager from './Pager';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {FlexibleTable} from './FlexibleTable';
-import {localMinute} from './domain';
+import {api,localMinute} from './domain';
 import {Panel,SupplierIdentity,useApp} from './ui';
+import EmployeeDownloads from './EmployeeDownloads';
 import SupplierFilePicker from './SupplierFilePicker';
 import {Feedback} from './MineralAdmin';
 import {base,dateText,dueDays,flagged,post,states,useOperation,useQuery,useWords,verdicts} from './mineralUi';
@@ -15,6 +16,24 @@ const filesUrl=id=>base+'/files/'+encodeURIComponent(id);
 const statusNames={...states,PENDING:['待复核','Pending review'],ACCEPTED:['已认可','Accepted'],REJECTED:['已驳回','Rejected'],
   sent:['已发送','Sent'],failed:['发送失败','Failed'],queued:['待发送','Queued'],pending:['待发送','Pending']};
 const fileLimit=20*1024*1024;
+
+function EmployeeResources({id}){
+  const [files,setFiles]=useState(null);
+  const {run,busy,feedback}=useOperation();
+  function download(){
+    run(()=>api(base+'/tasks/'+encodeURIComponent(id)+'/resources-index'),({items})=>{
+      if(!Array.isArray(items)||!items.length)return '本次调查暂无可下载的资料。';
+      setFiles(items.map(doc=>({name:doc.filename,url:filesUrl(doc.id)})));
+    });
+  }
+  return <>
+    <button type="button" className="link" disabled={busy} onClick={download}>
+      {busy?'正在读取资料清单…':'下载模板、填写指南与合规清单'}
+    </button>
+    <Feedback value={feedback}/>
+    {files&&<EmployeeDownloads permanent files={files} title="下载矿产调查资料" onClose={()=>setFiles(null)}/>}
+  </>;
+}
 
 function Upload({onFiles,replace=false,append=false,disabled=false,kind,factory,filename,fileId}){
   const w=useWords();
@@ -285,7 +304,7 @@ export default function MineralTask({id,supplier,manage,today}){
         w('请核对本轮整改情况后送审。','Review your corrective action before resubmitting.')}</p>}
     </aside>}
     {task.requirements&&<p className="min-note">{task.requirements}</p>}
-    {!supplier&&<a href={base+'/tasks/'+encodeURIComponent(id)+'/resources.zip'} download>下载模板、填写指南与合规清单</a>}
+    {!supplier&&<EmployeeResources key={id} id={id}/>}
     {!supplier&&task.state!=='OPEN'&&task.factories?.some(f=>f.reports.some(r=>!r.draft))&&<> · <a href={base+'/export.xlsx?mode=detail&task='+encodeURIComponent(id)} download>导出本次比对明细</a></>}
     {!supplier&&task.state==='OPEN'&&<p className="hint">等待供应商提交。提交后可在下方下载报告、查看冶炼厂明细。</p>}
     {!supplier&&task.state==='REMEDIATION'&&<p className="hint">供应商正在整改，下方仅展示已提交的报告。</p>}

@@ -1,4 +1,5 @@
 """Export an item's published homogeneous material records and their report originals."""
+from contextlib import nullcontext
 import json
 import re
 import shutil
@@ -81,34 +82,45 @@ def attachment_refs(db, material, kind, issues):
                            order by f.slot""", material["id"], material["revision"], kind)
 
 
-def write_report_group(db, archive, materials, kind, issues, folder=""):
+def _report_files(db, group, materials, kind, issues, prefix=""):
     label = KINDS[kind]
     names = {}
     # Keep memory bounded by one PDF even when an item has many distinct reports.
+    for material in materials:
+        member_names = []
+        for ref in attachment_refs(db, material, kind, issues):
+            sha = ref["sha"]
+            if sha not in names:
+                try:
+                    data = evidence_bytes(db, ref["id"]) if "id" in ref else stored_file_bytes(db, sha)
+                    if not report_pdf_signature(data):
+                        raise ValueError("原件内容不是 PDF")
+                except (ValueError, OSError) as exc:
+                    issues.append(f"{material['name']}（{material['id']} 第 {material['revision']} 版）"
+                                  f"的 {label} 文件「{ref['filename']}」未导出。{exc}")
+                    continue
+                original_name = (ref["filename"] or "").replace("\\", "/").rsplit("/", 1)[-1]
+                stem = re.sub(r"\.pdf$", "", original_name, flags=re.IGNORECASE)
+                name = f"{label}-{len(names)+1:02d}-{filename_part(stem, label)}.pdf"
+                saved = group.writestr(prefix+name, data)
+                del data
+                names[sha] = saved or name
+            if names[sha] not in member_names:
+                member_names.append(names[sha])
+        material["attachment_names"][kind] = member_names
+    return names
+
+
+def write_report_group(db, archive, materials, kind, issues, folder="", *, direct_prefix=""):
+    if direct_prefix:
+        _report_files(db, archive, materials, kind, issues, direct_prefix)
+        for material in materials:
+            material["attachment_names"][kind] = "\n".join(material["attachment_names"][kind])
+        return
+    # Existing integrations still consume the legacy grouped archive.
     with tempfile.TemporaryFile() as staging:
         with zipfile.ZipFile(staging, "w") as group:
-            for material in materials:
-                member_names = []
-                for ref in attachment_refs(db, material, kind, issues):
-                    sha = ref["sha"]
-                    if sha not in names:
-                        try:
-                            data = evidence_bytes(db, ref["id"]) if "id" in ref else stored_file_bytes(db, sha)
-                            if not report_pdf_signature(data):
-                                raise ValueError("原件内容不是 PDF")
-                        except (ValueError, OSError) as exc:
-                            issues.append(f"{material['name']}（{material['id']} 第 {material['revision']} 版）"
-                                          f"的 {label} 文件「{ref['filename']}」未打包。{exc}")
-                            continue
-                        original_name = (ref["filename"] or "").replace("\\", "/").rsplit("/", 1)[-1]
-                        stem = re.sub(r"\.pdf$", "", original_name, flags=re.IGNORECASE)
-                        name = f"{label}-{len(names)+1:02d}-{filename_part(stem, label)}.pdf"
-                        group.writestr(name, data)
-                        del data
-                        names[sha] = name
-                    if names[sha] not in member_names:
-                        member_names.append(names[sha])
-                material["attachment_names"][kind] = member_names
+            names = _report_files(db, group, materials, kind, issues)
         if names:
             staging.seek(0)
             if len(names) == 1:
@@ -123,7 +135,7 @@ def write_report_group(db, archive, materials, kind, issues, folder=""):
         material["attachment_names"][kind] = "\n".join(prefix + n for n in material["attachment_names"][kind])
 
 
-def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier=False, project="", bom=""):
+def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier=False, project="", bom="", files=None):
     from bom_export_rows import export_rows
     from item_workbook import item_workbook
     from erp_item_profile import describe_items
@@ -132,23 +144,24 @@ def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier
     if not single_supplier:
         structure = export_rows(db, item["code"], project=project, bom=bom, scope=scope)
         if structure[0]["bom"]:
-            return _bom_package(db, structure, scope, issues)
+            return _bom_package(db, structure, scope, issues, files)
     stem = filename_part(item["code"], "物料")
     describe_items(db,[item],_scope_filter("relations",scope,"r"))
-    package = tempfile.TemporaryFile()
+    package = tempfile.TemporaryFile() if files is None else None
     try:
-        with zipfile.ZipFile(package, "w") as archive:
+        with nullcontext(files) if files is not None else zipfile.ZipFile(package, "w") as archive:
             for index,source in enumerate(suppliers or [{"code":"","name":""}],1):
                 supplier=source["code"]
                 folder=""
                 if len(suppliers)>1:
                     # Ordinal prevents collisions between identifiers after filename cleanup.
-                    folder=f"{index:03d}-"+filename_part(supplier,"供应商")+"/"
+                    folder=f"{index:03d}-"+filename_part(supplier,"供应商")+("-" if files is not None else "/")
                 notes=[]
                 materials=published_materials(db,item["code"],supplier,notes) if supplier else []
                 if materials:
                     for kind in KINDS:
-                        write_report_group(db, archive, materials, kind, notes, folder)
+                        write_report_group(db, archive, materials, kind, notes, folder,
+                                           direct_prefix=folder+stem+"-" if files is not None else "")
                 else:
                     if not supplier:
                         notes.append("当前范围未找到供货关系或材料关联，请核对 ERP 供货来源。")
@@ -158,10 +171,13 @@ def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier
                     profile["bom_note"]="未找到以此料号为母件的 BOM，仅导出料号本身。若为产品，请先核对 ERP 的母件和版本。"
                 archive.writestr(folder+stem+"-物料明细.xlsx",item_workbook(profile,materials,notes))
                 issues.extend(notes)
+        if files is not None:
+            return files, ""
         package.seek(0)
         return package, stem + "-环保资料.zip"
     except BaseException:
-        package.close()
+        if package is not None:
+            package.close()
         raise
 
 
@@ -192,7 +208,7 @@ def _bom_profiles(db, codes, scope):
     return items, sources
 
 
-def _bom_package(db, structure, scope, issues):
+def _bom_package(db, structure, scope, issues, files):
     from item_workbook import item_workbook
     codes = list(dict.fromkeys(row["item"] for row in structure if row["item"]))
     profiles, sources = _bom_profiles(db, codes, scope)
@@ -230,18 +246,22 @@ def _bom_package(db, structure, scope, issues):
             entries.append((entry, seen[key]))
     first = entries[0][0]
     stem = filename_part(first["code"] or first["bom"], "产品")
-    package = tempfile.TemporaryFile()
+    package = tempfile.TemporaryFile() if files is None else None
     try:
-        with zipfile.ZipFile(package, "w") as archive:
+        with nullcontext(files) if files is not None else zipfile.ZipFile(package, "w") as archive:
             if unique:
                 for kind in KINDS:
-                    write_report_group(db, archive, unique.values(), kind, issues)
+                    write_report_group(db, archive, unique.values(), kind, issues,
+                                       direct_prefix=stem+"-" if files is not None else "")
                 for materials in seen.values():
                     for m in materials:
                         m["attachment_names"] = unique[(m["id"],m["revision"])]["attachment_names"]
             archive.writestr(stem+"-物料明细.xlsx", item_workbook(first, [], issues, entries=entries))
+        if files is not None:
+            return files, ""
         package.seek(0)
         return package, stem+"-BOM环保资料.zip"
     except BaseException:
-        package.close()
+        if package is not None:
+            package.close()
         raise

@@ -13,7 +13,7 @@ import tempfile
 import time
 import webbrowser
 import zipfile
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -703,6 +703,8 @@ def app_for(path, ticket=None):
 
     from operations import register as register_operations
     register_operations(app,employee)
+    from employee_downloads import file_set, register as register_employee_downloads
+    register_employee_downloads(app,employee)
     from weighing_photo import register as register_weighing_photo
     register_weighing_photo(app,employee)
     from supplier_issuer import register as register_supplier_issuer
@@ -1557,7 +1559,8 @@ def app_for(path, ticket=None):
                 return jsonify(error="仅员工可下载物料明细及报告"),403
             scope=request.args.get("scope","all")
             require(scope in ("formal","demo","all") and all(len(request.args.getlist(k))<=1 for k in
-                    ("scope","item","supplier","export","project","bom")),"物料导出参数无效。")
+                    ("scope","item","supplier","export","project","bom","download")),"物料导出参数无效。")
+            require(request.args.get("download") in (None,"files"),"物料下载方式无效。")
             project=bom=""
             if "project" in request.args or "bom" in request.args:
                 require("item" not in request.args and "supplier" not in request.args,"请选择项目和 BOM 或单个料号导出。")
@@ -1576,8 +1579,12 @@ def app_for(path, ticket=None):
                 if not suppliers:
                     return jsonify(error="此料号未关联所选供应商，请刷新供货关系后重新选择。"),409
             issues=[]
-            package,filename=dossier_package(g.db,item,suppliers,issues,scope,
-                single_supplier="supplier" in request.args,project=project,bom=bom)
+            options=dict(single_supplier="supplier" in request.args,project=project,bom=bom)
+            if request.args.get("download")=="files":
+                with file_set(g.db,g.user) as files:
+                    dossier_package(g.db,item,suppliers,issues,scope,files=files,**options)
+                    return files.response(len(issues))
+            package,filename=dossier_package(g.db,item,suppliers,issues,scope,**options)
             response=send_file(package,as_attachment=True,download_name=filename,mimetype="application/zip")
             response.headers["X-Item-Export-Warnings"]=str(len(issues))
             response.call_on_close(package.close)
@@ -1750,21 +1757,30 @@ def app_for(path, ticket=None):
         require(g.user["role"]=="reviewer","需要内部审核权限")
         d=request.get_json()
         mode=d.get("mode","formal")
-        summary,data=package(g.db,string(d,"project"),string(d,"bom"),d.get("customers"),d.get("preview",True),
-                             g.user["name"],record_audit=False,mode=mode)
-        if data is None:
-            return jsonify(summary), 200 if d.get("preview",True) else 409
-        try:
-            g.db.commit()
-            g.db.execute("begin immediate")
-            audit(g.db,g.user["name"],"下载客户资料工作稿" if mode=="working" else "客户资料交付",summary)
-            response = send_file(data,mimetype="application/zip",download_name="delivery-working.zip" if mode=="working" else "delivery.zip",
-                                 as_attachment=True,etag=False,max_age=0)
-            response.call_on_close(data.close)
-            return response
-        except BaseException:
-            data.close()
-            raise
+        require(d.get("download") in (None,"files"),"资料下载方式无效。")
+        preview=d.get("preview",True)
+        direct=d.get("download")=="files" and not preview
+        if direct and not employee():
+            return jsonify(error="仅员工可下载客户资料"),403
+        with file_set(g.db,g.user) if direct else nullcontext(None) as files:
+            summary,data=package(g.db,string(d,"project"),string(d,"bom"),d.get("customers"),preview,
+                                 g.user["name"],record_audit=False,mode=mode,files=files)
+            if data is None:
+                return jsonify(summary), 200 if preview else 409
+            try:
+                g.db.commit()
+                g.db.execute("begin immediate")
+                audit(g.db,g.user["name"],"下载客户资料工作稿" if mode=="working" else "客户资料交付",summary)
+                if direct:
+                    return files.response(len(summary.get("gaps",[])))
+                response = send_file(data,mimetype="application/zip",download_name="delivery-working.zip" if mode=="working" else "delivery.zip",
+                                     as_attachment=True,etag=False,max_age=0)
+                response.call_on_close(data.close)
+                return response
+            except BaseException:
+                if not direct:
+                    data.close()
+                raise
 
     @app.post("/api/delivery/advice")
     def delivery_advice():
