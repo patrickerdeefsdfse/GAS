@@ -439,6 +439,8 @@ def task_material_checks(db, task, customer, assessment=None, *, report_analysis
             for review_entry in report_reviews:
                 if review_entry["kind"]=="TEST":
                     review_entry["issuer_check"]=row["issuer_check"]
+                else:
+                    review_entry["issuer_check"]=badge(db,review_entry["id"])
                 for blocker in review_entry["blockers"]:
                     issues.append(f"{mid}：{TITLES[review_entry['kind']]} {review_entry['number'] or ''} · {blocker}")
             row["verdict"]=verdict_for(matches,issues)
@@ -537,7 +539,7 @@ def task_detail(db, task, user):
     if user["role"]=="reviewer" and task["state"]!="CLOSED":
         from supplier_issuer import badge
         for entry in evidence.get("reports",[]):
-            if entry.get("kind") in ("TEST","ROHS"):
+            if entry.get("kind") in ("TEST","ROHS","REACH","HALOGEN"):
                 entry["issuer_check"]=badge(db,entry.get("id"))
     controls = {}
     if task["kind"] != "环保调查":

@@ -84,7 +84,7 @@ export function LinkedMaterialDecision({intent,task,close,done}) {
           return report&&<React.Fragment key={kind}>
             <a href={'/api/evidence/'+report.id+'?inline=1'} target="_blank" rel="noreferrer">
               打开 {kind==='TEST'?'RoHS':'MSDS'} 原件</a>
-            {kind==='TEST'&&<span>二维码核验　<IssuerCheckResult result={report.issuer_check}/></span>}
+            {(kind==='TEST'||report.issuer_check)&&<span>二维码核验　<IssuerCheckResult result={report.issuer_check}/></span>}
           </React.Fragment>;
         })}
       </div>}

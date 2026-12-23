@@ -187,6 +187,109 @@ def record_local_ai(database,feature,mode):
         LOGGER.warning("AI local metrics unavailable (%s)",type(exc).__name__)
 
 
+_REPORT_LIMIT = 200
+_SUMMARY_CHAR_LIMIT = 4_000_000
+
+
+def _report_issuer(summary, fallback):
+    # Match the model/submission comparison groups. Never return free-form issuer text.
+    fields = summary.get("fields")
+    issuer = fields.get("issuer") if isinstance(fields, dict) else None
+    name = issuer.get("value") if isinstance(issuer, dict) else None
+    name = (name.strip() if isinstance(name, str) else "") or fallback or ""
+    if re.search(r"\bSGS\b|通标", name, re.I):
+        return "SGS"
+    if re.search(r"\bCTI\b|华测", name, re.I):
+        return "CTI"
+    return "OTHER"
+
+
+def _valid_reading_keys(summary, kind, sample):
+    from engineer_report import _saved_reading, _unit
+    from reports import ROHS_KEYS, rohs_not_detected
+    from supplemental_results import KEYS
+
+    expected = ROHS_KEYS if kind == "TEST" else KEYS[kind]
+    records = summary.get("readings")
+    if (not isinstance(records, list) or (summary.get("sample") or "") != sample
+            or summary.get("readings_by_sample")):
+        return set()
+    preliminary = summary.get("preliminary")
+    reasons = preliminary.get("reasons") if isinstance(preliminary, dict) else None
+    if not isinstance(reasons, list):
+        reasons = []
+    blocked = {r["key"] for r in reasons if isinstance(r, dict) and isinstance(r.get("key"), str)
+               and r.get("reason") in ("unverified_bound", "detection_limit", "loq_above_limit")}
+    seen, valid = set(), set()
+    for row in records:
+        if not isinstance(row, dict) or (row.get("sample") or "") != sample:
+            continue
+        key = row.get("key")
+        if not isinstance(key, str) or key not in expected:
+            continue
+        if key in seen:
+            valid.discard(key)
+            continue
+        seen.add(key)
+        value, issue = _saved_reading(kind, key, row)
+        if issue or key in blocked:
+            continue
+        unit = _unit(row.get("unit"))
+        if unit != "ppm" and not (key == "Cr6+" and unit in ("ug/cm2", "ug/cm^2")):
+            continue
+        if (type(value) in (int, float) and 0 <= value <= 1_000_000
+                or value == "ND" or kind == "TEST" and rohs_not_detected(key, value)):
+            valid.add(key)
+    return valid
+
+
+def report_reading_coverage(db):
+    """Bounded snapshot by evidence ID. Saved readings have no timestamp or attempt history."""
+    from reports import ROHS_KEYS
+    from supplier_interpretation import KINDS
+
+    # Bound the response from the database before loading potentially large summaries.
+    sizes = db.execute("""select evidence_id,length(summary_json) as chars from supplier_report_reading
+                          order by evidence_id desc limit ?""", (_REPORT_LIMIT + 1,))
+    ids, remaining, truncated = [], _SUMMARY_CHAR_LIMIT, False
+    for row in sizes:
+        if len(ids) == _REPORT_LIMIT or row["chars"] > remaining:
+            truncated = True
+            break
+        ids.append(row["evidence_id"])
+        remaining -= row["chars"]
+    groups = {}
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        records = db.execute(f"""select e.kind,e.sha,s.sample,m.issuer,r.summary_json
+            from supplier_report_reading r join evidence e on e.id=r.evidence_id
+            left join evidence_sample s on s.evidence_id=r.evidence_id
+            left join report_metadata m on m.evidence_id=r.evidence_id
+            where r.evidence_id in ({marks})""", tuple(ids))
+        for row in records:
+            kind = row["kind"]
+            if kind not in KINDS:
+                continue
+            try:
+                summary = json.loads(row["summary_json"])
+            except (ValueError, RecursionError):
+                summary = {}
+            if (not isinstance(summary, dict) or summary.get("kind") != kind or not row["sha"]
+                    or summary.get("source_sha") != row["sha"]):
+                summary = {}
+            issuer = _report_issuer(summary, row["issuer"])
+            sample = (row["sample"] or "") if kind == "TEST" else (summary.get("sample") or "")
+            keys = _valid_reading_keys(summary, kind, sample)
+            group = groups.setdefault((kind, issuer), dict(kind=kind, issuer_group=issuer,
+                saved=0, without_readings=0, rohs_complete=0 if kind == "TEST" else None))
+            group["saved"] += 1
+            if not keys:
+                group["without_readings"] += 1
+            if kind == "TEST" and len(keys) == len(ROHS_KEYS):
+                group["rohs_complete"] += 1
+    return dict(groups=[groups[k] for k in sorted(groups)], limit=_REPORT_LIMIT, truncated=truncated)
+
+
 def ai_call_status(db):
     from ai_review import MODEL, credential_state
 

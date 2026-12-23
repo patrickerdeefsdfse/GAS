@@ -66,7 +66,7 @@ def _attach(db,job,ident):
     key=(ident,job["sha"])
     # The official and manual review paths always win a race against a background job.
     if not one(db,"""select 1 from evidence e join material m on m.id=e.material
-                where e.id=? and e.sha=? and m.supplier=? and e.kind in ('TEST','ROHS') and m.state<>'DELETED'
+                where e.id=? and e.sha=? and m.supplier=? and e.kind in ('TEST','ROHS','REACH','HALOGEN') and m.state<>'DELETED'
                   and not exists(select 1 from discarded_material_revision d where d.material=e.material and d.revision=e.revision)
                   and not exists(select 1 from evidence_verification v where v.evidence_id=e.id and v.sha=e.sha)
                   and not exists(select 1 from evidence_pdf_comparison c where c.evidence_id=e.id and c.sha=e.sha)

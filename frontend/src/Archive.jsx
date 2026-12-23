@@ -30,9 +30,10 @@ function reportNumber(report) {
   const sha=report.sha||report.source_sha;
   return report.kind==='MSDS'&&sha&&report.number==='MSDS-'+sha.slice(0,24).toUpperCase()?null:report.number;
 }
+const qrReport=kind=>['TEST','ROHS','REACH','HALOGEN'].includes(kind);
 const reportRow=report=>({...report,number:reportNumber(report),expires:report.effective_expires||report.expires,
-  qr_result:report.kind==='TEST'?issuerLabel(report.issuer_check):'—'});
-const qrCell=(column,row)=>column==='qr_result'&&row.kind==='TEST'?<IssuerCheckResult result={row.issuer_check}/>:undefined;
+  qr_result:qrReport(report.kind)?issuerLabel(report.issuer_check):'—'});
+const qrCell=(column,row)=>column==='qr_result'&&qrReport(row.kind)?<IssuerCheckResult result={row.issuer_check}/>:undefined;
 
 function CompositionDiff({rows,a,b}) {
   const t=useSupplierText();

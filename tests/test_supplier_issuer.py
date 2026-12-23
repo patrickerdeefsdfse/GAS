@@ -55,6 +55,18 @@ class UploadIssuerTests(WorkbenchCase):
         self.assertTrue(info["automatic"]["can_open"])
         self.assertNotIn("link_digest",info["automatic"])
 
+    def test_new_supplemental_reports_queue_independently_but_not_msds(self):
+        self.upload("MSDS","SHEET")
+        halogen=self.upload("HALOGEN","HALO")
+        reach=self.upload("REACH","SVHC")
+        with closing(connect(self.database)) as db,patch("report_issuer._lookup",
+            return_value=("MANUAL","请在机构核对","SGS","d"*64,None)):
+            self.assertEqual(process(db),2)
+        for ident in (reach,halogen):
+            self.assertEqual(self.check(ident)["verification_result"]["status"],"UNVERIFIABLE")
+        cards=self.get("/api/material",{"material":MATERIAL}).json["reports"]
+        self.assertEqual({r["id"] for r in cards if r.get("issuer_check")},{halogen,reach})
+
     def test_retry_delay_and_concurrent_reviewer_win(self):
         report=self.upload("TEST","UP4",{"Pb":123})
         with closing(connect(self.database)) as db,patch("report_issuer._lookup",

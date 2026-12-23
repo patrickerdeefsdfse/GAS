@@ -19,13 +19,22 @@ _EXEMPTION = re.compile(r"(?<![\w.])\d{1,2}\s*(?:\(\s*[a-z0-9iv]+\s*\)|-[a-z])(?
 _UNCLAIMED = re.compile(r"\bno exemptions?\b|\bnot exempt|\bnot (?:applicable|applied|claimed)\b|exemptions?\s*[:：]\s*(?:none|n/a)|无豁免|不适用豁免|未(?:引用|申请|使用)豁免",re.I)
 
 
+def _conclusion_pattern(chinese, english):
+    # A complete verdict may have one equivalent translation in either order.
+    def form(first, second):
+        return rf"{first}(?:(?:\s+|\s*[/／]\s*){second}|\s*[(（]\s*{second}\s*[)）])?"
+    return re.compile(form(chinese,english)+"|"+form(english,chinese))
+
+
+_CONCLUSIONS={
+    "pass":_conclusion_pattern(r"(?:符合|合格)",r"(?:pass|passed|compliant)"),
+    "fail":_conclusion_pattern(r"(?:不符合|不合格)",r"(?:fail|failed|not compliant|non-compliant)"),
+}
+
+
 def report_conclusion_status(text):
     literal=str(text or "").strip().casefold()
-    if literal in ("fail","failed","not compliant","non-compliant","不符合","不合格"):
-        return "fail"
-    if literal in ("pass","passed","compliant","符合","合格"):
-        return "pass"
-    return None
+    return next((status for status,pattern in _CONCLUSIONS.items() if pattern.fullmatch(literal)),None)
 
 
 def non_detect_marker(raw, key=None):
@@ -163,7 +172,8 @@ def _preliminary(kind, readings, fields, incomplete, exemptions, extras=()):
 @lru_cache(maxsize=2048)
 def _limits(key, cas):
     from a18_policy import scope_limits
-    return scope_limits(name=key,cas=cas)
+    from supplemental_results import cas_for_lookup
+    return scope_limits(name=key,cas=cas_for_lookup(cas))
 
 
 def _spec(readings,extras,exemptions,version):
@@ -280,9 +290,13 @@ def _summary(draft,kind,sample,version):
 def attach(draft,kind,secret,*,db=None):
     if kind not in KINDS or not draft.get("source_sha"):
         return
+    from supplemental_results import ambiguous_samples
     version="A18" if db is None else (one(db,"select version from standard where customer=? and active=1",COMPANY) or {}).get("version")
     samples=draft.get("samples") or []
-    unresolved_group=kind in ("HALOGEN","REACH") and (len(samples)>1 or draft.get("supplemental_ambiguous"))
+    unresolved_group=kind in ("HALOGEN","REACH") and (
+        draft.get("supplemental_ambiguous") or ambiguous_samples(samples,draft.get("records",[])))
+    if unresolved_group:
+        draft["supplemental_ambiguous"]=True
     choices=[""] if unresolved_group else samples or [""]
     draft["interpretations"]={}
     for sample in choices:

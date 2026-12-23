@@ -41,7 +41,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   try{
     const page=await browser.newPage();
     page.setDefaultTimeout(5000);
-    const errors=[],posts=[],gets=[],staged=[];
+    const errors=[],posts=[],gets=[],staged=[],reads=[];
     const sha=name=>name[0].repeat(64);
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',route=>{
@@ -49,7 +49,11 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(url.origin!=='https://offline.invalid'){errors.push(url.origin);return route.abort();}
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/material-policy')return route.fulfill({json:{clauses:[]}});
-      if(p==='/api/supplier/report-draft')return route.fulfill({json:{source_sha:sha(name),records:[],fields:{}}});
+      if(p==='/api/supplier/report-draft'){
+        const read=req.postDataJSON();
+        reads.push(read);
+        return route.fulfill({json:{source_sha:read.staged_pdf.sha,records:[],fields:{}}});
+      }
       if(p==='/api/material-intake/pdf'){
         staged.push({name,type:req.headers()['content-type'],size:url.searchParams.get('size')});
         return route.fulfill({json:{filename:name,sha:sha(name)}});
@@ -103,6 +107,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.equal(await page.evaluate(()=>window.waiting()),0);
     assert.deepEqual(posts,['a.pdf','b.pdf','c.pdf','d.pdf','e.pdf'].map(filename=>({sha:sha(filename),filename})));
     assert.equal(staged.length,5);
+    assert.deepEqual(reads,posts.map(staged_pdf=>({kind:'TEST',mode:'full',staged_pdf})));
     assert.ok(staged.every(r=>r.type.startsWith('multipart/form-data; boundary=')&&r.size===String(buffer.length)));
     const row=filename=>page.locator('tr').filter({hasText:filename}).first();
     assert.match(await row('old.pdf').innerText(),/未核验/);

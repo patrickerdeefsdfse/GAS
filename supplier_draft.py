@@ -342,6 +342,18 @@ def vision_candidates(kind, pages, skipped, records, page_count, fields=None):
         r"composition|ingredients?|成分|CAS\s*(?:no|number|号)" if kind=="MSDS" else
         r"conclusion|test result|检测结论|测试结论|判定结论", re.I)
     fixed = [r["page"] for r in records if r.get("page") and (r.get("issue") or r.get("issues"))]
+    if not records and kind in ("HALOGEN","REACH"):
+        # On mixed reports a general conclusion can occur several pages before
+        # the relevant assay. These cues select pages only, never readings.
+        for key in ("number","issuer","issued"):
+            fixed.append((fields or {}).get(key,{}).get("page") or 1)
+        subject=re.compile(r"\b(?:chlorine|bromine|fluorine|Cl|Br|F)\b|[氯溴氟]" if kind=="HALOGEN" else
+                           r"\bSVHCs?\b|\b\d{2,7}[-‐‑–－]\d{2}[-‐‑–－]\d\b",re.I)
+        measurement=re.compile(r"\b(?:ppm|mg\s*/\s*kg|MDL|LOQ)\b|wt\.?\s*%|%\s*\(\s*w/w\s*\)|检出限",re.I)
+        assay_pages=[number for number,_,layout in pages if subject.search(layout) and measurement.search(layout)]
+        fixed.extend(assay_pages[:1])
+        fixed.extend(number for number,_,layout in pages if any(_CONCLUSION.fullmatch(line) for line in layout.splitlines()))
+        fixed.extend(assay_pages[1:])
     ranked = sorted(((number, len(cues.findall(layout))) for number,_,layout in pages),
                     key=lambda entry: (-entry[1],entry[0]))
     likely = [number for number, count in ranked if count]

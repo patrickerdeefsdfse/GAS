@@ -402,6 +402,9 @@ def app_for(path, ticket=None):
     def model_usage():
         if not employee():
             return jsonify(error="仅公司员工可以查看模型用量"),403
+        if request.args.get("view")=="report-coverage":
+            from monitoring import report_reading_coverage
+            return jsonify(report_reading_coverage(g.db))
         from ai_usage import usage_dashboard
         return jsonify(usage_dashboard(g.db,request.args.get("period","24h"),request.args.get("before"),
                                        request.args.get("page"),request.args.get("through")))
@@ -1042,6 +1045,7 @@ def app_for(path, ticket=None):
 
     @app.get("/api/supplier/report-draft/jobs/<job_id>")
     @app.post("/api/supplier/report-draft/jobs/<job_id>/retry")
+    @app.post("/api/supplier/report-draft/jobs/<job_id>/cancel")
     def report_job(job_id):
         import rohs_jobs
         owner=recognition_owner()
@@ -1050,7 +1054,9 @@ def app_for(path, ticket=None):
         if not re.fullmatch(r"[a-f0-9]{64}",job_id):
             return jsonify(error="识别任务不存在或已过期"),404
         g.db.commit()
-        if request.method=="POST":
+        if request.path.endswith("/cancel"):
+            state=rohs_jobs.cancel(path,owner,job_id)
+        elif request.method=="POST":
             state=rohs_jobs.retry(path,owner,job_id,request_id())
         else:
             state=rohs_jobs.status(path,owner,job_id)
@@ -1083,6 +1089,7 @@ def app_for(path, ticket=None):
                     "报告识别参数无效")
         else:
             payload=request.get_json()
+        require(isinstance(payload,dict),"请提供报告识别参数")
         kind=payload.get("kind")
         require(kind in REPORT_KINDS,"报告类别无效")
         mode=payload.get("mode","local")
@@ -1098,9 +1105,18 @@ def app_for(path, ticket=None):
                     (kind=="TEST" or page<=report_vision.MAX_PAGES),"报告补读页码无效")
             require(isinstance(provided_token,str) and provided_token.isascii() and len(provided_token)==64,
                     "请先读取当前原件再进行补读")
-        require(int(multipart)+sum(key in payload for key in ("evidence_id","data","draft_material"))==1,"请选择单份报告原件")
+        require(int(multipart)+sum(key in payload for key in ("evidence_id","data","draft_material","staged_pdf"))==1,"请选择单份报告原件")
         if multipart:
             _,raw=read_multipart_report()
+        elif "staged_pdf" in payload:
+            from files import stored_file_bytes
+            from material_intake import staged_pdf
+            require(g.user["role"]=="supplier" and kind=="TEST","请重新选择报告原件")
+            staged=staged_pdf(g.db,g.user["name"],payload["staged_pdf"])
+            try:
+                raw=stored_file_bytes(g.db,staged["sha"])
+            except ValueError as exc:
+                raise Problem(str(exc)) from None
         elif "evidence_id" in payload:
             report_id=payload["evidence_id"]
             require(type(report_id) is int and 0<report_id<2**63 and "data" not in payload,"原件编号无效")
@@ -1650,7 +1666,7 @@ def app_for(path, ticket=None):
         if employee():
             from supplier_issuer import badge
             for entry in files:
-                if entry["kind"] in ("TEST","ROHS"):
+                if entry["kind"] in ("TEST","ROHS","REACH","HALOGEN"):
                     entry["issuer_check"]=badge(g.db,entry["id"],entry["sha"])
         events=portal.material_review_events(g.db,mid)
         archived={}

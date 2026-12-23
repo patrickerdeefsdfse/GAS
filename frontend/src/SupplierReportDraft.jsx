@@ -1,11 +1,12 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useContext,useEffect,useRef,useState} from 'react';
 import {FlexibleTable} from './FlexibleTable';
 import './native-tables.css';
 import {api} from './domain';
-import {uploadPdf} from './MaterialIntake';
+import {stagePdf,uploadPdf} from './MaterialIntake';
 import {exactPercent} from './msdsComponents';
 import {testItems as rohsItems} from './RohsForm';
-import {useSupplierText} from './SupplierLanguage';
+import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
+import {useApp} from './ui';
 export {exactPercent};
 import './supplier-draft.css';
 
@@ -25,6 +26,33 @@ function componentNames(records) {
 function readReportDraft(file,storedSource,metadata,signal) {
   const endpoint='/api/supplier/report-draft';
   return file?uploadPdf(endpoint,file,metadata,signal):api(endpoint,{...storedSource,...metadata},signal);
+}
+
+function ReadingProgress({source,stage,job,active,canSave,cancel,cancelling,children}) {
+  const t=useSupplierText(),en=useContext(SupplierLanguage)==='en';
+  const [seconds,setSeconds]=useState(0);
+  useEffect(()=>{
+    if(!active)return;
+    const start=performance.now();
+    setSeconds(0);
+    const timer=setInterval(()=>setSeconds(Math.floor((performance.now()-start)/1000)),1000);
+    return ()=>clearInterval(timer);
+  },[source,active]);
+  const done=job?.pages_done,total=job?.pages_total;
+  const known=Number.isInteger(total)&&total>0&&Number.isInteger(done)&&done>=0&&done<=total;
+  const count=known&&`${t('已处理页数')} ${done} / ${total}`;
+  return <div className="draft-progress">
+    <div className="draft-progress-line">
+      <div role="status"><strong>{stage}</strong>{known&&<> · {count}</>}</div>
+      {active&&<span role="timer">{en?'Elapsed':'已等待'} {Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')}</span>}
+      {cancel&&<button type="button" className="link" disabled={cancelling} onClick={cancel}>
+        {cancelling?(en?'Cancelling…':'正在取消…'):(en?'Cancel recognition':'取消识别')}
+      </button>}
+    </div>
+    {active&&<progress aria-label={known?count:stage} max={known?total:1} value={known?done:undefined}/>}
+    {active&&canSave&&<div>{t('现在保存会保留附件和当前已填内容。')}</div>}
+    {children}
+  </div>;
 }
 
 function provenSamples(draft,local=draft) {
@@ -165,7 +193,7 @@ function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,
         <div className="actions"><button type="button" disabled={sending} onClick={read}>
           {sending?t('正在补读…'):t('开始补读')}
         </button><button type="button" className="quiet" disabled={sending} onClick={()=>open(false)}>{t('收起')}</button></div>
-        {sending&&<p className="hint" role="status">{t('正在读取第')} {page} {t('页，结果需要对照原件核对。')}</p>}
+        {sending&&<ReadingProgress active source={page} stage={t('正在读取第')+' '+page+t('页，结果需要对照原件核对。')}/>}
         {error&&<p className="error-msg" role="alert">{t(error.message)}{' '}
           {error.calls===0?t('本次没有向模型发送请求。'):Number.isInteger(error.calls)?t(`本次已向模型发送 ${error.calls} 次请求。`):''}</p>}
         {result&&<><h5>{t('第')} {page} {t('页 · 模型补读结果')}</h5>
@@ -200,7 +228,9 @@ function ModelSupplement({kind,sourceFile,storedSource,editable,localView,prior,
 
 export default function SupplierReportDraft({kind,file,staged,current,savedSample,onCandidates,onChecked,onFields,onConfirmDate,onWorking,queueModel,canSaveWhileReading,filled=0,pendingValues=0,metadataFilled=0}) {
   const t=useSupplierText();
+  const en=useContext(SupplierLanguage)==='en';
   const wholeReport=kind==='TEST';
+  const supplier=useApp()?.data?.user?.role==='supplier';
   const title=({MSDS:'MSDS',TEST:'RoHS',HALOGEN:'卤素报告',REACH:'REACH 报告'})[kind];
   const supplemental=kind==='HALOGEN'||kind==='REACH';
   const [preview,setPreview]=useState(null),[error,setError]=useState(''),[attempt,retry]=useState(0);
@@ -208,7 +238,8 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
   const [selection,select]=useState(''),[localPreview,setLocalPreview]=useState(null);
   const [model,setModel]=useState(null);
   const [pollAttempt,refreshJob]=useState(0);
-  const fullRequest=useRef(null),retryFailedJob=useRef(null);
+  const fullRequest=useRef(null),jobAction=useRef(null);
+  const [readingFile,setReadingFile]=useState(null);
   const candidates=useRef(onCandidates),checked=useRef(onChecked),fields=useRef(onFields),working=useRef(onWorking);
   const activeSample=useRef(selection),modelRequest=useRef(null),previousSource=useRef(null),lastAutomatic=useRef('');
   const confirmedSample=useRef('');
@@ -241,19 +272,31 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     const source=file||stagedSha||saved;
     const changed=previousSource.current!==source;
     previousSource.current=source;
-    setPreview(null);setError('');
+    setPreview(null);setError('');setReadingFile(null);
+    if(changed||wholeReport)setModel(null);
     if(changed){
       fullRequest.current=null;
       lastAutomatic.current='';
       confirmedSample.current='';
-      setSupplemented(null);setModel(null);select('');
+      setSupplemented(null);select('');
     }
     if(!file&&!saved&&!stagedSha)return;
     const ctrl=new AbortController();
     (async()=>{
       const full=wholeReport&&(file||fullRequest.current===sourceIdentity);
-      const result=await readReportDraft(file,storedSource,full?{kind,mode:'full'}:{kind},ctrl.signal);
+      // Only supplier RoHS uploads are already staged by the QR check.
+      // Share that promise without cancelling the upload used by draft saves.
+      let shared;
+      if(file&&wholeReport&&supplier){
+        try{shared=await stagePdf(file);}
+        catch(e){if(![404,405,501].includes(e.status))throw e;}
+        if(ctrl.signal.aborted)return;
+        if(shared)setReadingFile(file);
+      }
+      const result=await readReportDraft(shared?null:file,shared?{staged_pdf:shared}:storedSource,
+        full?{kind,mode:'full'}:{kind},ctrl.signal);
       if(ctrl.signal.aborted)return;
+      if(shared&&result.source_sha!==shared.sha)throw Error('原件已更换，请重新读取当前报告。');
       setPreview({source:sourceIdentity,result});
       const pendingFull=wholeReport&&result.vision?.job?.id;
       if(pendingFull)working.current?.(true);
@@ -268,16 +311,18 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       if(file||stagedSha)checked.current?.(kind==='TEST'?provenSamples((changed?null:supplemented)||result,result).length:0);
     })().catch(e=>{if(!ctrl.signal.aborted){setError(e.message);if(file||stagedSha)checked.current?.(0);}});
     return ()=>ctrl.abort();
-  },[kind,file,saved,stagedMaterial,stagedSha,attempt]);
+  },[kind,file,saved,stagedMaterial,stagedSha,attempt,supplier]);
 
   useEffect(()=>{
     if(!jobId)return;
     const controller=new AbortController(),url='/api/supplier/report-draft/jobs/'+encodeURIComponent(jobId);
     const signal=controller.signal;
     let timer,misses=0,inFlight=false,finished=false;
-    const repeatFailed=retryFailedJob.current===jobId;
-    retryFailedJob.current=null;
-    setModel({loading:true,job:view.vision.job});working.current?.(true);
+    const action=jobAction.current?.id===jobId?jobAction.current.action:'';
+    jobAction.current=null;
+    setModel(previous=>({loading:true,cancelling:action==='cancel',
+      job:action==='retry'?null:action==='cancel'?previous?.job:view.vision.job}));
+    working.current?.(true);
     function schedule(delay){
       if(!document.hidden)timer=setTimeout(poll,delay);
     }
@@ -285,11 +330,11 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       clearTimeout(timer);
       if(!document.hidden)poll();
     }
-    async function poll(retry=false){
-      if(inFlight||finished||signal.aborted||(!retry&&document.hidden))return;
+    async function poll(command=''){
+      if(inFlight||finished||signal.aborted||(!command&&document.hidden))return;
       inFlight=true;
       try{
-        const job=await api(url+(retry?'/retry':''),retry?{}:undefined,signal);
+        const job=await api(url+(command?'/'+command:''),command?{}:undefined,signal);
         if(signal.aborted)return;
         if(job.id!==jobId)throw Error('识别任务与当前原件不一致，请重新打开本报告。');
         misses=0;
@@ -298,7 +343,13 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
           schedule(1500);
           return;
         }
-        const result=job.result&&view.vision.job.recognition_cached&&!retry
+        if(job.state==='cancelled'){
+          finished=true;
+          setModel({job});
+          working.current?.(false);
+          return;
+        }
+        const result=job.result&&view.vision.job.recognition_cached&&action!=='retry'
           ?{...job.result,recognition_cached:true,model_call_count:0}:job.result;
         if(result){
           if(result.source_sha!==view.source_sha)throw Error('原件已更换，请重新读取当前报告。');
@@ -314,22 +365,27 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
         working.current?.(false);
       }catch(e){
         if(signal.aborted)return;
-        if(!retry&&(!e.status||e.status>=500||e.status===429)&&++misses<=3){
+        if(!command&&(!e.status||e.status>=500||e.status===429)&&++misses<=3){
+          setModel(previous=>({...previous,reconnecting:true}));
           schedule(misses*1800);
         }else{
           finished=true;
-          setModel(previous=>({...previous,loading:false,pollError:e.message}));
+          setModel(previous=>({job:previous.job,pollError:e.message,cancelUnconfirmed:command==='cancel'}));
           working.current?.(false);
         }
       }finally{inFlight=false}
     }
     document.addEventListener('visibilitychange',visibilityChanged);
-    poll(repeatFailed);
+    poll(action);
     return ()=>{
       document.removeEventListener('visibilitychange',visibilityChanged);
       clearTimeout(timer);controller.abort();working.current?.(false);
     };
   },[jobId,sourceIdentity,view?.source_sha,pollAttempt]);
+  function requestJob(action) {
+    jobAction.current={id:jobId,action};
+    refreshJob(n=>n+1);
+  }
   useEffect(()=>()=>{
     modelRequest.current?.abort();
     modelRequest.current=null;
@@ -385,6 +441,24 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
   const partial=kind!=='MSDS'&&visible.some(row=>row.value==null);
   const fieldsShown=Object.entries(prior?.fields||{}).filter(([key])=>kind==='MSDS'?['issued','expires'].includes(key):['number','issuer','issued','expires','conclusion'].includes(key));
   const supplementing=Boolean(model?.queued||model?.loading||jobId&&!model||file&&canAuto&&view.vision.auto_approved&&!model);
+  const job=jobId&&model?.job?.id===jobId?model.job:null;
+  const cancelled=job?.state==='cancelled';
+  const active=(!view&&!error)||Boolean(view&&supplementing);
+  const cancellable=model?.loading&&['queued','running'].includes(job?.state);
+  const jobLabel={queued:'整份报告等待识别',running:'正在自动识别整份报告',done:'整份报告已识别',
+    partial:'整份报告已处理，部分页面待核对',failed:'整份报告识别未完成'}[job?.state];
+  let stage;
+  if(!view&&file&&supplier&&wholeReport&&readingFile!==file)stage=en?'Uploading the RoHS report…':'正在上传 RoHS 报告…';
+  else if(!view&&file&&!wholeReport)stage=en?'Uploading and reading the PDF…':'正在上传并读取 PDF…';
+  else if(!view)stage=t(wholeReport&&file&&!supplier?'正在上传并准备识别整份 RoHS 报告…':'正在系统内读取 PDF 文字和表格…');
+  else if(model?.cancelUnconfirmed)stage=en?'Cancellation unconfirmed. Check progress again.':'暂时无法确认是否已取消，请重新获取进度。';
+  else if(model?.pollError)stage=en?'Progress unavailable':'暂时无法获取进度';
+  else if(model?.reconnecting)stage=en?'Reconnecting…':'正在重新获取进度…';
+  else if(model?.cancelling)stage=en?'Requesting cancellation…':'正在请求取消识别…';
+  else if(cancelled)stage=en?'Recognition cancelled':'已取消识别';
+  else if(job?.state==='running'&&job.pages_done===job.pages_total&&job.pages_total>0)stage=en?'Combining page results…':'正在汇总各页结果…';
+  else if(wholeReport)stage=jobLabel?t(jobLabel):(en?'Checking progress…':'正在获取识别进度…');
+  else stage=t(model?.queued?'报告正在排队补读。':'正在准备页面并请求模型补读。');
   const canSupplement=!wholeReport&&!supplementing&&view?.vision?.available===true&&typeof view.vision.token==='string'&&view.vision.pages?.length>0;
   const needChoice=!supplemental&&!selection&&(kind==='MSDS'?parts.length>1:samples.length>1);
   const missingReadings=kind==='TEST'?rohsItems.map(([key])=>key).filter(key=>
@@ -406,10 +480,13 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     <h4>{t('AI 辅助识别与填报草稿')}</h4>
     {view&&file&&localPreview?.file===file&&!pageUrl&&<p className="hint">{t('本机文件暂不能直接预览。保存草稿后，可在「草稿附件」打开系统收到的 PDF 原件并对照页码。')}</p>}
     {editable&&view&&!wholeReport&&<button type="button" className="link" disabled={Boolean(model?.loading||model?.queued)} onClick={()=>{if(canAuto)readAutomatically();else retry(n=>n+1);}}>{t('重新识别报告')}</button>}
-    {wholeReport&&staged&&!file&&view&&!jobId&&view.vision?.available&&<button type="button" className="link" onClick={()=>{
+    {wholeReport&&view&&view.vision?.available&&(cancelled||staged&&!file&&!jobId)&&<button type="button" className="link" onClick={()=>{
       fullRequest.current=sourceIdentity;retry(n=>n+1);
     }}>{t('自动识别整份报告')}</button>}
-    {(!view&&!error)&&<p className="hint" role="status">{t(wholeReport&&file?'正在上传并准备识别整份 RoHS 报告…':'正在系统内读取 PDF 文字和表格…')}</p>}
+    {(active||job||view&&model?.pollError)&&<ReadingProgress source={sourceIdentity} stage={stage} active={active} job={job}
+      canSave={editable&&canSaveWhileReading} cancelling={model?.cancelling} cancel={cancellable?()=>requestJob('cancel'):null}>
+      {cancelled&&<div>{en?'Your entries are unchanged. Continue manually or read the report again.':'已保留当前填写内容。可继续手动填报，或重新识别整份报告。'}</div>}
+    </ReadingProgress>}
     {view&&<p className="hint" role="status">
       {hasCandidates&&editable?[filled?t(`草稿中有 ${filled} 项${kind==='MSDS'?'成分':'检测结果'}来自原件`):'',
         metadataFilled?t(`已填入 ${metadataFilled} 项报告信息`):''].filter(Boolean).join(t('，'))+t('。请核对原件后提交。'):
@@ -424,6 +501,11 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     {kind==='TEST'&&prior&&!supplementing&&<p className="hint" role="status">
       {t('报告信息已识别')} {3-missingFields.length}{t('/3 项')}{missingFields.length>0&&t('，待核对 ')+missingFields.map(t).join(t('、'))}{t('。')}
       {!needChoice&&<>{t('RoHS 十项已识别')} {rohsItems.length-missingReadings.length}{t('/10 项')}{missingReadings.length>0&&t('，待核对 ')+missingReadings.join(t('、'))}{t('。')}</>}
+    </p>}
+    {kind==='MSDS'&&editable&&prior&&!supplementing&&!needChoice&&!visible.length&&<p className="gap-note">
+      {en?'No ingredients were extracted. Check the composition table (usually Section 3) and enter the CAS numbers and verified percentages by weight.':
+        '未识别到成分。请查看 MSDS 的成分表（通常在第 3 节），按原件填写 CAS 号和已确认的质量百分比。'}
+      {canSupplement&&(en?' You can also select that page for AI extraction.':'也可用模型补读成分表所在页。')}
     </p>}
     {kind==='MSDS'&&visible.some(row=>row.cas&&!(prior.chemicals||[]).some(chemical=>chemical.cas===row.cas))&&
       <p className="gap-note">{t('部分 CAS 尚未匹配物质库。请核对原件；确需新增时，请联系麦米环保专员维护该 CAS，再提交材料。')}</p>}
@@ -450,15 +532,9 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       <p className="hint">{t('补读只处理本报告需核对的页面。')}</p>
     </>}
     {staged&&!file&&canAuto&&!model&&<button type="button" className="quiet" onClick={readAutomatically}>{t('用模型重新识别并填入本次表单')}</button>}
-    {model?.queued&&<p className="hint" role="status">{t('报告正在排队补读。')}{canSaveWhileReading&&t('现在保存会保留附件和当前已填内容。')}</p>}
-    {model?.loading&&!wholeReport&&<p className="hint" role="status">{t('正在准备页面并请求模型补读。')}{canSaveWhileReading&&t('现在保存会保留附件和当前已填内容。')}</p>}
-    {wholeReport&&model?.job&&<p className="hint" role="status">
-      {t(({queued:'整份报告等待识别',running:'正在自动识别整份报告',done:'整份报告已识别',partial:'整份报告已处理，部分页面待核对',failed:'整份报告识别未完成'})[model.job.state]||'正在自动识别整份报告')}
-      {' · '}{t('已处理页数')} {model.job.pages_done} / {model.job.pages_total}
-    </p>}
-    {wholeReport&&model?.job?.failed_pages?.length>0&&!supplementing&&<p className="gap-note">
-      {t('未成功识别的页码')}{t('：')}{model.job.failed_pages.join(t('、'))}{' '}
-      <button type="button" className="link" onClick={()=>{retryFailedJob.current=jobId;refreshJob(n=>n+1);}}>{t('重试未识别的页面')}</button>
+    {['failed','partial'].includes(job?.state)&&job.failed_pages?.length>0&&!supplementing&&<p className="gap-note">
+      {t('未成功识别的页码')}{t('：')}{job.failed_pages.join(t('、'))}{' '}
+      <button type="button" className="link" onClick={()=>requestJob('retry')}>{t('重试未识别的页面')}</button>
     </p>}
     {model?.pollError&&<p className="gap-note" role="alert">{t(model.pollError)}{' '}
       <button type="button" className="link" onClick={()=>refreshJob(n=>n+1)}>{t('重新获取识别进度')}</button>

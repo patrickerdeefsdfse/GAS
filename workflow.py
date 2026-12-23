@@ -1004,10 +1004,10 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                          values(?,?,?,?,?,?,?,?,?,?)""",(*mr,kind,report_number,issued,expires,filename,stored_digest,b"",values_json)).lastrowid
                 if "use_notes" in d and notes:
                     save_use_notes(db,result["id"],notes)
+                if kind in ("TEST","REACH","HALOGEN") and user["role"]=="supplier" and m["supplier"]:
+                    from supplier_issuer import bind
+                    bind(db,m["supplier"],stored_digest,result["id"])
                 if kind=="TEST":
-                    if user["role"]=="supplier" and m["supplier"]:
-                        from supplier_issuer import bind
-                        bind(db,m["supplier"],stored_digest,result["id"])
                     save_policy(db,result["id"],m["class"],values,d.get("exemptions",{}))
                     if "claim_details" in d:
                         from material_policy import update_claims

@@ -69,15 +69,21 @@ def require_use_notes(db, report):
 
 
 _CAS = re.compile(r"(?<!\d)\d{2,7}-\d\d-\d(?!\d)")
+_CAS_DASHES = str.maketrans("‐‑–－","----")
 _PPM = re.compile(r"\b(?:mg\s*/\s*kg|ppm)\b", re.I)
 MASS_PERCENT = re.compile(r"(?:wt\.?\s*%|(?:mass|weight)\s*%|(?:w/w|m/m)\s*%|%\s*(?:\(\s*(?:w/w|m/m)\s*\)|w/w|m/m|by\s+(?:weight|mass))|质量(?:百分比|分数)\s*[%％]?|重量百分比)",re.I)
-_HEADER_UNIT = re.compile(r"\s*\((.+)\)\s*$")
+_HEADER_UNIT = re.compile(r"\s*\(([^()]+(?:\([^()]*\))?)\)\s*$")
 _MULTI = "报告含多个样品或样品归属不明确，请对照原件填写"
 _CONFLICT = "同一项目有不同读数或单位，请对照原件填写"
 
 
 def _name(text):
     return re.sub(r"\s+", "", normalize("NFKC", text).strip().casefold())
+
+
+def cas_for_lookup(cas):
+    """Normalize typographic hyphens for lookup only, retaining the printed CAS in evidence."""
+    return cas.translate(_CAS_DASHES) if cas else cas
 
 
 def _index(kind):
@@ -89,8 +95,14 @@ def _index(kind):
         for number in _CAS.findall(item["cas"]):
             numbers[number].add(item["key"])
         if kind == "HALOGEN":
-            for name in (item["key"], item["en"]+" ("+item["key"]+")", item["zh"]+"（"+item["key"]+"）"):
-                names[_name(name)].add(item["key"])
+            key,zh,en=item["key"],item["zh"],item["en"]
+            for name in (key,f"{en} ({key})",f"{zh} ({key})"):
+                names[_name(name)].add(key)
+            # Both halves of a bilingual cell must name this same element.
+            for other in (key,en,f"{en} ({key})"):
+                for sep in ("","/"):
+                    names[_name(zh+sep+other)].add(key)
+                    names[_name(other+sep+zh)].add(key)
     return names, numbers
 
 
@@ -124,8 +136,12 @@ def assay_row(kind, name, cas, raw, unit, sample, page):
     matched = []
     if name and (keys := names.get(_name(name))):
         matched.append(keys)
-    if cas and _CAS.search(cas):
-        matched.extend(numbers.get(number,set()) for number in _CAS.findall(cas))
+    elif kind=="HALOGEN" and name and name.strip() not in ("","-","–","—","/"):
+        # A single printed CAS cannot turn a combined or contradictory name
+        # such as Cl+Br into the measurement of one element.
+        return None
+    if cas:
+        matched.extend(numbers.get(number,set()) for number in _CAS.findall(cas_for_lookup(cas)))
     # Every identified name/CAS must independently refer to the same catalogue item.
     if not matched or any(len(keys)!=1 for keys in matched) or len(set.union(*matched))!=1:
         return None
@@ -153,9 +169,16 @@ def assess_rows(records, multiple=False):
     return copies
 
 
-_RESULT = re.compile(r"(?:(?:test(?:ing)?|measured)\s+)?results?|检测结果|實測結果|测试结果|实测值|结果",re.I)
-_ITEM = re.compile(r"(?:test\s*)?item(?:\(s\)|s)?|(?:substance|chemical)(?:\s*name)?|analyte|物质(?:名称)?|测试项目|检测项目|项目",re.I)
-_SAMPLE = re.compile(r"(?:sample|样品)(?:\s*(?:no\.?|id|编号))?(?:\s*[:：#]?\s*([a-z]*\d+[a-z]*|[a-z]))?",re.I)
+_RESULT = re.compile(r"(?:(?:test(?:ing)?|measured)\s+)?result(?:\(s\)|s)?|检测结果|實測結果|测试结果|实测值|结果",re.I)
+_ITEM = re.compile(r"(?:test(?:ed)?\s*)?item(?:\(s\)|s)?|(?:substance|chemical)(?:\s*name)?|analyte|物质(?:名称)?|测试项目|检测项目|项目",re.I)
+_SAMPLE_CODE = r"(?:[A-Z]|SN)-?\d{1,3}(?:-[A-Z])?|\d{3}"
+_SAMPLE = re.compile(rf"(?:sample|样品)(?:\s*(?:no\.?|id|编号))?\s*[:：#]?\s*({_SAMPLE_CODE}|[a-z]*\d+[a-z]*|[a-z])",re.I)
+
+
+def ambiguous_samples(samples, records):
+    # A cover identifier alone cannot assign an unnamed result on another page.
+    allowed=set(samples) or {""}
+    return len(allowed)>1 or any((row.get("sample") or "") not in allowed for row in records)
 
 
 def assay_table(kind,pages):
@@ -181,7 +204,7 @@ def assay_table(kind,pages):
             numbers=[i for i,c in enumerate(labels) if re.fullmatch(r"CAS(?:\s*(?:No\.?|number|RN|号))?",c,re.I)]
             if ids or numbers:
                 sample_col=next((i for i,c in enumerate(labels) if re.fullmatch(r"sample\s*(?:no\.?|id)|样品(?:编号|号)",c,re.I)),None)
-                results=[i for i,c in enumerate(labels) if i!=sample_col and (_RESULT.fullmatch(c) or _SAMPLE.fullmatch(c) or re.fullmatch(r"[A-Z]\d{1,3}|\d{3}",c))]
+                results=[i for i,c in enumerate(labels) if i!=sample_col and (_RESULT.fullmatch(c) or _SAMPLE.fullmatch(c) or re.fullmatch(_SAMPLE_CODE,c))]
                 if sample_col is None and len(results)==1:
                     other=[c for i,c in enumerate(labels) if i not in (*ids,*numbers,*results)]
                     if any(re.search(r"sample|样品",c,re.I) for c in other):
@@ -190,12 +213,13 @@ def assay_table(kind,pages):
                 header=None
                 if len(results)>1:
                     multiple=True
-                if len(results)==1:
+                units=[i for i,c in enumerate(labels) if re.fullmatch(r"unit(?:s|\(s\))?|单位",c,re.I)]
+                if len(results)==1 and len(ids)<=1 and len(numbers)<=1 and len(units)<=1:
                     column=results[0]
                     sample=_SAMPLE.fullmatch(labels[column])
                     sample=(sample[1] or "") if sample else labels[column] if not _RESULT.fullmatch(labels[column]) else ""
                     if sample: known_samples.add(sample)
-                    header=(len(cells),ids,numbers,column,next((i for i,c in enumerate(labels) if re.fullmatch(r"unit(?:s|\(s\))?|单位",c,re.I)),None),
+                    header=(len(cells),ids,numbers,column,units[0] if units else None,
                             columns[column][1],sample or page_sample,sample_col,
                             next((i for i,c in enumerate(labels) if re.fullmatch(r"limit(?:s|\(s\))?|限值",c,re.I)),None),
                             next((i for i,c in enumerate(labels) if re.fullmatch(r"mdl|loq|检出限|方法检出限",c,re.I)),None),
@@ -215,6 +239,8 @@ def assay_table(kind,pages):
                 raw=inline[1]
                 unit=inline[2] if not unit or (bool(MASS_PERCENT.fullmatch(unit))==bool(MASS_PERCENT.fullmatch(inline[2])) and
                                                 (_PPM.fullmatch(unit) or MASS_PERCENT.fullmatch(unit))) else ""
+            if default_unit and bool(MASS_PERCENT.fullmatch(default_unit))!=bool(MASS_PERCENT.fullmatch(unit)):
+                unit=""
             name=cells[ids[0]] if ids else ""
             cas=cells[numbers[0]] if numbers else ""
             if row:=assay_row(kind,name,cas,raw,unit,sample,page):
@@ -224,6 +250,6 @@ def assay_table(kind,pages):
                 records.append(row)
             elif name or cas:
                 extras.extend(observations([dict(type="assay",name=name or cas,cas=cas,raw=raw,unit=unit,sample=sample,quote=line.strip())],page))
-    multiple=multiple or len(known_samples)>1
+    multiple=multiple or ambiguous_samples(known_samples,records)
     return dict(records=assess_rows(records,multiple),samples=sorted(known_samples),supplemental_ambiguous=multiple,observations=extras,
                 warning=_MULTI if multiple else "" if records else "未找到可逐项核对的检测结果，请按原件填写。")

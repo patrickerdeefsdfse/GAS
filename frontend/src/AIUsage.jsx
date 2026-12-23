@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import Pager from './Pager';
-import {api,EMPTY_DISPLAY,fmt,isBlankValue,localMinute} from './domain';
+import {api,EMPTY_DISPLAY,fmt,isBlankValue,localMinute,words} from './domain';
 import {Btn,ErrorText,Field,Table} from './ui';
 
 const names={report:'报告复核',delivery:'交付补件',verification:'服务验证',legacy:'历史调用（未分场景）',
@@ -14,6 +14,37 @@ const fields={day:'日期（北京时间）',display_time:'调用时间',feature
   request_bytes:'请求体',response_bytes:'响应体',result:'结果',http_status:'HTTP 状态',duration_ms:'耗时（ms）',
   request_id:'问题编号',actor:'发起账号',uses:'次数',mode:'处理方式'};
 const integer=n=>isBlankValue(n)?EMPTY_DISPLAY:Number(n).toLocaleString('zh-CN');
+const issuerName=group=>group==='OTHER'?'其他或未知':group;
+const proportion=(count,total)=>count==null?'不适用':(100*count/total).toFixed(1)+'%（'+count+'/'+total+'）';
+
+function ReportCoverage(){
+  const [open,setOpen]=useState(false),[retry,setRetry]=useState(0);
+  const [data,setData]=useState(null),[error,setError]=useState('');
+  useEffect(()=>{
+    if(!open)return;
+    const abort=new AbortController();
+    setData(null);setError('');
+    api('/api/monitoring/ai-usage?view=report-coverage',undefined,abort.signal)
+      .then(result=>{if(!abort.signal.aborted)setData(result);})
+      .catch(err=>{if(!abort.signal.aborted)setError(err.message);});
+    return ()=>abort.abort();
+  },[open,retry]);
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>已保存报告的读数完整度（独立快照）</summary>
+    <p className="hint">按报告记录编号从大到小统计已保存解读的报告，不受模型用量时段影响。不同版本分别计数，仅有备注的记录也计入。机构优先取解读结果，缺失时取填报机构。</p>
+    <Btn quiet onClick={()=>setRetry(n=>n+1)}>刷新报告统计</Btn>
+    {error?<ErrorText error={error}/>:!data?<p role="status">正在读取报告统计…</p>:<>
+      <p className="hint">本次统计 {integer(data.groups.reduce((n,r)=>n+r.saved,0))} 份报告。
+        {data.truncated&&<>已达到 {data.limit} 份或解读文本大小上限，仅显示部分记录。</>}</p>
+      <Table rows={data.groups.map(r=>({kind:words[r.kind],issuer_group:issuerName(r.issuer_group),saved:r.saved,
+        missing:proportion(r.without_readings,r.saved),complete:proportion(r.rohs_complete,r.saved)}))}
+        cols={['kind','issuer_group','saved','missing','complete']} label="报告读数完整度"
+        columnLabels={{kind:'报告类型',issuer_group:'检测机构',saved:'已保存报告数',missing:'无有效读数比例',complete:'RoHS 十项齐全率'}}
+        empty="暂无已保存解读的报告。"/>
+      <p className="hint">分母为同类型、同机构的报告数。只计同一样品、单位可用、无歧义的清单项目，含数值、未检出和六价铬阴性。十个不同 RoHS 项目均有效才计为齐全。统计涵盖本地和模型读取结果，无法据此判断总体识别准确率。</p>
+    </>}
+  </details>;
+}
 
 export default function AIUsage({time,bytes,outcomes}){
   const [period,setPeriod]=useState('24h'),[paging,setPaging]=useState({page:1}),[retry,setRetry]=useState(0);
@@ -45,7 +76,7 @@ export default function AIUsage({time,bytes,outcomes}){
       ].map(([label,value])=><div className="card" key={label}>{label}<b>{value}</b></div>)}</div>
       <details><summary>RoHS 模型预填与首次送审值一致率</summary>
         <p className="hint">仅比较同一份报告、同一样品中可确认的模型预填项。数值和单位均一致计为一致。此统计反映填报差异，准确性须对照原件核实。</p>
-        <Table rows={(data.rohs_agreement||[]).map(r=>({...r,issuer_group:r.issuer_group==='OTHER'?'其他或未知':r.issuer_group,
+        <Table rows={(data.rohs_agreement||[]).map(r=>({...r,issuer_group:issuerName(r.issuer_group),
           different:r.compared-r.matched,agreement:(100*r.matched/r.compared).toFixed(1)+'%'}))}
           cols={['issuer_group','substance','compared','matched','different','agreement']}
           columnLabels={{issuer_group:'检测机构',substance:'RoHS 项目',compared:'可比字段数',matched:'一致',different:'有差异',agreement:'一致率'}}
@@ -76,5 +107,6 @@ export default function AIUsage({time,bytes,outcomes}){
       {data.total>data.page_size&&<Pager label="模型调用明细" page={data.page} pages={Math.ceil(data.total/data.page_size)}
         previousLabel="上一页调用" nextLabel="下一页调用" onChange={page=>setPaging({page,through:data.through})}/>}
     </>}
+    <ReportCoverage/>
   </div>;
 }

@@ -25,7 +25,7 @@ const source=String.raw`
     page.setDefaultTimeout(6000);
     page.on('pageerror',e=>errors.push(e.message));
     const sha='a'.repeat(64),material='MAT-202612170001';
-    let reads=0;
+    let reads=0,stages=0;
     await page.route('**/*',route=>{
       const url=new URL(route.request().url());
       if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
@@ -35,7 +35,10 @@ const source=String.raw`
         reads++;
         return route.fulfill({json:{records:[],source_sha:sha,fields:{}}});
       }
-      if(url.pathname==='/api/material-intake/pdf')return route.fulfill({json:{id:'qa-file',sha}});
+      if(url.pathname==='/api/material-intake/pdf'){
+        stages++;
+        return route.fulfill({json:{filename:url.searchParams.get('filename'),sha}});
+      }
       if(url.pathname==='/api/action/material_packet'){
         const packet=route.request().postDataJSON();
         packets.push(packet);
@@ -66,6 +69,7 @@ const source=String.raw`
     assert.equal(first.material,'');
     assert.equal(first.continue_editing,true);
     assert.equal(first.draft_uploads.length,2);
+    assert.equal(stages,2);
     assert.equal(await field('name').inputValue(),'Material');
     assert.equal(await page.locator('a[href*="material-draft-file"]').count(),2);
     await field('name').fill('Updated');

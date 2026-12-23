@@ -5,7 +5,7 @@ from io import BytesIO
 import json
 import sqlite3
 import time
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 from urllib.error import URLError
 
@@ -31,6 +31,53 @@ class RohsJobs(WorkbenchCase):
 
     def data(self):
         return {"kind":"TEST","mode":"full","data":base64.b64encode(self.pdf()).decode()}
+
+    def test_staged_upload_cancel_restart_and_ignore_old_worker(self):
+        staged=self.post("/api/material-intake/pdf",{"filename":"test.pdf","data":self.data()["data"]},"vendor").json
+        payload={"kind":"TEST","staged_pdf":staged,"mode":"full"}
+        store=rohs_jobs.queue_path(self.database)
+        with patch("report_vision.configured",return_value=True), patch("rohs_jobs.wake"):
+            self.post(self.endpoint,payload,"other",400)
+            self.post(self.endpoint,{**self.data(),"staged_pdf":staged},"vendor",400)
+            draft=self.post(self.endpoint,payload,"vendor").json
+            self.assertEqual(draft["source_sha"],staged["sha"])
+            job=draft["vision"]["job"]
+            route=self.endpoint+"/jobs/"+job["id"]
+            self.post(route+"/cancel",{},"other",404)
+            self.assertEqual(self.post(route+"/cancel",{},"vendor").json["state"],"cancelled")
+            with rohs_jobs.connection(store) as db:
+                self.assertIsNone(rohs_jobs._claim(db))
+            self.assertEqual(self.post(self.endpoint,payload,"vendor").json["vision"]["job"]["state"],"queued")
+            with rohs_jobs.connection(store) as db:
+                old=rohs_jobs._claim(db)
+            self.assertEqual(self.post(route+"/cancel",{},"vendor").json["state"],"cancelled")
+            with rohs_jobs.connection(store) as db:
+                self.assertIsNone(db.execute("SELECT original FROM jobs").fetchone()[0])
+            self.post(self.endpoint,payload,"vendor")
+            with patch("report_vision.extract_vision") as provider:
+                rohs_jobs._read(self.database,store,*old)
+                provider.assert_not_called()
+            self.assertEqual(self.get(route,user="vendor").json["state"],"queued")
+
+    def test_slow_first_page_does_not_delay_page_three(self):
+        third=Event()
+        def read(raw,kind,page,*,automatic):
+            if page==1 and not third.wait(6):
+                raise ValueError("page three never started")
+            if page==3:
+                third.set()
+            return {"records":[],"fields":{},"samples":[]}
+        with (patch("report_vision.configured",return_value=True),patch("rohs_jobs.wake"),
+              patch("report_vision.extract_vision",side_effect=read)):
+            job=self.post(self.endpoint,self.data(),"vendor").json["vision"]["job"]
+            store=rohs_jobs.queue_path(self.database)
+            with rohs_jobs.connection(store) as db:
+                claim=rohs_jobs._claim(db)
+            rohs_jobs._read(self.database,store,*claim)
+            route=self.endpoint+"/jobs/"+job["id"]
+            final=self.post(route+"/cancel",{},"vendor").json
+            self.assertEqual(final["state"],"done")
+            self.assertEqual(final["result"]["model_completed_pages"],[1,2,3])
 
     def test_idle_maintenance_reclaims_old_empty_queue_and_preserves_pending_work(self):
         store=rohs_jobs.queue_path(self.database)

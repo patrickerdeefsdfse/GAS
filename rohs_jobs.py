@@ -1,5 +1,5 @@
 """Owner-scoped report recognition, shared by the web workers."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 from hashlib import sha256
 from itertools import islice
@@ -25,7 +25,7 @@ CACHE_SECONDS = 30 * 86400
 CACHE_MAX_ENTRIES = 512
 CACHE_MAX_RESULT_BYTES = 512 * 1024
 # Bump when extraction, model response validation, or sample merging changes.
-EXTRACTOR_VERSION = "2026-12-17.1"
+EXTRACTOR_VERSION = "2026-12-23.1"
 LEASE_SECONDS = 120
 _drivers = {}
 _guard = Lock()
@@ -183,6 +183,7 @@ def start(database, owner, raw, local, request_id):
     key = job_id(owner, digest)
     with connection(store) as db:
         _purge(db)
+        db.execute("DELETE FROM jobs WHERE id=? AND owner=? AND state='cancelled'",(key,owner))
         cached = _get_cached(db,key,digest,"TEST")
         if not cached:
             previous=db.execute("SELECT result FROM jobs WHERE id=? AND owner=? AND state='done'",(key,owner)).fetchone()
@@ -206,7 +207,7 @@ def start(database, owner, raw, local, request_id):
 
 
 def _purge(db):
-    db.execute("DELETE FROM jobs WHERE state IN ('done','partial','failed') AND stamp<=?", (time.time()-RETENTION,))
+    db.execute("DELETE FROM jobs WHERE state IN ('done','partial','failed','cancelled') AND stamp<=?", (time.time()-RETENTION,))
     db.execute("DELETE FROM recognized WHERE expires<=?",(time.time(),))
 
 
@@ -243,7 +244,7 @@ def status(database, owner, key, *, include_result=True):
     with connection(store) as db:
         db.execute("BEGIN")
         row = db.execute("""SELECT state,total,stamp,result FROM jobs WHERE id=? AND owner=?""", (key,owner)).fetchone()
-        if not row or (row["state"] in ("partial","failed","done") and row["stamp"] <= time.time()-RETENTION):
+        if not row or (row["state"] in ("partial","failed","done","cancelled") and row["stamp"] <= time.time()-RETENTION):
             return None
         terminal = row["result"] is not None
         if terminal:
@@ -255,6 +256,21 @@ def status(database, owner, key, *, include_result=True):
             failed = [p[0] for p in db.execute("SELECT page FROM pages WHERE job=? AND error IS NOT NULL ORDER BY page",(key,))]
     return dict(id=key, state=row["state"], pages_done=done, pages_total=row["total"], failed_pages=failed,
                 **({"result":result} if terminal and include_result else {}))
+
+
+def cancel(database, owner, key):
+    """Drop temporary inputs and revoke the lease. In-flight replies can no longer be committed."""
+    store = queue_path(database)
+    if not store.is_file():
+        return None
+    with connection(store) as db:
+        db.execute("BEGIN IMMEDIATE")
+        stopped=db.execute("""UPDATE jobs SET state='cancelled', original=NULL, local='{}',
+                lease=NULL, lease_until=NULL, stamp=? WHERE id=? AND owner=? AND state IN ('queued','running')""",
+                (time.time(),key,owner)).rowcount
+        if stopped:
+            db.execute("DELETE FROM pages WHERE job=?",(key,))
+    return status(database,owner,key)
 
 
 def retry(database, owner, key, request_id):
@@ -351,13 +367,21 @@ def _read(database, store, job, lease):
     with connection(store) as db:
         completed = {r[0] for r in db.execute("SELECT page FROM pages WHERE job=?",(key,))}
     remaining = (page for page in range(1,job["total"]+1) if page not in completed)
-    # Submit just two at a time: lease loss stops the next pages before any new provider call.
+    # Refill each slot as soon as it is free, without waiting for a slower sibling page.
+    # Each task checks the lease before sending a page and before saving its result.
     with ThreadPoolExecutor(max_workers=2) as workers:
-        while batch := list(islice(remaining, 2)):
-            pending = [workers.submit(_read_page,database,store,job,lease,page) for page in batch]
-            if not all(future.result() for future in pending):
+        pending = set()
+        while True:
+            pending.update(workers.submit(_read_page,database,store,job,lease,page)
+                           for page in islice(remaining, 2-len(pending)))
+            if not pending:
+                break
+            finished,pending=wait(pending,return_when=FIRST_COMPLETED)
+            if not all(future.result() for future in finished):
                 return
     with connection(store) as db:
+        if not db.execute("SELECT 1 FROM jobs WHERE id=? AND lease=?",(key,lease)).fetchone():
+            return
         pages = db.execute("SELECT * FROM pages WHERE job=? ORDER BY page",(key,)).fetchall()
     results = {p["page"]:json.loads(p["data"]) for p in pages if p["data"] is not None}
     errors = {p["page"]:p["error"] for p in pages if p["error"] is not None}
