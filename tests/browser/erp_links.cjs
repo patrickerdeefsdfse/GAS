@@ -69,12 +69,17 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/erp-console')return send({batches:[]});
       if(p==='/api/erp-console/legacy'){
-        const messages=['AUTO','OLD','UNKNOWN','DIRECT'].map((message_id,i)=>({message_id,kind:'syncflow',api_name:'SyncFlow',
+        const messages=['AUTO','OLD','UNKNOWN','DIRECT','HOLD','SUPPLY'].map((message_id,i)=>({message_id,kind:'syncflow',api_name:'SyncFlow',
           digest:String(i).repeat(64),total_status:0,pending:i?1:3,row_count:i?1:5,applied:i?0:2}));
         Object.assign(messages[3],{total_status:1,pending:0,applied:1});
+        Object.assign(messages[4],{total_status:1,pending:0,applied:1});
+        Object.assign(messages[5],{kind:'syncpartsupplierrel',api_name:'SyncPartSupplierRel'});
         if(!params.kind)return send({summary:[],messages,total:messages.length,limit:50});
         if(params.preview)return send({preview:{rows:[{row:1,flow_type:'1'}],total:1}});
         const message=messages.find(m=>m.message_id===params.message_id);
+        if(message.message_id==='HOLD')return send({message:{...message,auto_retry_eligible:true,rows:[
+          {row:1,status:'APPLIED',task_id:603,auto_retry:'applied',account_hold:true,delivery_hint:'待开通或激活账号 · 暂未计时'},
+        ]}});
         if(message.message_id==='DIRECT')return send({message:{...message,auto_retry_eligible:true,rows:[
           {row:1,status:'APPLIED',task_id:602,delivery_hint:'未开通供应商账号 · 邮件推送已关闭'},
         ]}});
@@ -119,7 +124,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         relations.push(params);
         if(params.columns)return route.fulfill({status:503,json:{error:'供货筛选失败'}});
         return result([mpn,'MPN-719'].map((model,index)=>({item:code,supplier,supplier_name,brand,mpn:model,active:1,exempt:'',
-          ...(index?{}:{task_status:'REVIEW',flow_no:'PN-202612220001',task_id:517})})));
+          ...(index?{task_status:'OPEN',account_hold:1,task_id:603}:{task_status:'REVIEW',flow_no:'PN-202612220001',task_id:517})})));
       }
       if(p==='/api/catalog/boms'){
         boms.push(params);
@@ -172,6 +177,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.equal(relations[0].profile,'1');
     assert.equal(boms[0].profile,'1');
     await cell('待审核').waitFor();
+    await cell('暂存（待开通或激活账号）').waitFor();
     await page.getByRole('button',{name:'PN-202612220001 · 详情'}).click();
     assert.equal(await page.evaluate(()=>window.taskOpened),517);
     await exportOne.click();
@@ -235,7 +241,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     }
     assert.deepEqual(exports.map(x=>[x.view,x.snapshot]),[['gaps','frozen'],['details','frozen']]);
     await tabs.getByRole('button',{name:'旧接口收件箱'}).click();
-    const openReceipt=mid=>page.getByRole('row').filter({hasText:mid}).getByRole('button',{name:'查看逐行回执'}).click();
+    const openReceipt=mid=>page.getByRole('row').filter({has:page.getByText(mid,{exact:true})}).getByRole('button',{name:'查看逐行回执'}).click();
     await openReceipt('AUTO');
     await page.getByText(/每 5 分钟复核本批待处理的自动申请/).waitFor();
     for(const text of ['待补资料','请先同步分销商主档','资料已齐，待自动复核','仅人工核对','已自动补发','已复用或跳过'])
@@ -249,6 +255,15 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.equal(await page.locator('th[data-field=retry_status]').count(),0);
     await page.getByRole('button',{name:'查看流程',exact:true}).click();
     assert.equal(await page.evaluate(()=>window.taskOpened),602);
+    await openReceipt('HOLD');
+    await cell('暂存（待开通或激活账号）').waitFor();
+    await cell('待开通或激活账号 · 暂未计时').waitFor();
+    await cell('已自动建单，暂存').waitFor();
+    await page.getByText(/取得办理权限后才开始计时/).waitFor();
+    await page.getByRole('button',{name:'查看流程',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.taskOpened),603);
+    await openReceipt('SUPPLY');
+    await page.getByText(/系统每 5 分钟复核最新批次中待处理的供货关系/).waitFor();
     await openReceipt('OLD');
     await page.getByText(/本批不参与定时复核/).waitFor();
     await cell('历史回执').waitFor();

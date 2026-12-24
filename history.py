@@ -161,7 +161,7 @@ def backfill_history(db):
 
 
 def backfill_task_dates(db):
-    tasks = {t["id"]: t for t in rows(db, "select * from task where issued is null")}
+    tasks = {t["id"]: t for t in rows(db, "select * from task where issued is null and account_hold=0")}
     if not tasks:
         return
     origins = {}

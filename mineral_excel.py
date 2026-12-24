@@ -37,21 +37,28 @@ _CACHE_ELEMENTS = {"externalLink", "externalBook", "sheetNames", "sheetName", "d
 
 def _cached_book_target(target):
     # Validate the textual relationship only. Never open, stat or resolve a path.
-    path = unquote(target).replace("\\", "/")
-    if path.casefold() in {"", "#ref!", "null", "about:blank"}:
+    raw = target.replace("\\", "/")
+    path = unquote(raw).replace("\\", "/")
+    if path.casefold() in {"", "#ref!", "null", "about:blank", "about:invalid"}:
         return True  # deleted source retained in an otherwise usable cache
     # Official RMI files can point to a source XLSM, XLSB or SharePoint workbook.
     # This string is inert metadata. The uploaded file itself must be an ordinary
     # XLSX and is still checked for macros, OLE, DDE and embedded content.
     if re.match(r"(?i)^https://",path):
         path=re.split(r"[?#]",path,1)[0]
-    if re.match(r"(?i)^(?:https:|file:(?:/|//)?)?//[^/]",target.replace("\\","/")):
+    if re.match(r"(?i)^(?:https:|file:(?:/|//)?)?//[^/]",raw):
         network = re.fullmatch(r"(?i)(?:https:|file:(?://)?)?//([\w.-]+)/(.+)", path)
         if network and network[1].strip(".-"):
             path = network[2]
+    else:
+        # Excel can omit the drive in a cached Windows path (\Users\...\book.xlsm),
+        # or emit an absolute /Users/... path. Strip only a literal single root.
+        # A doubled or encoded leading separator must not turn into a local path.
+        root = re.match(r"(?i)^(?:file:)?/(?!/)", raw)
+        if root and path.startswith(root[0]):
+            path = path[root.end():]
     path = re.sub(r"(?i)^file:(?:/{1,3}|//localhost/)(?=[a-z]:/)", "", path)
-    if path.startswith("file:///") and not path.startswith("file:////"):
-        # A local POSIX path. Do not accept file://host/... or encoded UNC.
+    if path.casefold().startswith("file:///") and not path.startswith("file:////"):
         path = path[len("file:///"):]
     return (path.strip()==path and "//" not in path and
             re.fullmatch(r'(?i)(?:[a-z]:/)?[^/:?#%\x00-\x1f][^:?#%\x00-\x1f]*\.(?:xlsx|xls|xltx|xlsm|xlsb|xltm)',path) is not None)

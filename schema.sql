@@ -82,7 +82,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS supplier_reference_phone ON supplier_reference
 CREATE TABLE IF NOT EXISTS sla(kind TEXT PRIMARY KEY,days INTEGER NOT NULL);
 INSERT INTO sla VALUES('首次认证',15),('变更重认证',15) ON CONFLICT(kind) DO NOTHING;
 CREATE TABLE IF NOT EXISTS task(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,supplier TEXT,kind TEXT,mpn TEXT,brand TEXT,order_no TEXT,line TEXT,received TEXT,due TEXT,state TEXT NOT NULL DEFAULT 'OPEN',reason TEXT,
-    issued TEXT,issue_source TEXT NOT NULL DEFAULT 'recorded');
+    issued TEXT,issue_source TEXT NOT NULL DEFAULT 'recorded',account_hold INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS task_scope ON task(supplier,state,due);
 CREATE INDEX IF NOT EXISTS task_source ON task(item,supplier,state,mpn,brand);
 CREATE INDEX IF NOT EXISTS task_state_id ON task(state,id DESC);
@@ -348,6 +348,11 @@ CREATE TABLE IF NOT EXISTS erp_legacy_message(
     raw_payload TEXT NOT NULL,received_at TEXT NOT NULL,row_count INTEGER NOT NULL,
     result TEXT NOT NULL,UNIQUE(kind,message_id,digest));
 CREATE INDEX IF NOT EXISTS erp_legacy_latest ON erp_legacy_message(kind,message_id,id DESC);
+CREATE TABLE IF NOT EXISTS erp_account_gate(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    enabled_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS erp_flow_retry_policy(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1),
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),

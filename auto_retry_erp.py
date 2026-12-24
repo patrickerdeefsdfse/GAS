@@ -129,11 +129,15 @@ def _groups(db, positions, known, read, report, resolve):
         yield key, members
 
 
-def _plan(db, report, limit):
+def _plan(db, report, limit, *, sources_only=False):
     # Keyset pages bound payload memory. Recheck the watermark under the live
     # API write lock before committing any group. Never replay a superseded ID.
     pending = ("json_extract(m.result,'$.pending')" if isinstance(db, sqlite3.Connection)
                else "(m.result::jsonb->>'pending')::int")
+    # Filter before fetching payloads. The fast timer has no BOM or flow work,
+    # but still needs all outstanding versions of each source to detect conflicts.
+    scope = ("m.kind='syncpartsupplierrel'" if sources_only
+             else "m.kind in ('syncpartsupplierrel','syncbom','syncflow')")
     last = 0
     high = one(db, "select coalesce(max(id),0) n from erp_legacy_message")["n"]
     by_item = defaultdict(list)
@@ -144,7 +148,7 @@ def _plan(db, report, limit):
 
     while True:
         batch = rows(db, f"""select m.* from erp_legacy_message m
-            where m.id>? and m.kind in ('syncpartsupplierrel','syncbom','syncflow') and {pending}>0
+            where m.id>? and {scope} and {pending}>0
             and not exists(select 1 from erp_legacy_message n
                 where n.kind=m.kind and n.message_id=m.message_id and n.id>m.id)
             order by m.id limit 10""", last)
@@ -191,8 +195,10 @@ def _plan(db, report, limit):
 class _Arrivals:
     """Keep only new message and part keys. Never decode a backlog under the write lock."""
 
-    def __init__(self, high):
+    def __init__(self, high, *, sources_only=False):
         self.high = high
+        self.kinds = (SOURCE,) if sources_only else (SOURCE, BOM)
+        self.marks = ",".join("?" for _ in self.kinds)
         self.messages = set()
         self.items = set()
         self.parent_ids = set()
@@ -206,8 +212,8 @@ class _Arrivals:
             size = ("length(cast(raw_payload as blob))" if isinstance(db, sqlite3.Connection)
                     else "octet_length(raw_payload)")
             batch = rows(db, f"""select id,kind,message_id,row_count,{size} bytes
-                from erp_legacy_message where id>? and id<=? and kind in (?,?)
-                order by id limit ?""", self.high, end, SOURCE, BOM, MAX_DELTA_BATCHES+1)
+                from erp_legacy_message where id>? and id<=? and kind in ({self.marks})
+                order by id limit ?""", self.high, end, *self.kinds, MAX_DELTA_BATCHES+1)
             self.batches += len(batch)
             self.size += sum(m["bytes"] for m in batch)
             self.count += sum(m["row_count"] for m in batch)
@@ -238,9 +244,9 @@ class _Arrivals:
 def _write(db, arrivals, key, members, actor):
     """Re-read every contributing receipt and the resolved identity under lock."""
     kind, *identity = key
-    require(kind in (BOM, SOURCE), "只允许自动补齐供货来源和 BOM")
-    if one(db, "select 1 from erp_legacy_message where id>? and kind in (?,?) limit 1",
-           arrivals.high, SOURCE, BOM):
+    require(kind in arrivals.kinds, "本轮不允许自动补齐此类数据")
+    if one(db, f"select 1 from erp_legacy_message where id>? and kind in ({arrivals.marks}) limit 1",
+           arrivals.high, *arrivals.kinds):
         return "refresh"
     chosen, index, _, tokens = members[-1]
     if (kind, tokens[0]) in arrivals.items:
@@ -300,24 +306,27 @@ def _attempt(db, arrivals, key, members, actor):
     return "overrun"
 
 
-def run(db, *, apply=False, limit=400, actor="erp-auto-retry"):
+def run(db, *, apply=False, limit=400, actor="erp-auto-retry", sources_only=False):
     """Use an idle connection. Summary numbers contain no ERP payload values."""
     require(type(limit) is int and 1 <= limit <= 5000, "每轮最多补齐 1 到 5000 条资料")
     require(type(apply) is bool, "请选择预览或执行")
+    require(type(sources_only) is bool, "请选择是否只补齐供货来源")
     report = dict(apply=apply, checked=0, ready=0, applied=0, skipped=0, held=0,
                   errors=0, flow_ready=0, conflicts=0, deferred=0, interrupted=False,
                   changed_groups=0, overrun=False)
+    if sources_only:
+        report["sources_only"] = True
     try:
         with db:
             db.execute("begin")
-            high, groups = _plan(db, report, limit)
+            high, groups = _plan(db, report, limit, sources_only=sources_only)
     except (Problem, ValueError, TypeError, KeyError, AttributeError):
         report.update(errors=1, held=report["checked"])
         return report
     report["ready"] = sum(len(lines) for _, lines in groups)
     report["entities"] = len(groups)
     if apply:
-        arrivals = _Arrivals(high)
+        arrivals = _Arrivals(high, sources_only=sources_only)
         for key, members in groups[:limit]:
             try:
                 outcome = _attempt(db, arrivals, key, members, actor)
@@ -342,12 +351,14 @@ def main():
     parser.add_argument("--db", default=os.environ.get("ENV_DATABASE_URL"))
     parser.add_argument("--limit", type=int, default=400)
     parser.add_argument("--apply", action="store_true", help="仅补齐缺失的供货来源及 BOM，不下发认证任务")
+    parser.add_argument("--sources-only", action="store_true", help="只核对供货来源，不读取 BOM 或认证申请报文")
     args = parser.parse_args()
     if not args.db or not (postgres(args.db) or Path(args.db).is_file()):
         parser.error("请指定已有的数据库或设置 ENV_DATABASE_URL")
     try:
         with closing(connect(args.db)) as db:
-            report = run(db, apply=args.apply, limit=args.limit)
+            report = run(db, apply=args.apply, limit=args.limit, sources_only=args.sources_only,
+                         actor="erp-source-retry" if args.sources_only else "erp-auto-retry")
     except Exception as exc:
         parser.exit(1, type(exc).__name__ + "\n")
     print(json.dumps(report, sort_keys=True))

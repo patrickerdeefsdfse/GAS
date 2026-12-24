@@ -107,7 +107,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   }, [url, data, history, refresh, retry]);
 
   const record = {...task, ...detail?.task};
-  const editable = !readOnly && Boolean(detail) && !loadError && record.state === 'OPEN';
+  const editable = !readOnly && Boolean(detail) && !loadError && !record.account_hold && record.state === 'OPEN';
   const needsCorrection=Boolean(record.review_note||detail?.rectification);
   const correctionMissing=needsCorrection&&!correction.trim();
   const correctionId='task-correction-'+id;
@@ -206,8 +206,8 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         <div><dt>{t(terms.flowNumber)}</dt><dd>{taskFlowNumber(record)}</dd></div>
         <div><dt>{t(terms.flowType)}</dt><dd>{t(type)}</dd></div>
         <div><dt>{t(terms.flowStatus)}</dt><dd>{t(statusName(record))}</dd></div>
-        <div><dt>{t(terms.flowIssued)}</dt><dd>{fmt(dateTime(record.issued))}</dd></div>
-        <div><dt>{t(terms.flowDue)}</dt><dd>{fmt(dateTime(record.due))}</dd></div>
+        <div><dt>{t(terms.flowIssued)}</dt><dd>{record.account_hold?t('暂未下发'):fmt(dateTime(record.issued))}</dd></div>
+        <div><dt>{t(terms.flowDue)}</dt><dd>{record.account_hold?t(terms.clockHeld):fmt(dateTime(record.due))}</dd></div>
         <div><dt>{t(terms.flowReceived)}</dt><dd>{fmt(dateTime(record.received))}</dd></div>
         {!survey&&<div><dt>{t(terms.itemWeight)}</dt><dd>{weight}</dd></div>}
         {!survey&&detail&&(detail.weighing_photo_required!==undefined||detail.weighing_photo)&&

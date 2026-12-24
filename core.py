@@ -192,7 +192,7 @@ def generate_reminders(db, today=None):
             schedule_reminder(db,report_policy,"报告更新",report["id"],report["supplier"],today)
 
 
-def task_new(db, item, supplier, kind, reason, d):
+def task_new(db, item, supplier, kind, reason, d, *, automatic=False):
     require(one(db, "select code from item where code=?", item), "料号不存在")
     policy = one(db,"select days from sla where kind=?",kind)
     require(policy,"未配置此类认证任务的时限")
@@ -211,6 +211,10 @@ def task_new(db, item, supplier, kind, reason, d):
     if kind != "环保调查":
         from task_number import assign_task_number
         assign_task_number(db, task_id)
+    if automatic:
+        from erp_account_dispatch import defer_if_needed
+        if defer_if_needed(db,task_id):
+            return task_id
     notify(db, "任务下发", task_id, supplier)
     return task_id
 
@@ -228,7 +232,7 @@ def control(db, supplier, action, today=None):
     today = today or date.today().isoformat()
     # Invitations use real supplier codes. Pilot tasks must never block their actual purchases or commitments.
     gate_tasks = f""" from task t where supplier=? and state in ('OPEN','REVIEW') and kind<>'环保调查'
-                      and {production_source_sql('t')}"""
+                      and t.account_hold=0 and {production_source_sql('t')}"""
     overdue = rows(db, "select id,due"+gate_tasks+" and nullif(trim(due),'')<?", supplier, today)
     unknown = rows(db, "select id,issued"+gate_tasks+" and nullif(trim(due),'') is null", supplier)
     frozen = one(db, "select * from gate where supplier=? and frozen=1", supplier)
@@ -378,7 +382,7 @@ def order(db, d):
             result = reusable_certification(db,keys)
             if result is None:
                 context = {**d,"mpn":keys[2],"brand":keys[3],"order_no":order_no,"line":line}
-                result = {"status": "OPEN", "task": task_new(db, keys[0], keys[1], "首次认证", "订单触发", context)}
+                result = {"status": "OPEN", "task": task_new(db, keys[0], keys[1], "首次认证", "订单触发", context, automatic=True)}
     db.execute("insert into order_line values(?,?,?,?)", (order_no, line, js(keys), js(result)))
     return result
 
@@ -443,7 +447,7 @@ def event(db, d, kind, actor="系统接口"):
 
 def receive(db, task_id, supplier=None):
     t = one(db, "select * from task where id=?", task_id)
-    require(t and (supplier is None or supplier == t["supplier"]), "任务不存在")
+    require(t and not t["account_hold"] and (supplier is None or supplier == t["supplier"]), "任务不存在")
     if not t["received"]:
         require(t["state"] == "OPEN", "任务已结束或正在审核，无法补签收")
         db.execute("update task set received=? where id=?", (date.today().isoformat(),task_id))

@@ -278,6 +278,9 @@ def migrate(db, is_postgres):
                                       "supplier_master": {"source_version": "BIGINT"}})
         backfill_history(db)
         db.execute("insert into workbench_migration(name) values(?)", (account_migration,))
+    if "erp_account_hold_v1" not in applied:
+        add_columns(db,is_postgres,{"task":{"account_hold":"INTEGER NOT NULL DEFAULT 0"}})
+        db.execute("insert into workbench_migration(name) values('erp_account_hold_v1')")
     if task_migration not in applied:
         add_columns(db, is_postgres, {"task": {"issued": "TEXT",
                                                "issue_source": "TEXT NOT NULL DEFAULT 'recorded'"}})

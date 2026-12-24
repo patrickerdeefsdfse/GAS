@@ -64,7 +64,7 @@ def local_minute(value):
 
 def task_list(db, supplier=None):
     args=(supplier,) if supplier is not None else ()
-    tasks=rows(db,task_query(supplier is not None)+(" where t.supplier=?" if args else "")+" order by t.id desc",*args)
+    tasks=rows(db,task_query(supplier is not None)+(" where t.supplier=? and t.account_hold=0" if args else "")+" order by t.id desc",*args)
     if supplier is None:
         flow_review.fill_reviewers(db,tasks)
     for task in tasks:
@@ -76,7 +76,7 @@ def task_list(db, supplier=None):
 
 def task_for(db, task_id, user):
     if user["role"] == "supplier":
-        task=one(db, task_query(True) + " where t.id=? and t.supplier=?", task_id, user["supplier"])
+        task=one(db, task_query(True) + " where t.id=? and t.supplier=? and t.account_hold=0", task_id, user["supplier"])
         if task:
             task["under_review"]=bool(task["under_review"])
         return task
@@ -276,6 +276,8 @@ def task_flow_events(db, task):
     order_triggered = task["order_no"] and task["line"] and task["reason"] == "订单触发"
     timeline = [dict(occurred_at=task["issued"],action="下发任务",actor="系统自动下发" if order_triggered else None,note=task["reason"],
                      node="下发任务",result="发起")]
+    if task.get("account_hold"):
+        timeline[0].update(action="暂存任务",node="账号待开通或激活",result="暂未计时",actor="系统")
     last_submission = next((event for event in reversed(events)
                             if event["action"] in ("提交调查反馈", "提交认证审核")), None)
     latest_feedback = task.get("survey_response") if task["kind"] == "环保调查" else task.get("supplier_feedback")

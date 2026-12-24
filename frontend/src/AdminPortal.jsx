@@ -540,7 +540,7 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
       .then(result=>{if(!request.signal.aborted)setDetail(result);})
       .catch(e=>{if(!request.signal.aborted)setError(e);});
     return ()=>request.abort();
-  },[task.id,task.state,task.submitted_at,task.round_token,generation]);
+  },[task.id,task.state,task.account_hold,task.submitted_at,task.round_token,generation]);
   const record=detail?.task||task;
   if(!history&&onDecided&&detail&&!isStaffPending(record,data.user)){
     return <p role="status">该流程已不在你的待办中。请返回列表刷新，或到「流程查询」查看。</p>;
@@ -564,19 +564,20 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
     {detail&&<>
       {record.kind!=='环保调查'&&<>
         <Panel title="流程基本信息">
+          {!!record.account_hold&&<p className="hint">ERP 自动申请已暂存。请到「供应商管理」核实账号开通、激活和首次登录情况。供应商取得办理权限后，系统才开始计算办理期限，无需重复补发。</p>}
           <dl className="supplier-facts cert-task-facts">
             <div><dt>{terms.flowNumber}</dt><dd>{taskFlowNumber(record)}</dd></div>
             <div><dt>物料编码</dt><dd>{fmt(record.item)}</dd></div>
             <div><dt>物料名称</dt><dd>{fmt(detail.description||record.item_name)}</dd></div>
             <div><dt>供应商</dt><dd><SupplierIdentity code={record.supplier} name={record.supplier_name}/></dd></div>
             <div><dt>办理状态</dt><dd>{statusName(record)}{readOnly||data.user.role==='reader'?' · 仅查看':''}</dd></div>
-            <div><dt>{terms.flowDue}</dt><dd>{fmt(dayTime(record.due))}</dd></div>
+            <div><dt>{terms.flowDue}</dt><dd>{record.account_hold?terms.clockHeld:fmt(dayTime(record.due))}</dd></div>
             <div><dt>供应商送审时间</dt><dd>{fmt(dayTime(record.submitted_at))}</dd></div>
             <div><dt>{terms.flowType}</dt><dd>{taskFlowType(record)}</dd></div>
             <div><dt>认证来源</dt><dd>{certificationOrigin(record)}</dd></div>
             {record.issue_source==='MES_PCN'&&record.reason&&<div><dt>变更依据</dt><dd>{record.reason}</dd></div>}
             <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{record.mpn||'待 ERP 回填'} / {record.brand||'待 ERP 回填'}</dd></div>
-            <div><dt>{terms.flowIssued}</dt><dd>{fmt(dayTime(record.issued))}</dd></div>
+            <div><dt>{terms.flowIssued}</dt><dd>{record.account_hold?'暂未下发':fmt(dayTime(record.issued))}</dd></div>
             <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>
             <div><dt>{terms.itemWeight}</dt><dd>{Number.isFinite(detail.item_weight_g)?fmt(detail.item_weight_g)+' g':linked.length?'待核实':'—'}</dd></div>
             <WeighingPhoto taskId={record.id} photo={detail.weighing_photo}/>

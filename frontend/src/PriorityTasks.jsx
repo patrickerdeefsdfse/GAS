@@ -7,7 +7,7 @@ import {useSupplierText} from './SupplierLanguage';
 export default function PriorityTasks({tasks,today}) {
   const {navigate}=useApp();
   const t=useSupplierText();
-  const upcoming=tasks.filter(task=>['OPEN','REVIEW'].includes(task.state)&&task.due)
+  const upcoming=tasks.filter(task=>!task.account_hold&&['OPEN','REVIEW'].includes(task.state)&&task.due)
     .sort((a,b)=>a.due.localeCompare(b.due)||a.id-b.id).slice(0,3);
   return <Panel title="优先跟进">
     {upcoming.length?<ul className="priority-list">{upcoming.map(task=>

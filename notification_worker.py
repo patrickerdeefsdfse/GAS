@@ -203,7 +203,7 @@ def notice_owners(db,notices):
 
 OPEN_TASK_SQL = """select t.*,n.flow_no,b.title as survey_title from task t left join survey_task s on s.task_id=t.id
                    left join task_flow_number n on n.task_id=t.id
-                   left join survey_batch b on b.id=s.batch_id where t.state='OPEN'
+                   left join survey_batch b on b.id=s.batch_id where t.state='OPEN' and t.account_hold=0
                    and not exists(select 1 from supplier_master m where m.code=t.supplier and m.active=0)"""
 
 

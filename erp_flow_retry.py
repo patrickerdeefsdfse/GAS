@@ -146,6 +146,7 @@ def _old_task(db, record, resolve):
 def _delivery(db, outcomes):
     ids=sorted({r["task_id"] for r in outcomes if type(r.get("task_id")) is int})
     hints={}
+    held=set()
     for start in range(0,len(ids),400):
         part=ids[start:start+400]
         marks=",".join("?" for _ in part)
@@ -153,15 +154,21 @@ def _delivery(db, outcomes):
         for n in rows(db,f"select ref,status from notice where kind='任务下发' and ref in ({marks})",
                       *map(str,part)):
             statuses[n["ref"]].add(n["status"])
-        for t in rows(db,f"""select t.id, count(a.name) accounts,max(a.enabled) enabled from task t
+        for t in rows(db,f"""select t.id,t.account_hold, count(a.name) accounts,max(a.enabled) enabled from task t
                 left join account a on a.supplier=t.supplier and a.role='supplier'
-                where t.id in ({marks}) group by t.id""",*part):
+                where t.id in ({marks}) group by t.id,t.account_hold""",*part):
+            if t["account_hold"]:
+                held.add(t["id"])
+                hints[t["id"]]="待开通或激活账号 · 暂未计时"
+                continue
             account=("账号已启用" if t["enabled"] else "账号已停用" if t["accounts"] else "未开通供应商账号")
             mail="、".join(sorted(statuses[str(t["id"])])) or "暂无下发邮件记录"
             hints[t["id"]]=account+" · "+mail
     for r in outcomes:
         if r.get("task_id") in hints:
             r["delivery_hint"]=hints[r["task_id"]]
+            if r["task_id"] in held:
+                r["account_hold"]=True
 
 
 def annotate(db, msg, entry):
@@ -305,6 +312,9 @@ def main():
                 report=configure(db,args.enable) or {"enabled":False}
             else:
                 report=run(db,apply=args.apply,limit=args.limit)
+                if args.apply and report["enabled"]:
+                    from erp_account_dispatch import release
+                    report["released"]=release(db)
     except Exception as exc:
         p.exit(1,type(exc).__name__+"\n")
     print(json.dumps(report,sort_keys=True))

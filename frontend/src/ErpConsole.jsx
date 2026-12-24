@@ -117,8 +117,10 @@ function LegacyDetails({loaded,detailUrl,version}) {
   if(!message) return null;
   const summary=legacyRow(message);
   const flow=message.kind==='syncflow';
-  const rows=(message.rows||[]).map(row=>({...row,outcome:statuses[row.status]||legacyStatus[row.status]||'待核对',
-    retry_status:row.auto_retry?(retryLabels[row.auto_retry]||'待核对'):''}));
+  const rows=(message.rows||[]).map(row=>({...row,
+    outcome:row.account_hold?terms.accountHold:statuses[row.status]||legacyStatus[row.status]||'待核对',
+    retry_status:row.account_hold&&row.auto_retry==='applied'?'已自动建单，暂存':
+      row.auto_retry?(retryLabels[row.auto_retry]||'待核对'):''}));
   const columns=['row','outcome','reason'];
   if(flow&&rows.some(r=>r.auto_retry))columns.push('retry_status','auto_retry_reason');
   const hasDelivery=flow&&rows.some(r=>r.delivery_hint);
@@ -126,6 +128,8 @@ function LegacyDetails({loaded,detailUrl,version}) {
   return <>
     <p className="document-summary">{summary.legacy_kind} · {summary.outcome} · {summary.result_counts}</p>
     {flow&&<FlowRetryHint eligible={message.auto_retry_eligible}/>}
+    {message.kind==='syncpartsupplierrel'&&<p className="hint">系统每 5 分钟复核最新批次中待处理的供货关系。资料齐全、来源唯一且符合条件时自动补齐。请刷新 ERP 数据查看最新回执。</p>}
+    {flow&&rows.some(row=>row.account_hold)&&<p className="hint">暂存的 ERP 自动申请已保留流程编号。请核实供应商账号开通和激活情况。取得办理权限后才开始计时，无需重复补发。</p>}
     {hasDelivery&&<p className="hint">「办理与通知条件」显示供应商当前账号和邮件设置。流程已创建不代表邮件已送达或供应商已读。</p>}
     <div className="actions"><a href={detailUrl+'&download=1'} download>下载原始报文（JSON）</a></div>
     <SearchTable rows={rows} cols={columns} mobileColumns={columns} columnLabels={legacyLabels}

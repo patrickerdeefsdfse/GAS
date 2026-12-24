@@ -1,0 +1,11 @@
+[Unit]
+Description=Recheck pending ERP supply sources every five minutes before certification retries
+
+[Timer]
+OnCalendar=*-*-* *:03/5:00 Asia/Shanghai
+AccuracySec=10s
+Persistent=true
+Unit=env-workbench-source-retry.service
+
+[Install]
+WantedBy=timers.target

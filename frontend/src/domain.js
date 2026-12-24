@@ -3,6 +3,7 @@ export const terms = {
   itemCertification:'物料环保认证流程',materialCertification:'均质材料认证流程',survey:'环保调查流程',
   taskList:'待办任务',history:'流程查询',workflow:'流程详情',requestReceipt:'签收',viewFlow:'查看流程',
   flowNumber:'流程编号',flowType:'流程类型',flowStatus:'流程状态',flowIssued:'下发日期',
+  accountHold:'暂存（待开通或激活账号）',clockHeld:'暂未计时',
   flowDue:'办理截止日期',flowReceived:'签收日期',flowHistory:'需求办理记录',flowNode:'流程节点',
   flowResult:'执行结果',flowNote:'处理意见',reportStatus:'报告状态',itemWeight:'物料重量',
   materialCode:'均质材料编码',materialName:'均质名称',materialModel:'均质型号',materialCategory:'材料类别',
@@ -21,7 +22,7 @@ export function taskFlowNumber(task,prefix='') {
 }
 
 export function isSupplierPending(record) {
-  return record.state==='OPEN'||record.state==='DRAFT';
+  return !record.account_hold&&(record.state==='OPEN'||record.state==='DRAFT');
 }
 
 // Mineral surveys have their own inbox and are not in the certification task list.

@@ -93,7 +93,10 @@ class MineralExcelTests(unittest.TestCase):
                            "https://example.invalid/book.xlsx","file://server/share/book.xlsx",
                            "https://example.invalid/source.xlsm?web=1","file:///C:/Templates/RMI%20EMRT.xlsb",
                            "file:////server/share/book.xlsx",r"\\server\share\book%20v2.xlsx",
-                           "#REF!", "NULL", "about:blank", None):
+                           r"\Users\Example\AppData\Local\INetCache\Content.Outlook\RMI%20Checker(EMRT2.11).xlsm",
+                           r"\Users\Example\Downloads\Checker(EMRT2.11)%20(002).xlsm",
+                           "/Users/Example/EMRT.xlsx","/C:/Templates/EMRT.XLSX","file:/Users/Example/book.xlsx",
+                           "#REF!", "NULL", "about:blank", "about:invalid", None):
                 with self.subTest(path=target):
                     data=workbook(target,extra=cache,unlink=target is None,missing=target=="NULL")
                     incoming=SimpleNamespace(filename="EMRT.xlsx",stream=BytesIO(data))
@@ -106,7 +109,9 @@ class MineralExcelTests(unittest.TestCase):
             parse_report(raw,"CMRT")
         for path in ("https://example.invalid/book.exe","https://user@example.invalid/book.xlsx",
                      "ftp://example.invalid/book.xlsx","file:///%5C%5Cserver/share/book.xlsx",
-                     "%5C%5Cserver/share/book.xlsx","local.exe","local.xls?junk.xlsx"):
+                     "%5C%5Cserver/share/book.xlsx",r"\%5Cserver\share\book.xlsx","/%2Fhost/book.xlsx",
+                     r"\Users\Example\foreign.bin",r"\Users\Example\book.xlsm.exe",
+                     r"\Users\Example\a%0Abook.xlsx","local.exe","local.xls?junk.xlsx"):
             with self.subTest(path=path), self.assertRaisesRegex(Problem,"地址格式异常.*externallink1.xml.rels"):
                 parse_report(workbook(path),"EMRT")
         for tag in ("oleLink","ddeLink"):

@@ -38,6 +38,7 @@ export function certificationOrigin(task) {
 }
 
 export function statusName(task) {
+  if(task.account_hold)return terms.accountHold;
   if(task.state==='CLOSED'||task.state==='PUBLISHED') return '通过';
   if(task.state==='CANCELED'||task.state==='CANCELLED') return '已终止';
   if(task.state==='REVIEW') return '待审核';
@@ -74,6 +75,7 @@ function emptyReason(row,column) {
 }
 
 function currentHandler(task,t,supplierView) {
+  if(task.account_hold)return t('待开通或激活账号');
   if(task.state==='REVIEW'&&supplierView)return t(task.under_review?'审核员办理中':'待审核员领取');
   const reviewer=task.reviewer_name&&task.current_reviewer?
     task.reviewer_name+' ('+task.current_reviewer.replace(/^iam:/,'')+')':task.current_reviewer;
@@ -121,7 +123,8 @@ function asTask(task,today,reports,t,supplierView,english) {
     current_handler:currentHandler(task,t,supplierView),
     review_note:status==='驳回'?task.review_note||'':'',
     flow_name:task.survey_title,status_name:status==='草稿'?'待提交':status,submitted_at:formatSubmission(task.submitted_at)||localMinute(task.submitted_at_local,{alreadyLocal:true}),
-    overdue:active?(!task.due?'待核实':task.due<today?'已逾期':task.due===today?'今日到期':'期限内'):'已办结'};
+    due:task.account_hold?t(terms.clockHeld):task.due,
+    overdue:task.account_hold?terms.clockHeld:active?(!task.due?'待核实':task.due<today?'已逾期':task.due===today?'今日到期':'期限内'):'已办结'};
 }
 
 function asMaterial(entry,t,today,supplierView) {
@@ -221,6 +224,7 @@ export default function TaskCenter({history=false, renderTask}) {
   const filterValues=key=>[...new Set(shown.map(row=>row[key]).filter(Boolean))];
   const historyStatuses=({flow_type:type})=>['待审核','驳回','通过',
     ...(type===material?['草稿']:type?['待提交']:['待提交','草稿']),
+    ...(shown.some(row=>(!type||row.flow_type===type)&&row.account_hold)?[terms.accountHold]:[]),
     ...(shown.some(row=>(!type||row.flow_type===type)&&row.status_name==='已终止')?['已终止']:[])];
   const materialList=!history&&group===material;
   const staffReview=staffInbox&&group!==survey;
@@ -280,7 +284,7 @@ export default function TaskCenter({history=false, renderTask}) {
   function actions(row,review,reload) {
     if(supplier&&history)return <>
       <Btn link onClick={()=>view(row,true)}>{terms.viewFlow}</Btn>
-      {row.flow_type===certification&&row.received&&['OPEN','REVIEW'].includes(row.state)&&!row.under_review&&
+      {row.flow_type===certification&&!row.account_hold&&row.received&&['OPEN','REVIEW'].includes(row.state)&&!row.under_review&&
         <Btn link disabled={editing!==null} onClick={()=>editCertification(row)}>{row.state==='REVIEW'?'撤回并编辑':'编辑'}</Btn>}
     </>;
     if(!supplier) {

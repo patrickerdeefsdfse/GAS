@@ -173,7 +173,7 @@ def describe_relations(db, records):
     # again in SQL to avoid retrieving unrelated tasks for a high-volume item.
     marks = ",".join("(?,?,?,?)" for _ in keys)
     for task in rows(db, f"""with requested(item,supplier,mpn,brand) as (values {marks}),
-        recent as (select t.item,t.supplier,t.mpn,t.brand,t.id,t.state,
+        recent as (select t.item,t.supplier,t.mpn,t.brand,t.id,t.state,t.account_hold,
             row_number() over(partition by t.item,t.supplier,t.mpn,t.brand order by t.id desc) rn
             from requested r join task t on t.item=r.item and t.supplier=r.supplier
                 and t.mpn=r.mpn and t.brand=r.brand where t.kind<>'环保调查')
@@ -181,4 +181,5 @@ def describe_relations(db, records):
         from recent t left join task_flow_number n on n.task_id=t.id
         left join task_submission s on s.task_id=t.id where t.rn=1""", *(v for key in keys for v in key)):
         entry = keys[(task["item"],task["supplier"],task["mpn"],task["brand"])]
-        entry.update(task_id=task["id"],flow_no=task["flow_no"],task_status=task["state"],returned=bool(task["returned"]))
+        entry.update(task_id=task["id"],flow_no=task["flow_no"],task_status=task["state"],
+                     account_hold=bool(task["account_hold"]),returned=bool(task["returned"]))

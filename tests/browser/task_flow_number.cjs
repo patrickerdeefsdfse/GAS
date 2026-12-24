@@ -112,6 +112,37 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     }
     assert.ok(ids.length&&ids.every(s=>s.split(',').every(value=>[String(id),String(legacy.id)].includes(value))));
     assert.deepEqual(writes,[['/api/action/certification_decision',id],['/api/action/receive',id]]);
+    const held='暂存（待开通或激活账号）';
+    tasks=[{...primary,state:'OPEN',reason:'ERP 自动发起物料认证',account_hold:1,due:null,issued:null},
+      {...legacy,state:'OPEN',issue_source:'manual',account_hold:0,due:null}];
+    const showStaff=pageName=>page.evaluate(opts=>window.show(opts),{tasks,role:'reviewer',page:pageName});
+    await showStaff('流程查询');
+    const heldRow=page.getByRole('row').filter({hasText:pn});
+    await heldRow.getByText(held,{exact:true}).waitFor();
+    await heldRow.getByText('暂未计时',{exact:true}).first().waitFor();
+    const manualRow=page.getByRole('row').filter({hasText:legacy.item});
+    await manualRow.getByText('待提交',{exact:true}).waitFor();
+    await manualRow.getByText('待核实',{exact:true}).waitFor();
+    await page.getByRole('combobox',{name:'流程状态'}).selectOption(held);
+    await cell(legacy.id).waitFor({state:'hidden'});
+    const [exportHold]=await Promise.all([page.waitForEvent('download'),button('导出流程清单').click()]);
+    const holdData=[];
+    for await(const chunk of await exportHold.createReadStream())holdData.push(chunk);
+    const holdCSV=Buffer.concat(holdData).toString('utf8');
+    assert.ok(holdCSV.includes(held)&&holdCSV.includes('暂未计时'));
+    assert.doesNotMatch(holdCSV,/待提交|已逾期|办理截止日期 · 未填写/);
+    await heldRow.getByRole('button',{name:'查看流程'}).click();
+    await page.getByText(/ERP 自动申请已暂存/).waitFor();
+    await page.locator('dl').getByText('暂未计时',{exact:true}).waitFor();
+    await page.locator('dl').getByText('暂未下发',{exact:true}).waitFor();
+    tasks=[{...tasks[0],due:'2026-12-01'}];
+    await showStaff('工作台');
+    await page.getByText('暂无已设办理截止日期的待办任务。').waitFor();
+    tasks=[{...tasks[0],account_hold:0,due:'2026-12-30'}];
+    await showStaff('流程查询');
+    await heldRow.getByText('待提交',{exact:true}).waitFor();
+    await heldRow.getByText('期限内',{exact:true}).waitFor();
+    await heldRow.getByText('26-12-30',{exact:true}).waitFor();
     await page.evaluate(()=>window.englishEvidence([
       {node:'下发任务',result:'发起',note:'ERP 自动发起物料认证'},
       {node:'下发任务',result:'发起',note:'ERP 手工发起物料认证'},

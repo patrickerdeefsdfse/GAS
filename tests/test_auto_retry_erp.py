@@ -112,6 +112,58 @@ class AutoRetryTests(DatabaseCase):
         self.assertEqual(self.result("flow")["pending"], 1)
         self.assert_no_dispatch()
 
+    def test_sources_only_ignores_other_payloads_and_preserves_hourly_work(self):
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.send("syncpartsupplierrel", "source", SOURCE, {**SOURCE, "REMARK1": "another org"})
+        self.send("syncbom", "bom", bom("P"))
+        self.send("syncflow", "flow", FLOW)
+        self.items("P", "C")
+        other = [self.result(mid) for mid in ("bom", "flow")]
+        checked = auto_retry_erp._checked
+        with patch("auto_retry_erp._checked", wraps=checked) as decoded:
+            preview = self.retry(sources_only=True)
+            self.assertEqual((preview["checked"], preview["ready"], preview["applied"]), (2,2,0))
+            self.assertEqual(self.result("source")["pending"], 2)
+            out = self.retry(sources_only=True, apply=True)
+            self.assertEqual((out["applied"], out["skipped"], out["errors"]), (1,1,0))
+            self.assertEqual(self.retry(sources_only=True, apply=True)["checked"], 0)
+            self.assertEqual({c.args[0]["kind"] for c in decoded.call_args_list}, {"syncpartsupplierrel"})
+        self.assertEqual([self.result(mid) for mid in ("bom", "flow")], other)
+        self.assertIsNone(reference(self.db, "bom", (PROJECT, "P")))
+        full = self.retry(apply=True)
+        self.assertEqual((full["checked"], full["applied"], full["flow_ready"]), (2,1,1))
+        self.assert_no_dispatch()
+
+    def test_sources_only_checks_all_conflicts_and_versions_before_limiting(self):
+        self.send("syncpartsupplierrel", "first", SOURCE)
+        self.send("syncpartsupplierrel", "revised", {**SOURCE, "PART":"A", "PART_ID":"id-A"})
+        self.send("syncpartsupplierrel", "revised", {**SOURCE, "PART":"B", "PART_ID":"id-B"})
+        self.send("syncpartsupplierrel", "last", {**SOURCE, "SUPPLIER_STATUS":"0"})
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.items("A", "B", "C")
+        out = self.retry(sources_only=True, apply=True, limit=1)
+        self.assertEqual((out["checked"], out["applied"], out["conflicts"]), (3,1,1))
+        self.assertEqual(rows(self.db, "select item from relation"), [{"item":"B"}])
+        self.assertEqual(self.result("first")["pending"], 1)
+        self.assert_no_dispatch()
+
+    def test_hourly_worker_winning_race_leaves_only_one_source_and_audit(self):
+        self.send("syncpartsupplierrel", "source", SOURCE)
+        self.send("syncsupplier", "sup", SUPPLIER)
+        self.items("C")
+        attempt = auto_retry_erp._attempt
+        def hourly_first(db, *args):
+            with patch("auto_retry_erp._attempt", attempt):
+                self.assertEqual(run(db, apply=True)["applied"], 1)
+            return attempt(db, *args)
+        with patch("auto_retry_erp._attempt", side_effect=hourly_first):
+            out = self.retry(sources_only=True, apply=True)
+        self.assertEqual((out["ready"], out["applied"], out["errors"]), (1,0,0))
+        self.assertEqual(self.result("source")["pending"], 0)
+        self.assertEqual(one(self.db, "select count(*) n from relation")["n"], 1)
+        self.assertEqual(one(self.db, "select count(*) n from audit where action='ERP 待处理行重试'")["n"], 1)
+        self.assert_no_dispatch()
+
     def test_newer_versions_existing_relation_and_superseded_message_survive(self):
         self.send("syncsupplier", "sup", SUPPLIER)
         self.send("syncpartsupplierrel", "old-source", SOURCE)
@@ -209,6 +261,8 @@ class AutoRetryTests(DatabaseCase):
                 self.retry(apply=True, limit=limit)
         with self.assertRaises(Problem):
             self.retry(apply="false")
+        with self.assertRaises(Problem):
+            self.retry(sources_only="false")
         original = self.result("corrupt")
         self.db.execute("update erp_legacy_message set digest=? where message_id='corrupt'", ("0" * 64,))
         self.assertGreater(self.retry(apply=True)["errors"], 0)
@@ -228,7 +282,7 @@ class AutoRetryTests(DatabaseCase):
             self.assertEqual(self.result(msg)["pending"], 1)
         self.assert_no_dispatch()
 
-    def race(self, *messages):
+    def race(self, *messages, sources_only=False):
         # Deterministically inject real ERP envelopes after planning, before
         # the first write check. A cursor refresh must not inject them twice.
         original = auto_retry_erp._write
@@ -244,10 +298,25 @@ class AutoRetryTests(DatabaseCase):
             return original(db, *args, **kwargs)
 
         with patch("auto_retry_erp._write", side_effect=raced):
-            report = self.retry(apply=True)
+            report = self.retry(apply=True, sources_only=sources_only)
         self.assertTrue(delivered)
         self.assertEqual(report["errors"], 0)
         return report
+
+    def test_sources_only_arrivals_ignore_boms_but_stop_newer_source_conflicts(self):
+        self.send("syncpartsupplierrel", "old", SOURCE)
+        self.send("syncpartsupplierrel", "other", {**SOURCE, "PART":"A", "PART_ID":"id-A"})
+        self.items("C", "A")
+        self.send("syncsupplier", "sup", SUPPLIER)
+        # A simultaneous BOM must not count against the fast worker's delta budget.
+        with patch("auto_retry_erp.MAX_DELTA_BATCHES", 1):
+            report = self.race(("syncbom", "bom", bom("not-yet-synced")),
+                ("syncpartsupplierrel", "new", {**SOURCE, "SUPPLIER":"not-synced"}), sources_only=True)
+        self.assertEqual((report["overrun"],report["changed_groups"],report["applied"]), (False,1,1))
+        self.assertEqual(rows(self.db,"select item from relation"), [{"item":"A"}])
+        for mid in ("old","new","bom"):
+            self.assertEqual(self.result(mid)["pending"], 1)
+        self.assert_no_dispatch()
 
     def test_newer_inbox_bom_only_blocks_its_own_parent_and_superseded_message(self):
         self.send("syncbom", "original", bom("P"))

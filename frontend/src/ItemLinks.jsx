@@ -90,7 +90,7 @@ function ItemDetails({item,scope,selectBom,disabled}) {
   const sourceHeaders={item:'物料编码',supplier:'供应商编码',supplier_name:'供应商名称',flow_status:'最新认证状态',
     flow_no:'相关流程',brand:'品牌 / 制造商',mpn:'厂家型号',active:'供货状态',is_default:'默认供货',manufacturer_code:'制造商编码',exempt:'免触发说明'};
   const sourceRows=sources.rows.map(r=>({...r,brand:r.source_brand??r.brand,mpn:r.model_name||r.mpn,
-    flow_status:r.task_id?statusName({state:r.task_status,returned:r.returned}):'未关联'}));
+    flow_status:r.task_id?statusName({state:r.task_status,returned:r.returned,account_hold:r.account_hold}):'未关联'}));
   const noSupplier=makers.length?'已收到制造商资料，尚无对应的供应商供货关系。':'当前范围内没有该物料的供货关系。';
   return <div className="erp-item-detail">
     <div className="erp-item-meta">

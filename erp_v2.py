@@ -59,7 +59,7 @@ def certification_request(db,record,user):
         status,task,reason="REUSED",approved["task"],approved["reason"]
     else:
         reason="ERP 手工发起物料认证" if mode=="manual" else "ERP 自动发起物料认证"
-        task=task_new(db,source[0],source[1],"首次认证",reason,fields)
+        task=task_new(db,source[0],source[1],"首次认证",reason,fields,automatic=mode=="automatic")
         status="APPLIED"
     result={"request_id":request_id,**fields,"trigger_mode":mode,"status":status,"task_id":task,"reason":reason}
     db.execute("insert into erp_v2_cert_request(request_id,payload_sha,result,received_at) values(?,?,?,?)",
