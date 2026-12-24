@@ -4,7 +4,7 @@ import json
 import sqlite3
 from functools import lru_cache
 
-from core import js,one,require,rows
+from core import one,require,rows
 from erp import source_record
 from erp_legacy import predates_retry
 from erp_record_details import reference_key,store_reference
@@ -19,6 +19,7 @@ class MissingMapping(Exception):
 MANUFACTURER_LABEL="旧 ERP 厂家编码 · "
 MODEL_LABEL="旧 ERP 型号 ID · "
 LEGACY_IDENTITIES="legacy-source-identities"
+FLOW_IDENTITIES="legacy-flow-identities"
 UNKNOWN_SUPPLIER_CODE="供应商编码尚未同步，请按 SUPPLIER 对应的 CODE 同步供应商档案。"
 
 
@@ -324,22 +325,107 @@ def project_source(db,row,user):
         return {"status":"PENDING","reason":str(exc)}
 
 
+def _flow_message(db,user):
+    """Use the archived ERP header, never a row number or the replay's batch ID."""
+    archive=user["erp_legacy_archive_id"]
+    cached=user.get("_flow_message")
+    if cached is None or cached["id"]!=archive:
+        cached=one(db,"""select m.id,m.message_id,m.digest,h.id as first_id,h.received_at
+                       from erp_legacy_message m join erp_legacy_message h
+                         on h.kind=m.kind and h.message_id=m.message_id
+                       where m.id=? and m.kind='syncflow' order by h.id limit 1""",archive)
+        need(cached,"无法确认本次认证申请的原始消息。")
+        user["_flow_message"]=cached
+    # A generated hash changes even for a mere note correction. It cannot
+    # establish a new independent job on older installations without headers.
+    return cached if cached["message_id"]!="GAS-"+cached["digest"] else None
+
+
+def _processed_before_upgrade(db,message,key,native):
+    """Only needed for a pre-upgrade unscoped request. Index one message's
+    successful revisions once, including mixed batches with rows still pending.
+    """
+    if "processed" not in message:
+        processed={}
+        for envelope in db.execute("""select raw_payload,result from erp_legacy_message
+                where kind='syncflow' and message_id=? and id<=?""",(message["message_id"],message["id"])):
+            outcomes=json.loads(envelope["result"]).get("rows",[])
+            if not outcomes:
+                continue
+            records=json.loads(envelope["raw_payload"].lstrip("\ufeff"))["REQUESTS"]
+            for record,outcome in zip(records,outcomes):
+                if outcome["status"] not in ("APPLIED","SKIPPED","REUSED"):
+                    continue
+                base=tuple(str(record.get(k,"")).strip() for k in ("ID","PART","SUPPLIER","MPN"))
+                model=record.get("MPN_MODEL_ID")
+                identity=str(model if model is not None else "").strip() or str(record.get("MPN_MODEL","")).strip()
+                processed.setdefault(base,{})[identity]=record
+        message["processed"]=processed
+    accepted=message["processed"].get(tuple(key[:-1]),{})
+    if key[-1] in accepted:
+        return True
+    # A legacy local ID may have been replaced with the ASL ID on retransmit.
+    # Even an empty label is OK only if the original row resolves unambiguously.
+    for record in accepted.values():
+        normalized={k:str(v) if type(v) is int else v for k,v in record.items()}
+        try:
+            original,rel,_=resolve_source(db,normalized,flow=True)
+        except MissingMapping:
+            continue
+        if rel and original==native:
+            return True
+    return False
+
+
 def project_flow(db,row,user):
     try:
         native,rel,catalog=resolve_source(db,row,flow=True)
         need(rel,"该物料、供应商和厂家型号的供货关系尚未同步，无法下发认证。")
         need(catalog.get("active") is not False,"该厂家型号登记为停用，请先核对制造商主档。")
         need(text(row,"ID"),"缺少稳定的本次认证作业 ID，无法识别重发的申请。")
-        # Original ERP batches can group several different source lines under the same ID.
-        # Keep the canonical source and its immutable legacy model identity, not a row number or a PO.
+        automatic=binary(row,"TYPE")
         incoming=text(row,"MPN_MODEL_ID")
         model_id=(catalog.get("model_id") or incoming) if incoming else text(row,"MPN_MODEL")
         key=[text(row,"ID"),native["item"],native["supplier"],text(row,"MPN"),model_id]
-        request_id="legacy-flow-"+hashlib.sha256(js(key).encode()).hexdigest()
-        automatic=binary(row,"TYPE")
+        request_id="legacy-flow-"+reference_key(key)
+        # Some ERP sites repeat the item ID in the job field. Only in that
+        # case distinguish messages. Genuine job IDs keep their previous key.
+        message=None
+        if key[0]==text(row,"PART_ID") and user.get("erp_legacy_archive_id"):
+            message=_flow_message(db,user)
+        original_id=request_id
+        retry=user.get("erp_replay_received_at")
+        if message:
+            request_id="legacy-flow-"+reference_key([message["message_id"],*key[:-1],catalog.get("model_id") or model_id])
+            if message["first_id"]!=message["id"]:
+                retry=message["received_at"]
+        repeated=one(db,"select 1 from erp_v2_cert_request where request_id=?",request_id)
+        if message and not repeated:
+            previous=one(db,"select received_at from erp_v2_cert_request where request_id=?",original_id)
+            if previous and _processed_before_upgrade(db,message,key,native):
+                request_id=original_id
+                repeated=True
+        if message and not repeated:
+            source=tuple(native[k] for k in ("item","supplier","mpn","brand"))
+            latest=stored_reference(db,FLOW_IDENTITIES,reference_key(source))
+            # A late retry must not reopen the task after a newer request has
+            # already been accepted, even if that newer task has since closed.
+            if ((latest and latest["record"]["archive_id"]>message["first_id"]) or
+                (previous and retry and not predates_retry({"erp_replay_received_at":retry},previous["received_at"]))):
+                return {"status":"SKIPPED","reason":"已有后续认证申请，未重复下发旧申请。",
+                        "request_id":request_id,"task_id":None,**native}
+        if automatic and not repeated and retry:
+            from erp_flow_retry import later_task
+            newer=later_task(db,native,retry)
+            if newer is not None:
+                return newer
         result=certification_request(db,{**native,"request_id":request_id,
                     "trigger_mode":"automatic" if automatic else "manual"},user)
-        if result["status"]=="REUSED":
+        if message and not repeated and result["status"] in ("APPLIED","REUSED","SKIPPED"):
+            store_reference(db,FLOW_IDENTITIES,source,{"archive_id":message["first_id"],"request_id":request_id})
+        if repeated and result["status"]=="APPLIED":
+            result={**result,"status":"SKIPPED","reason":"同一认证申请已处理，沿用原任务。"}
+        elif result["status"]=="REUSED":
             result={**result,"status":"SKIPPED"}
         if incoming and incoming!=model_id:
             result={**result,"reason":result["reason"]+"；已按料号、分销商、制造商和型号唯一核对供货关系。"}

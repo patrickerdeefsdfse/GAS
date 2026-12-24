@@ -68,6 +68,26 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(req.method()!=='GET'){errors.push(req.method()+' '+p);return route.abort();}
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/erp-console')return send({batches:[]});
+      if(p==='/api/erp-console/legacy'){
+        const messages=['AUTO','OLD','UNKNOWN','DIRECT'].map((message_id,i)=>({message_id,kind:'syncflow',api_name:'SyncFlow',
+          digest:String(i).repeat(64),total_status:0,pending:i?1:3,row_count:i?1:5,applied:i?0:2}));
+        Object.assign(messages[3],{total_status:1,pending:0,applied:1});
+        if(!params.kind)return send({summary:[],messages,total:messages.length,limit:50});
+        if(params.preview)return send({preview:{rows:[{row:1,flow_type:'1'}],total:1}});
+        const message=messages.find(m=>m.message_id===params.message_id);
+        if(message.message_id==='DIRECT')return send({message:{...message,auto_retry_eligible:true,rows:[
+          {row:1,status:'APPLIED',task_id:602,delivery_hint:'未开通供应商账号 · 邮件推送已关闭'},
+        ]}});
+        if(message.message_id==='AUTO')return send({message:{...message,auto_retry_eligible:true,rows:[
+          {row:1,status:'PENDING',auto_retry:'waiting',auto_retry_reason:'请先同步分销商主档'},
+          {row:2,status:'PENDING',auto_retry:'ready'},
+          {row:3,status:'PENDING',auto_retry:'manual'},
+          {row:4,status:'APPLIED',auto_retry:'applied',task_id:601,delivery_hint:'邮件推送已关闭'},
+          {row:5,status:'SKIPPED',auto_retry:'skipped'},
+        ]}});
+        return send({message:{...message,auto_retry_eligible:message.message_id==='OLD'?false:undefined,
+          rows:[{row:1,status:'PENDING',reason:'历史回执'}]}});
+      }
       if(p==='/api/item'&&params.export==='dossier'){
         downloads.push(params);
         return send({files:params.bom||params.supplier?manifest:manifest.slice(0,1),warnings:1});
@@ -205,6 +225,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.getByText('待匹配复核',{exact:true}).click();
     await page.getByRole('button',{name:'核对当前主档'}).click();
     await page.getByText('需补齐或核实 1 项，涉及 12 行').waitFor();
+    await page.getByText(/历史积压和人工申请（TYPE=0）不自动补发/).waitFor();
     await page.getByText('按影响行数查看缺口',{exact:false}).click();
     await cell('0007123').waitFor();
     for(const kind of ['去重缺口','逐行核对']){
@@ -213,6 +234,29 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       assert.match((await downloaded).suggestedFilename(),/\.csv$/);
     }
     assert.deepEqual(exports.map(x=>[x.view,x.snapshot]),[['gaps','frozen'],['details','frozen']]);
+    await tabs.getByRole('button',{name:'旧接口收件箱'}).click();
+    const openReceipt=mid=>page.getByRole('row').filter({hasText:mid}).getByRole('button',{name:'查看逐行回执'}).click();
+    await openReceipt('AUTO');
+    await page.getByText(/每 5 分钟复核本批待处理的自动申请/).waitFor();
+    for(const text of ['待补资料','请先同步分销商主档','资料已齐，待自动复核','仅人工核对','已自动补发','已复用或跳过'])
+      await cell(text).waitFor();
+    await cell('邮件推送已关闭').waitFor();
+    await page.getByRole('button',{name:'查看流程',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.taskOpened),601);
+    await openReceipt('DIRECT');
+    await cell('未开通供应商账号 · 邮件推送已关闭').waitFor();
+    await page.getByText(/流程已创建不代表邮件已送达或供应商已读/).waitFor();
+    assert.equal(await page.locator('th[data-field=retry_status]').count(),0);
+    await page.getByRole('button',{name:'查看流程',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.taskOpened),602);
+    await openReceipt('OLD');
+    await page.getByText(/本批不参与定时复核/).waitFor();
+    await cell('历史回执').waitFor();
+    assert.equal(await page.getByRole('button',{name:'查看流程',exact:true}).count(),0);
+    await openReceipt('UNKNOWN');
+    await page.getByText(/本批暂无自动复核信息/).waitFor();
+    assert.equal(await page.locator('th[data-field=retry_status]').count(),0);
+    assert.equal(await page.locator('th[data-field=delivery_hint]').count(),0);
     await page.evaluate(()=>window.renderPage(true));
     await page.getByRole('searchbox',{name:'料号、品名、BOM 编号或项目'}).fill(code);
     await cell(item.english_name).waitFor();

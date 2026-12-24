@@ -19,7 +19,9 @@ const legacyActions={syncsupplier:'供应商',syncpart:'物料',syncpartmpnrel:'
   syncpartsupplierrel:'供货关系',syncbom:'BOM',syncflow:'旧认证流程',syncpartcategory:'物料分类',syncuser:'用户资料'};
 const legacyStatus={0:'已收件，待处理',1:'已处理',2:'含处理失败'};
 const legacyColumns=['message_id','api_name','legacy_kind','outcome','row_count','result_counts','received_at'];
-const legacyLabels={...columnLabels,message_id:'消息编号',api_name:'旧接口',legacy_kind:'数据类型',reason:'处理说明'};
+const legacyLabels={...columnLabels,message_id:'消息编号',api_name:'旧接口',legacy_kind:'数据类型',reason:'处理说明',
+  retry_status:'自动复核',auto_retry_reason:'复核说明',delivery_hint:'办理与通知条件'};
+const retryLabels={waiting:'待补资料',ready:'资料已齐，待自动复核',manual:'仅人工核对',applied:'已自动补发',skipped:'已复用或跳过'};
 const previewFields={syncsupplier:['supplier','name','source_status'],
   syncpart:['item','description','organization','category_code','revision','source_status'],
   syncpartmpnrel:['item','manufacturer_code','manufacturer_name','model_id','model_name','organization','source_status','references'],
@@ -87,7 +89,7 @@ function LegacyPreview({detailUrl,kind,version}) {
   function changeParent(next) {setParent(next);setPage(1);}
   return <>
     <h3>{parent?`BOM 子件 · ${result?.parent_item||`原报文第 ${parent} 行`}`:'报文业务字段'}</h3>
-    <p className="hint">按原报文行展示。主数据核对反映当前查到的料号和供应商；不会据此下发认证、确认供应关系或发布项目 BOM。</p>
+    <p className="hint">按原报文行展示。「主数据核对」显示当前查到的料号和供应商。查看报文不会下发认证、确认供货关系或发布项目 BOM。</p>
     {parent&&<><Btn quiet onClick={()=>changeParent(null)}>返回 BOM 父项</Btn>
       <p className="hint">用量保留 ERP 原值，未提供单位时留空。替代引用仅在同一报文内按物料 ID 核对料号；有冲突或无对应项时需要人工核对。</p></>}
     {loaded.loading?<p className="hint" role="status">正在读取业务字段…</p>:<ErrorText error={loaded.error}/>}
@@ -101,18 +103,34 @@ function LegacyPreview({detailUrl,kind,version}) {
   </>;
 }
 
+function FlowRetryHint({eligible}){
+  if(eligible===false)return <p className="hint">本批不参与定时复核。启用前收到的批次、已被新版替代的批次或服务未启用时，系统不会自动补发。请先核对最新回执和已有流程。</p>;
+  if(eligible!==true)return <p className="hint">本批暂无自动复核信息。请先核对逐行回执和已有流程，再决定是否补发。</p>;
+  return <p className="hint">系统每 5 分钟复核本批待处理的自动申请（TYPE=1）。主档有效、资料齐全且供货来源唯一时才处理，已有在办流程或有效认证时优先复用。人工申请（TYPE=0）不自动补发。</p>;
+}
+
 function LegacyDetails({loaded,detailUrl,version}) {
+  const {navigate}=useApp();
   if(loaded.loading) return <p className="hint" role="status">正在读取旧接口回执…</p>;
   if(loaded.error) return <ErrorText error={loaded.error}/>;
   const message=loaded.data?.message;
   if(!message) return null;
   const summary=legacyRow(message);
-  const rows=(message.rows||[]).map(row=>({...row,outcome:statuses[row.status]||legacyStatus[row.status]||'待核对'}));
+  const flow=message.kind==='syncflow';
+  const rows=(message.rows||[]).map(row=>({...row,outcome:statuses[row.status]||legacyStatus[row.status]||'待核对',
+    retry_status:row.auto_retry?(retryLabels[row.auto_retry]||'待核对'):''}));
   const columns=['row','outcome','reason'];
+  if(flow&&rows.some(r=>r.auto_retry))columns.push('retry_status','auto_retry_reason');
+  const hasDelivery=flow&&rows.some(r=>r.delivery_hint);
+  if(hasDelivery)columns.push('delivery_hint');
   return <>
     <p className="document-summary">{summary.legacy_kind} · {summary.outcome} · {summary.result_counts}</p>
+    {flow&&<FlowRetryHint eligible={message.auto_retry_eligible}/>}
+    {hasDelivery&&<p className="hint">「办理与通知条件」显示供应商当前账号和邮件设置。流程已创建不代表邮件已送达或供应商已读。</p>}
     <div className="actions"><a href={detailUrl+'&download=1'} download>下载原始报文（JSON）</a></div>
     <SearchTable rows={rows} cols={columns} mobileColumns={columns} columnLabels={legacyLabels}
+      actions={flow&&rows.some(r=>r.task_id)?row=>row.task_id&&
+        <Btn link onClick={()=>navigate(terms.history,{task:row.task_id})}>{terms.viewFlow}</Btn>:undefined}
       empty="这条消息暂无逐行结果。"/>
     {previewFields[message.kind]&&<LegacyPreview key={detailUrl} kind={message.kind} detailUrl={detailUrl} version={version}/>}
   </>;

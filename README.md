@@ -182,6 +182,15 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 - 在「供应与接入 → ERP 联调」按批次查看逐行回执。运维可查看 `journalctl -u env-workbench-erp-retry.service`。applied 为实际写入数，skipped 为归并的重复行，held 含未满足条件的资料和未下发的流程。errors 大于零时检查失败行，保留原报文。
 - 暂停后续自动补齐可停用该 timer。禁止用全量重放命令代替此任务，以免对外发送历史认证。
 
+### ERP 自动认证申请的延迟处理
+
+如果主档晚于 `SyncFlow` 到达，`erp_flow_retry.py` 会重新核对启用后首次收到、最新版本仍为待处理的 `TYPE=1` 行。启用前的消息及其修订、人工申请、演练来源、停用和免认证来源均不自动补发。每 5 分钟启动一轮，每轮最多处理 50 行候选。大批量时分轮处理。回执、流程、通知和审计在同一个事务中提交，通知由原邮件服务按现有设置投递。
+
+- 先为现有数据库执行 `deploy/erp_flow_retry.sql`，新库随 schema 初始化。以应用服务账号、同一 `ENV_DATABASE_URL` 运行 `erp_flow_retry.py --enable` 固定起始归档号，已启用时再次执行不会移动起点。将 `deploy/env-workbench-flow-retry.service` 和同名 timer 安装到 systemd，重载单元并开启 timer。保留原有每小时补齐主档的任务。
+- 直接运行脚本只读预览。使用 `journalctl -u env-workbench-flow-retry.service` 检查结果。checked 为本轮检查行数，ready 为候选，applied 为实际新建，skipped 为复用或跳过，changed 为写入前状态变化，errors 表示未完成的处理。员工可在「ERP 联调 → 旧接口收件箱」查看逐行原因、流程与通知条件。供应商账号和邮件推送需独立管理。
+- 临时维护时停止 timer，等本轮服务结束，恢复后会继续处理停机期间收到的申请。需要重新划分范围时才使用 `--pause`，再次 `--enable` 将排除此前全部收件。回退代码前先停止该 timer 和服务，并备份策略表、回执、任务、通知和认证请求。停用服务不会撤销已有流程。
+- ERP 端请先发物料、分销商、制造商型号及供货关系，再发申请。同一申请重试保持消息编号稳定。若作业 ID 等于物料 ID，独立申请应提供新的 `MESSAGE_ID`，无稳定消息编号时按原作业键去重。同来源在办流程与有效认证仍按业务规则复用。
+
 ## 审核与入口运维
 
 - `env-workbench-certification.timer` 每轮先查最多 12 项待审均质，再查最多 25 项物料。验真、成分和 A18 等任一证据不足就留给人工。使用服务环境运行 `certification_auto.py` 可只读预览，加 `--apply` 由独立服务在写锁下复核，保留审核身份和归档。停用计时器可暂停自动审核。

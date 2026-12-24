@@ -1,5 +1,6 @@
 import json
 from contextlib import closing
+from unittest.mock import patch
 
 from core import connect,initialize,one,rows
 from erp import receive_batch
@@ -40,6 +41,74 @@ class LegacyFlowSourceTests(DatabaseCase):
              "model_name":name,"brand":brand,"manufacturer_name":"合成制造商","active":True}
         result=receive_batch(self.db,"manufacturers",{"batch_id":"catalog-"+model,"records":[row]},USER)
         self.assertEqual(result["status"],"PROCESSED")
+
+    def flow_statuses(self,message,*records):
+        self.send("syncflow",message,*records)
+        summary=one(self.db,"""select result from erp_legacy_message
+            where kind='syncflow' and message_id=? order by id desc limit 1""",str(message))
+        return [r["status"] for r in json.loads(summary["result"])["rows"]]
+
+    def test_item_id_as_job_scopes_distinct_applications_and_reuses_valid_or_pending(self):
+        self.send("syncpartsupplierrel","s",SOURCE)
+        row={**FLOW,"ID":ITEM["ID"],"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":SUP["ID"]}
+        canonical={**row,"MPN_MODEL_ID":"007"}
+        self.assertEqual(self.flow_statuses(101,row,canonical,row),["APPLIED","SKIPPED","SKIPPED"])
+        self.db.execute("update task set state='CLOSED'")
+        self.assertEqual(self.flow_statuses("101",canonical),["SKIPPED"])
+        self.assertEqual(self.flow_statuses(101,{**row,"TYPE":"0"}),["ERROR"])
+        self.assertEqual(one(self.db,"select count(*) as n from erp_v2_cert_request")["n"],1)
+        self.assertEqual(self.flow_statuses(102,row),["APPLIED"])
+        self.assertEqual(self.flow_statuses(103,canonical),["SKIPPED"])
+        records=[json.loads(r["result"]) for r in rows(self.db,"select result from erp_v2_cert_request")]
+        [reused]=[r for r in records if r["status"]=="REUSED"]
+        self.assertEqual(reused["task_id"],one(self.db,"select max(id) as id from task")["id"])
+        self.db.execute("update task set state='CLOSED'")
+        with patch("erp_v2.reusable_certification",return_value={"task":reused["task_id"],"reason":"有效认证"}):
+            self.assertEqual(self.flow_statuses(104,row),["SKIPPED"])
+            self.assertEqual(self.flow_statuses(105,{**row,"TYPE":"0"}),["APPLIED"])
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],3)
+
+    def test_late_unresolved_message_cannot_reopen_newer_closed_application(self):
+        row={**FLOW,"ID":ITEM["ID"],"TYPE":"0"}
+        self.assertEqual(self.flow_statuses(101,row),["PENDING"])
+        self.send("syncpartsupplierrel","s",SOURCE)
+        self.assertEqual(self.flow_statuses(102,row),["APPLIED"])
+        self.db.execute("update task set state='CLOSED'")
+        self.assertEqual(self.flow_statuses(101,row),["SKIPPED"])
+        self.assertEqual(self.flow_statuses(101,{**row,"REMARK1":"纠正备注"}),["SKIPPED"])
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],1)
+
+    def test_pre_upgrade_request_keeps_original_message_and_allows_new_application(self):
+        self.send("syncpartsupplierrel","s",SOURCE)
+        row={**FLOW,"ID":ITEM["ID"],"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":SUP["ID"]}
+        with patch("erp_legacy_source._flow_message",return_value=None):
+            self.assertEqual(self.flow_statuses(101,row),["APPLIED"])
+        self.db.execute("update task set state='CLOSED'")
+        self.assertEqual(self.flow_statuses(101,{**row,"MPN_MODEL_ID":"007"}),["SKIPPED"])
+        self.assertEqual(self.flow_statuses(102,{**row,"TYPE":"0"}),["APPLIED"])
+        self.assertEqual(self.flow_statuses(102,{**row,"TYPE":"0","REMARK1":"备注"}),["SKIPPED"])
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],2)
+
+    def test_pre_upgrade_unnamed_model_uses_unique_source_on_corrected_retry(self):
+        self.send("syncpartmpnrel","blank",{**MF,"MPN_MODEL_NAME":""})
+        self.send("syncpartsupplierrel","s",{**SOURCE,"MPN_MODEL":""})
+        row={**FLOW,"ID":ITEM["ID"],"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":SUP["ID"],"MPN_MODEL":""}
+        with patch("erp_legacy_source._flow_message",return_value=None):
+            self.assertEqual(self.flow_statuses(101,row),["APPLIED"])
+        self.db.execute("update task set state='CLOSED'")
+        self.assertEqual(self.flow_statuses(101,{**row,"MPN_MODEL_ID":"007"}),["SKIPPED"])
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],1)
+
+    def test_distinct_job_id_and_generated_headers_keep_original_retry_semantics(self):
+        self.send("syncpartsupplierrel","s",SOURCE)
+        self.assertEqual(self.flow_statuses(101,FLOW),["APPLIED"])
+        self.db.execute("update task set state='CLOSED'")
+        self.assertEqual(self.flow_statuses(102,FLOW),["SKIPPED"])
+        for note in ("a","b"):
+            raw=json.dumps({"REQUESTS":[{**FLOW,"ID":ITEM["ID"],"REMARK1":note}]}).encode()
+            receive(self.db,"syncflow",raw,None,USER)
+            self.db.execute("update task set state='CLOSED'")
+        self.assertEqual(one(self.db,"select count(*) as n from task")["n"],2)
 
     def test_supplier_code_wins_even_when_another_master_has_the_same_internal_id(self):
         other={**SUP,"CODE":SUP["ID"],"ID":"00022","NAME":"另一家分销商"}

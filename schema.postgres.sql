@@ -353,6 +353,14 @@ CREATE TABLE IF NOT EXISTS erp_legacy_message(
     raw_payload TEXT NOT NULL,received_at TEXT NOT NULL,row_count INTEGER NOT NULL,
     result TEXT NOT NULL,UNIQUE(kind,message_id,digest));
 CREATE INDEX IF NOT EXISTS erp_legacy_latest ON erp_legacy_message(kind,message_id,id DESC);
+CREATE TABLE IF NOT EXISTS erp_flow_retry_policy(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    after_id BIGINT NOT NULL CHECK(after_id>=0),
+    enabled_at TEXT NOT NULL,
+    last_archive BIGINT NOT NULL DEFAULT 0,
+    last_row INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS task_submission(task_id BIGINT PRIMARY KEY REFERENCES task(id),
     feedback TEXT NOT NULL DEFAULT '', review_note TEXT NOT NULL DEFAULT '', submitted_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS task_weighing_photo(

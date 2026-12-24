@@ -113,7 +113,10 @@ def _result(db, kind, records, user, archive_id, previous=None):
             db.execute("rollback to savepoint erp_legacy_row")
             status, reason = "ERROR", "未能写入这一行，请核对字段类型或已有主数据"
         db.execute("release savepoint erp_legacy_row")
-        results.append({"row":index,"status":status,"reason":reason})
+        outcome={"row":index,"status":status,"reason":reason}
+        if kind=="syncflow" and status in ("APPLIED","REUSED","SKIPPED") and item.get("task_id"):
+            outcome["task_id"]=item["task_id"]
+        results.append(outcome)
     applied = sum(row["status"] in ("APPLIED", "SKIPPED", "REUSED") for row in results)
     failed = sum(row["status"] == "ERROR" for row in results)
     return {"applied":applied,"pending":len(records)-applied-failed,"failed":failed,"rows":results}
@@ -259,6 +262,12 @@ def console(db, query):
             return row["raw_payload"]
         from erp_legacy_preview import preview
         return {"preview": preview(db, kind, row["raw_payload"].lstrip("\ufeff"), query)}
-    row = one(db,"""select kind,message_id,digest,received_at,row_count,result from erp_legacy_message
+    row = one(db,"""select id,kind,message_id,digest,received_at,row_count,result from erp_legacy_message
                      where kind=? and message_id=? and digest=?""",kind,mid,digest)
-    return {"message":_entry(row,detail=True)} if row else None
+    if not row:
+        return None
+    entry = _entry(row,detail=True)
+    if kind == "syncflow":
+        from erp_flow_retry import annotate
+        annotate(db, row, entry)
+    return {"message":entry}
