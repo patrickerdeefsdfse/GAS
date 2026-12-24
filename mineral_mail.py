@@ -4,7 +4,7 @@ import json
 import os
 from urllib.parse import urlencode
 
-from core import business_mail_contacts_for, notify, one, rows
+from core import business_mail_contacts, business_mail_contacts_for, notify, one, rows
 
 
 ISSUED = "矿产调查下发"
@@ -23,11 +23,34 @@ ALL_TASKS = """select t.*,s.name supplier_name,coalesce(nullif(t.correction_due,
 LIVE = ALL_TASKS+"where t.state in ('OPEN','REMEDIATION')"
 
 
+def task_contacts(db, task, supplier, registered):
+    """A one-survey recipient never changes account recovery, other tasks or supplier preferences."""
+    from mineral_recipients import other_supplier
+    target=one(db,"""select a.email,case when x.active=1 and x.name=a.supplier_name and x.code=?
+                      and exists(select 1 from account u where u.supplier=x.code and u.enabled=1 and u.role='supplier')
+                      then 1 else 0 end valid
+                      from mineral_notice_target a left join supplier_master x on x.code=a.supplier
+                      where a.task=?""",supplier,task)
+    if target is None:
+        return registered
+    email=target["email"]
+    valid=target["valid"] and not other_supplier(db,supplier,email) and not any(
+        c["email"].lower()==email.lower() and not c["enabled"] for c in registered)
+    return [dict(email=email,enabled=bool(valid))]
+
+
+def notify_task(db,kind,task,suffix,supplier,contacts=None):
+    if contacts is None:
+        contacts=business_mail_contacts(db,supplier)
+    notify(db,kind,task+"@"+suffix,supplier,contacts=task_contacts(db,task,supplier,contacts))
+
+
 def issue_defaults(resources,year="{year}",deadline="{due}"):
     """Shared copy for the editable staff form and notices sent by older clients."""
-    versions={d["kind"]:d["version"] for d in resources if d.get("active",1)==1}
-    templates="、".join(kind+(" "+versions[kind]+" 及以上版本" if versions.get(kind) else " 最新发布版本")
-                       for kind in ("CMRT","EMRT"))
+    versions={kind:[d["version"] for d in resources if d["kind"]==kind and d.get("active",1)==1]
+              for kind in ("CMRT","EMRT")}
+    templates="、".join(kind+(" "+" 或 ".join(active) if active else " 最新发布版本")
+                       for kind,active in versions.items())
     return dict(title=f"麦格米特关于 {year} 年度冲突矿产调查的通知",
                 requirements="麦格米特积极响应全球对冲突矿产的抵制，请贵司配合完成本年度调查。\n\n"
                 f"一、提交要求\n1. 请于 {deadline} 前完成填报并提交。\n"
@@ -85,7 +108,7 @@ def generate_plans(db,today):
         seen.add((task["id"],node))
         ref=task["id"]+"@"+node
         if not one(db,"select 1 from notice where kind=? and ref=?",kind,ref):
-            notify(db,kind,ref,task["supplier"])
+            notify_task(db,kind,task["id"],node,task["supplier"])
     db.execute("""insert into reminder_schedule(kind,ref,created_on) values(?,?,?)
             on conflict(kind,ref) do update set created_on=excluded.created_on""",("矿产调查计划扫描","daily",day))
 
@@ -118,7 +141,7 @@ def generate(db, today):
         part = scheduled[i:i+200]
         contacts = business_mail_contacts_for(db, {task["supplier"] for _,_,task in part})
         for kind,cycle,task in part:
-            notify(db,kind,task["id"]+"@"+cycle,task["supplier"],contacts=contacts.get(task["supplier"],[]))
+            notify_task(db,kind,task["id"],cycle,task["supplier"],contacts.get(task["supplier"],[]))
             db.execute("""insert into reminder_schedule(kind,ref,created_on) values(?,?,?)
                         on conflict(kind,ref) do update set created_on=excluded.created_on""",
                        (kind,task["id"],cycle))
@@ -182,8 +205,8 @@ def source(db, notice, today, tasks=None):
             # New tasks store the full edited notification. Older tasks only
             # carried a short supplement, so resolve their pinned editions.
             if "一、提交要求" not in task["requirements"]:
-                from mineral_resources import resources_for_task
-                lines.append(issue_defaults(resources_for_task(db,task),year,deadline)["requirements"])
+                from mineral_resources import active_resources
+                lines.append(issue_defaults(active_resources(db),year,deadline)["requirements"])
             if task["requirements"]:
                 lines.append(task["requirements"])
         else:

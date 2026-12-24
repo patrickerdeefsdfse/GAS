@@ -315,6 +315,8 @@ def prepare(db, notice, today, demo_contacts=()):
     else:
         supplier, body = current
         contacts=business_mail_contacts(db,supplier)
+        if notice["kind"] in mineral_mail.KINDS:
+            contacts=mineral_mail.task_contacts(db,notice["ref"].partition("@")[0],supplier,contacts)
         if notice["kind"]!="新公告" and contacts and fixture_notice(db, notice["kind"], notice["ref"], supplier):
             db.execute("update notice set status='仅站内演练' where id=?", (notice["id"],))
             return None
@@ -372,6 +374,8 @@ def reconcile_missing_notices(db, today):
             for n in page:
                 current = source(db,n,today,tasks=tasks,reports=reports,task_policy=policy,mineral_tasks=mineral_tasks)
                 emails = contacts.get(current[0],[]) if current else []
+                if current and n["kind"] in mineral_mail.KINDS:
+                    emails=mineral_mail.task_contacts(db,n["ref"].partition("@")[0],current[0],emails)
                 expected = "已关闭邮件推送" if emails else "缺联系人"
                 if not current or any(e["enabled"] for e in emails) or expected!=n["status"]:
                     changed.append(n["id"])

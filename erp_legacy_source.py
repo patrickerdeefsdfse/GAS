@@ -89,17 +89,17 @@ def planning_resolver(db):
         return code
 
     @lru_cache(maxsize=2048)
-    def match(values):
+    def match(values,flow):
         try:
-            return resolve_source(db,dict(zip(fields,values)),supplier_lookup=lookup),None
+            return resolve_source(db,dict(zip(fields,values)),supplier_lookup=lookup,flow=flow),None
         except MissingMapping as error:
             return None,str(error)
 
-    def resolve(row):
+    def resolve(row,*,flow=False):
         values=tuple(row.get(k) for k in fields)
         if any(v is not None and (not isinstance(v,str) or len(v)>1000) for v in values):
-            return resolve_source(db,row)
-        result,error=match(values)
+            return resolve_source(db,row,flow=flow)
+        result,error=match(values,flow)
         if error is not None:
             raise MissingMapping(error)
         return result
@@ -107,7 +107,62 @@ def planning_resolver(db):
     return resolve
 
 
-def resolve_source(db,row,*,supplier_lookup=None):
+def _flow_model_id(db,models,item,supplier,maker,part_id,maker_id,label,incoming):
+    """SyncFlow IDs can be local to the application table. Never use one as a supplier key.
+
+    Only translate to an existing ASL identity when the model master and exactly
+    one registered source independently agree on the full business identity.
+    Keep the strict path for matching IDs, including legacy ID-only sources.
+    """
+    if not incoming:
+        return incoming
+    by_id=[m for m in models if incoming==(m.get("model_id") or m.get("model_code"))]
+    if by_id:
+        need(not label or all(not m.get("model_name") or label==m["model_name"] for m in by_id),
+             "认证申请的型号 ID 对应其他型号，请核对厂家型号。")
+        return incoming
+    # For items with no named model anywhere, require a single ASL row for
+    # this item and maker (even counting disabled records) and a single
+    # matching distributor source explicitly stored under that ASL ID.
+    if not label and len(models)!=1:
+        return incoming
+    named=[m for m in models if label==(m.get("model_name") or "")]
+    if not named or not part_id or not maker_id:
+        return incoming
+    need(len(named)==1,"同一物料和制造商存在多个同名型号，无法确认认证来源。")
+    model=named[0]
+    canonical=model.get("model_id")
+    if not canonical or model.get("part_id")!=part_id or model.get("manufacturer_id")!=maker_id:
+        return incoming
+    candidates=[]
+    for rel in rows(db,"select mpn,brand from relation where item=? and supplier=?",item,supplier):
+        native=dict(item=item,supplier=supplier,**rel)
+        details=_record("sources",db,native).get("details",{})
+        if details.get("manufacturer_code")!=maker:
+            continue
+        # An ID that actually names another model in this source cannot be ignored.
+        if details.get("model_id")==incoming:
+            need(details.get("model_name")==label,"认证申请的型号 ID 与供货关系中的型号名称冲突。")
+            return incoming
+        if not label or details.get("model_name")==label:
+            candidates.append((details,native))
+    if not candidates:
+        return incoming
+    need(len(candidates)==1,"该物料、分销商、制造商和型号对应多条供货关系，需人工核对。")
+    details,native=candidates[0]
+    if not label:
+        need(not details.get("model_name") and native["mpn"]==labeled(MODEL_LABEL,canonical),
+             "认证申请缺少型号名称，无法唯一核对供货关系。")
+    need(details.get("item_id")==part_id and details.get("manufacturer_id")==maker_id
+         and details.get("model_id")==canonical,
+         "供货关系与制造商型号主档的物料、厂家或型号 ID 不一致。")
+    saved=(_identity(db,native) or {}).get("record",{})
+    need(saved.get("model_id")==canonical and saved.get("manufacturer_code")==maker,
+         "缺少可交叉核对的 ERP 供货来源标识。")
+    return canonical
+
+
+def resolve_source(db,row,*,supplier_lookup=None,flow=False):
     item,maker,model_id,label=(text(row,k) for k in ("PART","MPN","MPN_MODEL_ID","MPN_MODEL"))
     need(item,"缺少物料编码 PART。")
     need(one(db,"select 1 from item where code=?",item),"该料号尚未同步，请先同步物料档案。")
@@ -120,6 +175,10 @@ def resolve_source(db,row,*,supplier_lookup=None):
     need(not(part_id and known_id and part_id!=known_id),"PART_ID 与该料号已记录的 ERP ID 不一致。")
 
     catalog=catalog_rows(db,"manufacturers",[("item",item),("manufacturer_code",maker)])
+    maker_id=text(row,"MPN_ID")
+    incoming=model_id
+    if flow:
+        model_id=_flow_model_id(db,catalog,item,supplier,maker,part_id,maker_id,label,incoming)
     if model_id:
         catalog=[c for c in catalog if model_id==c.get("model_id") or
                  (not c.get("model_id") and model_id==c.get("model_code"))]
@@ -127,7 +186,6 @@ def resolve_source(db,row,*,supplier_lookup=None):
         catalog=[c for c in catalog if label in (c.get("model_name"),c.get("model_code"))]
     need(len(catalog)<=1,"该旧厂家与型号在制造商档案中对应多条记录，请核对型号编码。")
     catalog=catalog[0] if catalog else {}
-    maker_id=text(row,"MPN_ID")
     need(not (maker_id and catalog.get("manufacturer_id") and maker_id!=catalog["manufacturer_id"]),
          "MPN_ID 与该制造商档案的源 ID 不一致，请核对厂家身份。")
     brand=catalog.get("brand","")
@@ -149,6 +207,8 @@ def resolve_source(db,row,*,supplier_lookup=None):
             if source_maker==maker or (brand==rel["brand"] and label==rel["mpn"]):
                 conflicts=True
             continue
+        if flow and id_ok and label and d.get("model_name"):
+            need(label==d["model_name"],"认证申请的型号名称与供货关系不一致，请核对厂家型号。")
         if not (label_ok or id_ok or (model_id and brand==rel["brand"] and
                                      catalog.get("model_name") and catalog["model_name"]==rel["mpn"])):
             continue
@@ -194,6 +254,8 @@ def resolve_source(db,row,*,supplier_lookup=None):
                       *[native[k] for k in ("item","supplier","mpn","brand")])
         need(not collision,"登记的来源键已被占用且无法确认厂家或型号身份，请核对映射。")
         rel=None
+    if incoming!=model_id:
+        need(rel and catalog.get("model_id")==model_id,"认证申请与实际供货来源未能唯一匹配。")
     return native,rel,catalog
 
 
@@ -264,20 +326,23 @@ def project_source(db,row,user):
 
 def project_flow(db,row,user):
     try:
-        native,rel,catalog=resolve_source(db,row)
+        native,rel,catalog=resolve_source(db,row,flow=True)
         need(rel,"该物料、供应商和厂家型号的供货关系尚未同步，无法下发认证。")
         need(catalog.get("active") is not False,"该厂家型号登记为停用，请先核对制造商主档。")
         need(text(row,"ID"),"缺少稳定的本次认证作业 ID，无法识别重发的申请。")
         # Original ERP batches can group several different source lines under the same ID.
         # Keep the canonical source and its immutable legacy model identity, not a row number or a PO.
-        key=[text(row,"ID"),native["item"],native["supplier"],text(row,"MPN"),
-             text(row,"MPN_MODEL_ID") or text(row,"MPN_MODEL")]
+        incoming=text(row,"MPN_MODEL_ID")
+        model_id=(catalog.get("model_id") or incoming) if incoming else text(row,"MPN_MODEL")
+        key=[text(row,"ID"),native["item"],native["supplier"],text(row,"MPN"),model_id]
         request_id="legacy-flow-"+hashlib.sha256(js(key).encode()).hexdigest()
         automatic=binary(row,"TYPE")
         result=certification_request(db,{**native,"request_id":request_id,
                     "trigger_mode":"automatic" if automatic else "manual"},user)
         if result["status"]=="REUSED":
             result={**result,"status":"SKIPPED"}
+        if incoming and incoming!=model_id:
+            result={**result,"reason":result["reason"]+"；已按料号、分销商、制造商和型号唯一核对供货关系。"}
         return result
     except MissingMapping as exc:
         return {"status":"PENDING","reason":str(exc)}

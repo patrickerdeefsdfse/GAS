@@ -255,13 +255,13 @@ Keywords: conflict minerals, CMRT, EMRT, smelter, manufacturer, CID, corrective 
 ### Upload by manufacturer
 
 1. Select **Pending mineral surveys** on Home or in **Pending Tasks**.
-2. Under **My pending surveys**, find the manufacturer and select **Respond**. Check the year, deadline and requirements, then select **Download templates and guide**.
-3. Upload both CMRT and EMRT workbooks in their respective sections. Each .xlsx file can be up to 20 MB.
+2. In **My mineral surveys**, select **Download templates, guides and conformant list** at the top right to get all current versions.
+3. Under **My pending surveys**, find the manufacturer, check the year and deadline, and select **Respond**. Select **Upload reports** in both the CMRT and EMRT sections. You can select multiple .xlsx files, each up to 20 MB.
 4. Review the alert for any unlisted CMRT IDs. EMRT is collected for information only.
 
-Uploads are private drafts until submission. Select **Replace this report** next to the file to replace it, or **Add another report** to include an additional file.
+Uploads are private drafts until submission. If a file shows **Parsing failed**, follow the instructions for that file and upload the corrected workbook. Other successful uploads are retained.
 
-Choose **Delete draft** for a wrong file or **Undo replacement** to restore the previous report.
+Select **Delete** next to an incorrect file, then upload the correct report. Removing a file during corrective action only affects the current draft. Your previous submission stays on record.
 
 For company-encrypted files, use the file picker. If the upload remains encrypted, ask your administrator to check the gateway policy.
 
@@ -269,12 +269,12 @@ For company-encrypted files, use the file picker. If the upload remains encrypte
 
 Check every CID in the alert. Choose one action for each affected report.
 
-- For an incorrect declaration, select **Upload a replacement** and choose the corrected workbook.
+- For an incorrect declaration, close the alert, delete the incorrect report and choose **Upload reports** to upload the corrected workbook.
 - If you use these smelters, select **Provide a smelter removal plan**. Include CIDs, replacement sources and an owner. Set **Planned completion date** to today or a later date. Choose **Save removal plan**.
 
 > For example, Purchasing will stop using the listed smelters within 30 days, switch to verified compliant sources and submit a new report.
 
-Select **Re-upload or edit removal plan** to change a plan. A replacement report invalidates the previous plan. Check the new alert and resolve all unlisted entries before individual or bulk submission. Separate non-compliant entries still require correction or a dispute.
+Select **Edit removal plan** to change a plan. Check for alerts after uploading a corrected file. **My mineral surveys** shows the number of unlisted smelters that still need action. Resolve them all before individual or bulk submission. Separate non-compliant entries still require correction or a dispute.
 
 ### Submit or correct a survey
 

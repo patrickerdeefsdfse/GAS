@@ -40,7 +40,7 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
 const iqc={ready:true,message:'IQC 原厂数据已同步',updated_at:'2026-12-17T06:00:00Z'};
 const supplier={code:'S1',name:'Synthetic Co',emails:[],factories:['Alpha','Beta','Delta','Echo','Foxtrot'],
   iqc_factories:[' alpha ','Alpha IQC','IQC Only'],erp_factories:['Other','Alpha  IQC','ALPHA']};
-const next={code:'S2',name:'Synthetic Two',emails:[],factories:['Alpha','Other']};
+const next={code:'S2',name:'Synthetic Two',emails:[],factories:['Alpha','Other'],iqc_factories:['Alpha']};
 const tasks=['Alpha','Beta','Gamma'].map((name,index)=>({
   id:String(index+1).repeat(32),title:'Trial',supplier:'S1',supplier_name:supplier.name,year:2026,due:'2027-01-01',
   state:'OPEN',factories:[name],can_submit:index<2,
@@ -81,8 +81,8 @@ function reply(route){
     }
     if(routePath==='/suppliers'){
       assert.equal(url.searchParams.get('by'),'factory');
-      if(url.searchParams.get('q')==='Bulk')return ok({iqc:{ready:false,message:'IQC 数据暂不可用'},items:Array.from({length:13},(_,i)=>({
-        code:'QA-'+(101+i),name:'Synthetic '+(i+1),emails:[],factories:['Bulk'],erp_factories:[],iqc_factories:['Unavailable data'],
+      if(url.searchParams.get('q')==='Bulk')return ok({iqc,items:Array.from({length:13},(_,i)=>({
+        code:'QA-'+(101+i),name:'Synthetic '+(i+1),emails:[],factories:['Unavailable data'],erp_factories:[],iqc_factories:['Bulk'],
       }))});
       return ok({items:[supplier,next],iqc});
     }
@@ -102,7 +102,7 @@ function reply(route){
   if(req.method()==='POST'){
     const multipart=req.headers()['content-type'].startsWith('multipart/form-data');
     if(multipart){
-      const batchName=['batch-good.xlsx','batch-cid.xlsx'].find(n=>req.postDataBuffer().includes(n));
+      const batchName=['batch-good.xlsx','batch-cid.xlsx','last.xlsx'].find(n=>req.postDataBuffer().includes(n));
       assert.deepEqual(url.searchParams.getAll('filename'),[batchName||file.name]);
       assert.deepEqual(url.searchParams.getAll('size'),[String(file.buffer.length)]);
       assert.match(req.headers()['content-type'],/boundary=/);
@@ -140,7 +140,7 @@ function reply(route){
       const draft=files.find(r=>r.id===requests.at(-1).body.file_id);
       assert.ok(draft?.draft);
       files.splice(files.indexOf(draft),1);
-      if(draft.can_restore)files.push({id:'prior',kind:'EMRT',filename:'restored.xlsx'});
+      if(draft.can_restore&&!requests.at(-1).body.mode)files.push({id:'prior',kind:'EMRT',filename:'restored.xlsx'});
       return ok({ok:true});
     }
     if(detail?.upload&&routePath==='/tasks/'+detail.id+'/upload'){
@@ -155,7 +155,7 @@ function reply(route){
       return replacementResponse.then(()=>ok({ok:true}));
     }
     if(routePath==='/tasks/'+tasks[2].id+'/upload'){
-      if(requests.at(-1).body.includes('batch-good.xlsx'))return ok({duplicate:false});
+      if(/(batch-good|last)\.xlsx/.test(requests.at(-1).body))return ok({duplicate:false});
       if(requests.at(-1).body.includes('batch-cid.xlsx'))
         return route.fulfill({status:400,json:{error:'工作表「Smelter List」单元格 A4（xl/worksheets/sheet3.xml）的 CID 公式缺少计算结果。请在 Excel 中重新计算并保存。'}});
       const wrongKind=requests.at(-1).body.includes('EMRT');
@@ -170,20 +170,20 @@ async function replaceWhileReady(page){
   await button(page.locator('tr').filter({hasText:'Alpha'}),'Respond').click();
   const submit=button(page,'Submit for review');
   assert.ok(await submit.isEnabled());
-  await page.locator('.min-slot article input[type=file]').first().setInputFiles(file);
+  await page.locator('.min-slot input[type=file]').first().setInputFiles(file);
   await replacementReady;
   try{
     assert.ok(await submit.isDisabled());
     assert.ok(await page.locator('.min-slot input[type=file]').last().isDisabled());
-    assert.match(requests.at(-1).body,/name="replace_id"\s+old-cmrt/);
+    assert.match(requests.at(-1).body,/name="mode"\s+append/);
   }finally{releaseReplacement();}
   await page.getByText('Reports uploaded and parsed.').waitFor();
   await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(b=>b.innerText==='Submit for review'&&!b.disabled));
   const emrt=page.locator('.min-slot').filter({has:page.getByRole('heading',{name:'EMRT',exact:true})});
-  await emrt.locator('article input[type=file]').setInputFiles(file);
+  await emrt.locator('input[type=file]').setInputFiles(file);
   await emrt.getByText('Reports uploaded and parsed.').waitFor();
   assert.match(requests.at(-1).body,/name="kind"\s+EMRT/);
-  assert.match(requests.at(-1).body,/name="replace_id"\s+old-emrt/);
+  assert.match(requests.at(-1).body,/name="mode"\s+append/);
   assert.equal(await page.locator('.min-plan-dialog,.min-slot table').count(),0);
 }
 
@@ -193,7 +193,7 @@ async function filteredRecipients(page){
   await page.locator('[name=title]').fill('Synthetic recipient check');
   await button(page,'按原厂查找').click();
   await page.getByLabel('搜索原厂').fill('Bulk');
-  await page.getByText('IQC 数据暂不可用',{exact:true}).waitFor();
+  await page.locator('.min-search-results').getByText(/IQC 近一年候选 · Bulk/).first().waitFor();
   assert.equal(await page.getByText(/Unavailable data/).count(),0);
   await button(page,'加入本次查询结果').click();
   const selection=page.locator('.min-selected tbody tr');
@@ -213,9 +213,12 @@ async function filteredRecipients(page){
   assert.match(lastConfirmation,/待发名单全部 13 家供应商/);
   await button(selection,'移除').click();
   assert.equal(await selection.count(),12,'remaining recipients must stay visible when the filter disappears');
-  assert.equal(await search.count(),0);
+  assert.equal(await search.count(),1);
   assert.equal(await button(page,'显示全部').count(),0);
   assert.ok(await send.isEnabled());
+  await button(page,'全部移除').click();
+  assert.equal(await selection.count(),0);
+  assert.ok(await send.isDisabled());
   assert.equal(requests.length,before);
 }
 
@@ -239,18 +242,19 @@ async function employeeIqc(page){
   await page.locator('.min-preview').getByText(/MES 有来料记录，未提供有效原厂/).waitFor();
   await button(page.locator('.min-preview'),'全选匹配项').click();
   assert.ok(await button(page,/^下发调查/).isDisabled());
+  await button(page.locator('.min-selected tbody tr').filter({hasText:'RECEIVED'}),'编辑').click();
   await page.getByLabel('RECEIVED 的其他原厂').fill('Manually verified');
+  await button(page,'保存并返回名单').click();
   const row=page.locator('.min-selected tbody tr').first();
-  await row.getByText('已选 5 / 共 6 家原厂').waitFor();
-  await row.locator('summary').first().click();
-  const recent=row.getByRole('group',{name:'IQC 近一年候选'}),erp=row.getByRole('group',{name:'ERP 候选'});
+  await row.getByText('已选 5 / 共 5 家原厂').waitFor();
+  await button(row,'编辑').click();
+  const recent=page.getByRole('group',{name:'IQC 近一年候选'});
+  assert.equal(await page.getByText(/ERP 候选/).count(),0);
   await recent.getByRole('searchbox').fill('Alp');
   await button(recent,'全不选').click();
-  await row.getByText('已选 4 / 共 6 家原厂').waitFor();
+  await page.getByRole('dialog').getByText('已选 4 / 共 5 家').waitFor();
   await button(recent,'反选').click();
-  await button(erp,'全选').click();
-  await row.getByText('已选 6 / 共 6 家原厂').waitFor();
-  await button(erp,'全不选').click();
+  await button(page,'保存并返回名单').click();
   await button(page,/^下发调查/).click();
   await button(page,'查看调查台账').waitFor();
   assert.match(lastConfirmation,/待核实的 1 家不会收到/);
@@ -264,7 +268,7 @@ async function employeeIqc(page){
 
 async function employee(page){
   await page.evaluate(()=>window.show(['reviewer']));
-  await page.getByText('待人工审核 2 项').waitFor();
+  await page.getByText('待审核 2 项').waitFor();
   const pending=page.waitForResponse(r=>new URL(r.url()).searchParams.get('state')==='REVIEW');
   await button(page,'查看待审核调查').click();
   await pending;
@@ -275,35 +279,31 @@ async function employee(page){
   assert.equal(await page.getByText('下载供应商编码模板').getAttribute('href'),'/api/minerals/supplier-template.xlsx');
   await page.locator('input[type=file]').setInputFiles(file);
   await page.getByText('无匹配记录').waitFor();
-  await page.locator('.min-preview').getByText(/IQC 近一年候选 · Alpha IQC、IQC Only/).waitFor();
-  await page.locator('.min-preview').getByText('ERP 候选 · Other',{exact:true}).waitFor();
+  await page.locator('.min-preview').getByText(/IQC 近一年候选 · alpha、Alpha IQC、IQC Only/).waitFor();
+  assert.equal(await page.getByText(/ERP 候选/).count(),0);
   assert.equal(requests.length,1);
   await button(page,'加入匹配的供应商').click();
   const selected=page.locator('.min-selected');
-  const expanded=selected.locator('details').first();
-  assert.equal(await expanded.getAttribute('open'),null);
-  assert.ok(await button(selected,'取消勾选').isVisible());
-  await expanded.locator('summary').click();
-  assert.equal(await selected.locator(':checked').count(),5);
-  assert.equal(await selected.locator('input[type=checkbox]').count(),8);
-  assert.ok(!await selected.getByLabel('IQC Only').isChecked());
-  assert.ok(!await selected.getByLabel('Other').isChecked());
-  await selected.getByLabel('IQC Only').check();
-  await selected.getByLabel('Other').check();
-  await button(selected,'取消勾选').click();
-  assert.equal(await selected.locator(':checked').count(),0);
-  await button(selected,'全选近一年原厂').click();
-  assert.equal(await selected.locator(':checked').count(),5);
+  await button(selected,'编辑').click();
+  const dialog=page.getByRole('dialog');
+  assert.equal(await dialog.locator('input[type=checkbox]').count(),3);
+  await dialog.getByLabel('IQC Only').check();
+  await button(dialog,'取消').click();
+  await selected.getByText('已选 0 / 共 3 家原厂').waitFor();
+  await button(selected,'补录').click();
+  await dialog.getByLabel('本次指定邮箱').fill('test@example.test');
+  assert.ok(await button(dialog,'确认邮箱').isDisabled());
+  await dialog.getByRole('checkbox').check();
+  await button(dialog,'确认邮箱').click();
+  await selected.getByText('test@example.test').waitFor();
   await button(page,'按原厂查找').click();
   await page.getByLabel('搜索原厂').fill('Alpha');
-  await page.locator('.min-search-results').getByText(/IQC 近一年候选 · Alpha IQC/).waitFor();
+  await page.locator('.min-search-results').getByText(/IQC 近一年候选 · alpha、Alpha IQC/).waitFor();
   await button(page,'加入本次查询结果').click();
-  assert.ok(!await selected.getByLabel('Alpha IQC').isChecked());
-  await selected.getByLabel('Alpha IQC').check();
   await button(page,/^下发调查/).click();
   await button(page,'查看调查台账').waitFor();
   assert.deepEqual(requests.at(-1).body.suppliers,[
-    {code:'S1',factories:[...supplier.factories,'Alpha IQC']},{code:'S2',factories:['Alpha']},
+    {code:'S1',factories:['alpha','Alpha IQC'],contact:{email:'test@example.test',confirmed:true,name:supplier.name}},{code:'S2',factories:['Alpha']},
   ]);
   await button(page,'模板与合规清单').click();
   await page.getByText(uploadHint,{exact:true}).waitFor();
@@ -463,16 +463,18 @@ async function drafts(page,en){
   try{
     await page.evaluate(lang=>window.show(['supplier',lang]),en?'en':'zh');
     await button(page.locator('tr').filter({hasText:'Alpha'}),en?'Respond':'办理').click();
-    await button(page,en?'Undo replacement':'撤销替换').click();
-    await page.getByRole('link',{name:/restored.xlsx/}).waitFor();
-    assert.deepEqual(requests.at(-1),{path:'/tasks/'+detail.id+'/remove-report',body:{file_id:'emrt'}});
-    assert.equal(await page.getByText(/wrong.xlsx|Cannot obtain|无法获取原厂报告/).count(),0);
-    assert.equal(await button(page,en?'Delete draft':'删除草稿').count(),1);
-    await button(page,en?'Delete draft':'删除草稿').click();
-    await page.getByText(en?'Unsubmitted report deleted.':'已删除未提交的报告。').waitFor();
+    const remove=button(page,en?'Delete':'删除');
+    assert.equal(await remove.count(),2);
+    assert.equal(await page.getByText(/撤销替换|替换此报告|增加同类报告|Undo replacement|Replace this report|Add another report/).count(),0);
+    await remove.last().click();
+    await page.getByRole('link',{name:/wrong.xlsx/}).waitFor({state:'detached'});
+    assert.deepEqual(requests.at(-1),{path:'/tasks/'+detail.id+'/remove-report',body:{file_id:'emrt',mode:'delete'}});
+    assert.equal(await page.getByText(/restored.xlsx|Cannot obtain|无法获取原厂报告/).count(),0);
+    assert.equal(await remove.count(),1);
+    await remove.click();
     await page.getByRole('link',{name:/draft.xlsx/}).waitFor({state:'detached'});
-    assert.deepEqual(requests.at(-1).body,{file_id:'cmrt'});
-    assert.equal(await button(page,en?'Delete draft':'删除草稿').count(),0);
+    assert.deepEqual(requests.at(-1).body,{file_id:'cmrt',mode:'delete'});
+    assert.equal(await remove.count(),0);
     if(en)assert.doesNotMatch(await page.locator('.min-factory').innerText(),/[\u3400-\u9fff]/);
   }finally{detail=null;}
 }
@@ -521,9 +523,9 @@ async function respond(page,en){
   await button(page,en?/^Submit selected/:/^提交已选/).click();
   await page.locator('.supplier-success').filter({hasText:'2'}).waitFor();
   assert.deepEqual(requests.at(-1),{path:'/tasks/batch-submit',body:{ids:[tasks[0].id,tasks[1].id]}});
-  await button(table.locator('tr').filter({hasText:'Gamma'}),en?'Respond':'办理').click();
-  const pack=page.getByRole('link',{name:en?'Download templates and guide':'下载模板与指南'});
-  assert.equal(await pack.getAttribute('href'),'/api/minerals/tasks/'+tasks[2].id+'/resources.zip');
+  assert.equal(await table.getByRole('columnheader',{name:/Survey title|调查主题/}).count(),0);
+  const pack=page.getByRole('link',{name:en?'Download templates, guides and conformant list':'下载模板、填写指南与合规清单'});
+  assert.equal(await pack.getAttribute('href'),'/api/minerals/resources.zip');
   assert.ok(await pack.evaluate(a=>a.hasAttribute('download')));
   const zip=Buffer.from('UEsDBBQAAAAAAM9WlV01x57KBQAAAAUAAAAQAAAAR1VJREUvc2FtcGxlLnR4dGd1aWRlUEsBAhQAFAAAAAAAz1aVXTXHnsoFAAAABQAAABAAAAAAAAAAAAAAAIABAAAAAEdVSURFL3NhbXBsZS50eHRQSwUGAAAAAAEAAQA+AAAAMwAAAAAA','base64');
   const downloads=[];
@@ -541,6 +543,11 @@ async function respond(page,en){
   assert.deepEqual(require('node:fs').readFileSync(await download.path()),zip);
   page.off('download',record);
   assert.equal(await fallback.count(),0);
+  await button(table.locator('tr').filter({hasText:'Gamma'}),en?'Respond':'办理').click();
+  await page.locator('.min-factory').waitFor();
+  assert.equal(await pack.count(),0);
+  assert.equal(await page.locator('.min-task-info').count(),0);
+  assert.equal(await page.locator('.min-slot input[multiple]').count(),2);
   await page.locator('.min-slot input[type=file]').first().setInputFiles(file);
   await page.getByRole('alert').filter({hasText:en?'The file is still encrypted. Ask IT to check the security gateway permissions':uploadError}).waitFor();
   assert.equal(requests.at(-1).path,'/tasks/'+tasks[2].id+'/upload');
@@ -553,8 +560,9 @@ async function respond(page,en){
   const beforeBatch=requests.length;
   await emrt.locator('input[type=file]').setInputFiles(['batch-good.xlsx','batch-cid.xlsx','last.xlsx'].map(name=>({...file,name})));
   await emrt.getByRole('alert').filter({hasText:en?'Smelter List!A4':'单元格 A4'}).waitFor();
-  assert.match(await emrt.innerText(),en?/Saved 1.*batch-cid.xlsx.*1 subsequent/:/已保存 1.*batch-cid.xlsx.*后续 1/);
-  assert.equal(requests.length-beforeBatch,2);
+  await emrt.getByText(en?/Saved 2.*failed 1/:/已保存 2.*失败 1/).waitFor();
+  await emrt.getByText(en?'Parsing failed':'解析失败',{exact:true}).first().waitFor();
+  assert.equal(requests.length-beforeBatch,3);
 }
 
 async function correctiveReports(page,en){
@@ -614,7 +622,7 @@ async function removalPlans(page,en){
     const cmrt=page.locator('.min-slot').filter({has:page.getByRole('heading',{name:'CMRT',exact:true})});
     await cmrt.waitFor();
     assert.equal(await cmrt.locator('input[type=file]').count(),1);
-    await button(cmrt,en?'Add another report':'增加同类报告').click();
+    assert.equal(await button(cmrt,en?'Add another report':'增加同类报告').count(),0);
     assert.equal(await cmrt.locator('input[type=file]').count(),1);
     await cmrt.locator('input[multiple]').setInputFiles(file);
     await dialog.waitFor();
@@ -623,18 +631,15 @@ async function removalPlans(page,en){
     await dialog.getByText(en?'Missing CID':'缺少 CID',{exact:true}).waitFor();
     if(en)assert.doesNotMatch(await dialog.innerText(),/[\u3400-\u9fff]/);
     assert.equal(await dialog.getByText('CID900001').count(),0);
-    const chooser=page.waitForEvent('filechooser');
-    await button(dialog,en?'Upload a replacement':'重新上传').click();
-    const picker=await chooser;
-    assert.equal(await picker.element().getAttribute('id'),'min-replace-needs-plan');
-    await picker.setFiles([]);
+    await button(dialog,en?'Close':'关闭').click();
+    await dialog.waitFor({state:'hidden'});
     const submit=button(page,en?'Submit for review':'提交审核');
     assert.ok(await submit.isDisabled());
     await button(page,en?/^Review and resolve/:/^查看并处理/).click();
     await page.keyboard.press('Escape');
     await dialog.waitFor({state:'hidden'});
-    assert.equal(await cmrt.locator('input[multiple]').count(),0);
-    assert.equal(await cmrt.locator('article input[type=file]').count(),2);
+    assert.equal(await cmrt.locator('input[multiple]').count(),1);
+    assert.equal(await cmrt.locator('article input[type=file]').count(),0);
     const article=page.locator('.min-slot article').filter({hasText:'Report-2.xlsx'});
     assert.equal(await page.locator('.min-slot table,.min-slot summary').count(),0);
     await button(article,en?'Resolve unlisted entries':'处理未收录项').click();
@@ -658,14 +663,14 @@ async function removalPlans(page,en){
     await article.getByText(plan).waitFor();
     assert.deepEqual(requests.at(-1).body,{file_id:report.id,plan,plan_due:'2027-01-05',unlisted_scope:'snapshot-id'});
     await article.getByText(/2027-01-05/).waitFor();
-    await button(article,en?'Re-upload or edit removal plan':'重新上传或修改移除计划').waitFor();
+    await button(article,en?'Edit removal plan':'修改移除计划').waitFor();
     assert.ok(await submit.isEnabled());
-    tasks[0].needs_plan=true;
+    tasks[0].needs_plan=true;tasks[0].unlisted_count=2;
     await page.evaluate(lang=>window.show(['supplier',lang]),lang);
     const row=page.locator('.min-surveys tr').filter({hasText:'Alpha'});
-    await row.getByText(en?'Unlisted smelters to address':'待处理未收录冶炼厂').waitFor();
+    await row.getByText(en?'Unlisted smelters to address: 2':'待处理未收录冶炼厂 2 家').waitFor();
     assert.ok(await row.getByRole('checkbox').isDisabled());
-    delete tasks[0].needs_plan;
+    delete tasks[0].needs_plan;delete tasks[0].unlisted_count;
     detail.state='SUBMITTED';report.draft=false;report.rows=rows;
     await page.evaluate(()=>window.show(['reviewer']));
     await button(page.locator('tr').filter({hasText:'Alpha'}),'查看').click();
@@ -680,11 +685,11 @@ async function removalPlans(page,en){
 }
 
 async function resizeSurveyTable(page){
-  const prior=tasks[0].title;
-  tasks[0].title='Manufacturer annual conflict mineral review and supplemental documentation for the 2027 reporting period';
+  const prior=tasks[0].factories[0];
+  tasks[0].factories[0]='Manufacturer annual conflict mineral review and supplemental documentation for the 2027 reporting period';
   try{
     await page.evaluate(()=>window.show(['supplier','en']));
-    const t=page.locator('.min-surveys'),grip=t.getByRole('separator',{name:'Resize column Survey title',exact:true});
+    const t=page.locator('.min-surveys'),grip=t.getByRole('separator',{name:'Resize column Manufacturer',exact:true});
     await grip.waitFor();
     assert.equal(await t.locator('th').first().getByRole('separator').count(),0);
     assert.equal(await t.locator('th').last().getByRole('separator').count(),0);
@@ -696,9 +701,9 @@ async function resizeSurveyTable(page){
     await page.mouse.move(x-initial+125,y,{steps:8});await page.mouse.up();
     const width=await grip.locator('..').evaluate(h=>h.getBoundingClientRect().width);
     assert.ok(width<initial-20,`Width was ${initial}, now ${width}`);
-    const cell=t.getByRole('cell',{name:tasks[0].title,exact:true});
+    const cell=t.getByRole('cell',{name:tasks[0].factories[0],exact:true});
     await cell.hover();
-    await page.getByRole('tooltip').filter({hasText:tasks[0].title}).waitFor();
+    await page.getByRole('tooltip').filter({hasText:tasks[0].factories[0]}).waitFor();
     const hidden=await cell.evaluate(td=>getComputedStyle(td).whiteSpace==='nowrap'&&td.scrollWidth>td.clientWidth);
     assert.ok(hidden);
     await page.keyboard.press('Escape');
@@ -708,7 +713,7 @@ async function resizeSurveyTable(page){
     assert.ok(Math.abs((await grip.locator('..').evaluate(h=>h.getBoundingClientRect().width))-width)<3);
     await grip.press('Home');
     assert.ok((await grip.locator('..').evaluate(h=>h.getBoundingClientRect().width))>width+15);
-  }finally{tasks[0].title=prior;}
+  }finally{tasks[0].factories[0]=prior;}
 }
 
 (async()=>{

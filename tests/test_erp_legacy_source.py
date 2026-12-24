@@ -173,3 +173,66 @@ class LegacyFlowSourceTests(DatabaseCase):
             result=project_source(self.db,{**SOURCE,field:"new-id","SUPPLIER_STATUS":"0"},USER)
             self.assertEqual(result["status"],"PENDING",result)
         self.assertEqual(one(self.db,"select active from relation")["active"],1)
+
+    def test_flow_local_id_requires_confirmed_source_and_preserves_native_request_key(self):
+        from erp_legacy_source import planning_resolver
+        from erp_pending_review import _assess, _tokens
+        row={**FLOW,"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":SUP["ID"]}
+        self.assertEqual(project_flow(self.db,row,USER)["status"],"PENDING")
+        self.assertEqual(self.send("syncpartsupplierrel","s",SOURCE)["TOTAL_STATUS"],1)
+        resolve=planning_resolver(self.db)
+        self.assertIsNone(resolve(row)[1])
+        self.assertIsNotNone(resolve(row,flow=True)[1])
+        self.assertEqual(_assess(self.db,"syncflow",row,_tokens("syncflow",row),{"P-1":True},resolve)[0],"ready")
+        self.assertEqual(self.send("syncflow","flow",row)["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","corrected",FLOW)["TOTAL_STATUS"],1)
+        self.assertEqual(self.send("syncflow","other-id",{**row,"MPN_MODEL_ID":876})["TOTAL_STATUS"],1)
+        self.assertEqual(one(self.db,"select count(*) as n from erp_v2_cert_request")["n"],1)
+        self.assertEqual(rows(self.db,"select item,supplier,mpn from task"),
+                         [{"item":"P-1","supplier":"S-1","mpn":"M1 · "+MODEL_LABEL+"007"}])
+        payload=one(self.db,"select raw_payload from erp_legacy_message where message_id='flow'")["raw_payload"]
+        self.assertEqual(json.loads(payload)["REQUESTS"][0]["MPN_MODEL_ID"],SUP["ID"])
+        self.assertEqual(json.loads(one(self.db,"select payload from erp_reference where kind='sources'")["payload"])["details"]["model_id"],"007")
+
+    def test_flow_local_id_conflicts_do_not_fall_back_to_nearest_supplier_or_model(self):
+        self.send("syncpartsupplierrel","s",SOURCE)
+        row={**FLOW,"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":"local"}
+        for field,value in [("MPN","other"),("SUPPLIER",SUP["ID"]),("MPN_ID","wrong"),
+                            ("PART_ID",""),("MPN_MODEL","other"),("MPN_ID","")]:
+            self.assertEqual(project_flow(self.db,{**row,field:value},USER)["status"],"PENDING",field)
+        self.send("syncpartmpnrel","second",{**MF,"MPN_MODEL_ID":"008","MPN_MODEL_NAME":"M2"})
+        self.assertEqual(project_flow(self.db,{**row,"MPN_MODEL_ID":"008"},USER)["status"],"PENDING")
+        self.send("syncpartmpnrel","same-name",{**MF,"MPN_MODEL_ID":"009"})
+        self.assertEqual(project_flow(self.db,row,USER)["status"],"PENDING")
+        self.assertEqual(rows(self.db,"select * from task"),[])
+
+    def test_flow_local_id_does_not_override_exemption_or_disabled_model(self):
+        self.send("syncpartsupplierrel","s",SOURCE)
+        row={**FLOW,"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":"local"}
+        self.db.execute("update relation set exempt='exempt'")
+        self.assertEqual(project_flow(self.db,row,USER)["status"],"SKIPPED")
+        self.db.execute("update relation set exempt=''")
+        self.send("syncpartmpnrel","off",{**MF,"MPN_ENABLE":"0"})
+        self.assertEqual(project_flow(self.db,{**row,"ID":"second"},USER)["status"],"PENDING")
+        self.assertEqual(rows(self.db,"select * from task"),[])
+
+    def test_unnamed_model_requires_single_master_and_single_id_bound_source(self):
+        self.send("syncpartmpnrel","blank",{**MF,"MPN_MODEL_NAME":""})
+        self.send("syncpartsupplierrel","blank",{**SOURCE,"MPN_MODEL":""})
+        row={**FLOW,"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":"local","MPN_MODEL":""}
+        self.assertEqual(project_flow(self.db,row,USER)["status"],"APPLIED")
+        self.assertEqual(one(self.db,"select mpn from task")["mpn"],MODEL_LABEL+"007")
+        self.send("syncpartmpnrel","other-model",{**MF,"MPN_MODEL_ID":"008","MPN_MODEL_NAME":"M2"})
+        self.assertEqual(project_flow(self.db,{**row,"ID":"next"},USER)["status"],"PENDING")
+
+    def test_blank_application_name_cannot_match_named_model_with_foreign_id(self):
+        self.send("syncpartsupplierrel","s",SOURCE)
+        row={**FLOW,"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":"local","MPN_MODEL":""}
+        self.assertEqual(project_flow(self.db,row,USER)["status"],"PENDING")
+
+    def test_flow_id_collision_never_overrides_a_conflicting_explicit_name(self):
+        self.send("syncpartsupplierrel","s",SOURCE)
+        self.assertEqual(project_flow(self.db,{**FLOW,"MPN_MODEL":"007"},USER)["status"],"PENDING")
+        self.db.execute("delete from erp_reference where kind='manufacturers'")
+        self.assertEqual(project_flow(self.db,{**FLOW,"MPN_MODEL":"other"},USER)["status"],"PENDING")
+        self.assertEqual(rows(self.db,"select * from task"),[])

@@ -240,7 +240,16 @@ def preview(db, entries, selected_suppliers, *, iqc_only=False):
     if iqc_only:
         matched=[code for code in valid if not known[code]["pending"]]
         reference={s["code"]:s for s in selected_suppliers(matched)} if matched else {}
-        items=[{**reference.get(code,{}),**known[code],"factories":[],"source":"IQC"} for code in valid]
+        items=[]
+        for code in valid:
+            item={**reference.get(code,{}),**known[code],"factories":[],"source":"IQC"}
+            if not masters.get(code):
+                item["pending"]="缺少 ERP 供应商主档，请先同步并启用供应商账号"
+            elif not masters[code]["active"]:
+                item["pending"]="供应商已停用，请先核实供应商状态"
+            elif not item["pending"]:
+                item["pending"]=reference[code].get("pending","")
+            items.append(item)
     else:
         items=selected_suppliers(valid) if valid else []
     return {"items":items,"issues":issues,"total_rows":len(entries),
@@ -265,7 +274,20 @@ def _resource_windows(packages):
         yield doc,start,end
 
 
+def active_resources(db):
+    """Current published set, independent of issue date or previous downloads."""
+    return rows(db,"""select id,kind,version,filename,sha from mineral_file where task is null
+                  and active=1 and kind in ('CMRT','EMRT','GUIDE','RMAP') order by created desc,id""")
+
+
+def current_list_id(db):
+    current=one(db,"""select id from mineral_file where task is null and kind='RMAP' and active=1
+                      order by created desc,id limit 1""")
+    return current["id"] if current else None
+
+
 def resources_for_task(db,task):
+    """Legacy audit lookup only. Never use this as the live package manifest."""
     # Existing downloads recorded their exact kind/version list in the task history. A task
     # with no download yet receives the version at issue, or the first version published later.
     packages=rows(db,"""select id,kind,version,filename,sha,created,retired_at,active from mineral_file
@@ -311,7 +333,7 @@ def resource_visible_to_supplier(db,resource_id,supplier_code):
     return False
 
 
-def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
+def register_mineral_resources(app,staff,selected_suppliers,authorize_account,*,recalculate=None):
     @app.errorhandler(GatewayContentError)
     def unreadable_mineral_upload(exc):
         if exc.upload_format=="tsd":
@@ -330,7 +352,7 @@ def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
         g.db.commit()
         if request.is_json:
             entries=manual_supplier_rows(request.get_json())
-            select=partial(selected_suppliers,include_contacts=False)
+            select=partial(selected_suppliers,include_contacts=request.args.get("with_contacts")=="1")
         else:
             _,data=read_mineral_upload(request.files.get("file"))
             entries=supplier_rows(data)
@@ -348,12 +370,14 @@ def register_mineral_resources(app,staff,selected_suppliers,authorize_account):
         doc=one(g.db,"select kind,version,active from mineral_file where task is null and id=?",ident)
         if doc is None:
             abort(404)
-        current_list=doc["active"]==1 and doc["kind"]=="RMAP"
+        current_list=doc["kind"]=="RMAP" and ident==current_list_id(g.db)
         if current_list and (request.get_json(silent=True) or {}).get("withdraw_current") is not True:
-            return jsonify(error="请确认撤回当前合规清单。发布新清单前，CMRT 将暂停判定。"),409
+            return jsonify(error="请确认撤回判定清单，将改用其余生效清单中最新的一份。无生效清单时暂停 CMRT 判定。"),409
         if doc["active"]>=0:
             g.db.execute("update mineral_file set active=-1,retired_at=? where task is null and id=? and active>=0",
                          (datetime.now(timezone.utc).isoformat(),ident))
+            if current_list and recalculate and current_list_id(g.db):
+                recalculate(g.db,new_list=True)
             audit(g.db,g.user["name"],"撤回矿产调查合规清单" if current_list else "移除矿产调查旧版资料",
                   {"id":ident,"kind":doc["kind"],"version":doc["version"]})
         return jsonify(ok=True)

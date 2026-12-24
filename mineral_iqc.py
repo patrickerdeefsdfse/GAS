@@ -85,7 +85,7 @@ def iqc_status(db):
     if not row["stamp"]:
         return dict(ready=False,updated_at="",**coverage,
                     message="MES 有来料记录，原厂或供应商信息尚待核实。" if latest else
-                            "IQC 暂无已核对的近一年原厂数据，请使用调查记录、ERP 候选或手工补充。")
+                            "IQC 暂无已核对的近一年原厂数据，请手工补充原厂。")
     return dict(ready=True,updated_at=row["stamp"],**coverage,
                 message=f"IQC 原厂候选来自近一年内 {row['days']} 天的来料检验记录，仅供核对，不代表全部供货原厂。")
 

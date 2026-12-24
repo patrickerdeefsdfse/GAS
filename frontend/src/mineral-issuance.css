@@ -1,0 +1,50 @@
+.min-issue,.min-issue-step,.min-issue-body{min-width:0}
+.min-issue-step{margin-top:1rem;background:var(--paper,#fff);border:1px solid var(--line);border-radius:.8rem;box-shadow:0 1px 2px #153e2e08}
+.min-issue-step header,.min-issue-tools,.min-issue-meta,.min-recipient,.min-issue-warning{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem}
+.min-issue-step header,.min-issue-body{padding:1rem 1.2rem}
+.min-issue-step header{border-bottom:1px solid var(--line)}
+.min-issue-tools{margin-left:auto}
+.min-issue-tools>span:first-child,.min-issue-intro span{margin-right:auto}
+.min-issue-tools input[type=search]{flex:1 1 16rem;min-width:10rem;width:auto}
+.min-issue-intro{padding:.2rem .3rem;color:var(--muted)}
+.min-issue h3,.min-issue .min-form button[type=submit]{margin:0}
+.min-issue small,.min-issue-meta span,.min-issue-dialog small{color:var(--muted,#466457)}
+.min-issue-meta b,.min-step-index{color:var(--primary);border:1px solid #d1e9de;background:#edf7f1;font-weight:600;border-radius:.35rem;padding:.12rem .48rem;overflow-wrap:anywhere}
+.min-issue-meta b.min-warning,.min-issue-warning{border:1px solid #f1c7c1;background:#fff4f1;color:#9b291b}
+.min-issue-warning{border-radius:.5rem;padding:.55rem .9rem;justify-content:space-between;margin-bottom:.65rem}
+.min-issue-fields{display:grid;grid-template-columns:minmax(12rem,5fr) minmax(7rem,1fr) minmax(10rem,1.35fr);gap:.8rem;margin-bottom:.8rem}
+.min-issue-fields input,.min-issue .min-form textarea{box-sizing:border-box;width:100%}
+.min-issue .min-search-results{display:block;background:#f4faf7;border:1px solid #d4e7dc;border-radius:.6rem;padding:.3rem .8rem;margin:.6rem 0}
+.min-issue .min-search-option:last-child{border:0}
+.min-issue .min-upload-pick{position:relative;overflow:hidden;cursor:pointer;border:1px solid var(--line);padding:.55rem .9rem;border-radius:.5rem;font-weight:600}
+.min-issue .min-upload-pick:focus-within{outline:2px solid var(--primary)}
+.min-issue .min-upload-pick input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.min-issue .min-selected{margin-top:.8rem;border-collapse:collapse;min-width:48rem;table-layout:fixed}
+.min-issue .min-selected th,.min-issue .min-selected td{padding:.75rem .6rem;border-bottom:1px solid var(--line);vertical-align:middle;white-space:normal;overflow-wrap:anywhere}
+.min-issue .min-selected th:first-child{width:26%}
+.min-issue .min-selected th:nth-child(2){width:25%}
+.min-issue .min-selected th:last-child{width:8rem}
+.min-issue .min-selected td:nth-child(3){width:auto;min-width:0}
+.min-issue .min-selected tr.min-pending-row td{background:#fff8f6}
+.min-issue .min-selected button.min-warning{color:#a52a1e}
+.min-issue .min-selected .min-checkbox{gap:.8rem}
+.min-issue .min-selected .min-issue-meta,.min-issue .min-recipient{gap:.4rem}
+.min-issue .min-scroll+nav{margin-top:.7rem}
+.min-issue-dialog{box-sizing:border-box;width:min(44rem,94vw);max-height:90dvh;padding:1.35rem;border:1px solid var(--line);border-radius:.8rem;color:var(--ink,#19382a);background:white;overflow:auto;overflow-wrap:anywhere}
+.min-issue-dialog::backdrop{background:#15352563}
+.min-issue-dialog>.min-slot-title{margin-bottom:.7rem}
+.min-issue-dialog>.min-issue-meta,.min-issue-dialog .min-form{padding:.25rem 0 1rem}
+.min-issue-choices{margin-top:.7rem;max-height:min(18rem,38vh);overflow:auto;border:1px solid var(--line);border-radius:.55rem}
+.min-issue-choices label{display:flex;gap:.6rem;align-items:center;padding:.65rem .8rem;cursor:pointer}
+.min-issue-choices label:has(input:checked){background:#f2faf6}
+.min-issue-choices label+label{border-top:1px solid var(--line)}
+.min-issue-choices small{margin-left:auto}
+.min-manual-factories{border:1px dashed #b2d1c0;border-radius:.45rem;padding:.65rem}
+.min-manual-factories textarea{box-sizing:border-box;width:100%;margin-top:.55rem}
+.min-editor-actions{justify-content:flex-end;margin-top:.9rem;padding-top:.8rem;border-top:1px solid var(--line)}
+@media(max-width:710px){
+ .min-issue-fields,.min-issue .min-search-option{grid-template-columns:1fr}
+ .min-issue-step header,.min-issue-body,.min-issue-dialog{padding:.85rem}
+ .min-issue .min-issue-tools{margin-left:0}
+ .min-issue-choices label{flex-wrap:wrap}
+}

@@ -450,6 +450,9 @@ CREATE INDEX IF NOT EXISTS mineral_task_supplier ON mineral_task(supplier,state,
 CREATE INDEX IF NOT EXISTS mineral_task_state ON mineral_task(state,due);
 CREATE TABLE IF NOT EXISTS mineral_issue_member(task TEXT PRIMARY KEY REFERENCES mineral_task(id), batch_id TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS mineral_issue_batch ON mineral_issue_member(batch_id,task);
+CREATE TABLE IF NOT EXISTS mineral_notice_target(
+ task TEXT PRIMARY KEY REFERENCES mineral_task(id) ON DELETE CASCADE,
+ supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, email TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mineral_iqc_candidate(
  day TEXT NOT NULL, supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, factory TEXT NOT NULL,
  matched_by TEXT NOT NULL CHECK(matched_by IN ('code','name')), synced_at TEXT NOT NULL,
@@ -473,7 +476,8 @@ CREATE TABLE IF NOT EXISTS mineral_file(
  plan_due TEXT NOT NULL DEFAULT '', submitted_due TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS mineral_file_task ON mineral_file(task,active,factory,kind);
 CREATE UNIQUE INDEX IF NOT EXISTS mineral_resource_version ON mineral_file(kind,version) WHERE task IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS mineral_resource_current ON mineral_file(kind) WHERE task IS NULL AND active=1;
+DROP INDEX IF EXISTS mineral_resource_current;
+CREATE INDEX IF NOT EXISTS mineral_resource_active ON mineral_file(kind,created DESC,id) WHERE task IS NULL AND active=1;
 CREATE TABLE IF NOT EXISTS mineral_policy(id INTEGER PRIMARY KEY,mapping TEXT NOT NULL,exception_enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mineral_event(
  id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES mineral_task(id), at TEXT NOT NULL,actor TEXT NOT NULL,

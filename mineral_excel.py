@@ -40,8 +40,11 @@ def _cached_book_target(target):
     path = unquote(target).replace("\\", "/")
     if path.casefold() in {"", "#ref!", "null", "about:blank"}:
         return True  # deleted source retained in an otherwise usable cache
-    # Returned reports may retain the author's shared-folder or HTTPS source.
-    # Accept an ordinary workbook name only. Never dereference it, even locally.
+    # Official RMI files can point to a source XLSM, XLSB or SharePoint workbook.
+    # This string is inert metadata. The uploaded file itself must be an ordinary
+    # XLSX and is still checked for macros, OLE, DDE and embedded content.
+    if re.match(r"(?i)^https://",path):
+        path=re.split(r"[?#]",path,1)[0]
     if re.match(r"(?i)^(?:https:|file:(?:/|//)?)?//[^/]",target.replace("\\","/")):
         network = re.fullmatch(r"(?i)(?:https:|file:(?://)?)?//([\w.-]+)/(.+)", path)
         if network and network[1].strip(".-"):
@@ -51,7 +54,7 @@ def _cached_book_target(target):
         # A local POSIX path. Do not accept file://host/... or encoded UNC.
         path = path[len("file:///"):]
     return (path.strip()==path and "//" not in path and
-            re.fullmatch(r'(?i)(?:[a-z]:/)?[^/:?#%\x00-\x1f][^:?#%\x00-\x1f]*\.(?:xlsx|xls|xltx)',path) is not None)
+            re.fullmatch(r'(?i)(?:[a-z]:/)?[^/:?#%\x00-\x1f][^:?#%\x00-\x1f]*\.(?:xlsx|xls|xltx|xlsm|xlsb|xltm)',path) is not None)
 
 
 def _check_link_element(tag, attrs, *, relationships):
@@ -378,8 +381,28 @@ def _report_table(wb, kind, template):
 
 
 def validate_template(data, kind):
-    with _workbook(data) as wb:
+    with _workbook(data, report=True) as wb:
         _report_table(wb, kind, True)
+
+
+def _reject_reporting_template(wb):
+    for sheet in wb.worksheets:
+        key=_key(sheet.title)
+        if re.sub("cmrt|emrt","",key) in SHEET_TITLES:
+            headings,marks=_template_labels(wb,sheet)
+            fields,_=_table(sheet,(("cid",),("metal",),("name","lookup")),headings=headings)
+            if fields and (marks or _kind_marks(sheet.title) or "Declaration" in wb.sheetnames):
+                raise Problem("此文件是 CMRT 或 EMRT 模板，请选择对应的模板类型发布。")
+
+
+def validate_guide(data,filename):
+    if filename.lower().endswith(".pdf"):
+        return
+    with _workbook(data) as wb:
+        _reject_reporting_template(wb)
+        for sheet in wb.worksheets:
+            fields,_=_table(sheet,(("cid",),("status",)),reference=True)
+            require(not fields,"此文件含有 CID 和 RMAP 状态列，请选择合规冶炼厂清单发布。")
 
 
 def _value(row, fields, key):
@@ -454,6 +477,7 @@ def parse_report(data, kind):
 
 def parse_reference(data):
     with _workbook(data) as wb:
+        _reject_reporting_template(wb)
         records = {}
         for sheet in wb.worksheets:
             if sheet.sheet_state != "visible":

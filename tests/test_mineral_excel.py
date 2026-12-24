@@ -91,20 +91,22 @@ class MineralExcelTests(unittest.TestCase):
                    '<x:relativeUrl r:id="rId1"/></x:alternateUrls><extLst/>')
             for target in ("file:/C:/Templates/old.xls","../source 1.xls","file:///Users/project/cache.xlsx",
                            "https://example.invalid/book.xlsx","file://server/share/book.xlsx",
+                           "https://example.invalid/source.xlsm?web=1","file:///C:/Templates/RMI%20EMRT.xlsb",
                            "file:////server/share/book.xlsx",r"\\server\share\book%20v2.xlsx",
                            "#REF!", "NULL", "about:blank", None):
                 with self.subTest(path=target):
                     data=workbook(target,extra=cache,unlink=target is None,missing=target=="NULL")
                     incoming=SimpleNamespace(filename="EMRT.xlsx",stream=BytesIO(data))
                     self.assertEqual(read_mineral_upload(incoming,report=True)[1],data)
+                    validate_template(data,"EMRT")
                     self.assertEqual([r["cid"] for r in parse_report(data,"EMRT")],["CID000009"])
         with self.assertRaisesRegex(Problem,"外部引用"):
-            validate_template(raw,"EMRT")
+            read_mineral_upload(SimpleNamespace(filename="名单.xlsx",stream=BytesIO(raw)))
         with self.assertRaisesRegex(Problem,"上传栏"):
             parse_report(raw,"CMRT")
-        for path in ("https://example.invalid/book.xlsm","https://user@example.invalid/book.xlsx",
+        for path in ("https://example.invalid/book.exe","https://user@example.invalid/book.xlsx",
                      "ftp://example.invalid/book.xlsx","file:///%5C%5Cserver/share/book.xlsx",
-                     "%5C%5Cserver/share/book.xlsx","local.xlsm","local.exe","local.xls?junk.xlsx"):
+                     "%5C%5Cserver/share/book.xlsx","local.exe","local.xls?junk.xlsx"):
             with self.subTest(path=path), self.assertRaisesRegex(Problem,"地址格式异常.*externallink1.xml.rels"):
                 parse_report(workbook(path),"EMRT")
         for tag in ("oleLink","ddeLink"):

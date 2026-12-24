@@ -182,7 +182,7 @@ class MineralResourcesTest(DatabaseCase):
         self.assertEqual([r["code"] for r in result["items"]],["000123","B"])
         self.assertFalse(result["iqc"]["ready"])
         for item in result["items"]:
-            self.assertEqual(set(item),{"code","name","factories","erp_factories","iqc_factories"})
+            self.assertEqual(set(item),{"code","name","factories","erp_factories","iqc_factories","pending"})
             self.assertEqual(item["iqc_factories"],[])
         self.assertEqual((result["total_rows"],result["valid_count"],result["duplicate_count"],result["invalid_count"]),
                          (5,2,1,2))
@@ -369,6 +369,17 @@ class MineralResourcesTest(DatabaseCase):
         records=self.db.execute("select kind,version,active from mineral_file order by active")
         self.assertEqual([(r["kind"],r["version"],r["active"]) for r in records],
                          [("RMAP","legacy",0),("RMAP",metadata["version"],1)])
+
+    def test_rejects_templates_and_reference_lists_misfiled_as_guides(self):
+        from test_mineral_excel import report
+        client=self.resource_client()
+        sign_in_fixture(client,self.database,"uploader")
+        for data in [report("CMRT",[]),report("EMRT",[]),self.reference_bytes()]:
+            response=client.post("/api/minerals/resources",headers=HEADERS,
+                        data={"kind":"GUIDE","version":"1","file":(BytesIO(data),"guide.xlsx")})
+            self.assertEqual(response.status_code,400,response.data)
+            self.assertRegex(response.json["error"],"CMRT|RMAP")
+        self.assertFalse(self.db.execute("select 1 from mineral_file").fetchone())
 
     def test_gateway_guide_pdf_is_verified_and_limited_to_guide(self):
         client=self.resource_client()

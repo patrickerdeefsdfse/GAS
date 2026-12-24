@@ -115,7 +115,8 @@ def _assess(db,kind,rec,keys,known,resolve=None):
     if numeric:
         rec={**rec,**numeric}
     try:
-        native,rel,catalog=source.resolve_source(db,rec) if resolve is None else resolve(rec)
+        flow=kind=="syncflow"
+        native,rel,catalog=source.resolve_source(db,rec,flow=flow) if resolve is None else resolve(rec,flow=flow)
         identity=tuple(native[k] for k in ("item","supplier","mpn","brand"))
         if kind=="syncpartsupplierrel":
             active=source.binary(rec,"SUPPLIER_STATUS")

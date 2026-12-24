@@ -13,7 +13,7 @@ export function useWords(){
   return (zh,en)=>lang==='en'?en:zh;
 }
 
-function message(error,lang){
+export function message(error,lang){
   const text=error?.message||String(error);
   if(error?.code==='mineral_unreadable_upload'&&error.uploadFormat!=='tsd'){
     const ref=error.requestId?(lang==='en'?' Request ID: ':' 问题编号 ')+error.requestId:'';
@@ -34,7 +34,7 @@ function message(error,lang){
   if(lang!=='en')return text;
   const cid=text.match(/工作表「(.+?)」单元格 ([A-Z]+\d+)（([^）]+)）的 CID 公式缺少计算结果/);
   if(cid)return 'Missing CID formula result at '+cid[1]+'!'+cid[2]+' ('+cid[3]+'). Recalculate and save in Excel or paste the Smelter List as values in a new XLSX file.';
-  if(text.includes('已有同名报告'))return 'A report with this name already exists. Rename the new file or select “Replace this report” next to the original.';
+  if(text.includes('已有同名报告'))return 'A report with this name already exists. Rename the new file or delete the old report first.';
   if(text.includes('冶炼厂清单已变化'))return 'The smelter list has changed. Refresh the page and review the updated entries before saving a plan.';
   if(text.includes('移除计划')||text.includes('未收录'))return 'For each report with unlisted smelters, upload a corrected file or provide a specific removal plan (10–4,000 characters).';
   const fileErrors=[
@@ -92,7 +92,8 @@ export async function post(path,data){
     // filename and size. Never replay a failed publication.
     const form=new FormData();
     form.append('file',file);
-    const query=path==='/resources'?'?'+new URLSearchParams({kind:data.get('kind'),version:data.get('version')}):'';
+    const query=path==='/resources'?'?'+new URLSearchParams({kind:data.get('kind'),version:data.get('version'),
+      ...(data.get('keep_active')==='1'?{keep_active:'1'}:{})}):'';
     return api(base+path+query,form);
   }
   return api(base+path,data);

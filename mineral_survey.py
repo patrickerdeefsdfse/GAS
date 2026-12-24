@@ -12,13 +12,13 @@ from zoneinfo import ZoneInfo
 
 from flask import abort, g, jsonify, request, send_file
 
-from core import Problem, audit, business_mail_contacts_for, hide_internal_actors, js, notify, one, require, rows
+from core import Problem, audit, business_mail_contacts_for, hide_internal_actors, js, one, require, rows
 from erp_catalog import business_supplier_filter, literal_search
-from mineral_excel import parse_report, parse_reference, parse_supplier_codes, export_rows, validate_template
-from mineral_manufacturers import manufacturer_rows
+from mineral_excel import parse_report, parse_reference, parse_supplier_codes, export_rows, validate_template, validate_guide
+from mineral_recipients import add_addresses, add_candidates, search_factories, validate_target
 from mineral_iqc import iqc_status
 from mineral_resources import (iqc_recipients, preview, read_mineral_upload, register_mineral_resources,
-                               resources_for_task, resource_visible_to_supplier)
+                               active_resources, current_list_id, resource_visible_to_supplier)
 
 KINDS = ("CMRT", "EMRT")
 RESOURCE_KINDS = (*KINDS, "GUIDE", "RMAP")
@@ -53,7 +53,8 @@ def _policy(db):
 
 
 def _ref(db):
-    row = one(db, "select evaluated,version from mineral_file where task is null and active=1 and kind='RMAP'")
+    row = one(db, """select evaluated,version from mineral_file where task is null and active=1 and kind='RMAP'
+                     order by created desc,id limit 1""")
     if row is None:
         return {}, ""
     return {r["cid"]: r["status"] for r in json.loads(row["evaluated"])}, row["version"]
@@ -112,7 +113,8 @@ def _event(db, task, action, note="", mail=None, *, update_progress=True, submis
     if update_progress:
         db.execute("update mineral_task set updated=? where id=?", (stamp, task["id"]))
     if mail:
-        notify(db, mail, task["id"] + "@" + ident, task["supplier"])
+        from mineral_mail import notify_task
+        notify_task(db,mail,task["id"],ident,task["supplier"])
     return stamp
 
 
@@ -154,6 +156,19 @@ def _current_plan(entries, text, saved_scope, due):
 
 def _needs_plan(factories):
     return any(r["needs_plan"] for f in factories for r in f["reports"])
+
+
+def _supplier_progress(task, factories):
+    """Count unresolved smelters across the supplier's own active reports, not report rows."""
+    unresolved = set()
+    counts = {kind:0 for kind in KINDS}
+    for factory in factories:
+        for r in factory["reports"]:
+            counts[r["kind"]] += 1
+            if r["needs_plan"] or task.get("resume_required"):
+                unresolved.update(r["unresolved"])
+    task["unlisted_count"] = len(unresolved)
+    task["report_counts"] = counts
 
 
 # plan_scope is set only for unlisted CMRT entries and invalidated on a list
@@ -215,14 +230,16 @@ def _task_factories(db, tasks, *, details=False, submitted=False):
         else:
             entries="jsonb_array_elements(evaluated::jsonb) entry"
             verdict="entry->>'verdict'"
-        # Expand full rows only to verify the scope of a saved CMRT plan.
-        for report in db.execute(f"""select task,factory,kind,removal_plan,plan_scope,plan_due,
-            case when kind='CMRT' and plan_scope<>'' then evaluated else '' end assessed,
+        # Only unlisted entries and saved plans need full identity checks for the ledger.
+        for report in db.execute(f"""select id,task,factory,kind,removal_plan,plan_scope,plan_due,
+            case when kind='CMRT' and (plan_scope<>'' or exists(select 1 from {entries} where {verdict}='unlisted'))
+                then evaluated else '' end assessed,
             kind='CMRT' and exists(select 1 from {entries} where {verdict}='unlisted') unlisted,
             kind='CMRT' and (not exists(select 1 from {entries}) or exists(select 1 from {entries}
                 where coalesce({verdict},'') not in ('compliant','unlisted','noncompliant'))) pending,
             kind='CMRT' and exists(select 1 from {entries} where {verdict}='noncompliant') bad
             from mineral_file where task in ({marks}) and {visible} and kind in ('CMRT','EMRT')""",tuple(groups)):
+            unresolved=set()
             if report["kind"]=="EMRT":
                 needs_plan,flags=False,[]
             elif report["task"] in paused:
@@ -230,24 +247,35 @@ def _task_factories(db, tasks, *, details=False, submitted=False):
             elif report["assessed"]:
                 assessed=decode(report["kind"],report["assessed"])
                 _, needs_plan=_current_plan(assessed,report["removal_plan"],report["plan_scope"],report["plan_due"])
+                if needs_plan:
+                    for i, entry in enumerate(assessed):
+                        if entry.get("verdict")!="unlisted":
+                            continue
+                        cid=(entry.get("cid") or "").strip().upper()
+                        name=(entry.get("name") or "").strip().casefold()
+                        country=(entry.get("country") or "").strip().casefold()
+                        unresolved.add(("cid",cid) if cid else ("name",name,country) if name else ("row",report["id"],i))
                 flags=[{"verdict":v} for v in {r["verdict"] for r in assessed}]
             else:
                 needs_plan=bool(report["unlisted"])
                 flags=[{"verdict":v} for key,v in (("pending","pending"),("bad","noncompliant")) if report[key]]
             groups[report["task"]][report["factory"]]["reports"].append({
                 "kind":report["kind"],"rows":flags,"has_plan":bool(report["unlisted"]),
-                "plan_due":report["plan_due"],"needs_plan":report["task"] in editable and needs_plan})
+                "plan_due":report["plan_due"],"unresolved":unresolved,
+                "needs_plan":needs_plan and report["task"] in editable})
         return {key:list(factories.values()) for key,factories in groups.items()}
     plan_columns=("submitted_plan as removal_plan,submitted_due as plan_due,plan_scope" if submitted
                   else "removal_plan,plan_scope,submitted_plan,plan_due,submitted_due")
-    for report in rows(db, f"""select task,id,factory,kind,version,filename,created,submitted,replaces,evaluated,list_version,{plan_columns}
+    for report in rows(db, f"""select task,id,factory,kind,version,filename,created,submitted,replaces,evaluated,list_version,{plan_columns},
+                       (select length(b.data) from mineral_blob b where b.sha=mineral_file.sha) byte_size
                        from mineral_file where task in ({marks}) and {visible}
                        and kind in ('CMRT','EMRT') order by created,id""", *groups):
         draft=not report.pop("submitted")
         undo=bool(report.pop("replaces"))
         if not submitted:
             can_remove=draft and report["task"] in editable
-            report.update(draft=draft,can_remove=can_remove,can_restore=can_remove and undo)
+            report.update(draft=draft,can_remove=can_remove,can_restore=can_remove and undo,
+                          can_detach=not draft and report["task"] in editable)
         report["rows"]=decode(report["kind"],report.pop("evaluated"))
         if report["kind"]=="CMRT" and report["task"] in paused:
             report["rows"]=_eval(report["rows"],"CMRT",{},"",{})
@@ -451,10 +479,11 @@ def _recalculate(db, *, new_list=False):
     return {"suppliers":len(suppliers),"reports":reports_changed,"factories":len(manufacturers)}
 
 
-def save_resource(db,actor,kind,version,filename,data,parsed):
+def save_resource(db,actor,kind,version,filename,data,parsed,*,keep_active=False):
     require(not one(db,"select id from mineral_file where task is null and kind=? and version=?",kind,version),
             "同类资料已使用该版本号")
-    db.execute("update mineral_file set active=0 where task is null and kind=? and active=1",(kind,))
+    if not keep_active:
+        db.execute("update mineral_file set active=0 where task is null and kind=? and active=1",(kind,))
     ident=_insert_file(db,task=None,factory="",kind=kind,version=version,filename=filename,data=data,parsed=parsed)
     impact=_recalculate(db,new_list=True) if kind=="RMAP" else {"reports":0,"suppliers":0,"factories":0}
     audit(db,actor,"发布矿产调查资料",{"kind":kind,"version":version,"impact":impact})
@@ -509,22 +538,23 @@ def register_minerals(app, employee, authorize_account):
         for i in range(0,len(codes),300):
             part = codes[i:i+300]
             marks = ",".join("?" for _ in part)
-            entries = rows(g.db,f"""select x.code,x.name from supplier_master x
+            entries = rows(g.db,f"""select x.code,x.name,case when exists(
+                                   select 1 from account a where a.role='supplier' and a.supplier=x.code and a.enabled=1
+                                   ) then '' else '未找到启用的供应商账号，请在供应商管理中核实' end pending
+                                   from supplier_master x
                                    where x.code in ({marks}) and {eligible}""",*part)
-            contacts = business_mail_contacts_for(g.db,[r["code"] for r in entries]) if include_contacts else None
+            available=[r["code"] for r in entries]
             for r in entries:
                 info[r["code"]] = {**r,"factories":[],"erp_factories":[],"iqc_factories":[]}
-                if contacts is not None:
-                    info[r["code"]]["emails"]=[c["email"] for c in contacts.get(r["code"],[]) if c["enabled"]]
+            if include_contacts and available:
+                add_addresses(g.db,info,business_mail_contacts_for(g.db,available),available)
             if include_manufacturers:
-                for row in manufacturer_rows(g.db,_today(),codes=[r["code"] for r in entries]):
-                    field={"history":"factories","erp":"erp_factories","iqc":"iqc_factories"}[row["origin"]]
-                    info[row["code"]][field].append(row["name"])
+                add_candidates(g.db,_today(),info,available)
         absent = [c for c in codes if c not in info]
         require(not absent,"以下厂商不在当前可下发的业务供应商名录中："+"、".join(absent[:12]))
         return [info[c] for c in codes]
 
-    register_mineral_resources(app,staff,selected_suppliers,authorize_account)
+    register_mineral_resources(app,staff,selected_suppliers,authorize_account,recalculate=_recalculate)
     from mineral_statistics import register_mineral_statistics
     register_mineral_statistics(app,staff)
 
@@ -534,7 +564,7 @@ def register_minerals(app, employee, authorize_account):
         q = request.args.get("q","").strip()[:150]
         if request.args.get("by")=="factory":
             require(q,"请输入要查找的原厂名称")
-            matched=manufacturer_rows(g.db,_today(),search=q)
+            matched=search_factories(g.db,_today(),q)
         else:
             if q.upper().startswith("QA-"):
                 matched = rows(g.db,f"""select x.code from supplier_master x where upper(x.code)=?
@@ -564,8 +594,11 @@ def register_minerals(app, employee, authorize_account):
         staff(True)
         d = request.get_json()
         if "template_ids" in d:
-            current={r["kind"]:r["id"] for r in rows(g.db,"""select kind,id from mineral_file where task is null
-                    and active=1 and kind in ('CMRT','EMRT')""")}
+            grouped={}
+            for r in active_resources(g.db):
+                if r["kind"] in KINDS:
+                    grouped.setdefault(r["kind"],[]).append(r["id"])
+            current={k:ids[0] if len(ids)==1 else ids for k,ids in grouped.items()}
             require(d["template_ids"]==current,"调查模板已变化，请更新默认文案并核对版本后再下发。")
         title = _text(d.get("title"),"调查主题",200)
         requirements = _text(d.get("requirements",""),"调查要求",4000,optional=True)
@@ -600,7 +633,12 @@ def register_minerals(app, employee, authorize_account):
         ids = []
         stamp = _now()
         batch_id=uuid4().hex
-        for s in selected_suppliers(list(groups),include_manufacturers=False):
+        entries={entry["code"].strip():entry for entry in targets}
+        for s in selected_suppliers(list(groups),include_manufacturers=False,include_contacts=False):
+            require(not s["pending"],s["code"]+" "+s["pending"])
+            entry=entries[s["code"]]
+            contacts=business_mail_contacts_for(g.db,[s["code"]]).get(s["code"],[]) if "contact" in entry else []
+            email=validate_target(g.db,entry,s,contacts)
             if s["code"] in imported:
                 require(s["name"].strip()==imported[s["code"]],"供应商名称已变化，请重新导入。")
             for name in groups[s["code"]]:
@@ -609,11 +647,15 @@ def register_minerals(app, employee, authorize_account):
                              values(?,?,?,?,?,?,?,?,?)""",(ident,s["code"],title,year,requirements,due.isoformat(),stamp,g.user["name"],stamp))
                 g.db.execute("insert into mineral_factory(task,name) values(?,?)",(ident,name))
                 g.db.execute("insert into mineral_issue_member(task,batch_id) values(?,?)",(ident,batch_id))
+                if email:
+                    g.db.execute("insert into mineral_notice_target(task,supplier,supplier_name,email) values(?,?,?,?)",
+                                 (ident,s["code"],s["name"],email))
+                    audit(g.db,g.user["name"],"核实矿产调查收件邮箱",dict(task=ident,supplier=s["code"]))
                 _event(g.db,{"id":ident,"supplier":s["code"]},"下发调查",requirements,"矿产调查下发")
                 ids.append(ident)
         return jsonify(ids=ids,count=len(ids),batch_id=batch_id)
 
-    def query_filters():
+    def query_filters(*, all_states=False):
         clauses, args = [], []
         if not employee():
             clauses.append("t.supplier=?")
@@ -623,7 +665,7 @@ def register_minerals(app, employee, authorize_account):
             clauses.append("""(lower(t.title) like ? escape '!' or lower(t.supplier) like ? escape '!' or lower(s.name) like ? escape '!'
                             or exists(select 1 from mineral_factory mf where mf.task=t.id and lower(mf.name) like ? escape '!'))""")
             args.extend([literal_search(key)]*4)
-        state = request.args.get("state")
+        state = None if all_states else request.args.get("state")
         if state=="PENDING" and not employee():
             clauses.append(_SUPPLIER_PENDING)
             args.append(_today().isoformat())
@@ -633,7 +675,7 @@ def register_minerals(app, employee, authorize_account):
         elif state=="COMPLETE":
             clauses.append(f"(t.state='COMPLETE' and not {_FOLLOWUP})")
             args.append(_today().isoformat())
-        elif state=="REVIEW" and employee():
+        elif state in ("REVIEW","SUBMITTED") and employee():
             clauses.append("(t.state='SUBMITTED' or t.dispute_state='PENDING')")
         elif state and state!="all":
             require(state in STATES,"调查状态无效")
@@ -681,7 +723,20 @@ def register_minerals(app, employee, authorize_account):
             task["can_submit_with_note"]=eligible and task["needs_correction_note"]
             task["can_submit"]=eligible and not task["needs_correction_note"]
             _display_plan_progress(task,today)
-        return jsonify(items=data,total=total,page=page,can_manage=manage(),server_today=today)
+            if not reviewing:
+                _supplier_progress(task,factories)
+        counts={}
+        if not reviewing:
+            scope,params=query_filters(all_states=True)
+            counts={"all":0,"PENDING":0}
+            for group in rows(g.db,f"""select case when {_FOLLOWUP} then 'REMEDIATION' else t.state end progress,
+                    sum(case when {_SUPPLIER_PENDING} then 1 else 0 end) pending,count(*) n
+                    from mineral_task t join supplier_master s on s.code=t.supplier {scope} group by 1""",
+                    today,today,*params):
+                counts[group["progress"]]=group["n"]
+                counts["all"]+=group["n"]
+                counts["PENDING"]+=group["pending"]
+        return jsonify(items=data,total=total,page=page,can_manage=manage(),server_today=today,state_counts=counts)
 
     @app.get(prefix+"/tasks/<ident>")
     def mineral_detail(ident):
@@ -763,7 +818,7 @@ def register_minerals(app, employee, authorize_account):
             same=next((r for r in current if r["filename"]==filename),None)
             if same:
                 require(request.form.get("mode")!="append" or same["sha"]==sha256(data).hexdigest(),
-                        "已有同名报告。请先改名再追加，或点击原文件旁的「替换此报告」。")
+                        "已有同名报告。请先修改新文件名，或删除旧报告后再上传。")
                 replacing=same["id"]
             elif request.form.get("mode")!="append":
                 require(len(current)<=1,"请选择要替换的报告，或追加报告")
@@ -827,10 +882,22 @@ def register_minerals(app, employee, authorize_account):
         payload=request.get_json()
         require(isinstance(payload,dict),"请选择本轮上传的报告")
         file_id=_text(payload.get("file_id"),"报告编号",80)
+        # Only detach the prior submission from a new correction draft. Reviewers
+        # and exports must keep seeing the submitted file until the next submission.
+        if payload.get("mode")=="detach":
+            require(task["state"]=="REMEDIATION","仅整改期间可从新草稿中移除已提交报告")
+            previous=one(g.db,"""select factory,kind,filename from mineral_file where id=? and task=?
+                and active=1 and submitted=1 and kind in ('CMRT','EMRT')""",file_id,ident)
+            require(previous,"该报告已变更，请刷新后重试")
+            _invalidate_dispute(g.db,task)
+            g.db.execute("update mineral_file set active=0 where id=? and task=? and submitted=1",(file_id,ident))
+            _event(g.db,task,"删除报告草稿",previous["factory"]+" · "+previous["kind"]+" · "+previous["filename"],
+                   update_progress=False)
+            return jsonify(ok=True,restored_id=None)
         current=one(g.db,"""select id,factory,kind,replaces,filename,sha from mineral_file
                 where id=? and task=? and kind in ('CMRT','EMRT') and active=1 and submitted=0""",file_id,ident)
         require(current,"只能移除本轮尚未送审的报告，请刷新后重试")
-        original=current["replaces"]
+        original="" if payload.get("mode")=="delete" else current["replaces"]
         if original:
             prior=one(g.db,"""select sha,evaluated from mineral_file where id=? and task=? and factory=? and kind=? and active=0""",
                       original,ident,current["factory"],current["kind"])
@@ -987,14 +1054,51 @@ def register_minerals(app, employee, authorize_account):
         kind=fields.get("kind")
         require(kind in RESOURCE_KINDS,"资料类型无效")
         version=_text(fields.get("version"),"资料版本",80)
-        filename,data=read_mineral_upload(request.files.get("file"),allow_pdf=kind=="GUIDE")
+        keep_active=fields.get("keep_active","0")
+        require(keep_active in ("0","1") and len(fields.getlist("keep_active"))<=1,"请确认是否保留其他生效版本")
+        filename,data=read_mineral_upload(request.files.get("file"),allow_pdf=kind=="GUIDE",report=kind in KINDS)
         if kind in KINDS:
             validate_template(data,kind)
+        elif kind=="GUIDE":
+            validate_guide(data,filename)
         parsed=parse_reference(data) if kind=="RMAP" else None
         refusal=begin_write()
         if refusal is not None: return refusal
         staff(True)
-        return jsonify(save_resource(g.db,g.user["name"],kind,version,filename,data,parsed))
+        return jsonify(save_resource(g.db,g.user["name"],kind,version,filename,data,parsed,keep_active=keep_active=="1"))
+
+    @app.post(prefix+"/resources/activation")
+    def mineral_resource_activation():
+        staff(True)
+        payload=request.get_json()
+        require(isinstance(payload,dict),"请选择资料版本")
+        ids,active=payload.get("ids"),payload.get("active")
+        require(type(active) is bool and isinstance(ids,list) and 1<=len(ids)<=200
+                and all(isinstance(i,str) and 0<len(i)<=80 for i in ids)
+                and len(set(ids))==len(ids),"每次请选择 1 至 200 个不同版本")
+        before=current_list_id(g.db)
+        changed=[]
+        for ident in ids:
+            doc=one(g.db,"""select id,kind,version,active,filename,sha from mineral_file
+                            where id=? and task is null and active>=0""",ident)
+            require(doc,"所选版本已删除或不存在，请刷新列表")
+            if doc["active"]==int(active):
+                continue
+            if active:
+                blob=one(g.db,"select data from mineral_blob where sha=?",doc["sha"])
+                require(blob and sha256(blob["data"]).hexdigest()==doc["sha"],"原件不可用，无法启用此版本")
+                if doc["kind"]=="GUIDE":
+                    validate_guide(bytes(blob["data"]),doc["filename"])
+            g.db.execute("update mineral_file set active=? where task is null and id=?",(int(active),ident))
+            changed.append(ident)
+        after=current_list_id(g.db)
+        if before!=after:
+            require(payload.get("confirm_list") is True,"请确认变更 CMRT 判定清单")
+        impact=_recalculate(g.db,new_list=True) if after and before!=after else None
+        if changed:
+            audit(g.db,g.user["name"],"启用矿产调查资料" if active else "停用矿产调查资料",
+                  {"ids":changed,"previous_list":before,"current_list":after,"impact":impact})
+        return jsonify(ok=True,changed=len(changed),impact=impact)
 
     @app.post(prefix+"/policy")
     def mineral_policy():
@@ -1108,29 +1212,42 @@ def register_minerals(app, employee, authorize_account):
         return send_file(io.BytesIO(bytes(blob["data"])),as_attachment=True,
                          download_name=resource_download_name(meta) if named else meta["filename"])
 
+    @app.get(prefix+"/resources-index")
     @app.get(prefix+"/tasks/<ident>/resources-index")
-    def mineral_resource_index(ident):
-        task=lookup(ident)
+    def mineral_resource_index(ident=None):
+        lookup(ident) if ident else supplier()
         items=[{key:doc[key] for key in ("id","kind","version","filename")}
-               for doc in resources_for_task(g.db,task)]
+               for doc in active_resources(g.db)]
         if employee():
             names=[doc["filename"].casefold() for doc in items]
             for doc,name in zip(items,names):
                 if names.count(name)>1:
                     doc["download_name"]=resource_download_name(doc)
-        return jsonify(items=items)
+        response=jsonify(items=items)
+        response.cache_control.no_store=True
+        return response
 
+    @app.get(prefix+"/resources.zip")
     @app.get(prefix+"/tasks/<ident>/resources.zip")
-    def mineral_resource_zip(ident):
-        task=lookup(ident)
-        docs=resources_for_task(g.db,task)
+    def mineral_resource_zip(ident=None):
+        lookup(ident) if ident else supplier()
+        docs=active_resources(g.db)
         require(docs,"尚未发布调查资料")
         buf=io.BytesIO()
+        used=set()
         with ZipFile(buf,"w",compression=ZIP_STORED) as dest:
             for doc in docs:
                 file=one(g.db,"select data from mineral_blob where sha=?",doc["sha"])
                 require(file and sha256(file["data"]).hexdigest()==doc["sha"],"调查资料校验失败，请联系管理员")
-                dest.writestr(doc["kind"]+"/"+re.split(r"[\\/]",doc["filename"])[-1],bytes(file["data"]))
+                name=re.split(r"[\\/]",doc["filename"])[-1]
+                path=doc["kind"]+"/"+name
+                if path.casefold() in used:
+                    path=doc["kind"]+"/"+resource_download_name(doc)
+                if path.casefold() in used:
+                    path=doc["kind"]+"/"+doc["id"]+"-"+name
+                require(path.casefold() not in used,"同类资料文件名冲突，请改为逐份下载")
+                used.add(path.casefold())
+                dest.writestr(path,bytes(file["data"]))
         with ZipFile(buf,"r") as package:
             require(len(package.infolist())==len(docs) and package.testzip() is None,
                     "调查资料打包失败，请改为逐份下载")
@@ -1138,13 +1255,19 @@ def register_minerals(app, employee, authorize_account):
             g.db.commit()
             refusal=begin_write()
             if refusal is not None: return refusal
-            task=lookup(ident)
-            _event(g.db,task,"下载整套调查资料","、".join(doc["kind"]+" "+doc["version"] for doc in docs),update_progress=False)
+            require(docs==active_resources(g.db),"资料版本已变更，请重新下载")
+            if ident:
+                task=lookup(ident)
+                _event(g.db,task,"下载整套调查资料","、".join(doc["kind"]+" "+doc["version"] for doc in docs),update_progress=False)
+            else:
+                audit(g.db,g.user["name"],"下载矿产调查资料包",{"supplier":supplier(),"files":[d["id"] for d in docs]})
         buf.seek(0)
         # Each request generates a new ZIP. A partial resume could splice two
-        # different archives together if the pinned resources changed in between.
-        return send_file(buf,mimetype="application/zip",as_attachment=True,
-                         download_name="矿产调查填报资料.zip",conditional=False)
+        # different archives together if the active resources changed in between.
+        response=send_file(buf,mimetype="application/zip",as_attachment=True,
+                           download_name="矿产调查填报资料.zip",conditional=False)
+        response.cache_control.no_store=True
+        return response
 
     @app.get(prefix+"/export.xlsx")
     def mineral_export():

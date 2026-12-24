@@ -88,7 +88,7 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertTrue(batch["batch_id"])
         self.assertEqual({r["batch_id"] for r in self.get("/tasks").get_json()["items"]},{batch["batch_id"]})
         self.assertEqual(self.get("/tasks?q=factory%20a").get_json()["items"][0]["factories"],["Factory A"])
-        self.assertEqual(self.get("/suppliers?by=factory&q=factory%20b").get_json()["items"][0]["factories"],["Factory A","Factory B"])
+        self.assertEqual(self.get("/suppliers?by=factory&q=factory%20b").get_json()["items"],[])
         self.assertEqual(self.get("/suppliers?by=factory&q=%25").get_json()["items"],[])
         self.get("/suppliers?by=factory&q=Factory",actor="T-MIN-A",code=403)
         foreign=issue("T-MIN-B",["Other"])["ids"][0]
@@ -366,7 +366,40 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertFalse(detail["can_submit"])
         self.post(path+"/decision",{"action":"submit"},actor=supplier,code=400)
 
-    def test_recent_history_and_exact_erp_source_are_separate(self):
+    def test_only_confirmed_survey_email_for_active_account(self):
+        from notification_worker import prepare
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into supplier_recovery_mailbox(supplier,email) values('T-MIN-A','legal@example.test')")
+            db.execute("insert into contact(supplier,email) values('T-MIN-B','other@example.test')")
+        hit=self.get("/suppliers?q=T-MIN-A").json["items"][0]
+        self.assertEqual(hit["emails"],[])
+        self.assertIn("legal@example.test",hit["mail_suggestions"])
+        entry={"code":"T-MIN-A","factories":["M"]}
+        payload={"title":"单次邮箱","suppliers":[entry]}
+        for email,confirmed in [("legal@example.test",False),("bad",True),("other@example.test",True)]:
+            entry["contact"]={"name":entry["code"],"email":email,"confirmed":confirmed}
+            self.post("/tasks",payload,code=400)
+        entry["contact"]={"name":entry["code"],"email":"verified@example.test","confirmed":True}
+        self.post("/tasks",payload,actor="min-read",code=403)
+        task=self.post("/tasks",payload)["ids"][0]
+        with closing(connect(self.database)) as db, db:
+            notice=one(db,"select * from notice where kind='矿产调查下发' and ref like ?",task+"@%")
+            self.assertEqual(prepare(db,notice,date.today())["recipient"],"verified@example.test")
+            self.assertIsNone(one(db,"select 1 from contact where supplier='T-MIN-A'"))
+            db.execute("update account set enabled=0 where supplier='T-MIN-A'")
+            self.assertIsNone(prepare(db,notice,date.today()))
+        self.assertIn("未找到启用",self.get("/suppliers?q=T-MIN-A").json["items"][0]["pending"])
+        self.post("/tasks",payload,code=400)
+
+    def test_review_filter_includes_open_disputes(self):
+        a,b,c=self.post("/tasks",{"title":"审核台账","suppliers":[{"code":"T-MIN-A","factories":["A","B","C"]}]})["ids"]
+        with closing(connect(self.database)) as db, db:
+            db.execute("update mineral_task set state='SUBMITTED' where id=?",(a,))
+            db.execute("update mineral_task set dispute_state='PENDING' where id=?",(b,))
+        for state in ("REVIEW","SUBMITTED"):
+            self.assertEqual({r["id"] for r in self.get("/tasks?state="+state).json["items"]},{a,b})
+
+    def test_no_survey_candidates_from_history_or_erp(self):
         from datetime import datetime,timedelta,timezone
         from erp_record_details import store_reference
         old=(datetime.now(timezone.utc)-timedelta(days=370)).isoformat()
@@ -381,7 +414,7 @@ class MineralWorkflowTests(DatabaseCase):
             store_reference(db,"sources",["T-MIN-P","T-MIN-A","model","brand"],source)
             store_reference(db,"manufacturers",["T-MIN-P","MC","123"],maker)
         result=self.get("/suppliers?by=factory&q=actual").get_json()["items"]
-        self.assertEqual([(r["code"],r["factories"],r["erp_factories"]) for r in result],[("T-MIN-A",[],["Actual Factory"])])
+        self.assertEqual(result,[])
         self.assertEqual(self.get("/suppliers?by=factory&q=model").get_json()["items"],[])
         with closing(connect(self.database)) as db, db:
             store_reference(db,"manufacturers",["T-MIN-P","MC","123"],{**maker,"model_id":"different"})
@@ -478,9 +511,46 @@ class MineralWorkflowTests(DatabaseCase):
         self.post("/resources/"+doc+"/retire",{"withdraw_current":True})
         self.assertFalse(self.get(path,actor="T-MIN-A").json["can_submit"])
         self.post(path+"/decision",{"action":"submit"},actor="T-MIN-A",code=400)
-        self.assertTrue(self.get(path+"/resources.zip",actor="T-MIN-A").data.startswith(b"PK"))
+        self.assertEqual(self.get(path+"/resources-index",actor="T-MIN-A").json["items"],[])
+        self.get(path+"/resources.zip",actor="T-MIN-A",code=400)
         self.reference("Replacement","Conformant")
         self.assertTrue(self.get(path,actor="T-MIN-A").json["can_submit"])
+
+    def test_supplier_live_download_uses_parallel_versions_and_rechecks_list(self):
+        old=self.reference("old","Conformant")["id"]
+        path=self.issue()
+        self.get(path+"/resources.zip",actor="T-MIN-A")
+        new=self.reference("new","Active")["id"]
+        url="/resources/activation"
+        self.post(url,{"active":True,"ids":[old]},actor="T-MIN-A",code=403)
+        self.post(url,{"active":True,"ids":[old]})
+        files=self.get("/resources-index",actor="T-MIN-B").json["items"]
+        self.assertEqual({i["id"] for i in files},{old,new})
+        for endpoint in (path+"/resources.zip","/resources.zip"):
+            reply=self.get(endpoint,actor="T-MIN-A")
+            self.assertTrue(reply.cache_control.no_store)
+            with ZipFile(io.BytesIO(reply.data)) as archive:
+                self.assertEqual(set(archive.namelist()),{"RMAP/list.xlsx","RMAP/RMAP-old-list.xlsx"})
+                self.assertEqual(archive.read("RMAP/list.xlsx"),b"Active")
+        self.post(url,{"active":False,"ids":[new]},code=400)
+        self.assertEqual(self.get(path+"/resources-index",actor="T-MIN-A").json["items"],files)
+        self.post(url,{"active":False,"ids":[new],"confirm_list":True})
+        self.assertEqual([r["id"] for r in self.get("/resources-index",actor="T-MIN-B").json["items"]],[old])
+        from mineral_survey import _ref
+        with closing(connect(self.database)) as db:
+            self.assertEqual(_ref(db),({"CID000001":"Conformant"},"old"))
+        self.post(url,{"active":False,"ids":[old,"missing"],"confirm_list":True},code=400)
+        self.assertEqual(len(self.get("/resources-index",actor="T-MIN-B").json["items"]),1)
+
+    def test_parallel_template_versions_are_checked_before_issuing(self):
+        with patch("mineral_survey.validate_template"):
+            ids=[self.post("/resources",{"kind":"CMRT","version":v,"keep_active":"1",
+                    "file":(io.BytesIO(v.encode()),"template.xlsx")},form=True)["id"] for v in ("V1","V2")]
+        docs=self.get("/resources").json
+        self.assertIn("V2 或 V1",docs["defaults"]["requirements"])
+        request={"title":"调查","suppliers":[{"code":"T-MIN-A","factories":["M"]}]}
+        self.post("/tasks",{**request,"template_ids":{"CMRT":ids[1]}},code=400)
+        self.post("/tasks",{**request,"template_ids":{"CMRT":ids[::-1]}})
 
     def test_invalid_resource_is_not_served_in_zip_or_individual_download(self):
         doc=self.reference("Q1","Conformant")["id"]
@@ -511,7 +581,7 @@ class MineralWorkflowTests(DatabaseCase):
             original=self.get(url,actor="T-MIN-A")
             self.assertIn("filename=template.xlsx",original.headers["Content-Disposition"])
 
-    def test_retire_via_authenticated_app_preserves_pinned_download(self):
+    def test_old_task_can_audit_original_but_always_downloads_current_set(self):
         old=self.reference("Q1","Conformant")["id"]
         path=self.issue()
         new=self.reference("Q2","Active")["id"]
@@ -521,7 +591,7 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertEqual(self.get("/files/"+old,actor="T-MIN-A").data,b"Conformant")
         self.get("/files/"+old,actor="T-MIN-B",code=404)
         files=self.get(path+"/resources-index",actor="T-MIN-A").json["items"]
-        self.assertEqual(files,[{"id":old,"kind":"RMAP","version":"Q1","filename":"list.xlsx"}])
+        self.assertEqual(files,[{"id":new,"kind":"RMAP","version":"Q2","filename":"list.xlsx"}])
         self.get(path+"/resources-index",actor="T-MIN-B",code=404)
         res=self.clients["T-MIN-A"].get(self.base+path+"/resources.zip",headers={"Range":"bytes=0-1"})
         self.assertEqual(res.status_code,200)
@@ -530,7 +600,7 @@ class MineralWorkflowTests(DatabaseCase):
         with ZipFile(io.BytesIO(res.data)) as archive:
             self.assertIsNone(archive.testzip())
             self.assertEqual(archive.namelist(),["RMAP/list.xlsx"])
-            self.assertEqual(archive.read("RMAP/list.xlsx"),b"Conformant")
+            self.assertEqual(archive.read("RMAP/list.xlsx"),b"Active")
 
     def test_legacy_return_and_concurrent_retry_are_scoped_to_one_round(self):
         s="T-MIN-A"
@@ -654,6 +724,43 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertEqual(self.get(path).json,initial)
         self.assertEqual(self.get("/suppliers?q=%25").get_json()["items"],[])
         self.assertEqual(self.get("/tasks?q=_").get_json()["total"],0)
+
+    def test_supplier_progress_and_correction_delete_preserve_submission(self):
+        actor="T-MIN-A"
+        self.reference("Q1","Conformant")
+        path="/tasks/"+self.post("/tasks",{"title":"复核","suppliers":[{"code":actor,"factories":["M"]}]})["ids"][0]
+        self.report(path,"EMRT")
+        original=self.unlisted_report(path)
+        with patch("mineral_survey.parse_report",return_value=[
+                {"cid":"CID000002","name":"Outside","status":"","metal":"Gold","country":"CN"},
+                {"cid":"CID000003","name":"Other","status":"","metal":"Tin","country":"CN"}]):
+            extra=self.post(path+"/upload",{"factory":"M","kind":"CMRT","mode":"append",
+                "file":(io.BytesIO(b"second"),"second.xlsx")},actor=actor,form=True)["id"]
+        listing=self.get("/tasks?state=PENDING&q=M",actor=actor).json
+        self.assertEqual(listing["state_counts"],{"all":1,"PENDING":1,"OPEN":1})
+        row,=listing["items"]
+        self.assertEqual(row["report_counts"],{"CMRT":2,"EMRT":1})
+        self.assertEqual(row["unlisted_count"],2)
+        self.assertNotIn("CID000",str(row))
+        self.assertNotIn("report_counts",self.get("/tasks").json["items"][0])
+        self.assertEqual(self.get("/tasks",actor="T-MIN-B").json["state_counts"]["all"],0)
+        self.post(path+"/remove-report",{"file_id":extra,"mode":"delete"},actor=actor)
+        self.assertEqual(self.get("/tasks",actor=actor).json["items"][0]["unlisted_count"],1)
+        self.save_plan(path,original,"已通知采购团队更换冶炼厂并在完成后提交新版报告。")
+        self.assertEqual(self.get("/tasks",actor=actor).json["items"][0]["unlisted_count"],0)
+        self.post(path+"/decision",{"action":"submit"},actor=actor)
+        detach={"file_id":original,"mode":"detach"}
+        self.post(path+"/remove-report",detach,actor=actor,code=400)
+        self.post(path+"/decision",{"action":"return","note":"请更换来源"})
+        self.post(path+"/remove-report",detach,actor="T-MIN-B",code=404)
+        self.post(path+"/remove-report",detach,actor=actor)
+        self.assertEqual(self.get("/files/"+original).data,b"unknown")
+        self.get("/files/"+original,actor=actor,code=404)
+        self.assertEqual(self.get(path,actor=actor).json["remaining"],1)
+        self.post(path+"/decision",{"action":"submit"},actor=actor,code=400)
+        self.report(path,"CMRT",b"revised")
+        self.post(path+"/decision",{"action":"submit"},actor=actor)
+        self.assertEqual(self.get(path+"/submission-history").json["total"],4)
 
     def test_review_and_export_keep_last_submission_until_correction_submitted(self):
         path=self.issue()
