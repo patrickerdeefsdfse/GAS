@@ -105,3 +105,27 @@ export function dueDays(date,today){
 }
 
 export function dateText(value){return value?String(value).slice(2,10):'—';}
+
+// The approved plan has its own deadline, independent of the original survey.
+export function surveyDue(task){
+  if((task.plan_tracking||task.plan_overdue||task.plan_confirmed)&&task.plan_due)return task.plan_due;
+  return task.state==='REMEDIATION'?(task.correction_due||task.due):task.due;
+}
+
+export function canEditSurvey(task){
+  return !task?.plan_confirmed&&!task?.resume_required&&['OPEN','REMEDIATION'].includes(task?.state);
+}
+
+export function canSubmitSurvey(task){
+  return canEditSurvey(task)&&task.can_submit&&!task.needs_plan&&!task.needs_correction_note&&!(task.remaining>0);
+}
+
+export function planNotice(task,today,w){
+  if(task.plan_confirmed)return w('已确认清零，待计划到期','Clearance confirmed. Awaiting the plan date.');
+  if(!task.plan_reminder)return '';
+  const days=dueDays(task.plan_due,today);
+  return w(task.plan_reminder,days===null?'Update the report for the removal plan.':
+    days===0?'Removal plan due today. Update the report.':
+    days<0?'Removal plan overdue by '+(-days)+' day(s). Update the report.':
+    'Removal plan due in '+days+' day(s). Update the report.');
+}

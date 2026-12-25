@@ -11,7 +11,10 @@ from openpyxl.utils import get_column_letter
 
 from core import one, require, rows
 from erp_catalog import literal_search
-from mineral_bom import MISSING, product_rows
+from bom_export_rows import member_counts
+from erp_item_profile import project_parents
+from erp_legacy_bom import PROJECT as LEGACY
+from mineral_bom import MISSING, product_members, product_rows
 from mineral_excel import export_rows
 from mineral_survey import KINDS, VERDICT_TEXT, _eval, _policy, _ref, _text, latest_submissions
 
@@ -39,14 +42,18 @@ def _records(db, reference, year=None, term="", *, product=None):
         join mineral_file f on f.task=l.id and f.factory=l.factory
         where f.submitted=1 and f.kind in ('CMRT','EMRT')"""
     args = [year] if year else []
-    if product:
-        query += """ and l.supplier in (select r.supplier from relation r join bom b on b.item=r.item
-                    where b.project=? and b.bom=? and r.active=1)"""
-        args.extend(product)
+    if product is not None:
+        if not product:
+            return
+        if len(product)<=400:
+            query += " and l.supplier in (" + ",".join("?" for _ in product) + ")"
+            args.extend(sorted(product))
     query += " order by l.supplier,l.factory,f.kind,f.created,f.id"
     group = None
     seen = set()
     for report in db.execute(query,args):
+        if product is not None and report["supplier"] not in product:
+            continue
         base = dict(report)
         entries = json.loads(base.pop("evaluated"))
         key = base["supplier"],base["factory"],base["kind"]
@@ -174,14 +181,31 @@ def register_mineral_statistics(app,staff):
         search=_text(request.args.get("q",""),"项目或 BOM",200)
         term=literal_search(search)
         exact=search.lower()
-        # A component identifies all its parent BOMs. Count every member of each parent.
-        items=rows(g.db,"""with matches as (
-            select distinct project,bom from bom where lower(project) like ? escape '!'
-            or lower(bom) like ? escape '!' or lower(item)=?
-        ) select b.project,b.bom,count(*) item_count from bom b join matches m
-          on b.project=m.project and b.bom=m.bom
-          group by b.project,b.bom order by case when lower(b.bom)=? then 0 else 1 end,
-          b.project,b.bom limit 50""",term,term,exact,exact)
+        parents = project_parents(g.db,LEGACY,"1=1")
+        named = [(p,b) for code,p,b in parents if code.lower()==exact]
+        # First use the parent key and the reverse item index. Applying lower()
+        # to every member of a multi-million-line BOM makes exact lookups time out.
+        codes=(search,search.upper(),exact)
+        direct=rows(g.db,"""select distinct project,bom from bom where project=?
+                             and bom in (?,?,?)""",LEGACY,*codes)
+        reverse=rows(g.db,"""select distinct project,bom from bom where item in (?,?,?)
+                              order by project,bom limit 50""",*codes)
+        matches=[]
+        for sign in ("<",">"):
+            matches.extend(rows(g.db,f"""select distinct project,bom from bom where project{sign}?
+                and (lower(project) like ? escape '!' or lower(bom) like ? escape '!' or lower(item)=?)
+                order by project,bom limit 50""",LEGACY,term,term,exact))
+        # Search each old ERP parent once, not once per component. A snapshot
+        # without current members is not an exportable BOM.
+        if not direct:
+            matches.extend(rows(g.db,"""select s.project,s.bom from erp_bom_snapshot s where s.project=?
+                and (lower(s.bom) like ? escape '!' or lower(s.project) like ? escape '!')
+                and exists(select 1 from bom b where b.project=s.project and b.bom=s.bom)
+                order by s.bom limit 50""",LEGACY,term,term))
+        options={(r["project"],r["bom"]) for r in direct+reverse+matches}
+        roots=list(dict.fromkeys([*sorted(named),*sorted(options,key=lambda k:(k[1].lower()!=exact,k))]))[:50]
+        counts = member_counts(g.db,roots,parents)
+        items = [dict(project=p,bom=b,item_count=counts[p,b]) for p,b in roots]
         known=not items and bool(one(g.db,"select code from item where code in (?,?) limit 1",search,search.upper()))
         return jsonify(items=items,item_only=known)
 
@@ -190,8 +214,16 @@ def register_mineral_statistics(app,staff):
         staff()
         project = _text(request.args.get("project",""),"项目",500)
         bom = _text(request.args.get("bom",""),"BOM",500)
-        records = _records(g.db,reference(),product=(project,bom))
-        result = product_rows(g.db,project,bom,records)
+        members = product_members(g.db,project,bom)
+        vendors = {r["supplier"] for r in members if r["choices"]==1}
+        records = _records(g.db,reference(),product=vendors)
+        result = product_rows(g.db,project,bom,records,members=members)
         for row in result:
             row["verdict_text"] = VERDICT_TEXT.get(row["verdict"],MISSING)
-        return _download(export_rows("产品冶炼厂清单",PRODUCT,result),"产品冶炼厂清单")
+        key = [("seq","展开序号"),("level","层级"),("parent","直接母件")]
+        columns = [*key,("bom","所属 BOM"),("item","物料编码"),("quantity","单层用量"),
+                   ("unit","单位"),("supplier","供应商编码"),("supplier_name","供应商名称"),
+                   ("brand","品牌"),("mpn","厂家型号"),("note","说明")]
+        detail = [*PRODUCT,*key,("member_bom","所属 BOM")]
+        return _download(export_rows("产品冶炼厂清单",detail,result,
+                                     extra=[("BOM 展开",columns,members)]),"产品冶炼厂清单")

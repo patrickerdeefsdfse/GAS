@@ -45,7 +45,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         reads++;
         const verified=state.verification_result.status==='STAMP_VERIFIED';
         return send({task_id:13,decision_token:'v'+reads,summary:'review-'+reads,can_approve:true,material_blockers:[],
-          screen:{status:verified?'ELIGIBLE':'MANUAL',reasons:verified?[]:['请核查机构原件'],
+          screen:{status:verified?'ELIGIBLE':'MANUAL',reasons:verified?[]:['请核查机构原件','需核对豁免','请核对送审归档'],
             unverified_count:verified?0:1,report_count:1},
           materials:[{material:'QA',name:'fixture',evidence:44,number:'QA-R1',engineer_reports:[{
             ...report,third_party:state.verification_result,differences:[],standard_alerts:[],missing_items:[],
@@ -94,6 +94,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await show('reviewer','task');
     await page.getByText(/需要人工复核/).first().waitFor();
     await page.getByText(/未验真 1 份/).first().waitFor();
+    assert.match(await page.locator('.cert-screen').innerText(),/请核查机构原件.*需核对豁免.*请核对送审归档/);
     await open.click();
     await scan.waitFor();
     assert.equal(opened,1);

@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 from communications import supplier_email_valid
-from core import one, require, rows
+from core import require, rows
 from erp_catalog import REFERENCE_CONTACTS, business_supplier_filter, literal_search
 
 
@@ -62,22 +62,34 @@ def validate_target(db, entry, supplier, contacts):
     """Bind an explicit reviewer confirmation to this company and this survey only."""
     contact=entry.get("contact")
     if contact is None:
-        return None
+        return []
     code=supplier["code"]
     require(isinstance(contact,dict) and contact.get("confirmed") is True and
             contact.get("name")==supplier["name"].strip(),f"{code} 请重新核实本次调查的供应商及邮箱")
-    email=contact.get("email")
-    require(isinstance(email,str) and 0<len(email)<=254 and supplier_email_valid(email),"请填写有效的调查收件邮箱")
-    require(not any(not c["enabled"] and email.lower()==c["email"].lower() for c in contacts),
-            "该联系邮箱已关闭邮件推送，请核实后再下发")
-    require(not other_supplier(db,code,email),"该邮箱已关联其他供应商，请重新核实")
-    return email
+    # Older clients post a single email. Overrides replace the defaults for this task only.
+    emails=contact.get("emails",[contact.get("email")])
+    require(not ("email" in contact and "emails" in contact) and isinstance(emails,list)
+            and 1<=len(emails)<=20,f"{code} 请指定 1 至 20 个调查收件邮箱")
+    confirmed={}
+    disabled={c["email"].lower() for c in contacts if not c["enabled"]}
+    for email in emails:
+        require(isinstance(email,str) and 0<len(email)<=254 and supplier_email_valid(email),
+                f"{code} 请填写有效的调查收件邮箱")
+        key=email.lower()
+        require(key not in disabled,f"{code} 该联系邮箱已关闭邮件推送，请核实后再下发")
+        confirmed.setdefault(key,email)
+    require(not other_supplier_addresses(db,code,confirmed),f"{code} 该邮箱已关联其他供应商，请重新核实")
+    return list(confirmed.values())
 
 
-def other_supplier(db, code, email):
-    return one(db,"""select 1 from (
+def other_supplier_addresses(db, code, emails):
+    """Recheck the full notice list in one lookup, including on every delivery attempt."""
+    keys={email.lower() for email in emails}
+    marks=",".join("?" for _ in keys)
+    return {r["address"] for r in rows(db,f"""select distinct lower(email) address from (
         select supplier,email from contact union all
         select supplier,email from supplier_role_contact union all
         select supplier,email from supplier_recovery_mailbox union all
-        select supplier,email from mineral_notice_target
-    ) addresses where supplier<>? and lower(email)=lower(?) limit 1""",code,email)
+        select supplier,email from mineral_notice_target union all
+        select t.supplier,a.email from mineral_notice_extra a join mineral_notice_target t on t.task=a.task
+    ) addresses where supplier<>? and lower(email) in ({marks})""",code,*keys)}

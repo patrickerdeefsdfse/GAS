@@ -3,7 +3,7 @@ import React,{useState} from 'react';
 import {api} from './domain';
 import {FlexibleTable} from './FlexibleTable';
 import {Panel,SupplierIdentity,useApp} from './ui';
-import {base,states,useQuery,useWords,dateText,dueDays,post,useOperation} from './mineralUi';
+import {base,states,useQuery,useWords,dateText,dueDays,post,useOperation,canSubmitSurvey,surveyDue,planNotice} from './mineralUi';
 import MineralAdmin,{Feedback} from './MineralAdmin';
 import MineralTask from './MineralTask';
 import MineralStatistics,{ProductExport} from './MineralStatistics';
@@ -74,7 +74,7 @@ function SupplierFilters({list,filters,apply}){
 
 function SurveyRows({list,supplier,today,open,submitted}){
   const w=useWords(),[chosen,setChosen]=useState([]),{busy,feedback,run}=useOperation();
-  const ready=(list.items||[]).filter(row=>!row.needs_plan&&row.can_submit&&['OPEN','REMEDIATION'].includes(row.state));
+  const ready=(list.items||[]).filter(canSubmitSurvey);
   const selected=ready.filter(row=>chosen.includes(row.id));
   const all=selected.length>0&&ready.length===selected.length;
   function send(rows){
@@ -100,26 +100,27 @@ function SurveyRows({list,supplier,today,open,submitted}){
       <th>{w('原厂','Manufacturer')}</th><th>{w('年度','Year')}</th><th>{w('状态','Status')}</th>
       {supplier&&<th>{w('报告','Reports')}</th>}<th>{w('截止日期','Due date')}</th><th>{w('整改完成时间','Planned completion date')}</th><th>{w('办理期限','Time remaining')}</th>{!supplier&&<th>最近整改说明</th>}<th data-keep="true">{w('操作','Action')}</th></tr></thead>
       <tbody>{(list.items||[]).map(row=>{
-        const due=row.plan_overdue?row.plan_due:row.state==='REMEDIATION'?(row.correction_due||row.due):row.due;
-        const days=dueDays(due,list.server_today||today);
-        const pending=['OPEN','REMEDIATION'].includes(row.state);
-        const names=row.factories||[],label=names.join(' / ')||'—',canSubmit=pending&&!row.needs_plan&&row.can_submit,selectable=ready.includes(row);
-        return <tr key={row.id} className={(pending&&days!==null&&days<0)||(row.plan_due&&row.plan_due<today)?'min-overdue':''}>
+        const days=dueDays(surveyDue(row),list.server_today||today);
+        const reminder=planNotice(row,list.server_today||today,w);
+        const pending=['OPEN','REMEDIATION'].includes(row.state)&&!row.plan_confirmed;
+        const names=row.factories||[],label=names.join(' / ')||'—',canSubmit=ready.includes(row),selectable=canSubmit;
+        return <tr key={row.id} className={pending&&days<0?'min-overdue':''}>
           {supplier&&<td data-keep="true"><input type="checkbox" aria-label={w('选择','Select')+' '+row.title+' · '+label}
             checked={!!selectable&&chosen.includes(row.id)} disabled={busy||!selectable}
             onChange={e=>setChosen(e.target.checked?[...chosen,row.id]:chosen.filter(id=>id!==row.id))}/></td>}
           {!supplier&&<td>{row.title}</td>}{!supplier&&<td><SupplierIdentity code={row.supplier} name={row.supplier_name}/></td>}
           <td><strong>{label}</strong>{names.length>1&&<small>{w('历史合并调查，需一并提交','Legacy survey. Submit all manufacturers together.')}</small>}</td>
           <td>{row.year}</td><td><span className={supplier?'min-state min-state-'+row.state:undefined}>
-            {supplier&&row.can_submit_with_note?w('待更新资料','Update required'):
-            supplier&&canSubmit?w('可提交','Ready to submit'):w(...(states[row.state]||[row.state,row.state]))}</span>
-            {pending&&(row.plan_overdue||supplier&&row.needs_plan)&&<span className="min-warning min-unlisted">
+            {supplier&&row.state==='OPEN'&&canSubmit?w('可提交','Ready to submit'):w(...(states[row.state]||[row.state,row.state]))}</span>
+            {reminder&&<span className="min-plan-notice">{reminder}</span>}
+            {pending&&!reminder&&(row.plan_overdue||supplier&&row.needs_plan)&&<span className="min-warning min-unlisted">
               {row.unlisted_count?w('待处理未收录冶炼厂 '+row.unlisted_count+' 家','Unlisted smelters to address: '+row.unlisted_count):
                 w('待处理未收录冶炼厂','Unlisted smelters to address')}</span>}</td>
           {supplier&&<td>{['CMRT','EMRT'].map(kind=><span key={kind} className={'min-report-count'+(kind==='CMRT'&&row.needs_plan?' min-incomplete':'')}>
             {kind} {row.report_counts?.[kind]||0}</span>)}</td>}
-          <td>{dateText(supplier?row.due:due)}</td><td>{row.plan_due?dateText(row.plan_due):'—'}</td>
-          <td>{!pending||days===null?'—':days<0?w('逾期 '+(-days)+' 天',(-days)+' days overdue'):w('剩余 '+days+' 天',days+' days left')}</td>
+          <td>{dateText(row.due)}</td><td>{row.plan_due?dateText(row.plan_due):'—'}</td>
+          <td>{!pending||days===null?'—':days<0?w('逾期 '+(-days)+' 天',(-days)+' days overdue'):
+            days===0?w('今天到期','Due today'):w('剩余 '+days+' 天',days+' days left')}</td>
           {!supplier&&<td className="min-ledger-note">{row.correction_note||'—'}</td>}
           <td data-keep="true"><div className="min-row-actions"><button type="button" disabled={busy} className={supplier&&pending&&!canSubmit?'':'link'}
             onClick={()=>open(row.id)}>{supplier&&pending?w('办理','Respond'):w('查看','View')}</button>
@@ -153,13 +154,13 @@ export default function MineralInvestigations(){
   }
   if(id)return <div className={supplier?'minerals min-supplier':'minerals'}><div className="actions min-task-nav"><button type="button" className="quiet" onClick={back}>{w('返回调查台账','Back to surveys')}</button></div>
     <MineralTask key={id} id={id} supplier={supplier} manage={manage} today={data.today}/></div>;
-  const flagged=supplier&&list?.items?.find(r=>r.needs_plan&&['OPEN','REMEDIATION'].includes(r.state));
+  const flagged=supplier&&list?.items?.find(r=>!r.plan_confirmed&&(r.needs_plan||r.plan_reminder)&&['OPEN','REMEDIATION'].includes(r.state));
   return <div className={supplier?'minerals min-supplier':'minerals'}>
     {supplier&&<header className="min-supplier-head"><div><h2>{w('我的矿产调查','My mineral surveys')}</h2>
       <span>{data.user.supplier&&data.user.supplier+' · '}{w('按原厂提交 CMRT / EMRT 报告','Submit CMRT and EMRT reports by manufacturer')}</span>
     </div><SurveyResources/></header>}
     {flagged&&<aside className="min-supplier-alert"><div><strong>{flagged.factories.join(' / ')}</strong>
-      <span>{w('请核对 CMRT 中未收录的冶炼厂，更新报告或填写移除计划。','Check unlisted smelters in the CMRT and update the report or provide a removal plan.')}</span></div>
+      <span>{planNotice(flagged,list.server_today||data.today,w)||w('请核对 CMRT 中未收录的冶炼厂，更新报告或填写移除计划。','Check unlisted smelters in the CMRT and update the report or provide a removal plan.')}</span></div>
       <button type="button" onClick={()=>setId(flagged.id)}>{w('去处理','Resolve')}</button></aside>}
     {!supplier&&<nav className="min-tabs" aria-label="调查工作区">{[['list','调查台账'],...(manage?[['new','发起调查'],['resources','模板与合规清单']]:[]),['statistics','冶炼厂统计'],['product','项目 / BOM 冶炼厂清单']].map(([k,v])=><button type="button" aria-current={tab===k?'page':undefined} key={k} onClick={()=>setTab(k)}>{v}</button>)}</nav>}
     {tab==='product'?<ProductExport/>:tab==='statistics'?<MineralStatistics/>:tab!=='list'?<MineralAdmin tab={tab} today={data.today} onIssued={()=>{setTab('list');refresh(n=>n+1);}}/>:

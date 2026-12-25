@@ -229,6 +229,7 @@ class MineralWorkflowTests(DatabaseCase):
         self.save_plan(path,cmrt,second,code=400)
 
     def test_plan_followup_and_resolved_report(self):
+        import mineral_mail
         self.reference("Q1","Conformant")
         supplier="T-MIN-A"
         path="/tasks/"+self.post("/tasks",{"title":"整改","suppliers":[{"code":supplier,"factories":["M"]}]})["ids"][0]
@@ -236,7 +237,9 @@ class MineralWorkflowTests(DatabaseCase):
         fid=self.unlisted_report(path)
         self.save_plan(path,fid,"已通知采购团队更换冶炼厂并在完成后提交新版报告。")
         self.post(path+"/decision",{"action":"submit"},actor=supplier)
-        self.post(path+"/decision",{"action":"approve"})
+        self.assertEqual(self.post(path+"/decision",{"action":"approve"})["state"],"REMEDIATION")
+        self.assertFalse(self.get(path,actor=supplier).json["can_submit"])
+        self.post(path+"/decision",{"action":"submit","note":"无变化"},actor=supplier,code=400)
         self.post(path+"/resume-plan",{},actor="T-MIN-B",code=404)
         self.post(path+"/resume-plan",{},actor=supplier)
         with closing(connect(self.database)) as db,db:
@@ -244,8 +247,17 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertTrue(self.get(path,actor=supplier).json["needs_plan"])
         self.assertFalse(self.get("/tasks",actor=supplier).json["items"][0]["can_submit"])
         self.report(path,"CMRT",b"new")
-        self.assertTrue(self.post(path+"/decision",{"action":"submit"},actor=supplier)["approved"])
+        self.assertFalse(self.post(path+"/decision",{"action":"submit"},actor=supplier)["approved"])
+        self.assertEqual(self.get(path).json["state"],"SUBMITTED")
+        self.assertEqual(self.post(path+"/decision",{"action":"approve"})["state"],"REMEDIATION")
         self.assertFalse(self.get(path,actor=supplier).json.get("can_resume_plan"))
+        self.assertTrue(self.get(path,actor=supplier).json["plan_confirmed"])
+        self.assertEqual(self.get("/tasks?state=PENDING",actor=supplier).json["total"],0)
+        self.post(path+"/remove-report",{"file_id":fid,"mode":"detach"},actor=supplier,code=400)
+        with closing(connect(self.database)) as db,db:
+            mineral_mail.generate_plans(db,date(2098,12,31))
+            self.assertEqual(one(db,"select state from mineral_task")["state"],"REMEDIATION")
+            mineral_mail.generate_plans(db,date(2099,1,1))
         self.assertEqual(self.get(path).json["state"],"COMPLETE")
 
     def test_expired_unlisted_plan_is_actionable_without_altering_approval_on_read(self):
@@ -260,8 +272,8 @@ class MineralWorkflowTests(DatabaseCase):
         def count(who=supplier):
             return self.clients[who].get("/api/overview?slim=1").json["mineral_pending_count"]
         with patch("mineral_survey._today",return_value=date(2099,1,1)):
-            self.assertEqual(count(),0)
-            self.assertEqual(self.get("/tasks?state=COMPLETE",actor=supplier).json["total"],1)
+            self.assertEqual(count(),1)
+            self.assertEqual(self.get("/tasks?state=COMPLETE",actor=supplier).json["total"],0)
         with patch("mineral_survey._today",return_value=date(2099,1,2)):
             self.assertEqual(count(),1)
             self.assertEqual(count("T-MIN-B"),0)
@@ -271,24 +283,26 @@ class MineralWorkflowTests(DatabaseCase):
                 self.assertEqual(row["state"],"REMEDIATION")
                 self.assertTrue(row["plan_overdue"])
                 self.assertFalse(row["can_submit"])
-                self.assertTrue(row["needs_plan"])
+                if user==supplier:
+                    self.assertTrue(row["needs_plan"])
             self.assertEqual(self.get("/tasks?state=PENDING",actor=supplier).json["total"],1)
             detail=self.get(path,actor=supplier).json
             self.assertEqual(detail["state"],"REMEDIATION")
-            self.assertTrue(detail["resume_required"])
-            self.assertEqual([r["id"] for r in detail["factories"][0]["reports"] if r.get("can_resume_plan")],[cmrt])
+            self.assertTrue(detail["plan_tracking"])
+            self.assertFalse(detail.get("resume_required"))
             with closing(connect(self.database)) as db:
-                self.assertEqual(one(db,"select state from mineral_task where id=?",detail["id"])["state"],"COMPLETE")
+                self.assertEqual(one(db,"select state from mineral_task where id=?",detail["id"])["state"],"REMEDIATION")
             self.post(path+"/resume-plan",{"file_id":emrt},actor=supplier,code=400)
             self.post(path+"/resume-plan",{"file_id":cmrt},actor=supplier)
             self.assertTrue(self.get(path,actor=supplier).json["needs_plan"])
             self.post(path+"/decision",{"action":"submit"},actor=supplier,code=400)
             self.report(path,"CMRT",b"revised report")
             row,=self.get("/tasks?state=PENDING",actor=supplier).json["items"]
-            self.assertFalse(row["plan_due"])
+            self.assertEqual(row["plan_due"],"2099-01-01")
             self.assertTrue(row["can_submit"])
             self.post(path+"/decision",{"action":"submit"},actor=supplier)
             self.assertEqual(count(),0)
+            self.assertEqual(self.post(path+"/decision",{"action":"approve"})["state"],"COMPLETE")
 
     def test_unlisted_correction_keeps_published_plan_until_resubmitted(self):
         supplier="T-MIN-A"
@@ -322,6 +336,106 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertFalse(self.get(path,actor=supplier).json["needs_plan"])
         self.post(path+"/decision",submit,actor=supplier)
         self.assertEqual(self.get(path).json["state"],"COMPLETE")
+
+    def test_return_specific_report_requires_that_report_to_change(self):
+        supplier="T-MIN-A"
+        self.reference("Q1","Conformant")
+        path=self.issue()
+        self.pair(path,"N")
+        self.report(path,"EMRT")
+        original=self.unlisted_report(path)
+        self.save_plan(path,original,"供应链团队将在三月底前更换该冶炼厂，完成替代原料验证并回传新版报告。")
+        self.post(path+"/decision",{"action":"submit"},actor=supplier)
+        correction={"action":"return","note":"请修正对应 CMRT 名称","file_id":"unknown"}
+        self.post(path+"/decision",correction,code=400)
+        self.post(path+"/decision",dict(correction,file_id=original))
+        detail=self.get(path,actor=supplier).json
+        self.assertEqual(detail["return_reason"],"")
+        reasons={r["id"]:r["return_reason"] for f in detail["factories"] for r in f["reports"] if r.get("return_reason")}
+        self.assertEqual(reasons,{original:correction["note"]})
+        self.report(path,"EMRT",b"unrelated")
+        self.assertFalse(self.get(path,actor=supplier).json["can_submit"])
+        self.post(path+"/decision",{"action":"submit","note":"仅改 EMRT"},actor=supplier,code=400)
+        self.post(path+"/remove-report",{"mode":"detach","file_id":original},actor=supplier)
+        self.assertEqual(self.get(path,actor=supplier).json["report_return_reason"],correction["note"])
+        self.report(path,"CMRT",b"fixed")
+        self.assertTrue(self.get(path,actor=supplier).json["can_submit"])
+        self.post(path+"/decision",{"action":"submit"},actor=supplier)
+        self.assertFalse(self.get(path,actor=supplier).json["report_return_reason"])
+
+    def test_plan_reschedule_and_partial_clearance_no_contact(self):
+        import mineral_mail
+        supplier="T-MIN-A"
+        plan="采购团队将在到期前更换该冶炼厂并完成验证。"
+        self.reference("Q1","Conformant")
+        ident=self.post("/tasks",{"title":"分批整改","suppliers":[{"code":supplier,"factories":["M"]}]})["ids"][0]
+        path="/tasks/"+ident
+        self.report(path,"EMRT")
+        first=self.unlisted_report(path)
+        with patch("mineral_survey.parse_report",return_value=[
+                {"cid":"CID000003","name":"Lab2","status":"","metal":"Gold","country":"CN"}]):
+            other=self.post(path+"/upload",{"factory":"M","kind":"CMRT","mode":"append",
+                "file":(io.BytesIO(b"unknown two"),"other.xlsx")},actor=supplier,form=True)["id"]
+        def save(file_id,day):
+            scope=next(r["unlisted_scope"] for r in self.get(path,actor=supplier).json["factories"][0]["reports"]
+                       if r["id"]==file_id)
+            self.post(path+"/removal-plan",{"file_id":file_id,"plan":plan,"plan_due":day,
+                     "unlisted_scope":scope},actor=supplier)
+        def approve():
+            self.post(path+"/decision",{"action":"submit"},actor=supplier)
+            return self.post(path+"/decision",{"action":"approve"})["state"]
+        save(first,"2099-01-08")
+        save(other,"2099-01-08")
+        self.assertEqual(approve(),"REMEDIATION")
+        with closing(connect(self.database)) as db,db:
+            mineral_mail.generate_plans(db,date(2099,1,1))
+            mineral_mail.generate_plans(db,date(2099,1,1))
+            notice=one(db,"select * from notice where kind=?",mineral_mail.PLAN_DUE)
+            self.assertEqual(notice["status"],"缺联系人")
+            self.assertTrue(mineral_mail.source(db,notice,date(2099,1,1)))
+            self.assertEqual(one(db,"select count(*) n from notice where kind=?",mineral_mail.PLAN_DUE)["n"],1)
+        detail=self.get(path,actor=supplier).json
+        self.assertIn("2099-01-08",detail["plan_reminder"])
+        self.assertEqual(self.get("/tasks?state=PENDING",actor=supplier).json["total"],1)
+        self.report(path,"CMRT",b"first clean")
+        save(other,"2099-01-15")
+        self.assertEqual(approve(),"REMEDIATION")
+        detail=self.get(path,actor=supplier).json
+        self.assertEqual(detail["plan_due"],"2099-01-15")
+        self.assertFalse(detail["plan_reminder"])
+        with closing(connect(self.database)) as db,db:
+            self.assertIsNone(mineral_mail.source(db,notice,date(2099,1,1)))
+            mineral_mail.generate_plans(db,date(2099,1,8))
+            self.assertEqual(one(db,"select count(*) n from notice where kind=?",mineral_mail.PLAN_DUE)["n"],2)
+        self.report(path,"CMRT",b"second clean","other.xlsx")
+        self.assertEqual(approve(),"REMEDIATION")
+        with closing(connect(self.database)) as db,db:
+            mineral_mail.generate_plans(db,date(2099,1,14))
+            self.assertEqual(one(db,"select state from mineral_task")["state"],"REMEDIATION")
+            mineral_mail.generate_plans(db,date(2099,1,15))
+            self.assertEqual(one(db,"select state from mineral_task")["state"],"COMPLETE")
+            self.assertEqual(one(db,"select count(*) n from notice where kind=?",mineral_mail.PLAN_DUE)["n"],2)
+
+    def test_current_list_clearance_requires_review_and_waits_for_due(self):
+        import mineral_mail
+        supplier="T-MIN-A"
+        self.reference("Q1","Conformant")
+        path="/tasks/"+self.post("/tasks",{"title":"清单重算","suppliers":[{"code":supplier,"factories":["M"]}]})["ids"][0]
+        self.report(path,"EMRT")
+        fid=self.unlisted_report(path)
+        self.save_plan(path,fid,"已通知采购团队更换冶炼厂并在完成后提交新版报告。")
+        self.post(path+"/decision",{"action":"submit"},actor=supplier)
+        self.assertEqual(self.post(path+"/decision",{"action":"approve"})["state"],"REMEDIATION")
+        with patch("mineral_survey.parse_reference",return_value=[
+                {"cid":cid,"status":"Conformant"} for cid in ("CID000001","CID000002")]):
+            self.reference("Q2","verified")
+        self.assertTrue(self.get(path,actor=supplier).json["can_submit"])
+        self.assertFalse(self.post(path+"/decision",{"action":"submit"},actor=supplier)["approved"])
+        self.assertEqual(self.post(path+"/decision",{"action":"approve"})["state"],"REMEDIATION")
+        with closing(connect(self.database)) as db,db:
+            mineral_mail.generate_plans(db,date(2099,1,1))
+            mineral_mail.generate_plans(db,date(2099,1,2))
+        self.assertEqual(self.get(path,actor=supplier).json["state"],"COMPLETE")
 
     def test_changed_unlisted_smelters_invalidate_only_the_relevant_plan(self):
         supplier="T-MIN-A"
@@ -390,6 +504,50 @@ class MineralWorkflowTests(DatabaseCase):
             self.assertIsNone(prepare(db,notice,date.today()))
         self.assertIn("未找到启用",self.get("/suppliers?q=T-MIN-A").json["items"][0]["pending"])
         self.post("/tasks",payload,code=400)
+
+    def test_issue_with_multiple_confirmed_addresses_and_per_recipient_live_checks(self):
+        from notification_worker import prepare
+        from mineral_mail import notify_task, DUE
+        addresses=[f"qa{n}@example.test" for n in range(5)]
+        def payload(emails,code="T-MIN-A"):
+            return {"title":"多个收件人","suppliers":[{"code":code,"factories":["M","N"],
+                    "contact":{"name":code,"confirmed":True,"emails":emails}}]}
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into contact(supplier,email) values('T-MIN-B','other@example.test')")
+        for bad in ([],addresses+["other@example.test"],addresses+["bad"],addresses+[None],addresses*5):
+            self.post("/tasks",payload(bad),code=400)
+        ids=self.post("/tasks",payload(addresses+[addresses[0].upper()]))["ids"]
+        self.post("/tasks",payload([addresses[-1]],"T-MIN-B"),code=400)
+        with closing(connect(self.database)) as db, db:
+            for task in ids:
+                messages=list(db.execute("select * from notice where kind='矿产调查下发' and ref like ?",(task+"@%",)))
+                self.assertEqual(len(messages),5)
+                self.assertEqual({prepare(db,dict(m),date.today())["recipient"] for m in messages},set(addresses))
+            self.assertIsNone(one(db,"select 1 from contact where supplier='T-MIN-A'"))
+            db.execute("insert into contact(supplier,email) values('T-MIN-B',?)",(addresses[-1],))
+            db.execute("insert into contact(supplier,email) values('T-MIN-A',?)",(addresses[-2],))
+            db.execute("""insert into contact_preference(contact_id,gender,remark,mail_enabled)
+                           select id,'','',0 from contact where supplier='T-MIN-A'""")
+            notify_task(db,DUE,ids[0],"test","T-MIN-A")
+            recipients={m["recipient"] for m in db.execute("select recipient from notice where kind=?",(DUE,))}
+            self.assertEqual(recipients,set(addresses[:3]))
+            for m in messages:
+                self.assertEqual(prepare(db,dict(m),date.today()) is not None,m["recipient"] in recipients)
+
+    def test_missing_account_does_not_hide_iqc_candidates_or_allow_dispatch(self):
+        from mineral_iqc import _today
+        day=_today().isoformat()
+        with closing(connect(self.database)) as db, db:
+            db.execute("update account set enabled=0 where supplier='T-MIN-A'")
+            for i in range(37):
+                db.execute("insert into mineral_iqc_candidate values(?,'T-MIN-A','T-MIN-A',?,'code',?)",
+                           (day,f"Factory {i}",day))
+        item=self.get("/suppliers?by=factory&q=Factory%200").json["items"][0]
+        self.assertIn("未找到启用",item["pending"])
+        self.assertEqual(len(item["iqc_factories"]),37)
+        self.assertNotIn("emails",item)
+        self.post("/tasks",{"title":"待核实","suppliers":[{"code":"T-MIN-A","factories":["Factory 0"],
+                  "contact":{"name":"T-MIN-A","confirmed":True,"emails":["qa@example.test"]}}]},code=400)
 
     def test_review_filter_includes_open_disputes(self):
         a,b,c=self.post("/tasks",{"title":"审核台账","suppliers":[{"code":"T-MIN-A","factories":["A","B","C"]}]})["ids"]

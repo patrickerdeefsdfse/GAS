@@ -41,7 +41,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       }
       if(p==='/api/tasks/certification-reviews')return send({reviews:{10:{task_id:10,decision_token:'qa',
         can_approve:!blockers.length,material_blockers:blockers,
-        screen:{status:'MANUAL',reasons:['请核查报告原件'],unverified_count:1,report_count:1},summary:'审核摘要'.repeat(15)}}});
+        screen:{status:'MANUAL',reasons:['请核查报告原件','需核对豁免','请核对送审归档'],unverified_count:1,report_count:1},summary:'审核摘要'.repeat(15)}}});
       errors.push(p);
       return route.abort();
     });
@@ -64,6 +64,9 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     // the previous decision token permanently marked as out of date.
     await page.getByRole('button',{name:'重新读取分析'}).click();
     await page.getByText('需要人工复核').waitFor();
+    const compact=await page.locator('.cert-screen').innerText();
+    assert.match(compact,/请核查报告原件.*需核对豁免.*共 3 项/);
+    assert.doesNotMatch(compact,/请核对送审归档/);
     assert.ok(await buttons.nth(0).isEnabled());
     for(const width of [1536,1024,768,390,320]){
       await page.setViewportSize({width,height:850});

@@ -237,6 +237,32 @@ class MaterialAutoTests(WorkbenchCase):
         self.prepare(verified=False)
         self.assert_manual()
 
+    def test_issuer_hold_gives_specific_safe_reason_without_changing_decision(self):
+        self.prepare(verified=False)
+        with closing(connect(self.database)) as db,db:
+            def check(detail):
+                result=review_material(db,MATERIAL)
+                self.assertEqual(result["status"],"MANUAL")
+                self.assertIn("RoHS 尚未与机构原件核验一致",result["reasons"][0])
+                self.assertIn(detail,result["reasons"][0])
+                self.assertNotIn("private",str(result))
+            for state,outcome,detail in (("QUEUED",None,"已排队"),("RUNNING",None,"验真中"),
+                                         ("QUEUED","UNAVAILABLE","自动重试")):
+                db.execute("update supplier_issuer_job set state=?,outcome=?,message='private'",(state,outcome))
+                check(detail)
+            db.execute("update supplier_issuer_job set state='COMPLETE'")
+            for attempt,(status,detail) in enumerate((("NO_CODE","未识别到二维码"),("MANUAL","人工核对"),
+                                                      ("UNAVAILABLE","重试扫码")),1):
+                db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,
+                          issuer,checked_at,actor,link_digest) select id,sha,?,?,'private','test','2026-12-20',
+                          'fixture','' from evidence where id=?""",(attempt,status,self.report))
+                check(detail)
+            db.execute("""insert into evidence_pdf_comparison(evidence_id,sha,version,status,official_sha,
+                       reference,details,actor,created_at) select id,sha,1,'DIFFERENT',sha,'private',
+                       '{"summary":"private"}','review','2026-12-20' from evidence where id=?""",(self.report,))
+            check("存在差异")
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+
     def test_msds_range_requires_human(self):
         self.prepare(content="90% - 100%")
         self.assert_manual()

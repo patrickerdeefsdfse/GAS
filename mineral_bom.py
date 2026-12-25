@@ -2,7 +2,8 @@
 from collections import defaultdict
 import json
 
-from core import require, rows
+from bom_export_rows import export_rows
+from core import one, require
 from mineral_manufacturers import _field
 
 
@@ -10,41 +11,47 @@ MISSING = "未获取"
 REPORT_FIELDS = ("kind", "cid", "metal", "name", "status", "verdict")
 
 
-def _sources(db, project, bom):
-    # bom_source fixes only the supplier. Multiple active models from that
-    # supplier are still ambiguous. A stale selection cannot pick a replacement.
-    items = rows(db, """
-        with available as (
-            select r.item,r.supplier,r.brand,r.mpn,m.name
+def _batches(items):
+    codes = sorted({r["item"] for r in items})
+    for start in range(0,len(codes),400):
+        group = codes[start:start+400]
+        yield ",".join("?" for _ in group), group
+
+
+def product_members(db, project, bom):
+    require(one(db,"select 1 from bom where project=? and bom=? limit 1",project,bom), "项目或 BOM 无物料")
+    items = export_rows(db,project=project,bom=bom,scope="all")[1:]
+    models = defaultdict(list)
+    for marks, group in _batches(items):
+        for row in db.execute(f"""select r.item,r.supplier,r.brand,r.mpn,m.name
               from relation r join supplier_master m on m.code=r.supplier
-             where r.active=1 and m.active=1
-        )
-        select b.item,s.supplier selected,count(a.item) choices,count(distinct a.supplier) vendors,
-               min(a.supplier) supplier,min(a.name) supplier_name,min(a.brand) brand,min(a.mpn) mpn
-          from bom b left join bom_source s on s.project=b.project and s.bom=b.bom and s.item=b.item
-          left join available a on a.item=b.item and (s.supplier is null or a.supplier=s.supplier)
-         where b.project=? and b.bom=? group by b.item,s.supplier order by b.item""", project, bom)
-    require(items, "项目或 BOM 无物料")
-    for item in items:
-        if item["vendors"] != 1:
-            item.update(supplier=item["selected"],supplier_name=None)
-        if item["choices"] != 1:
-            item.update(brand=None,mpn=None)
+             where r.active=1 and m.active=1 and r.item in ({marks})""",group):
+            models[row["item"]].append(row)
+    for seq,item in enumerate(items,1):
+        selected = item["selected_supplier"]
+        options = [r for r in models[item["item"]] if not selected or selected==r["supplier"]]
+        unique = len({r["supplier"] for r in options}) == 1
+        item.update(seq=seq, choices=len(options), supplier=options[0]["supplier"] if unique else selected,
+                    supplier_name=options[0]["name"] if unique else None,
+                    brand=options[0]["brand"] if len(options)==1 else None,
+                    mpn=options[0]["mpn"] if len(options)==1 else None)
+        if len(options)!=1:
+            issue = "供货来源不唯一" if options else "未匹配到有效供货来源"
+            item["note"] = (item["note"]+" "+issue).strip()
     return items
 
 
-def _references(db, project, bom):
-    """Read the BOM's reference records in one query, including legacy model IDs."""
+def _references(db, items):
     sources, makers = defaultdict(list), defaultdict(list)
-    sql = f"""select e.kind,e.payload from erp_reference e
-              join bom b on b.item={_field(db,"e","item")}
-              where b.project=? and b.bom=? and e.kind in ('sources','manufacturers')"""
-    for row in db.execute(sql, (project,bom)):
-        ref = json.loads(row["payload"])
-        if row["kind"] == "sources":
-            sources[tuple(ref.get(k) for k in ("item","supplier","mpn","brand"))].append(ref)
-        else:
-            makers[ref.get("item"),ref.get("manufacturer_code")].append(ref)
+    for marks, group in _batches(items):
+        sql = f"""select e.kind,e.payload from erp_reference e
+                  where e.kind in ('sources','manufacturers') and {_field(db,"e","item")} in ({marks})"""
+        for row in db.execute(sql,group):
+            ref = json.loads(row["payload"])
+            if row["kind"] == "sources":
+                sources[tuple(ref.get(k) for k in ("item","supplier","mpn","brand"))].append(ref)
+            else:
+                makers[ref.get("item"),ref.get("manufacturer_code")].append(ref)
     return sources, makers
 
 
@@ -77,10 +84,10 @@ def _factory_names(item, sources, makers):
     return name, aliases
 
 
-def product_rows(db, project, bom, records):
+def product_rows(db, project, bom, records, *, members=None):
     """Return only exact supplier/factory matches. Never lose a BOM member."""
-    items = _sources(db,project,bom)
-    sources, makers = _references(db,project,bom)
+    items = members if members is not None else product_members(db,project,bom)
+    sources, makers = _references(db,items)
     declarations = defaultdict(list)
     for record in records:
         factory = (record.get("factory") or "").strip()
@@ -91,6 +98,8 @@ def product_rows(db, project, bom, records):
         base = dict(project=project,bom=bom,item=item["item"],supplier=item["supplier"] or MISSING,
                     supplier_name=item["supplier_name"] or MISSING,brand=item["brand"] or MISSING,
                     mpn=item["mpn"] or MISSING)
+        if members is not None:
+            base.update(seq=item["seq"],level=item["level"],parent=item["parent"],member_bom=item["bom"])
         name, aliases = _factory_names(item,sources,makers) if item["choices"] == 1 else ("",set())
         matches = [f for f in aliases if (item["supplier"],f) in declarations]
         if len(matches) != 1:

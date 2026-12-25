@@ -88,6 +88,31 @@ def export_rows(db, item="", *, project="", bom="", scope="formal"):
     else:
         roots = [(LEGACY, item), *sorted(named[item])]
 
+    output = []
+    for row in _walk(db, roots, scope, named, dict.fromkeys(roots,item)):
+        output.append(row)
+        require(len(output)<1048576, "展开后超过 Excel 工作表行数上限，请按子件分别导出")
+    require(output or not project, "当前数据范围内没有该项目的 BOM 成员")
+    return output or [dict(_row(item, ("", "")), parent="", level=0)]
+
+
+def member_counts(db, roots, parents):
+    """Count exact engineering lines without exporting 50 independent trees."""
+    named, items = defaultdict(list), {}
+    counts = dict.fromkeys(roots,0)
+    for code,p,b in parents:
+        named[code].append((p,b))
+        items[p,b] = code
+    for row in _walk(db, roots, "all", named, items):
+        if not row["level"]:
+            key = (row["project"],row["bom"])
+        else:
+            counts[key] += 1
+            require(counts[key]<1048575,"展开后超过 Excel 工作表行数上限，请按子件分别查询")
+    return counts
+
+
+def _walk(db, roots, scope, named, items):
     def children(p, code):
         if p == LEGACY:
             return [(LEGACY, code)]
@@ -103,14 +128,14 @@ def export_rows(db, item="", *, project="", bom="", scope="formal"):
                 pending.update(children(key[0], line["item"]))
         pending.difference_update(graph)
 
-    output = []
     for root in roots:
         if not graph[root]:
             continue
+        item = root[1] if root[0] == LEGACY else items.get(root, "")
         header = _row(item, root)
         if not item:
             header["note"] = "未提供母件料号"
-        output.append(dict(header, parent="", level=0))
+        yield dict(header, parent="", level=0)
         # Path-local cycle detection preserves the same part in unrelated
         # branches. Iterators avoid a recursion limit on deep product trees.
         active = {item}
@@ -123,8 +148,6 @@ def export_rows(db, item="", *, project="", bom="", scope="formal"):
                 active.remove(parent)
                 continue
             row = dict(line, parent=parent, level=len(stack))
-            output.append(row)
-            require(len(output) < 1048576, "展开后超过 Excel 工作表行数上限，请按子件分别导出")
             code = row["item"]
             branches = [k for k in children(root[0], code) if graph[k]]
             if code in active:
@@ -134,5 +157,4 @@ def export_rows(db, item="", *, project="", bom="", scope="formal"):
                     row["note"] = (row["note"] + " 存在多个关联 BOM，已分别列出").strip()
                 active.add(code)
                 stack.append((code, (entry for k in branches for entry in graph[k])))
-    require(output or not project, "当前数据范围内没有该项目的 BOM 成员")
-    return output or [dict(_row(item, ("", "")), parent="", level=0)]
+            yield row

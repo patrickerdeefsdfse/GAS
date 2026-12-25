@@ -181,11 +181,37 @@ def _msds(db,m,report,composition,*,cache_only,release_preview=False):
                 "MSDS 含量为区间、单位不明或与申报占比不一致")
 
 
+def _verification_hold(db,report,auth):
+    """Only display vetted status text, never issuer messages, URLs or reviewer notes."""
+    base = "RoHS 尚未与机构原件核验一致"
+    status = auth["status"]
+    if status=="NOT_CHECKED":
+        job = one(db, """select j.state,j.outcome from supplier_issuer_target t
+                      join supplier_issuer_job j on j.supplier=t.supplier and j.sha=t.sha
+                      where t.evidence_id=? and t.sha=?""", report["id"],report["sha"])
+        if job and job["state"] in ("QUEUED","RUNNING"):
+            status = "RETRY" if job["state"]=="QUEUED" and job["outcome"] else job["state"]
+    elif status=="UNVERIFIABLE" and not auth.get("manual_version") and not auth.get("comparison_version"):
+        lookup = one(db, """select status from evidence_issuer_lookup where evidence_id=? and sha=?
+                         order by attempt desc limit 1""",report["id"],report["sha"])
+        if lookup:
+            status = lookup["status"]
+    detail = {
+        "QUEUED":"扫码验真已排队", "RUNNING":"扫码验真中", "RETRY":"等待自动重试",
+        "NOT_CHECKED":"尚无核验记录，请核对原件", "NO_CODE":"未识别到二维码，请通过机构官网核验",
+        "UNSUPPORTED":"暂不支持该机构自动核验，请人工核对", "MULTIPLE":"发现多个查询码，请人工确认归属",
+        "MANUAL":"需人工核对机构记录", "UNAVAILABLE":"暂未取得机构原件，请重试扫码或人工核验",
+        "UNVERIFIABLE":"未取得可核对的机构原件", "DIFFERENT":"与机构记录存在差异，请人工复核",
+        "ISSUER_MATCH":"回执一致，仍需比对机构原件", "AWAITING_COMPARISON":"已取得机构原件，待完成比对",
+    }.get(status)
+    return base+"，"+detail if detail else base
+
+
 def _test(db,m,report,*,cache_only,release_preview=False):
     result = review_report(db,report,date.today().isoformat())
     auth = result["third_party"]
-    require(auth["status"] in ("IDENTICAL","STAMP_VERIFIED") and not auth["pending"] and not auth["blocking"],
-            "RoHS 尚未与机构原件核验一致")
+    if auth["status"] not in ("IDENTICAL","STAMP_VERIFIED") or auth["pending"] or auth["blocking"]:
+        raise Problem(_verification_hold(db,report,auth))
     original = _sources(db,[report["id"]])[report["id"]]
     require(not original["claimed"],"涉及豁免条款，须人工核实")
     require(result["has_reading"] and not result["differences"] and not result["missing_items"]

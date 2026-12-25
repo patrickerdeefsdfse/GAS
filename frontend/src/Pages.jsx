@@ -1,3 +1,4 @@
+import {ManualBatch} from './ErpReadiness';
 import {useCatalog,CatalogControls,CatalogTable} from './Catalog';
 import SupplierContactDirectory from './SupplierContactDirectory';
 import EmployeeDownloads from './EmployeeDownloads';
@@ -505,6 +506,7 @@ function DeliveryPage() {
   return <>
     <ProductLookup selectedBom={selectionKey} disabled={busy} selectBom={key=>{setBom(key);sourcesRef.current?.focus();}}/>
     <ManualIssue/>
+    <ManualBatch/>
     <Actions names={['evaluate','template']}/>
     <div ref={sourcesRef} tabIndex={-1} className="workspace-detail" aria-label="项目与供货来源"><Panel title="项目与供货来源">
       <div className="toolbar">

@@ -86,12 +86,14 @@ function ModelSummary({review,outdated,markOutdated,reloadChanged,compact=false}
     <strong>审核资料已更新</strong><span>重新读取后可办理本轮审核。</span>
     <Btn link onClick={reloadChanged}>重新读取分析</Btn>
   </span>;
+  const reasons=review.screen?.reasons||[];
   if(hold){
     const blockers=Array.isArray(review.material_blockers)?review.material_blockers:[];
     return <span className="cert-analysis">
       <strong className="cert-blocker">{hold}</strong>
       {(compact?blockers.slice(0,1):blockers).map((reason,i)=><span key={i}>{reason}</span>)}
       {compact&&blockers.length>1&&<small>共 {blockers.length} 项待处理，请查看资料。</small>}
+      {!compact&&reasons.length>0&&<small>自动审核待核对项 · {reasons.join(' · ')}</small>}
       {!compact&&<Btn link onClick={reloadChanged}>重新核对审核状态</Btn>}
     </span>;
   }
@@ -104,7 +106,8 @@ function ModelSummary({review,outdated,markOutdated,reloadChanged,compact=false}
         {review.screen.status==='ELIGIBLE'?'符合自动审核条件':'需要人工复核'}
       </strong>
       {review.screen.unverified_count>0&&<small>未验真 {review.screen.unverified_count} 份</small>}
-      {review.screen.reasons?.length>0&&<small>{review.screen.reasons.slice(0,2).join(' · ')}</small>}
+      {reasons.length>0&&<small>{(compact?reasons.slice(0,2):reasons).join(' · ')}</small>}
+      {compact&&reasons.length>2&&<small>共 {reasons.length} 项，请查看资料了解全部原因。</small>}
     </span>}
     {current?.text?<><strong>AI 审核摘要</strong><span>{current.text}</span>
       {finding&&!current.text.includes(finding)&&<span className="cert-blocker">审核提示 · {finding}</span>}</>:

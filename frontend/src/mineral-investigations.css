@@ -120,3 +120,26 @@
   border-left:4px solid #c44925; border-radius:5px; color:#902b16; overflow-wrap:anywhere }
 .min-correction-card p { margin:5px 0 0; white-space:pre-wrap }
 .min-plan-report input[type="date"] { display:block; margin:6px 0 12px; max-width:100% }
+.minerals .min-task-nav,.minerals .min-review-panel,.minerals .min-task-panel,.min-task-panel .min-decision {margin:0}
+.min-review-panel .min-decision {margin:.55rem 0 0}
+.min-review-panel .min-task-info {gap:.25rem 1.2rem;overflow-wrap:anywhere}
+.min-review-panel .min-task-info .supplier-identity {display:inline-flex;gap:.4rem;flex-wrap:wrap;font-weight:650}
+.min-review-panel .min-task-info :is(strong,span) {font-size:inherit;color:inherit}
+.min-review-panel .min-task-info .min-warning {color:#982319}
+.min-review-panel .min-review-actions,.min-review-actions label,.min-report-toolbar,.min-factory-head,.min-response-meta {
+  display:flex;align-items:center;flex-wrap:wrap;gap:.5rem .85rem;min-width:0
+}
+.min-review-panel .min-review-actions {margin:.55rem 0 0}
+.min-review-actions label {flex-wrap:nowrap;gap:.5rem;white-space:nowrap;max-width:100%;margin:0}
+.min-review-actions select {min-width:0;width:auto;max-width:min(34rem,53vw);text-overflow:ellipsis}
+.min-review-actions button {white-space:nowrap}
+.min-report-toolbar .panel-title {margin:0}
+.min-report-toolbar>:last-child:not(:first-child):is(button,a),.min-factory-head small {margin-left:auto}
+.min-response-meta {margin:.4rem 0;color:var(--muted);font-size:var(--font-meta);overflow-wrap:anywhere}
+.min-correction-card.min-plan-tracking {background:#fff8eb;color:#754605;border-color:#bd821d}
+.min-surveys .min-plan-notice {display:block;white-space:normal;overflow-wrap:anywhere;margin-top:.3rem;color:#754605;font-size:.92em}
+.min-slot-title .min-return-tag,.min-supplier .min-slot-title .min-return-tag {color:#982319;background:#fff0ee;border-radius:1rem;padding:.15rem .6rem;font-size:.9em}
+.min-return-reason {color:#912c19;background:#fff1ed;padding:.55rem .8rem;margin:.5rem 0 0;border-radius:.45rem;overflow-wrap:anywhere;white-space:pre-wrap}
+.min-supplier .min-factory .min-slot article.min-return-file {border-color:#e8b6a8}
+.min-supplier .min-factory .min-slot .min-document a {overflow-wrap:anywhere}
+.min-supplier .min-factory>.hint {margin:.2rem 0}

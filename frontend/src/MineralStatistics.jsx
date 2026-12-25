@@ -13,16 +13,16 @@ export function ProductExport(){
   const {data,error}=useQuery(search?'/boms?'+query({q:search}):'',revision);
   return <Panel title="按项目或 BOM 导出产品冶炼厂清单"><div className="min-product-export">
     <form className="min-filters" onSubmit={e=>{e.preventDefault();setSearch(term.trim());reload(v=>v+1);}}>
-      <label>项目或 BOM<input type="search" value={term} maxLength={200} placeholder="项目、BOM 编号或完整子件料号"
+      <label>项目或 BOM<input type="search" value={term} maxLength={200} placeholder="项目、BOM 编号或完整母件、子件料号"
         onChange={e=>{setTerm(e.target.value);setSearch('');}}/></label>
       <button disabled={!term.trim()} type="submit">查找 BOM</button>
     </form>
-    <p className="hint">选择项目与 BOM 组合导出产品清单。来源无法确认或缺少报告时，清单会标记「未获取」。</p>
+    <p className="hint">物料行数含各级子件，同一物料在不同分支分别计数。导出后请按「BOM 展开」核对行数，按展开序号查看对应的冶炼厂。来源不明或缺少报告时标记「未获取」。</p>
     {search&&(error?<p role="alert">{error}</p>:!data?<p role="status">正在查询 BOM…</p>:!data.items.length?
-      <p role="status">{data.item_only?'已找到该物料，但当前没有关联 BOM。请联系 ERP 同事核对母件编号及 BOM 同步进度。':'未找到匹配的项目、BOM 或子件，请检查编号或 ERP 同步情况。'}</p>:<>
+      <p role="status">{data.item_only?'已找到该物料，但当前没有关联 BOM。已核对母件、项目母件映射和子件。请核对 ERP 组织、BOM 版本及同步记录。':'未找到匹配的项目、BOM 或子件，请检查编号或 ERP 同步情况。'}</p>:<>
         {data.items.length>=50&&<p className="hint">只显示前 50 条结果，可补充编号以缩小范围。</p>}
         <div className="min-scroll"><FlexibleTable tableId="mineral-product-boms">
-          <thead><tr><th>项目</th><th>BOM</th><th>物料数</th><th data-keep="true">操作</th></tr></thead>
+          <thead><tr><th>项目</th><th>BOM</th><th>展开物料行数</th><th data-keep="true">操作</th></tr></thead>
           <tbody>{data.items.map(({project,bom,item_count})=><tr key={JSON.stringify([project,bom])}>
             <td>{project}</td><td>{bom}</td><td>{item_count}</td>
             <td data-keep="true"><a download href={base+'/product.xlsx?'+query({project,bom})}>导出产品清单</a></td>

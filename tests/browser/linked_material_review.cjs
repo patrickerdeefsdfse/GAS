@@ -39,7 +39,8 @@ const errors=[],posts=[];
       if(p==='/api/tasks/100')return reply({task,review_stage:{round_token:'parent-round'},evidence_source:source,links:[{...row,state}]});
       if(p==='/api/tasks/100/certification-review')return reply({task_id:100,materials:[],decision_token:'qa-'+state,
         can_approve:state==='PUBLISHED',material_blockers:state==='PUBLISHED'?[]:[blocked],
-        summary:'建议通过',screen:{status:'ELIGIBLE'}});
+        summary:'建议通过',screen:state==='PUBLISHED'?{status:'ELIGIBLE'}:
+          {status:'MANUAL',reasons:['关联待核对','需核对豁免','请核对送审归档']}});
       if(p==='/api/reviews/ai-brief')return reply({status:'unavailable'});
       if(p==='/api/material'&&url.searchParams.get('material')===current.id)return reply({
         material,review_stage,review_token:'material-snapshot',items:[{item:task.item}],reports:[{id:88,revision:2,kind:'TEST'}]});
@@ -72,6 +73,7 @@ const errors=[],posts=[];
     await load({},'certification_snapshot');assert.equal(await actions.getByRole('button').count(),1);
     await load();
     await parent.getByText(blocked).waitFor();
+    await parent.getByText(/自动审核待核对项.*请核对送审归档/).waitFor();
     assert.ok(await btn(parent,'通过').isDisabled());
     assert.ok(await btn(parent,'驳回').isEnabled());
     assert.doesNotMatch(await parent.innerText(),/建议通过|符合自动审核条件/);

@@ -17,6 +17,7 @@ from erp_catalog import business_supplier_filter, literal_search
 from mineral_excel import parse_report, parse_reference, parse_supplier_codes, export_rows, validate_template, validate_guide
 from mineral_recipients import add_addresses, add_candidates, search_factories, validate_target
 from mineral_iqc import iqc_status
+import mineral_followup as followup
 from mineral_resources import (iqc_recipients, preview, read_mineral_upload, register_mineral_resources,
                                active_resources, current_list_id, resource_visible_to_supplier)
 
@@ -179,13 +180,14 @@ _SUBMITTED_DUE = """(select min(nullif(mp.submitted_due,'')) from mineral_file m
 _DRAFT_DUE = """(select min(nullif(mp.plan_due,'')) from mineral_file mp
     where mp.task=t.id and mp.kind='CMRT' and mp.active=1
     and mp.removal_plan<>'' and mp.plan_scope<>'')"""
-_FOLLOWUP = f"(t.state='COMPLETE' and coalesce({_SUBMITTED_DUE},'9999-12-31')<?)"
-_SUPPLIER_PENDING = f"(t.state in ('OPEN','REMEDIATION') or {_FOLLOWUP}) and t.dispute_state<>'PENDING'"
+_FOLLOWUP = f"(t.state='COMPLETE' and {_SUBMITTED_DUE} is not null)"
+_SUPPLIER_PENDING = f"""(t.state='OPEN' or (t.state='REMEDIATION' and not {followup.WAITING})
+    or {_FOLLOWUP}) and t.dispute_state<>'PENDING'"""
 
 
 def pending_mineral_count(db, supplier):
     return one(db, f"select count(*) n from mineral_task t where t.supplier=? and {_SUPPLIER_PENDING}",
-               supplier, _today().isoformat())["n"]
+               supplier)["n"]
 
 
 def _display_plan_progress(task, today):
@@ -194,8 +196,8 @@ def _display_plan_progress(task, today):
     due = task.get("plan_due")
     if due and due < today:
         task["plan_overdue"] = True
-        if task["state"] == "COMPLETE":
-            task.update(state="REMEDIATION", resume_required=True, needs_plan=True)
+    if due and task["state"] == "COMPLETE":
+        task.update(state="REMEDIATION", resume_required=True, plan_tracking=True, needs_plan=due<today)
 
 
 def _task_factories(db, tasks, *, details=False, submitted=False):
@@ -346,7 +348,7 @@ def _response_digests(db, ids):
     return {ident: sha256(js(data).encode("utf8")).hexdigest() for ident,data in parts.items()}
 
 
-def _unchanged_returns(db, tasks):
+def _unchanged_returns(db, tasks, blocked):
     ids = [task["id"] for task in tasks if task["state"]=="REMEDIATION"]
     if not ids:
         return set()
@@ -361,8 +363,21 @@ def _unchanged_returns(db, tasks):
         return set()
     # Baselines share the return event's timestamp. Old tasks may only have evidence in their history.
     marks = ",".join("?" for _ in pending)
-    snapshots = {r["task"]:r["note"] for r in rows(db, f"""select task,at,note from mineral_event
+    details = {r["task"]:_return_snapshot(r["note"]) for r in rows(db, f"""select task,at,note from mineral_event
         where task in ({marks}) and action=?""", *pending, RETURN_SNAPSHOT) if r["at"]==pending[r["task"]]["returned"]}
+    snapshots={ident:s["digest"] for ident,s in details.items()}
+    targeted={ident:s["file_id"] for ident,s in details.items() if s.get("file_id")}
+    if targeted:
+        marks=",".join("?" for _ in targeted)
+        changed={r["task"] for r in db.execute(f"""select old.task from mineral_file old
+            where old.id in ({marks}) and old.submitted=1 and (
+            (old.active=1 and old.removal_plan<>'' and
+              (old.removal_plan<>old.submitted_plan or old.plan_due<>old.submitted_due))
+            or (old.active=0 and exists(select 1 from mineral_file n
+                where n.task=old.task and n.kind=old.kind and n.factory=old.factory
+                and n.active=1 and n.submitted=0 and n.sha<>old.sha)))""",tuple(targeted.values()))}
+        for ident in targeted.keys()-changed:
+            blocked[ident]="请更新指定退回报告或对应的移除计划后再送审"
     current = _response_digests(db, list(snapshots)) if snapshots else {}
     unchanged=set()
     for ident,r in pending.items():
@@ -375,6 +390,32 @@ def _unchanged_returns(db, tasks):
     return unchanged
 
 
+def _return_snapshot(note):
+    # Old records carry only the fingerprint of the returned whole submission.
+    return json.loads(note) if note.startswith("{") else {"digest":note}
+
+
+def _return_details(db, task, factories):
+    task.update(return_reason="",return_filename="",report_return_reason="")
+    if task["state"]!="REMEDIATION":
+        return
+    event=one(db,"""select e.action,e.note,s.note snapshot from mineral_event e
+        left join mineral_event s on s.task=e.task and s.at=e.at and s.action=?
+        where e.task=? and e.action in ('退回供应商','供应商送审','整改资料复验后送审')
+        order by e.at desc,e.id desc limit 1""",RETURN_SNAPSHOT,task["id"])
+    if not event or event["action"]!="退回供应商":
+        return
+    snapshot=_return_snapshot(event["snapshot"] or "")
+    if not snapshot.get("file_id"):
+        task["return_reason"]=event["note"]
+        return
+    task.update(return_filename=snapshot["filename"],report_return_reason=snapshot["reason"])
+    for f in factories:
+        for report in f["reports"]:
+            if report["id"]==snapshot["file_id"]:
+                report["return_reason"]=snapshot["reason"]
+
+
 def _invalidate_dispute(db, task):
     if task["dispute_state"]:
         _event(db,task,"资料或判定已更新，异议需重新核对",task["dispute_note"])
@@ -384,6 +425,7 @@ def _invalidate_dispute(db, task):
 
 def _rectify(db, task, reason):
     due = _month(_today()).isoformat()
+    followup.pause(db,task["id"])
     db.execute("update mineral_task set state='REMEDIATION',correction_due=? where id=?", (due, task["id"]))
     _event(db, task, "生成整改要求", reason, "矿产调查整改")
     task.update(state="REMEDIATION", correction_due=due)
@@ -466,6 +508,7 @@ def _recalculate(db, *, new_list=False):
         if new_list and ident in added:
             reason="合规清单 "+version+" 新增不合规冶炼厂，请核对整改明细并更新报告"
             if task["state"]=="REMEDIATION":
+                followup.pause(db,ident)
                 # Keep the original deadline, returned response fingerprint and employee instructions.
                 last=one(db,"""select action,note from mineral_event where task=?
                     and action in ('退回供应商','供应商送审','整改资料复验后送审') order by at desc,id desc limit 1""",ident)
@@ -518,6 +561,9 @@ def register_minerals(app, employee, authorize_account):
         if edit:
             supplier()
             require(task["state"] in ("OPEN","REMEDIATION"),"当前进度不允许修改，请刷新调查")
+            if task["state"]=="REMEDIATION":
+                require(not one(g.db,f"select 1 from mineral_task t where t.id=? and {followup.WAITING}",ident),
+                        "整改报告已确认清零，等待移除计划到期")
         return task
 
     def begin_write():
@@ -638,7 +684,7 @@ def register_minerals(app, employee, authorize_account):
             require(not s["pending"],s["code"]+" "+s["pending"])
             entry=entries[s["code"]]
             contacts=business_mail_contacts_for(g.db,[s["code"]]).get(s["code"],[]) if "contact" in entry else []
-            email=validate_target(g.db,entry,s,contacts)
+            emails=validate_target(g.db,entry,s,contacts)
             if s["code"] in imported:
                 require(s["name"].strip()==imported[s["code"]],"供应商名称已变化，请重新导入。")
             for name in groups[s["code"]]:
@@ -647,10 +693,12 @@ def register_minerals(app, employee, authorize_account):
                              values(?,?,?,?,?,?,?,?,?)""",(ident,s["code"],title,year,requirements,due.isoformat(),stamp,g.user["name"],stamp))
                 g.db.execute("insert into mineral_factory(task,name) values(?,?)",(ident,name))
                 g.db.execute("insert into mineral_issue_member(task,batch_id) values(?,?)",(ident,batch_id))
-                if email:
+                if emails:
                     g.db.execute("insert into mineral_notice_target(task,supplier,supplier_name,email) values(?,?,?,?)",
-                                 (ident,s["code"],s["name"],email))
-                    audit(g.db,g.user["name"],"核实矿产调查收件邮箱",dict(task=ident,supplier=s["code"]))
+                                 (ident,s["code"],s["name"],emails[0]))
+                    for email in emails[1:]:
+                        g.db.execute("insert into mineral_notice_extra(task,email) values(?,?)",(ident,email))
+                    audit(g.db,g.user["name"],"核实矿产调查收件邮箱",dict(task=ident,supplier=s["code"],recipients=len(emails)))
                 _event(g.db,{"id":ident,"supplier":s["code"]},"下发调查",requirements,"矿产调查下发")
                 ids.append(ident)
         return jsonify(ids=ids,count=len(ids),batch_id=batch_id)
@@ -668,13 +716,10 @@ def register_minerals(app, employee, authorize_account):
         state = None if all_states else request.args.get("state")
         if state=="PENDING" and not employee():
             clauses.append(_SUPPLIER_PENDING)
-            args.append(_today().isoformat())
         elif state=="REMEDIATION":
             clauses.append(f"(t.state='REMEDIATION' or {_FOLLOWUP})")
-            args.append(_today().isoformat())
         elif state=="COMPLETE":
             clauses.append(f"(t.state='COMPLETE' and not {_FOLLOWUP})")
-            args.append(_today().isoformat())
         elif state in ("REVIEW","SUBMITTED") and employee():
             clauses.append("(t.state='SUBMITTED' or t.dispute_state='PENDING')")
         elif state and state!="all":
@@ -683,7 +728,6 @@ def register_minerals(app, employee, authorize_account):
         deadline = request.args.get("due")
         if deadline:
             clauses.append(f"case when {_FOLLOWUP} then {_SUBMITTED_DUE} else coalesce(nullif(t.correction_due,''),t.due) end<=?")
-            args.append(_today().isoformat())
             args.append(date.fromisoformat(deadline).isoformat())
         ident = request.args.get("task")
         if ident:
@@ -707,19 +751,22 @@ def register_minerals(app, employee, authorize_account):
         today=_today().isoformat()
         data=rows(g.db,list_sql()+where+f""" order by case when {_FOLLOWUP} or (t.state in ('OPEN','REMEDIATION')
                   and coalesce(nullif(t.correction_due,''),t.due) < ?) then 0 else 1 end,t.updated desc,t.id limit 50 offset ?""",
-                  *args,today,today,(page-1)*50)
+                  *args,today,(page-1)*50)
         total=one(g.db,"select count(*) n from mineral_task t join supplier_master s on s.code=t.supplier"+where,*args)["n"]
         reviewing=employee()
         groups=_task_factories(g.db,data,submitted=reviewing)
         temporary=False if reviewing else _policy(g.db)[1]
-        unchanged=set() if reviewing else _unchanged_returns(g.db,data)
+        followup.annotate(g.db,data)
+        blocked={} if reviewing else followup.cannot_submit(g.db,data)
+        unchanged=set() if reviewing else _unchanged_returns(g.db,data,blocked)
         for task in data:
             factories=groups[task["id"]]
             dispute=task.pop("dispute_state")
             task["factories"]=[f["name"] for f in factories]
             task["needs_plan"]=_needs_plan(factories)
-            eligible=not reviewing and task["state"] in ("OPEN","REMEDIATION") and _eligible(factories,dispute,temporary)[3]
-            task["needs_correction_note"]=task["id"] in unchanged
+            eligible=(not reviewing and task["id"] not in blocked and task["state"] in ("OPEN","REMEDIATION")
+                      and _eligible(factories,dispute,temporary)[3])
+            task["needs_correction_note"]=task["id"] in unchanged and task["id"] not in blocked
             task["can_submit_with_note"]=eligible and task["needs_correction_note"]
             task["can_submit"]=eligible and not task["needs_correction_note"]
             _display_plan_progress(task,today)
@@ -732,7 +779,7 @@ def register_minerals(app, employee, authorize_account):
             for group in rows(g.db,f"""select case when {_FOLLOWUP} then 'REMEDIATION' else t.state end progress,
                     sum(case when {_SUPPLIER_PENDING} then 1 else 0 end) pending,count(*) n
                     from mineral_task t join supplier_master s on s.code=t.supplier {scope} group by 1""",
-                    today,today,*params):
+                    *params):
                 counts[group["progress"]]=group["n"]
                 counts["all"]+=group["n"]
                 counts["PENDING"]+=group["pending"]
@@ -748,10 +795,13 @@ def register_minerals(app, employee, authorize_account):
                          '登记无法获取','更新无法获取资料','保存冶炼厂移除计划')""" if reviewing else ""
         history=rows(g.db,"select at,actor,action,note from mineral_event where task=? and action<>?"+
                      public_events+" order by at desc,id",ident,RETURN_SNAPSHOT)
-        needs_note=not reviewing and bool(_unchanged_returns(g.db,[task]))
+        blocked={} if reviewing else followup.cannot_submit(g.db,[task])
+        needs_note=not reviewing and bool(_unchanged_returns(g.db,[task],blocked)) and not blocked
         pending_review=_factory_counts(factories)[3]
         task["plan_due"]=min((r["plan_due"] for f in factories for r in f["reports"]
                               if r["plan_due"] and _plan_scope(r["rows"])),default="")
+        followup.annotate(g.db,[task])
+        _return_details(g.db,task,factories)
         if not reviewing:
             task.pop("creator",None)
             hide_internal_actors(history,g.user)
@@ -770,7 +820,7 @@ def register_minerals(app, employee, authorize_account):
                     if report["kind"]=="CMRT" and task["state"] in ("OPEN","REMEDIATION"):
                         report["unlisted_cids"]=[e.get("cid") or "" for e in entries if e["verdict"]=="unlisted"]
         dispute = {"state":task["dispute_state"],"note":task["dispute_note"],"proof_id":task["dispute_proof"]} if task["dispute_state"] else None
-        editable=not reviewing and task["state"] in ("OPEN","REMEDIATION")
+        editable=not reviewing and task["state"] in ("OPEN","REMEDIATION") and not blocked
         task["needs_plan"]=_needs_plan(factories)
         _display_plan_progress(task,_today().isoformat())
         return jsonify(**task,factories=factories,remaining=missing,pending_review=pending_review,bad_count=bad if reviewing else int(bool(bad)),can_submit=allowed and editable and not needs_note,
@@ -784,10 +834,16 @@ def register_minerals(app, employee, authorize_account):
         payload=request.get_json()
         require(isinstance(payload,dict),"请选择待更新的报告")
         report_id=_text(payload.get("file_id",""),"报告编号",80,optional=True)
-        require(task["state"] in ("COMPLETE","SUBMITTED") and one(g.db,
+        followup.annotate(g.db,[task])
+        require((task["state"] in ("COMPLETE","SUBMITTED") or task.get("plan_tracking")) and one(g.db,
                 """select id from mineral_file where task=? and kind='CMRT' and active=1
                 and submitted=1 and submitted_plan<>'' and plan_scope<>'' and (?='' or id=?)""",ident,report_id,report_id),
                 "当前调查没有待完成的移除计划")
+        if task["state"]=="COMPLETE":
+            followup.backfill(g.db,ident)
+            return jsonify(ok=True)
+        if task.get("plan_tracking"):
+            return jsonify(ok=True)
         # Start a new draft. Employee exports continue using the last official submission.
         g.db.execute("update mineral_task set state='REMEDIATION',correction_due=? where id=?",
                      (_month(_today()).isoformat(),ident))
@@ -947,9 +1003,14 @@ def register_minerals(app, employee, authorize_account):
             abort(404)
         groups=_task_factories(g.db,tasks)
         temporary=_policy(g.db)[1]
-        unchanged=_unchanged_returns(g.db,tasks)
+        blocked=followup.cannot_submit(g.db,tasks)
+        unchanged=_unchanged_returns(g.db,tasks,blocked)
+        tracked={r["task"] for r in g.db.execute(
+            f"select distinct task from mineral_plan_followup where task in ({marks})",tuple(ids))}
         for task in tasks:
             require(task["state"] in ("OPEN","REMEDIATION"),"所选调查的进度已改变，请刷新后重新选择")
+            if task["id"] in blocked:
+                raise Problem(blocked[task["id"]])
             factories,missing,_,allowed=_eligible(groups[task["id"]],task["dispute_state"],temporary)
             names="、".join(f["name"] for f in factories)
             require(not any(r["needs_plan"] and r["plan_due"] and r["plan_due"]<_today().isoformat()
@@ -959,17 +1020,19 @@ def register_minerals(app, employee, authorize_account):
             require(allowed,f"{names} 请核对待定结果、完成不合规整改或申请异议复核")
             require(task["id"] not in unchanged or note,f"{names} 的资料与退回时相同，请更新报告或移除计划后再送审")
             cmrt=[r for f in factories for r in f["reports"] if r["kind"]=="CMRT"]
-            task["auto"]=bool(cmrt) and not task["dispute_state"] and not any(
+            task["auto"]=task["id"] not in tracked and bool(cmrt) and not task["dispute_state"] and not any(
                 r["has_plan"] or r["rows"] for r in cmrt)
         for task in tasks:
             result=g.db.execute("update mineral_task set state=? where id=? and supplier=? and state in ('OPEN','REMEDIATION')",
                                 ("COMPLETE" if task["auto"] else "SUBMITTED",task["id"],code))
             require(result.rowcount==1,"调查状态已变化，请刷新后重新选择")
             # Publish the entire validated set atomically, including for batch submissions.
-            g.db.execute("""update mineral_file set submitted=active,replaces='',
+            g.db.execute("""update mineral_file set submitted=active,
+                         replaces=case when ?=1 and active=1 then replaces else '' end,
                          submitted_due=case when active=1 then plan_due else submitted_due end,
                          submitted_plan=case when active=1 then removal_plan else submitted_plan end where task=?
-                         and kind in ('CMRT','EMRT') and (active=1 or submitted=1)""",(task["id"],))
+                         and kind in ('CMRT','EMRT') and (active=1 or submitted=1)""",
+                         (int(task["id"] in tracked),task["id"]))
             g.db.execute("""update mineral_factory set reason='',note='',proof_id=''
                          where task=? and reason<>''""",(task["id"],))
             if task["state"]=="REMEDIATION":
@@ -1017,15 +1080,25 @@ def register_minerals(app, employee, authorize_account):
                 factories,_,_,allowed=_evaluate_task(g.db,task,submitted=True)
                 require(not _needs_plan(factories),"当前未收录的冶炼厂缺少有效移除计划，请退回供应商补交或更新报告")
                 require(allowed and task["dispute_state"]!="PENDING","请先处理待核对结果和异议")
-                g.db.execute("update mineral_task set state='COMPLETE' where id=?", (ident,))
-                _event(g.db,task,"审核通过",note)
+                state,message=followup.approve(g.db,ident,factories,_today())
+                _event(g.db,task,message,note)
+                return jsonify(ok=True,state=state)
             elif action=="return":
                 require(task["state"]=="SUBMITTED","只有待审核调查可退回")
+                file_id=_text(d.get("file_id",""),"报告编号",80,optional=True)
+                snapshot={"digest":_response_digests(g.db,[ident])[ident]}
+                if file_id:
+                    report=one(g.db,"""select filename,kind,factory from mineral_file where id=? and task=?
+                        and submitted=1 and kind in ('CMRT','EMRT')""",file_id,ident)
+                    require(report,"请从本次送审报告中选择退回文件")
+                    snapshot.update(file_id=file_id,filename=report["filename"],reason=note)
+                    note=f"{report['factory']} · {report['kind']} · {report['filename']}：{note}"
+                followup.pause(g.db,ident)
                 g.db.execute("update mineral_task set state='REMEDIATION',correction_due=? where id=?",(_month(_today()).isoformat(),ident))
                 stamp=_event(g.db,task,"退回供应商",note,"矿产调查退回")
                 g.db.execute("insert into mineral_event(id,task,at,actor,action,note) values(?,?,?,?,?,?)",
                              (uuid4().hex,ident,stamp,
-                              g.user["name"],RETURN_SNAPSHOT,_response_digests(g.db,[ident])[ident]))
+                              g.user["name"],RETURN_SNAPSHOT,js(snapshot)))
             else:
                 raise Problem("处理动作无效")
         return jsonify(ok=True)
@@ -1277,6 +1350,7 @@ def register_minerals(app, employee, authorize_account):
         require(mode in ("ledger","detail"),"请选择台账或冶炼厂明细")
         if mode=="ledger":
             tasks=rows(g.db,list_sql()+where+" order by t.supplier,t.created desc,t.id",*args)
+            followup.annotate(g.db,tasks)
             labels=[("title","调查主题"),("year","年度"),("supplier","厂商编码"),("supplier_name","供应商"),
                     ("state","进度"),("due","调查截止日"),("correction_due","整改截止日"),("overdue","逾期天数"),
                     ("correction_note","最近整改说明"),("plan_due","移除计划完成日期")]

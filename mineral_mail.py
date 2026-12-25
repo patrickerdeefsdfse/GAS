@@ -20,12 +20,13 @@ PORTAL = ("https://gpm.megmeet.com:7442/" if os.environ.get("ENV_GPM_SPLIT_PORTS
 ALL_TASKS = """select t.*,s.name supplier_name,coalesce(nullif(t.correction_due,''),t.due) deadline
           from mineral_task t join supplier_master s on s.code=t.supplier and s.active=1
           """
-LIVE = ALL_TASKS+"where t.state in ('OPEN','REMEDIATION')"
+TRACKING = "exists(select 1 from mineral_plan_followup p where p.task=t.id and p.phase<>'PAUSED')"
+LIVE = ALL_TASKS+"where t.state in ('OPEN','REMEDIATION') and not "+TRACKING
 
 
 def task_contacts(db, task, supplier, registered):
     """A one-survey recipient never changes account recovery, other tasks or supplier preferences."""
-    from mineral_recipients import other_supplier
+    from mineral_recipients import other_supplier_addresses
     target=one(db,"""select a.email,case when x.active=1 and x.name=a.supplier_name and x.code=?
                       and exists(select 1 from account u where u.supplier=x.code and u.enabled=1 and u.role='supplier')
                       then 1 else 0 end valid
@@ -33,10 +34,11 @@ def task_contacts(db, task, supplier, registered):
                       where a.task=?""",supplier,task)
     if target is None:
         return registered
-    email=target["email"]
-    valid=target["valid"] and not other_supplier(db,supplier,email) and not any(
-        c["email"].lower()==email.lower() and not c["enabled"] for c in registered)
-    return [dict(email=email,enabled=bool(valid))]
+    addresses=[target["email"]]+[r["email"] for r in rows(db,
+        "select email from mineral_notice_extra where task=? order by email",task)]
+    disabled={c["email"].lower() for c in registered if not c["enabled"]}
+    disabled.update(other_supplier_addresses(db,supplier,addresses))
+    return [dict(email=email,enabled=bool(target["valid"] and email.lower() not in disabled)) for email in addresses]
 
 
 def notify_task(db,kind,task,suffix,supplier,contacts=None):
@@ -72,45 +74,52 @@ def _reminder(deadline, today):
 
 
 def _plans(db, *, ident=None, through=None):
-    # A reviewed plan remains actionable after approval. Draft plans cannot send mail.
-    from mineral_survey import latest_submissions, _plan_scope
-    sql=latest_submissions()+"""select t.id,t.supplier,f.id file_id,f.submitted_due deadline,f.evaluated,f.factory,f.plan_scope
-        from mineral_file f join mineral_task t on f.task=t.id
-        join latest l on l.id=t.id and l.factory=f.factory
+    # Follow only employee-approved plans. Draft edits cannot change the commitment.
+    sql="""select t.id,t.supplier,f.id file_id,p.due deadline,f.factory,
+        min(p.revision) over(partition by p.task,p.due) revision
+        from mineral_plan_followup p join mineral_task t on p.task=t.id
+        join mineral_file f on f.id=p.file_id and f.task=p.task
         join supplier_master s on s.code=t.supplier and s.active=1
-        where f.kind='CMRT' and f.submitted=1 and f.submitted_plan<>'' and f.submitted_due<>''"""
+        where p.phase='ACTIVE' and t.state='REMEDIATION' and t.dispute_state<>'PENDING'
+        and f.kind='CMRT' and f.submitted=1 and f.submitted_plan<>'' and f.submitted_due=p.due"""
     if ident:
         sql+=" and t.id=?"
     else:
-        sql+=" and f.submitted_due<=?"
+        sql+=" and p.due<=?"
     for row in db.execute(sql,(ident or through,)):
-        if row["plan_scope"] and _plan_scope(json.loads(row["evaluated"]))==row["plan_scope"]:
-            yield dict(row)
+        yield dict(row)
 
 
 def _plan_node(task,today):
-    kind,cycle=_reminder(task["deadline"],today)
-    if kind:
-        return (PLAN_DUE if kind==DUE else PLAN_LATE),task["deadline"]+"@"+cycle
+    elapsed=(today-date.fromisoformat(task["deadline"])).days
+    if elapsed in (-7,0) or (elapsed>0 and elapsed%15==0):
+        return (PLAN_DUE if elapsed<=0 else PLAN_LATE),task["deadline"]+"@"+today.isoformat()+"@"+task["revision"]
     return None,""
 
 
 def generate_plans(db,today):
+    import mineral_followup as followup
     day=today.isoformat()
-    # The notification worker already holds the write lock. A restart cannot repeat this day's scan.
-    if one(db,"select 1 from reminder_schedule where kind=? and ref=? and created_on=?","矿产调查计划扫描","daily",day):
+    # Called with the worker write lock. Approval later the same day must still be picked up.
+    if one(db,"select 1 from reminder_schedule where kind=? and ref=? and created_on=?",followup.DAILY_SCAN,"daily",day):
         return
-    seen=set()
-    for task in _plans(db,through=(today+timedelta(days=3)).isoformat()):
+    followup.backfill(db)
+    followup.finish_confirmed(db,today)
+    db.execute("""insert into reminder_schedule(kind,ref,created_on) values(?,?,?)
+            on conflict(kind,ref) do update set created_on=excluded.created_on""",(followup.DAILY_SCAN,"daily",day))
+    for task in _plans(db,through=(today+timedelta(days=7)).isoformat()):
         kind,node=_plan_node(task,today)
-        if not kind or (task["id"],node) in seen:
+        if not kind:
             continue
-        seen.add((task["id"],node))
         ref=task["id"]+"@"+node
         if not one(db,"select 1 from notice where kind=? and ref=?",kind,ref):
             notify_task(db,kind,task["id"],node,task["supplier"])
-    db.execute("""insert into reminder_schedule(kind,ref,created_on) values(?,?,?)
-            on conflict(kind,ref) do update set created_on=excluded.created_on""",("矿产调查计划扫描","daily",day))
+            elapsed=(today-date.fromisoformat(task["deadline"])).days
+            timing="将在 7 天后到期" if elapsed<0 else "今日到期" if not elapsed else f"已逾期 {elapsed} 天"
+            reminder=f"{day} 提醒：冶炼厂移除计划（{task['deadline']}）{timing}，请更新 CMRT 并重新送审。"
+            db.execute("""update mineral_plan_followup set reminder=? where task=? and due=? and phase='ACTIVE'""",
+                       (reminder,task["id"],task["deadline"]))
+            followup._system_event(db,task["id"],"移除计划待办提醒",reminder)
 
 
 def notification_history(db,ident):
@@ -174,10 +183,13 @@ def source(db, notice, today, tasks=None):
         plans=[p for p in _plans(db,ident=ident) if _plan_node(p,today)==(kind,suffix)]
         if not plans:
             return None
-        lines+=[f"贵司提交的冶炼厂移除计划{'已逾期' if kind==PLAN_LATE else '即将到期'}，整改完成时间为 {plans[0]['deadline']}。",
+        timing="已逾期" if kind==PLAN_LATE else "今日到期" if plans[0]["deadline"]==today.isoformat() else "将在 7 天后到期"
+        lines+=[f"贵司提交的冶炼厂移除计划{timing}，整改完成时间为 {plans[0]['deadline']}。",
                 "涉及原厂："+"、".join(sorted({p['factory'] for p in plans})),
                 "请按计划移除未收录冶炼厂，进入本次调查更新 CMRT，并重新提交。"]
     elif task["state"] not in ("OPEN","REMEDIATION"):
+        return None
+    elif one(db,"select 1 from mineral_task t where t.id=? and "+TRACKING,ident):
         return None
     elif kind in (DUE,OVERDUE):
         if _reminder(deadline,today)!=(kind,suffix):

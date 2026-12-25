@@ -123,6 +123,21 @@ class MineralStatisticsTests(DatabaseCase):
         for n in (1,2,5,6,7,8):
             self.assertNotIn(f"CID{n:06d}",product)
 
+    def test_exact_parent_and_nested_report_export(self):
+        from erp_legacy_bom import PROJECT
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into item(code,description) values('TOP','母件')")
+            db.execute("insert into bom(project,bom,item) values(?,'TOP','PART-2')",(PROJECT,))
+            db.execute("insert into bom(project,bom,item) values(?,'PART-2','PART-1')",(PROJECT,))
+        result=self.get("boms?q=top").json["items"]
+        self.assertEqual(result,[dict(project=PROJECT,bom="TOP",item_count=2)])
+        detail,structure=self.excel("product.xlsx?project="+PROJECT+"&bom=TOP")
+        self.assertEqual(len(structure)-1,result[0]["item_count"])
+        self.assertEqual([r[1:3] for r in structure[1:]],[(1,"TOP"),(2,"PART-2")])
+        self.assertIn("CID000003",str(detail))
+        self.assertIn("CID000004",str(detail))
+        self.assertIn("未获取",str(detail))
+
     def test_supplier_cannot_use_employee_queries_or_downloads(self):
         for path in ("statistics?kind=CMRT","statistics.xlsx","corrections.xlsx","boms?q=STATS",
                      "product.xlsx?project=STATS&bom=B-123"):

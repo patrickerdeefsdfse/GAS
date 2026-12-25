@@ -180,7 +180,18 @@ Tin                 7440-31-5     5""")])
             self.skipTest("Private MSDS sample manifest not configured")
         original = Path(os.environ["ENV_LOCAL_REPORT_SAMPLES"]) / sample["file"]
         result = read_msds(original.read_bytes())
-        rows = result['records']
+        # An image review notice is not an additional undisclosed ingredient.
+        rows, notices = [], []
+        for row in result["records"]:
+            if row["issues"] == ["成分章节含图片，请核对是否另有成分或含量"]:
+                self.assertTrue(all(row[key] is None for key in ("component", "cas", "content", "name")))
+                self.assertEqual(row["status"], "缺项／待核对")
+                self.assertIs(row["component_table"], False)
+                self.assertIs(row["mass_basis"], False)
+                notices.append(row)
+            else:
+                rows.append(row)
+        self.assertLessEqual(len(notices), 1)
         self.assertEqual(len(rows), sample["count"])
         self.assertEqual(sum(not row["cas"] for row in rows), sample["no_cas"])
         self.assertEqual(sum(not row["name"] for row in rows), sample["no_name"])

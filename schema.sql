@@ -461,6 +461,16 @@ CREATE INDEX IF NOT EXISTS mineral_issue_batch ON mineral_issue_member(batch_id,
 CREATE TABLE IF NOT EXISTS mineral_notice_target(
  task TEXT PRIMARY KEY REFERENCES mineral_task(id) ON DELETE CASCADE,
  supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, email TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mineral_notice_extra(
+ task TEXT NOT NULL REFERENCES mineral_notice_target(task) ON DELETE CASCADE,
+ email TEXT NOT NULL, PRIMARY KEY(task,email));
+CREATE INDEX IF NOT EXISTS mineral_notice_extra_email ON mineral_notice_extra(lower(email));
+CREATE TABLE IF NOT EXISTS mineral_plan_followup(
+ task TEXT NOT NULL REFERENCES mineral_task(id) ON DELETE CASCADE,
+ file_id TEXT NOT NULL, due TEXT NOT NULL, revision TEXT NOT NULL,
+ phase TEXT NOT NULL CHECK(phase IN ('ACTIVE','CONFIRMED','PAUSED')),
+ reminder TEXT NOT NULL DEFAULT '', PRIMARY KEY(task,file_id));
+CREATE INDEX IF NOT EXISTS mineral_plan_next ON mineral_plan_followup(phase,due,task);
 CREATE TABLE IF NOT EXISTS mineral_iqc_candidate(
  day TEXT NOT NULL, supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, factory TEXT NOT NULL,
  matched_by TEXT NOT NULL CHECK(matched_by IN ('code','name')), synced_at TEXT NOT NULL,

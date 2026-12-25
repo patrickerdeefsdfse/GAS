@@ -213,11 +213,11 @@ def read_mineral_upload(file_storage, *, allow_pdf=False, report=False):
 
 
 @contextmanager
-def _workbook(data, *, report=False):
+def _workbook(data, *, report=False, formulas=False):
     _validate_zip(data,report=report)
     book = None
     try:
-        book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
+        book = load_workbook(BytesIO(data), read_only=True, data_only=not formulas, keep_links=False)
         yield book
     except Problem:
         raise
@@ -528,8 +528,16 @@ def parse_supplier_codes(data):
         return list(codes)
 
 
-def export_rows(title, columns, rows):
+def export_rows(title, columns, rows, *, extra=()):
     wb = Workbook(write_only=True)
+    for name, headers, records in [(title, columns, rows), *extra]:
+        _export_sheet(wb, name, headers, records)
+    stream = BytesIO()
+    wb.save(stream)
+    return stream.getvalue()
+
+
+def _export_sheet(wb, title, columns, rows):
     sheet = wb.create_sheet(title[:31])
     sheet.freeze_panes = "A2"
     header = []
@@ -555,6 +563,3 @@ def export_rows(title, columns, rows):
                 values.append(value)
         sheet.append(values)
     sheet.auto_filter.ref = "A1:"+get_column_letter(len(columns))+str(row_no)
-    stream = BytesIO()
-    wb.save(stream)
-    return stream.getvalue()

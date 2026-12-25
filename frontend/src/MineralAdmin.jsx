@@ -51,8 +51,10 @@ function ImportPreview({preview,add,clear}){
   const {items,issues=[]}=preview;
   return <section className="min-preview" aria-label="导入预览">
     <div className="min-slot-title"><strong>导入预览 · {preview.filename}</strong>
-      <button type="button" className="link" onClick={clear}>取消导入</button></div>
+      <div className="min-issue-tools"><button type="button" disabled={!items.length} onClick={()=>{add(items,'',true);clear();}}>全选匹配项</button>
+        <button type="button" className="link" onClick={clear}>取消导入</button></div></div>
     <p role="status">共 {preview.total_rows} 行，匹配 {items.length} 家，重复 {preview.duplicate_count} 行，无效 {preview.invalid_count} 行。</p>
+    {!!items.length&&<small>全选会将匹配的供应商及其原厂加入待发名单。请在名单中勾选本次下发对象。</small>}
     {!preview.manual&&<p className="hint">按 MES 近一年 IQC 来料记录匹配。暂无原厂记录时请手工补充。收件账号未核实的供应商暂不下发。</p>}
     <IqcStatus iqc={preview.iqc}/>
     {issues.length>0&&<details open><summary>查看未加入的行（{issues.length}）</summary>
@@ -60,14 +62,10 @@ function ImportPreview({preview,add,clear}){
         <thead><tr><th>{preview.manual?'输入行号':'Excel 行号'}</th><th>供应商编码</th><th>原因</th></tr></thead>
         <tbody>{rows.map((row,i)=><tr key={i}><td>{row.row}</td><td>{row.code||'—'}</td><td>{row.reason}</td></tr>)}</tbody>
       </FlexibleTable></div>}</PagedRows></details>}
-    {items.length>0&&<><PagedRows rows={items}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-import-matches">
+    {items.length>0&&<PagedRows rows={items}>{rows=><div className="min-scroll"><FlexibleTable tableId="mineral-import-matches">
       <thead><tr><th>供应商编码</th><th>供应商名称</th><th data-keep>原厂与来源</th></tr></thead>
       <tbody>{rows.map(s=><tr key={s.code}><td>{s.code}</td><td>{s.name}</td><td data-keep><FactoryNames supplier={s}/></td></tr>)}</tbody>
-    </FlexibleTable></div>}</PagedRows>
-      <div className="min-filters">{items.some(s=>!s.pending&&s.iqc_factories.length>0)&&
-        <button type="button" onClick={()=>{add(items,'',true);clear();}}>全选匹配项</button>}
-        <button type="button" className="quiet" onClick={()=>{add(items);clear();}}>加入匹配的供应商</button>
-        <small>仅加入下方待发名单，不会立即下发。</small></div></>}
+    </FlexibleTable></div>}</PagedRows>}
   </section>;
 }
 
@@ -86,13 +84,29 @@ function FactoryNames({supplier}){
     {!!iqc.length&&<div>IQC 近一年候选 · {show(iqc)}</div>}</div>;
 }
 
-function targets(s){
+function distinctFactories(values){
   const distinct=new Map();
-  for(const raw of [...s.checked,...s.manual.split(/[\n；;]+/)]){
+  for(const raw of values){
     const name=raw.trim(),key=factoryKey(name);
     if(name&&!distinct.has(key))distinct.set(key,name);
   }
   return [...distinct.values()];
+}
+
+function FactorySelection({supplier:s,edit}){
+  const [expanded,expand]=useState(false);
+  const chosen=new Set(s.checked);
+  const candidates=[...s.extraFactories,...s.iqc_factories];
+  const labels=chosen.size?candidates.filter(name=>chosen.has(name)):candidates;
+  return <div className="min-issue-meta">
+    <span>已选 {chosen.size} / 共 {candidates.length} 家原厂</span>
+    {!s.conflicts&&<button type="button" className="link" onClick={edit}>编辑</button>}
+    {!!labels.length&&<div className="min-factory-tags">{!chosen.size&&<small>未勾选候选</small>}{labels.slice(0,expanded?undefined:3).map(name=>
+      <b key={name}>{name}{s.extraFactories.includes(name)&&<small> · 手工补充</small>}</b>)}
+      {labels.length>3&&<button type="button" className="link" aria-expanded={expanded} onClick={()=>expand(!expanded)}>
+        {expanded?'收起':'+'+(labels.length-3)}</button>}</div>}
+    {s.conflicts?<FactoryNames supplier={s}/>:s.pending&&<small className="min-warning">{s.pending}</small>}
+  </div>;
 }
 
 function Editor({title,children,close}){
@@ -108,9 +122,13 @@ function Editor({title,children,close}){
 }
 
 function FactoryEditor({supplier:s,save,close}){
-  const [term,setTerm]=useState(''),[manual,setManual]=useState(s.manual),[checked,setChecked]=useState(s.checked);
-  const visible=s.iqc_factories.filter(name=>factoryKey(name).includes(factoryKey(term)));
-  const selected=targets({checked,manual}),invalid=selected.some(name=>name.length>180);
+  const [term,setTerm]=useState(''),[manual,setManual]=useState(''),[checked,setChecked]=useState(s.checked);
+  const candidates=[...s.extraFactories,...s.iqc_factories];
+  const visible=candidates.filter(name=>factoryKey(name).includes(factoryKey(term)));
+  const additions=distinctFactories(manual.split(/[\n；;、]+/));
+  const all=distinctFactories([...s.iqc_factories,...s.extraFactories,...additions]);
+  const keys=new Set([...checked,...additions].map(factoryKey));
+  const selected=all.filter(name=>keys.has(factoryKey(name))),invalid=selected.some(name=>name.length>180);
   function change(mode){
     const marked=new Set(checked);
     for(const name of visible){
@@ -120,8 +138,8 @@ function FactoryEditor({supplier:s,save,close}){
     setChecked([...marked]);
   }
   return <Editor title="勾选原厂候选" close={close}>
-    <div className="min-issue-meta"><SupplierIdentity code={s.code} name={s.name}/><b>已选 {checked.length} / 共 {s.iqc_factories.length} 家</b></div>
-    {!!s.iqc_factories.length&&<div role="group" aria-label="IQC 近一年候选">
+    <div className="min-issue-meta"><SupplierIdentity code={s.code} name={s.name}/><b>已选 {selected.length} / 共 {all.length} 家</b></div>
+    {!!candidates.length&&<div role="group" aria-label="原厂候选">
       <div className="min-issue-tools">
         <input type="search" placeholder="筛选原厂名称" aria-label="筛选原厂名称" value={term} onChange={e=>setTerm(e.target.value)}/>
         {[['全选','all'],['反选','invert'],['全不选','none']].map(([text,mode])=>
@@ -132,47 +150,79 @@ function FactoryEditor({supplier:s,save,close}){
         const stats=s.observations?.[name];
         return <label key={name}><input type="checkbox" checked={checked.includes(name)} onChange={e=>setChecked(e.target.checked?
           [...checked,name]:checked.filter(a=>a!==name))}/><strong>{name}</strong>
-          {stats&&<small>近一年 {stats.days} 天来料 · 最近 {stats.latest.slice(5)}</small>}</label>;
+          <small>{s.extraFactories.includes(name)?'手工补充':stats?'近一年 '+stats.days+' 天来料 · 最近 '+stats.latest.slice(5):'IQC 近一年候选'}</small></label>;
       })}</div>
     </div>}
-    <details open={!s.iqc_factories.length||!!s.manual||undefined} className="min-manual-factories"><summary>手工补充原厂</summary>
+    <details open={!candidates.length||undefined} className="min-manual-factories"><summary>手工补充原厂</summary>
       <textarea aria-label={s.code+' 的其他原厂'} rows="3" placeholder="每行一家，请填写实际原厂全称" value={manual}
-        onChange={e=>setManual(e.target.value)}/></details>
+        onChange={e=>setManual(e.target.value)}/><small>保存后自动加入候选并勾选，可再次编辑取消勾选。</small></details>
+    {s.pending&&<p className="min-warning">{s.pending}。可编辑原厂，核实后方可下发。</p>}
     <p className="hint">{s.iqc_factories.length?'候选来自 MES 近一年 IQC 来料检验记录，请按实际供货情况核对。':'暂无 MES 原厂候选，请手工填写实际原厂名称。'}</p>
     {invalid&&<p role="alert">每家原厂名称不超过 180 字。</p>}
     <div className="min-issue-tools min-editor-actions"><span>本次将下发 {selected.length} 条原厂调查</span>
       <button type="button" className="quiet" onClick={close}>取消</button>
-      <button type="button" disabled={invalid} onClick={()=>save({manual,checked})}>保存并返回名单</button></div>
+      <button type="button" disabled={invalid} onClick={()=>save({extraFactories:all.slice(s.iqc_factories.length),checked:selected})}>保存并返回名单</button></div>
   </Editor>;
 }
 
+function validAddress(email){
+  const [local,host,...rest]=email.split('@');
+  return email.length<=254&&local.length<=64&&!rest.length&&!!host&&
+    local.split('.').every(part=>/^[A-Za-z0-9!#$%&'*+/=?^_\x60{|}~-]+$/.test(part))&&
+    /\.(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/i.test(host)&&host.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
+}
+
+function addresses(values){
+  const result=new Map();
+  for(const value of values)for(const email of value.split(/[\s,，;；、]+/)){
+    const key=email.toLowerCase();
+    if(key&&!result.has(key))result.set(key,email);
+  }
+  return [...result.values()];
+}
+
 function ContactEditor({supplier:s,save,close}){
-  const [email,setEmail]=useState(s.contact?.email||s.emails?.[0]||Object.keys(s.mail_suggestions||{})[0]||'');
+  const [emails,setEmails]=useState(()=>addresses(s.contact?.emails||s.emails||[]));
+  const [text,setText]=useState('');
   const [confirmed,confirm]=useState(false);
+  const recipients=addresses([...emails,text]);
+  const invalid=recipients.some(email=>!validAddress(email));
+  const ready=confirmed&&!invalid&&recipients.length>0&&recipients.length<=20;
+  function add(value){
+    setEmails(addresses([...emails,value]));setText('');confirm(false);
+  }
   return <Editor title="核实本次调查收件邮箱" close={close}>
     <SupplierIdentity code={s.code} name={s.name}/>
-    <form className="min-form" onSubmit={e=>{e.preventDefault();if(confirmed&&email.trim())save({contact:{email:email.trim(),confirmed,name:s.name.trim()}});}}>
+    <form className="min-form" onSubmit={e=>{e.preventDefault();if(ready)save({contact:{emails:recipients,confirmed,name:s.name.trim()}});}}>
       <p>仅用于本次调查及后续提醒，不修改供应商账号或其他业务联系人。</p>
+      {s.pending&&<p className="min-warning">{s.pending}。可暂存邮箱，核实收件身份前不会下发。</p>}
       {!!s.emails?.length&&<p className="hint">默认收件邮箱　{s.emails.join('、')}</p>}
       {Object.entries(s.mail_suggestions||{}).map(([address,origin])=><div key={address}>{origin} · 待核实　
-        <button type="button" className="link" onClick={()=>{setEmail(address);confirm(false);}}>{address}</button></div>)}
-      <label>本次指定邮箱<input type="email" required maxLength="254" value={email} onChange={e=>{setEmail(e.target.value);confirm(false);}}/></label>
-      <label className="min-checkbox"><input type="checkbox" required checked={confirmed} onChange={e=>confirm(e.target.checked)}/>我已核实该邮箱属于上述供应商，并确认用它替代本次默认收件人</label>
+        <button type="button" className="link" onClick={()=>add(text+' '+address)}>{address}</button></div>)}
+      <div className="min-addresses">{emails.map(email=><span key={email} className={validAddress(email)?'':'error'}>
+        {email}<button type="button" className="link" aria-label={'删除 '+email} onClick={()=>{setEmails(emails.filter(v=>v!==email));confirm(false);}}>×</button></span>)}</div>
+      <label>本次指定邮箱<input type="text" inputMode="email" autoComplete="off" value={text} placeholder="输入邮箱后按回车或逗号，可粘贴多个邮箱"
+        onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();if(text.trim())add(text);}}}
+        onChange={e=>{const value=e.target.value;if(/[,，;；、]/.test(value))add(value);else{setText(value);confirm(false);}}}
+        onPaste={e=>{const value=e.clipboardData.getData('text');if(value){e.preventDefault();add(text+' '+value);}}}/></label>
+      <small>共 {recipients.length} 个收件人，最多 20 个。相同地址自动合并。</small>
+      {invalid&&<p role="alert">邮箱格式有误，请检查输入或删除标红的地址。</p>}
+      {recipients.length>20&&<p role="alert">每家供应商最多指定 20 个收件邮箱。</p>}
+      <label className="min-checkbox"><input type="checkbox" required checked={confirmed} onChange={e=>confirm(e.target.checked)}/>我已核实所有邮箱均属于上述供应商，并确认替代本次默认收件人</label>
       <div className="min-issue-tools min-editor-actions">{s.contact&&<button type="button" className="link" onClick={()=>save({contact:null})}>恢复默认收件人</button>}
-        <button className="quiet" type="button" onClick={close}>取消</button><button disabled={!confirmed||!email.trim()} type="submit">确认邮箱</button></div>
+        <button className="quiet" type="button" onClick={close}>取消</button><button disabled={!ready} type="submit">确认邮箱</button></div>
     </form>
   </Editor>;
 }
 
 function EmailCell({s,edit}){
-  if(s.pending)return <span className="min-warning">待核实</span>;
   const suggestions=Object.keys(s.mail_suggestions||{});
   return <div className="min-recipient">
-    {s.contact?<><span>{s.contact.email}</span><small>本次指定</small></>:
-      s.emails?.length?<span>{s.emails.join('、')}</span>:
-      suggestions.length?<><span>{suggestions[0]}</span><small className="min-warning">待核实，暂不发送邮件</small></>:
-      <small>{s.mail_disabled?'已关闭邮件推送':'未登记'}</small>}
-    <button type="button" className="link" onClick={edit}>{s.contact||s.emails?.length?'修改':suggestions.length?'核实':'补录'}</button>
+    {s.contact?<>{s.contact.emails.map(email=><span key={email}>{email}</span>)}<small>手工录入</small></>:
+      s.emails?.length?<><span>{s.emails.join('、')}</span><small>系统取数</small></>:
+      suggestions.length?<><span>{suggestions[0]}</span><small className="min-warning">系统取数 · 待核实，暂不发送邮件</small></>:
+      <small>{s.mail_disabled?'已关闭邮件推送':s.pending?'待核实':'未登记'}</small>}
+    <button type="button" className="link" onClick={edit}>修改</button>
   </div>;
 }
 
@@ -186,7 +236,7 @@ function SurveyStep({number,title,hint,actions,children}){
 function NewSurvey({today,onIssued}){
   const {data}=useApp();
   const draftKey='mineral-copy-'+data.user.name;
-  const [expanded,expand]=useState(false),[editor,edit]=useState(null),[status,setStatus]=useState('all');
+  const [editor,edit]=useState(null),[status,setStatus]=useState('all');
   const [marked,mark]=useState([]),[saved,setSaved]=useState('');
   function saveCopy(){
     try{
@@ -225,17 +275,25 @@ function NewSurvey({today,onIssued}){
   const {busy,feedback,run}=useOperation();
   function add(items,filter='',allIqc=false){
     setFocus('');setStatus('all');
+    const current=new Map(suppliers.map(row=>[row.code,row]));
+    const changed=new Set(items.filter(row=>{
+      const old=current.get(row.code);
+      return old&&(old.name!==row.name||old.pending!==row.pending||old.source!==row.source);
+    }).map(row=>row.code));
+    mark(previous=>previous.filter(code=>!changed.has(code)));
     setSuppliers(previous=>{
       const selected=new Map(previous.map(s=>[s.code,s]));
       for(const row of items){
         const old=selected.get(row.code);
-        if(old&&row.source!=='IQC'&&(old.source==='IQC'||(!filter&&!allIqc)))continue;
-        const matches=allIqc&&!row.pending?row.iqc_factories:filter?row.iqc_factories.filter(name=>factoryKey(name).includes(factoryKey(filter))):[];
-        const preserve=old&&!old.pending&&old.name===row.name&&old.source===row.source;
+        if(old&&row.source!=='IQC'&&old.source==='IQC'&&(!filter||old.name!==row.name))continue;
+        const record=old?.source==='IQC'&&row.source!=='IQC'?old:row;
+        const matches=allIqc?record.iqc_factories:filter?record.iqc_factories.filter(name=>factoryKey(name).includes(factoryKey(filter))):[];
+        const preserve=old&&!old.conflicts&&!record.conflicts&&old.name===record.name;
+        const candidates=distinctFactories([...record.iqc_factories,...(preserve?old.extraFactories:[])]);
         const chosen=new Set([...(preserve?old.checked:[]),...matches].map(factoryKey));
-        const checked=row.iqc_factories.filter(name=>chosen.has(factoryKey(name)));
-        selected.set(row.code,{...row,checked:row.pending?[]:checked,manual:!row.pending&&preserve?old.manual:'',
-          contact:!row.pending&&preserve?old.contact:null});
+        const checked=candidates.filter(name=>chosen.has(factoryKey(name)));
+        selected.set(row.code,{...record,checked,extraFactories:candidates.slice(record.iqc_factories.length),
+          contact:preserve?old.contact:null});
       }
       return [...selected.values()];
     });
@@ -257,14 +315,16 @@ function NewSurvey({today,onIssued}){
     setPreview(null);setCodes('');
   }
   const pending=suppliers.filter(s=>s.pending);
-  const groups=suppliers.filter(s=>!s.pending).map(s=>({code:s.code,factories:targets(s),
+  const markedCodes=new Set(marked);
+  const recipients=suppliers.filter(s=>markedCodes.has(s.code)&&!s.pending);
+  const groups=recipients.map(s=>({code:s.code,factories:s.checked,
     ...(s.source==='IQC'?{iqc_name:s.name}:{}),...(s.contact?{contact:s.contact}:{})}));
   const missing=groups.filter(s=>!s.factories.length||s.factories.some(v=>v.length>180));
   const count=groups.reduce((n,s)=>n+s.factories.length,0);
-  const ready=s=>!s.pending&&targets(s).length>0;
+  const ready=s=>!s.pending&&s.checked.length>0&&s.checked.every(v=>v.length<=180);
   const keyword=focus.trim().toLowerCase();
   const visible=suppliers.filter(s=>(status==='all'||(status==='pending'?!!s.pending:ready(s)))&&
-    (!keyword||[s.code,s.name,s.contact?.email,...(s.emails||[]),...Object.keys(s.mail_suggestions||{})].some(v=>v?.toLowerCase().includes(keyword))));
+    (!keyword||[s.code,s.name,...(s.contact?.emails||s.emails||[]),...Object.keys(s.mail_suggestions||{})].some(v=>v?.toLowerCase().includes(keyword))));
   const active=suppliers.find(s=>s.code===editor?.code);
   function update(patch){
     setSuppliers(prev=>prev.map(r=>r.code===editor.code?{...r,...patch}:r));edit(null);
@@ -277,16 +337,17 @@ function NewSurvey({today,onIssued}){
     mark(prev=>prev.filter(c=>!keys.has(c)));
     if(all||!visible.some(s=>!keys.has(s.code))){setFocus('');setStatus('all');}
   }
-  const noMail=suppliers.filter(s=>!s.pending&&!s.contact&&!s.emails?.length);
+  const noMail=recipients.filter(s=>!s.contact&&!s.emails?.length);
+  const skipped=marked.length-recipients.length;
   const hidden=suppliers.length-visible.length;
   const blocked=!!(!defaults||preview||codes.trim()||!count||missing.length||count>2000||!visible.length);
   function submit(e){
     e.preventDefault();
-    const outside=groups.length-visible.filter(s=>!s.pending).length;
-    const reminder=(outside?'查找仅用于定位，待发名单中还有 '+outside+' 家未匹配，也将收到调查。\n':'')+
-      (pending.length?'收件身份待核实的 '+pending.length+' 家不会收到本次调查。\n':'')+
+    const outside=groups.length-visible.filter(s=>markedCodes.has(s.code)&&!s.pending).length;
+    const reminder=(outside?'其中有 '+outside+' 家已勾选但不在当前筛选范围内，也将收到调查。\n':'')+
+      (skipped?'已勾选但收件身份待核实的 '+skipped+' 家不会收到本次调查。\n':'')+
       (noMail.length?noMail.length+' 家暂无可用收件邮箱，仅下发站内任务。\n':'');
-    if(blocked||busy||!window.confirm(reminder+'确认向待发名单'+(pending.length?'中已核实的':'全部')+' '+groups.length+' 家供应商下发 '+count+' 条原厂调查？每个原厂独立填报。'))return;
+    if(blocked||busy||!window.confirm('确认向已勾选的 '+groups.length+' 家供应商下发 '+count+' 条原厂调查？每个原厂独立填报。\n'+reminder))return;
     const body=Object.fromEntries(new FormData(e.currentTarget));
     body.year=Number(body.year);body.suppliers=groups;
     body.template_ids={};
@@ -296,15 +357,18 @@ function NewSurvey({today,onIssued}){
     }
     run(()=>post('/tasks',body),result=>{
       setIssued(true);
-      try{sessionStorage.removeItem(draftKey);}catch{/* Storage is optional. */}
+      const sent=new Set(groups.map(s=>s.code));
+      setSuppliers(previous=>previous.filter(s=>!sent.has(s.code)));
+      mark([]);setFocus('');setStatus('all');setSearch('');
+      if(sent.size===suppliers.length)try{sessionStorage.removeItem(draftKey);}catch{/* Storage is optional. */}
       return '已向 '+groups.length+' 家供应商下发 '+result.count+' 条调查，邮件发送情况可在调查详情查看。';
     });
   }
   const matches=(lookup.data?.items||[]).map(row=>factorySources(row,lookup.data.iqc));
   const defaultsTitle=title??render(defaults?.title),instructions=requirements??render(defaults?.requirements);
-  const allChecked=visible.length>0&&visible.every(s=>marked.includes(s.code));
+  const allChecked=visible.length>0&&visible.every(s=>markedCodes.has(s.code));
   return <div className="min-issue">
-    {issued?<><Feedback value={feedback}/>{pending.length>0&&<p className="min-warning">以下供应商待核实，未下发调查。请核实后重新导入。{pending.map(s=>s.code).join('、')}</p>}
+    {issued&&!suppliers.length?<><Feedback value={feedback}/>
       <button type="button" onClick={onIssued}>查看调查台账</button></>:
     <form onSubmit={submit} className="min-form"><fieldset disabled={busy}>
       <div className="min-issue-tools min-issue-intro"><span>向供应商发起 CMRT / EMRT 调查，按原厂分别填报。{saved}</span>
@@ -316,8 +380,8 @@ function NewSurvey({today,onIssued}){
           <label>调查年度<input name="year" type="number" min="2000" max="2100" value={year} onChange={e=>syncText('year',e.target.value)} required/></label>
           <label>完成时限<input name="due" type="date" min={today} value={due} onChange={e=>syncText('due',e.target.value)} required/></label></div>
         <label><span>填报要求　<small>默认文案随调查年度、完成时限及最新发布的模板版本更新，可自行修改。</small></span>
-          <textarea name="requirements" rows={expanded?13:3} maxLength={4000} value={instructions} onChange={e=>setRequirements(e.target.value)}/></label>
-        <div className="min-slot-title"><small>共 {instructions.length} 字</small><button type="button" className="link" onClick={()=>expand(!expanded)}>{expanded?'收起全文':'展开全文'}</button></div>
+          <textarea name="requirements" rows={3} maxLength={4000} value={instructions} onChange={e=>setRequirements(e.target.value)}/></label>
+        <small>共 {instructions.length} 字</small>
         {resources.error&&<p role="alert">{resources.error}</p>}
       </SurveyStep>
       <SurveyStep number="02" title="选择调查对象" hint="按编码、名称或原厂定位，也可批量导入名单" actions={<>
@@ -353,12 +417,11 @@ function NewSurvey({today,onIssued}){
         </div>}
         {preview&&<ImportPreview preview={preview} add={add} clear={clearPreview}/>}
       </SurveyStep>
-      <SurveyStep number="03" title="待发名单" hint={<span className="min-issue-meta"><b>{suppliers.length} 家供应商</b><b>{count} 条原厂调查</b>
+      <SurveyStep number="03" title="待发名单" hint={<span className="min-issue-meta"><b>共 {suppliers.length} 家供应商</b>
         {!!pending.length&&<b className="min-warning">{pending.length} 家待核实</b>}</span>} actions={<>
-        <button type="button" className="quiet" disabled={!visible.some(s=>!s.pending&&s.iqc_factories.length>0)} onClick={()=>setSuppliers(all=>all.map(s=>
-          !s.pending&&visible.includes(s)?{...s,checked:[...new Set([...s.checked,...s.iqc_factories])]}:s))}>全选匹配项</button>
+        {issued&&<button type="button" className="link" onClick={onIssued}>查看调查台账</button>}
         <button type="button" className="quiet min-warning" disabled={!suppliers.length} onClick={()=>remove(suppliers.map(s=>s.code),true)}>全部移除</button>
-        <button type="submit" disabled={blocked}>下发调查{count?'（'+count+' 条）':''}</button>
+        <button type="submit" disabled={blocked}>下发调查（{groups.length} 家供应商，{count} 条原厂调查）</button>
       </>}>
         <Feedback value={feedback}/>
         {!!pending.length&&<div className="min-issue-warning" role="status"><span>{pending.length} 家供应商的收件身份待核实，本次不会下发。请核实主档、公司名称和账号后重新导入。</span>
@@ -371,34 +434,29 @@ function NewSurvey({today,onIssued}){
             <button type="button" key={k} className="quiet" aria-pressed={status===k} onClick={()=>setStatus(k)}>{label} {n}</button>)}</div>
           <input type="search" aria-label="查找已选供应商" placeholder="搜索供应商或邮箱" value={focus}
             onKeyDown={e=>{if(e.key==='Enter')e.preventDefault();}} onChange={e=>setFocus(e.target.value)}/>
-          <span>已选 {marked.length} 项</span>
+          <span>已勾选 {marked.length} 家供应商{skipped?'，其中 '+skipped+' 家待核实，暂不下发':''}</span>
           <button type="button" className="link" disabled={!marked.length} onClick={()=>remove(marked)}>批量移除</button></div>
           {!!hidden&&<p className="min-warning" role="status">匹配 {visible.length} 家，共 {suppliers.length} 家。查找不会改变下发范围。
             <button type="button" className="link" onClick={()=>{setFocus('');setStatus('all');}}>显示全部</button></p>}
           <PagedRows key={status+focus} rows={visible}>{rows=><div className="min-scroll">
-            <table className="min-selected"><thead><tr><th><input type="checkbox" aria-label="选择当前匹配的全部供应商以批量移除" checked={allChecked}
+            <table className="min-selected"><thead><tr><th><input type="checkbox" aria-label="跨页勾选当前匹配的全部供应商" checked={allChecked}
               onChange={e=>{const ids=new Set(visible.map(s=>s.code));mark(e.target.checked?[...new Set([...marked,...ids])]:marked.filter(c=>!ids.has(c)));}}/> 供应商</th>
               <th>联系邮箱</th><th>本次调查的原厂</th><th>操作</th></tr></thead>
               <tbody>{rows.map(s=>{
-                const chosen=targets(s);
                 return <tr key={s.code} className={s.pending?'min-pending-row':''}>
-                  <td><label className="min-checkbox"><input type="checkbox" aria-label={'选择 '+s.code+' 以批量移除'} checked={marked.includes(s.code)}
+                  <td><label className="min-checkbox"><input type="checkbox" aria-label={'勾选供应商 '+s.code} checked={markedCodes.has(s.code)}
                     onChange={e=>mark(e.target.checked?[...marked,s.code]:marked.filter(c=>c!==s.code))}/>
                     <span><small>{s.code}</small><strong>{s.name}</strong></span></label></td>
                   <td><EmailCell s={s} edit={()=>edit({mode:'mail',code:s.code})}/></td>
-                  <td>{s.pending?<span className="min-warning">{s.pending}</span>:<div className="min-issue-meta">
-                    <span>已选 {s.checked.length} / 共 {s.iqc_factories.length} 家原厂{chosen.length>s.checked.length?'，手工补充 '+(chosen.length-s.checked.length)+' 家':''}</span>
-                    {chosen.slice(0,2).map(name=><b key={name}>{name}</b>)}{chosen.length>2&&<span>等 {chosen.length} 家</span>}
-                    <button type="button" className="link" onClick={()=>edit({mode:'factory',code:s.code})}>编辑</button>
-                  </div>}</td>
-                  <td><div className="min-row-actions">{!s.pending&&<button type="button" className="link" disabled={!chosen.length}
-                    onClick={()=>setSuppliers(prev=>prev.map(r=>r.code===s.code?{...r,checked:[],manual:''}:r))}>撤销</button>}
+                  <td><FactorySelection supplier={s} edit={()=>edit({mode:'factory',code:s.code})}/></td>
+                  <td><div className="min-row-actions">{!s.conflicts&&<button type="button" className="link" disabled={!s.checked.length}
+                    onClick={()=>setSuppliers(prev=>prev.map(r=>r.code===s.code?{...r,checked:[]}:r))}>撤销</button>}
                     <button type="button" className="link min-warning" onClick={()=>remove([s.code])}>移除</button></div></td>
                 </tr>;
               })}</tbody>
             </table>{!visible.length&&<p>当前关键词未匹配待发名单。</p>}</div>}</PagedRows>
         </>:<p className="hint">暂无待发供应商，请先查找或导入名单。</p>}
-        <small>每个原厂单独下发一条调查。「全选匹配项」跨页勾选当前筛选范围内已核实的 IQC 原厂。复选框仅用于批量移除。</small>
+        <small>仅向勾选且收件身份已核实的供应商下发，每个原厂单独一条调查。表头复选框可跨页勾选当前筛选结果。</small>
       </SurveyStep>
     </fieldset></form>}
     {editor?.mode==='preview'&&<Editor title="预览通知" close={()=>edit(null)}><strong>{defaultsTitle}</strong><p className="min-note">{instructions}</p></Editor>}

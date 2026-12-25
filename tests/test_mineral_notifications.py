@@ -75,7 +75,7 @@ class MineralNotificationTests(DatabaseCase):
             self.db.execute("insert into mineral_blob(sha,data) values('plan',?)",(b'plan',))
             self.db.execute("""insert into mineral_file(id,task,factory,kind,version,filename,sha,created,active,submitted,
               submitted_plan,submitted_due,plan_scope,evaluated) values('file',?,'Fab','CMRT','1','plan.xlsx','plan',?,1,1,
-              'plan','2026-12-04',?,?)""",(key,self.now.isoformat(),_plan_scope([{'verdict':'unlisted'}]),json.dumps([{"verdict":"unlisted"}])))
+              'plan','2026-12-08',?,?)""",(key,self.now.isoformat(),_plan_scope([{'verdict':'unlisted'}]),json.dumps([{"verdict":"unlisted"}])))
         self.now=self.now.replace(hour=0,minute=59)
         self.work()
         self.assertEqual(self.sent,[])
@@ -83,17 +83,23 @@ class MineralNotificationTests(DatabaseCase):
         self.work()
         self.work()
         self.assertEqual(len(self.sent),1)
-        self.assertIn("2026-12-04",self.sent[0]["body"])
-        self.now+=timedelta(days=10)
-        self.work()
-        self.work()
-        self.assertEqual(len(self.sent),2)
+        self.assertIn("2026-12-08",self.sent[0]["body"])
+        self.assertIn("7 天后",self.sent[0]["body"])
+        self.assertEqual(one(self.db,"select state from mineral_task where id=?",key)["state"],"REMEDIATION")
+        for day,expected in ((1,1),(4,1),(7,2),(8,2),(14,2),(21,2),(22,3),(23,3),(36,3),(37,4)):
+            self.now=datetime(2026,12,1,1,tzinfo=timezone.utc)+timedelta(days=day)
+            self.work()
+            self.work()
+            self.assertEqual(len(self.sent),expected,day)
+        self.assertIn("今日到期",self.sent[1]["body"])
         self.assertIn("已逾期",self.sent[-1]["body"])
+        self.assertEqual(one(self.db,"select count(*) n from mineral_event where action='移除计划待办提醒'")["n"],4)
         with self.db:
             self.db.execute("update mineral_file set evaluated=? where id='file'",(json.dumps([{"verdict":"compliant"}]),))
-        self.now+=timedelta(days=7)
+            self.db.execute("update mineral_task set state='SUBMITTED' where id=?",(key,))
+        self.now+=timedelta(days=15)
         self.work()
-        self.assertEqual(len(self.sent),2)
+        self.assertEqual(len(self.sent),4)
 
     def test_scheduled_digest_only_for_actionable_tasks(self):
         self.contact()

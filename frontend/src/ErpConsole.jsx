@@ -1,3 +1,4 @@
+import {ErpReadiness} from './ErpReadiness';
 import Pager from './Pager';
 import {CatalogTable} from './Catalog';
 import ErpPendingReview from './ErpPendingReview';
@@ -261,6 +262,7 @@ export default function ErpConsole() {
     </div>
     <ErrorText error={refreshError}/>
     {data.user?.role==='reviewer'&&<ErpPendingReview/>}
+    {data.user?.role==='reviewer'&&<ErpReadiness/>}
     <div className="workbench-tabs" role="group" aria-label="ERP 联调数据类别">
       {Object.entries(views).map(([key,label])=><button key={key} type="button" aria-pressed={view===key}
         onClick={()=>changeView(key)}>{label}</button>)}

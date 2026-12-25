@@ -91,3 +91,21 @@ class MineralBomTests(DatabaseCase):
         self.assertEqual(other[0]["status"],"未获取")
         records.append(declaration("A","原厂","CID000003"))
         self.assertEqual([r["cid"] for r in product_rows(self.db,"P","B",records)],["未获取"]*4)
+
+    def test_nested_source_selection_and_reused_branches(self):
+        from erp_legacy_bom import PROJECT
+        from bom_export_rows import member_counts
+        from mineral_bom import product_members
+        for parent,child in [("01","02"),("01","03"),("02","04"),("03","04"),("04","01")]:
+            self.db.execute("insert into bom(project,bom,item) values(?,?,?)",(PROJECT,parent,child))
+        self.source("04","A")
+        self.source("04","B")
+        self.db.execute("""insert into bom_source(project,bom,item,supplier,actor,selected_at)
+                          values(?,'02','04','B','review','')""",(PROJECT,))
+        members=product_members(self.db,PROJECT,"01")
+        self.assertEqual(len(members),6)
+        self.assertEqual(member_counts(self.db,[(PROJECT,"01")],[])[PROJECT,"01"],6)
+        records=[declaration("B","原厂","CID000002")]
+        result=product_rows(self.db,PROJECT,"01",records,members=members)
+        self.assertEqual([(r["parent"],r["cid"]) for r in result if r["item"]=="04"],
+                         [("02","CID000002"),("03","未获取")])
