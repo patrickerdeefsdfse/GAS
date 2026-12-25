@@ -9,6 +9,7 @@ from unittest.mock import patch
 from openpyxl import load_workbook
 from core import connect, initialize, notify, one, rows
 import mineral_mail
+import mineral_followup
 from notification_worker import configured_sender, run_once
 from test_workflows import DatabaseCase
 
@@ -48,6 +49,75 @@ class MineralNotificationTests(DatabaseCase):
 
     def work(self):
         return run_once(self.db,self.sent.append,clock=lambda:self.now)
+
+    def same_day_plans(self):
+        self.contact()
+        key=self.task(due="2027-01-31")
+        with self.db:
+            self.db.execute("update mineral_task set state='COMPLETE' where id=?",(key,))
+            for fid in ("a","b"):
+                self.db.execute("insert into mineral_blob(sha,data) values(?,?)",(fid,fid.encode()))
+                self.db.execute("""insert into mineral_file(id,task,factory,kind,version,filename,sha,created,
+                    active,submitted,submitted_plan,submitted_due,plan_scope,evaluated)
+                    values(?,?,?,'CMRT','1',?,?,?,1,1,'plan','2026-12-08','unlisted',?)""",
+                    (fid,key,"Fab-"+fid,fid+".xlsx",fid,self.now.isoformat(),json.dumps([{"verdict":"unlisted"}])))
+            mineral_mail.generate_plans(self.db,self.now.date())
+        return key
+
+    def test_same_day_clearance_does_not_repeat_or_cancel_the_other_plan(self):
+        key=self.same_day_plans()
+        self.work()
+        self.assertEqual(len(self.sent),1)
+        self.assertIn("Fab-a",self.sent[0]["body"])
+        self.assertIn("Fab-b",self.sent[0]["body"])
+        with self.db:
+            self.db.execute("update mineral_file set submitted=0,active=0 where id='a'")
+            mineral_followup.approve(self.db,key,[{"reports":[
+                {"id":"b","kind":"CMRT","plan_due":"2026-12-08","rows":[{"verdict":"unlisted"}]}
+            ]}],self.now.date())
+        self.work()
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_event where action='移除计划待办提醒'")["n"],1)
+        self.now+=timedelta(days=7)
+        self.work()
+        self.assertEqual(len(self.sent),2)
+        self.assertNotIn("Fab-a",self.sent[-1]["body"])
+        self.assertIn("Fab-b",self.sent[-1]["body"])
+
+    def test_queued_legacy_plan_reminder_follows_remaining_factories_only(self):
+        key=self.same_day_plans()
+        with self.db:
+            self.db.execute("update notice set ref=ref||'@a' where kind=?",(mineral_mail.PLAN_DUE,))
+            self.db.execute("update mineral_plan_followup set phase='CONFIRMED',reminder='' where file_id='a'")
+            mineral_followup._reschedule(self.db)
+        self.work()
+        self.assertEqual(len(self.sent),1)
+        self.assertNotIn("Fab-a",self.sent[0]["body"])
+        self.assertIn("Fab-b",self.sent[0]["body"])
+        self.assertEqual(one(self.db,"select count(*) n from notice where kind=?",mineral_mail.PLAN_DUE)["n"],1)
+        self.assertEqual(one(self.db,"select count(*) n from mineral_event where action='移除计划待办提醒'")["n"],1)
+        notice=one(self.db,"select * from notice where kind=?",mineral_mail.PLAN_DUE)
+        with self.db:
+            self.db.execute("update mineral_plan_followup set due='2026-12-15' where file_id='b'")
+            self.db.execute("update mineral_file set submitted_due='2026-12-15' where id='b'")
+        self.assertIsNone(mineral_mail.source(self.db,notice,self.now.date()))
+
+    def test_notice_and_displayed_due_refer_to_the_same_active_plan(self):
+        key=self.same_day_plans()
+        task={"id":key,"state":"REMEDIATION"}
+        with self.db:
+            self.db.execute("update mineral_plan_followup set due='2026-12-01',reminder='' where file_id='a'")
+            self.db.execute("update mineral_file set submitted_due='2026-12-01' where id='a'")
+            mineral_followup._reschedule(self.db)
+            mineral_mail.generate_plans(self.db,self.now.date())
+            mineral_followup.annotate(self.db,[task])
+            self.assertEqual(task["plan_due"],"2026-12-01")
+            self.assertIn("今日到期",task["plan_reminder"])
+            self.assertEqual(one(self.db,"select count(*) n from notice where kind=?",mineral_mail.PLAN_DUE)["n"],2)
+            self.db.execute("update mineral_plan_followup set phase='CONFIRMED',reminder='' where file_id='a'")
+            mineral_followup.annotate(self.db,[task])
+            self.assertEqual(task["plan_due"],"2026-12-08")
+            self.assertIn("7 天后",task["plan_reminder"])
 
     def test_issue_copy_tracks_current_templates_and_is_sent_only_once(self):
         resources=[dict(kind="CMRT",version="obsolete",active=0),dict(kind="CMRT",version="7.2",active=1),

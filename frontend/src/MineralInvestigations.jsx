@@ -113,6 +113,7 @@ function SurveyRows({list,supplier,today,open,submitted}){
           <td>{row.year}</td><td><span className={supplier?'min-state min-state-'+row.state:undefined}>
             {supplier&&row.state==='OPEN'&&canSubmit?w('可提交','Ready to submit'):w(...(states[row.state]||[row.state,row.state]))}</span>
             {reminder&&<span className="min-plan-notice">{reminder}</span>}
+            {!supplier&&row.issuance_warning&&<small className="min-warning">{row.issuance_warning}</small>}
             {pending&&!reminder&&(row.plan_overdue||supplier&&row.needs_plan)&&<span className="min-warning min-unlisted">
               {row.unlisted_count?w('待处理未收录冶炼厂 '+row.unlisted_count+' 家','Unlisted smelters to address: '+row.unlisted_count):
                 w('待处理未收录冶炼厂','Unlisted smelters to address')}</span>}</td>

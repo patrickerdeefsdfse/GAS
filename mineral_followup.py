@@ -1,4 +1,5 @@
 """Track commitments separately from editable CMRTs and immutable submissions."""
+from collections import Counter
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -57,12 +58,17 @@ def annotate(db, tasks):
     for pos in range(0,len(ids),500):
         page = ids[pos:pos+500]
         marks = ",".join("?" for _ in page)
-        for row in db.execute(f"""select task,min(case when phase='ACTIVE' then due end) first_due,
-            max(due) last_due,max(reminder) reminder from mineral_plan_followup
-            where task in ({marks}) and phase<>'PAUSED' group by task""",page):
+        # Keep the notice paired with the next open deadline. Once all plans
+        # are cleared, the last confirmed deadline governs completion.
+        for row in db.execute(f"""select task,due,phase,reminder from (
+            select task,due,phase,reminder,row_number() over (partition by task order by
+                case when phase='ACTIVE' then 0 else 1 end,
+                case when phase='ACTIVE' then due end, due desc, reminder desc) seq
+            from mineral_plan_followup where task in ({marks}) and phase<>'PAUSED'
+            ) ranked where seq=1""",page):
             t = index[row["task"]]
-            t.update(plan_tracking=True,plan_confirmed=not row["first_due"],
-                     plan_due=row["first_due"] or row["last_due"],plan_reminder=row["reminder"])
+            t.update(plan_tracking=True,plan_confirmed=row["phase"]=="CONFIRMED",
+                     plan_due=row["due"],plan_reminder=row["reminder"])
 
 
 def cannot_submit(db, tasks):
@@ -90,19 +96,55 @@ def cannot_submit(db, tasks):
             for k,v in blocked.items() if not v["active"] or v["missing"] or not v["changed"]}
 
 
+def _superseded(db, ident, old, plans):
+    """Match revised commitments without mistaking an independent clearance for a date change."""
+    removed={key:(r["factory"],r["plan_scope"]) for key,r in old.items()
+             if not r["submitted"] and r["phase"]=="ACTIVE"}
+    if any(r["phase"]=="PAUSED" for r in old.values()):
+        # Returning a submission pauses even earlier, confirmed clearances.
+        # Only plans still outstanding in the last approved round can be revised.
+        for r in rows(db,"""select file_id,factory,plan_scope from mineral_submission_snapshot
+                     where task=? and kind='CMRT' and plan_scope<>'' and event_id=(
+                         select id from mineral_event where task=? and action in ('供应商送审','整改资料复验后送审')
+                         and at <= (select max(at) from mineral_event where task=?
+                             and action in ('移除计划审核通过','恢复移除计划跟踪','整改清零已确认，待到期'))
+                         order by at desc,id desc limit 1)""",ident,ident,ident):
+            key=r["file_id"]
+            if key in old and old[key]["phase"]=="PAUSED" and not old[key]["submitted"]:
+                removed[key]=(r["factory"],r["plan_scope"])
+    if not removed:
+        return set()
+    # Reserve explicit replacements first. A clean replacement keeps its original deadline.
+    revised=set()
+    added=Counter()
+    for r in rows(db,"""select id,replaces,factory,plan_scope from mineral_file
+                  where task=? and submitted=1 and kind='CMRT'""",ident):
+        source=r["replaces"]
+        if source in removed and removed[source][0]==r["factory"]:
+            removed.pop(source)
+            if r["id"] in plans:
+                revised.add(source)
+        elif not source and r["id"] not in old and r["id"] in plans and r["plan_scope"]:
+            added[r["factory"],r["plan_scope"]]+=1
+    # Delete + append leaves no replacement ID. Only infer a one-to-one match.
+    counts=Counter(removed.values())
+    revised.update(key for key,scope in removed.items() if counts[scope]==added[scope]==1)
+    return revised
+
+
 def approve(db, ident, factories, today):
     """Preserve the due date of each cleared report including partial, early replacements."""
-    old={r["file_id"]:r for r in rows(db,"select * from mineral_plan_followup where task=?",ident)}
+    old={r["file_id"]:r for r in rows(db,"""select p.*,f.factory,f.plan_scope,f.submitted
+          from mineral_plan_followup p left join mineral_file f on f.id=p.file_id and f.task=p.task
+          where p.task=?""",ident)}
     plans={r["id"]:r["plan_due"] for f in factories for r in f["reports"]
            if r["kind"]=="CMRT" and any(e["verdict"]=="unlisted" for e in r["rows"])}
     if plans:
         _reschedule(db)
-        # A replacement carrying a revised plan supersedes that report's old
-        # deadline. A clean replacement still needs to honour the old deadline.
-        for link in rows(db,"""select id,replaces from mineral_file where task=? and submitted=1
-                            and kind='CMRT' and replaces<>''""",ident):
-            if link["id"] in plans and old.pop(link["replaces"],None):
-                db.execute("delete from mineral_plan_followup where task=? and file_id=?",(ident,link["replaces"]))
+        if old:
+            for file_id in _superseded(db,ident,old,plans):
+                old.pop(file_id)
+                db.execute("delete from mineral_plan_followup where task=? and file_id=?",(ident,file_id))
     for file_id,due in plans.items():
         previous=old.pop(file_id,None)
         if previous and previous["due"]==due:

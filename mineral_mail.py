@@ -74,9 +74,9 @@ def _reminder(deadline, today):
 
 
 def _plans(db, *, ident=None, through=None):
-    # Follow only employee-approved plans. Draft edits cannot change the commitment.
-    sql="""select t.id,t.supplier,f.id file_id,p.due deadline,f.factory,
-        min(p.revision) over(partition by p.task,p.due) revision
+    # Schedule once per survey and date. Resolve the current factories at delivery.
+    fields=",f.factory" if ident else ""
+    sql=f"""select distinct t.id,t.supplier,p.due deadline{fields}
         from mineral_plan_followup p join mineral_task t on p.task=t.id
         join mineral_file f on f.id=p.file_id and f.task=p.task
         join supplier_master s on s.code=t.supplier and s.active=1
@@ -93,7 +93,7 @@ def _plans(db, *, ident=None, through=None):
 def _plan_node(task,today):
     elapsed=(today-date.fromisoformat(task["deadline"])).days
     if elapsed in (-7,0) or (elapsed>0 and elapsed%15==0):
-        return (PLAN_DUE if elapsed<=0 else PLAN_LATE),task["deadline"]+"@"+today.isoformat()+"@"+task["revision"]
+        return (PLAN_DUE if elapsed<=0 else PLAN_LATE),task["deadline"]+"@"+today.isoformat()
     return None,""
 
 
@@ -112,14 +112,42 @@ def generate_plans(db,today):
         if not kind:
             continue
         ref=task["id"]+"@"+node
-        if not one(db,"select 1 from notice where kind=? and ref=?",kind,ref):
+        # Older workers appended a report revision. Clearing one of several reports
+        # can change that revision without changing the supplier's deadline.
+        prior=one(db,"select 1 from notice where kind=? and (ref=? or ref like ?) limit 1",
+                  kind,ref,ref+"@%")
+        elapsed=(today-date.fromisoformat(task["deadline"])).days
+        timing="将在 7 天后到期" if elapsed<0 else "今日到期" if not elapsed else f"已逾期 {elapsed} 天"
+        reminder=f"{day} 提醒：冶炼厂移除计划（{task['deadline']}）{timing}，请更新 CMRT 并重新送审。"
+        if not prior:
             notify_task(db,kind,task["id"],node,task["supplier"])
-            elapsed=(today-date.fromisoformat(task["deadline"])).days
-            timing="将在 7 天后到期" if elapsed<0 else "今日到期" if not elapsed else f"已逾期 {elapsed} 天"
-            reminder=f"{day} 提醒：冶炼厂移除计划（{task['deadline']}）{timing}，请更新 CMRT 并重新送审。"
-            db.execute("""update mineral_plan_followup set reminder=? where task=? and due=? and phase='ACTIVE'""",
-                       (reminder,task["id"],task["deadline"]))
             followup._system_event(db,task["id"],"移除计划待办提醒",reminder)
+        db.execute("""update mineral_plan_followup set reminder=?
+            where task=? and due=? and phase='ACTIVE' and reminder<>?""",
+            (reminder,task["id"],task["deadline"],reminder))
+
+
+def annotate_issuance(db,tasks):
+    """Flag blocked, unsubmitted invitations for employees without returning any recipient data."""
+    pending={t["id"]:t for t in tasks if t["state"]=="OPEN"}
+    if not pending:
+        return
+    marks=",".join("?" for _ in pending)
+    for row in db.execute(f"""select t.id,
+            exists(select 1 from account a where a.supplier=t.supplier and a.role='supplier'
+                   and a.enabled=1) has_account,
+            exists(select 1 from mineral_event e join notice n on n.kind=? and n.ref=e.task||'@'||e.id
+                   where e.task=t.id and e.action='下发调查' and n.status='缺联系人'
+                   and not exists(select 1 from notice sent where sent.kind=n.kind and sent.ref=n.ref
+                                  and sent.recipient<>'')) missing
+            from mineral_task t where t.id in ({marks})""",(ISSUED,*pending)):
+        issues=[]
+        if not row["has_account"]:
+            issues.append("无启用账号")
+        if row["missing"]:
+            issues.append("下发邮件缺联系人")
+        if issues:
+            pending[row["id"]]["issuance_warning"]=" · ".join(issues)
 
 
 def notification_history(db,ident):
@@ -180,7 +208,9 @@ def source(db, notice, today, tasks=None):
     followup=(today+timedelta(days=7)).isoformat()
     lines=[f"{task['supplier']}，冲突矿产调查《{task['title']}》。",f"尊敬的{name}，您好！"]
     if kind in (PLAN_DUE,PLAN_LATE):
-        plans=[p for p in _plans(db,ident=ident) if _plan_node(p,today)==(kind,suffix)]
+        # Accept queued references written before the revision suffix was retired.
+        node="@".join(suffix.split("@",2)[:2])
+        plans=[p for p in _plans(db,ident=ident) if _plan_node(p,today)==(kind,node)]
         if not plans:
             return None
         timing="已逾期" if kind==PLAN_LATE else "今日到期" if plans[0]["deadline"]==today.isoformat() else "将在 7 天后到期"

@@ -675,6 +675,40 @@ async function correctiveReports(page,en){
   }
 }
 
+async function correctionDeadlines(page){
+  const original=tasks[0];
+  try{
+    tasks[0]={...original,issuance_warning:'无启用账号 · 下发邮件缺联系人'};
+    detail={...tasks[0],factories:[{name:'Alpha',reports:[]}]};
+    await page.evaluate(()=>window.show(['reviewer']));
+    const invitation=page.locator('.min-surveys tr').filter({hasText:'Alpha'});
+    await invitation.getByText(tasks[0].issuance_warning).waitFor();
+    await button(invitation,'查看').click();
+    await page.getByText(/无启用账号.*下发邮件缺联系人.*避免重复下发/).waitFor();
+    for(const [dates,deadline,remaining] of [
+      [{due:'2027-01-24',plan_tracking:true,plan_due:'2026-12-13',plan_overdue:true},'26-12-13','逾期 1 天'],
+      [{due:'2026-12-10',correction_due:'2026-12-17',plan_due:'2026-12-12',plan_overdue:true},'26-12-17','剩余 3 天'],
+      [{due:'2026-12-10',plan_tracking:true,plan_confirmed:true,plan_due:'2026-12-17'},'26-12-17',''],
+    ]){
+      tasks[0]={...original,...dates,state:'REMEDIATION'};
+      detail={...tasks[0],factories:[{name:'Alpha',reports:[]}]};
+      await page.evaluate(()=>window.show(['reviewer']));
+      const row=page.locator('.min-surveys tr').filter({hasText:'Alpha'});
+      if(remaining)await row.getByText(remaining,{exact:true}).waitFor();
+      else await row.getByText(/已确认清零/).waitFor();
+      await button(row,'查看').click();
+      const info=await page.locator('.min-task-info').innerText();
+      assert.ok(info.includes('调查截止日期 '+dates.due.slice(2)));
+      assert.ok(info.includes('整改截止日期 '+deadline));
+      assert.equal(info.includes('已超期'),remaining.startsWith('逾期'));
+      assert.equal(info.includes('未超期'),remaining.startsWith('剩余'));
+      const card=await page.locator('.min-correction-card').innerText();
+      assert.equal(card.includes('逾期 1 天'),remaining.startsWith('逾期'));
+      if(!remaining)assert.match(card,/已确认清零/);
+    }
+  }finally{tasks[0]=original;detail=null;}
+}
+
 async function reportReturn(page,en){
   const reason=en?'Revise this timeline':'改善周期不符合要求';
   const reports=[{id:'c1',kind:'CMRT',filename:'CMRT-1.xlsx',return_reason:reason,can_detach:true},
@@ -698,16 +732,45 @@ async function reportReturn(page,en){
     assert.ok((await articles.nth(0).innerText()).includes(reason));
     for(const i of [1,2])assert.ok(!(await articles.nth(i).innerText()).includes(reason));
     assert.equal(await page.locator('.min-correction-card').count(),0);
+    const card=page.locator('.min-correction-card');
+    const generated='合规清单 Q4 新增不合规冶炼厂，请核对整改明细并更新报告';
+    detail.history.unshift({action:'生成整改要求',note:generated+'。原退回意见：'+reason});
+    await open();
+    assert.match(await card.innerText(),en?/List Q4 identified/:/合规清单 Q4/);
+    assert.ok(!(await card.innerText()).includes(reason));
+    assert.ok((await articles.nth(0).innerText()).includes(reason));
+    detail.history.shift();
     reports.shift();
     await open();
     assert.match(await page.locator('.min-correction-card').innerText(),/CMRT-1.xlsx/);
     assert.equal(await page.locator('.min-return-reason').count(),0);
     Object.assign(detail,{return_filename:'',report_return_reason:'',return_reason:en?'Missing documents':'整单资料不全'});
     await open();
-    const card=page.locator('.min-correction-card');
     assert.ok((await card.innerText()).includes(detail.return_reason));
     assert.ok((await card.boundingBox()).y<(await page.locator('.min-factory').boundingBox()).y);
     assert.equal(await page.locator('.min-return-reason').count(),0);
+    const rejected=en?'Provide new evidence':'请补充有效证明';
+    Object.assign(detail,{return_reason:'',dispute:{state:'REJECTED'},correction_due:'2026-12-24',
+      history:[{action:'生成整改要求',note:rejected},{action:'异议驳回',note:rejected},
+        {action:'整改资料复验后送审',note:''},{action:'生成整改要求',note:'obsolete'}]});
+    await open();
+    assert.match(await page.locator('.min-response-meta').innerText(),en?/Correction due date 26-12-24/:/整改截止日期 26-12-24/);
+    assert.match(await card.innerText(),en?/Reason for dispute rejection/:/异议驳回原因/);
+    assert.equal((await card.innerText()).split(rejected).length,2);
+    detail.history.unshift({action:'异议驳回',note:'Updated decision'},{action:'提出异议',note:'second dispute'});
+    await open();
+    assert.match(await card.innerText(),/Updated decision/);
+    assert.ok(!(await card.innerText()).includes(rejected));
+    detail.dispute=null;
+    detail.history.unshift({action:'生成整改要求',note:generated},{action:'整改资料复验后送审',note:''});
+    await open();
+    assert.match(await card.innerText(),en?/List Q4 identified/:/合规清单 Q4/);
+    assert.ok(!(await card.innerText()).includes(rejected));
+    assert.doesNotMatch(await card.innerText(),/obsolete/);
+    detail.history.unshift({action:'移除计划审核通过',note:''});
+    detail.plan_tracking=true;
+    await open();
+    assert.doesNotMatch(await card.innerText(),/Q4|obsolete/);
   }finally{detail=null;}
 }
 
@@ -887,6 +950,7 @@ async function resizeSurveyTable(page){
     await employeeIqc(page);
     await filteredRecipients(page);
     await employeeReports(page);
+    await correctionDeadlines(page);
     await statistics(page);
     await employeeTaskShortcut(browser);
     await pendingSurveys(page,false);

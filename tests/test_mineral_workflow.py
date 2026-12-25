@@ -78,6 +78,22 @@ class MineralWorkflowTests(DatabaseCase):
         with closing(connect(self.database)) as db,db:
             db.execute("update mineral_task set state='SUBMITTED' where id=?",(path.split("/")[-1],))
 
+    def test_staff_sees_blocked_open_invitation_without_disclosing_it_to_suppliers(self):
+        path=self.issue()
+        warning="下发邮件缺联系人"
+        self.assertEqual(self.get(path).json["issuance_warning"],warning)
+        self.assertEqual(self.get("/tasks").json["items"][0]["issuance_warning"],warning)
+        self.assertNotIn("issuance_warning",self.get(path,actor="T-MIN-A").json)
+        self.assertNotIn("issuance_warning",self.get("/tasks",actor="T-MIN-A").json["items"][0])
+        with closing(connect(self.database)) as db, db:
+            db.execute("update account set enabled=0 where supplier='T-MIN-A'")
+        self.assertEqual(self.get(path).json["issuance_warning"],"无启用账号 · "+warning)
+        with closing(connect(self.database)) as db, db:
+            db.execute("update account set enabled=1 where supplier='T-MIN-A'")
+            db.execute("update notice set status='已补联系人' where kind='矿产调查下发'")
+        self.assertNotIn("issuance_warning",self.get(path).json)
+        self.assertNotIn("issuance_warning",self.get("/tasks").json["items"][0])
+
     def test_manufacturer_rows_and_atomic_bulk_submission(self):
         def issue(code,names):
             return self.post("/tasks",{"title":"年度调查","suppliers":[{"code":code,"factories":names}]})
@@ -122,10 +138,10 @@ class MineralWorkflowTests(DatabaseCase):
         with patch("mineral_survey.parse_report",return_value=rows):
             return self.report(path,kind,data)["id"]
 
-    def save_plan(self,path,file_id,plan,actor="T-MIN-A",code=200):
+    def save_plan(self,path,file_id,plan,actor="T-MIN-A",code=200,*,due="2099-01-01"):
         scope=next((r.get("unlisted_scope") for f in self.get(path,actor="T-MIN-A").json["factories"]
                     for r in f["reports"] if r["id"]==file_id),None)
-        result=self.post(path+"/removal-plan",{"file_id":file_id,"plan":plan,"unlisted_scope":scope,"plan_due":"2099-01-01"},actor=actor,code=code)
+        result=self.post(path+"/removal-plan",{"file_id":file_id,"plan":plan,"unlisted_scope":scope,"plan_due":due},actor=actor,code=code)
         if code==200:
             self.assertTrue(result["ok"])
 
@@ -259,6 +275,85 @@ class MineralWorkflowTests(DatabaseCase):
             self.assertEqual(one(db,"select state from mineral_task")["state"],"REMEDIATION")
             mineral_mail.generate_plans(db,date(2099,1,1))
         self.assertEqual(self.get(path).json["state"],"COMPLETE")
+
+    def _append_plan(self,path,filename,due,cid="CID000002",factory="M"):
+        with patch("mineral_survey.parse_report",return_value=[
+                {"cid":cid,"name":"Outside","status":"","metal":"Gold","country":"CN"}]):
+            file_id=self.post(path+"/upload",{"factory":factory,"kind":"CMRT","mode":"append",
+                "file":(io.BytesIO(filename.encode()),filename)},actor="T-MIN-A",form=True)["id"]
+        self.save_plan(path,file_id,"采购团队将在到期前更换该冶炼厂并完成验证。",due=due)
+        return file_id
+
+    def _approve_plan(self,path,*,returned=False):
+        self.post(path+"/decision",{"action":"submit"},actor="T-MIN-A")
+        if returned:
+            self.post(path+"/decision",{"action":"return","note":"请再次确认改期"})
+            self.post(path+"/decision",{"action":"submit","note":"已核实"},actor="T-MIN-A")
+        self.assertEqual(self.post(path+"/decision",{"action":"approve"})["state"],"REMEDIATION")
+
+    def test_detached_report_earlier_plan_controls_clearance_over_repeated_revisions(self):
+        import mineral_mail
+        self.reference("Q1","Conformant")
+        ident=self.post("/tasks",{"title":"整改改期","suppliers":[{"code":"T-MIN-A","factories":["M"]}]})["ids"][0]
+        path="/tasks/"+ident
+        self.report(path,"EMRT")
+        previous=self._append_plan(path,"first.xlsx","2099-01-01")
+        self._approve_plan(path)
+        for filename,due in (("second.xlsx","2098-01-01"),("third.xlsx","2097-01-01")):
+            self.post(path+"/remove-report",{"mode":"detach","file_id":previous},actor="T-MIN-A")
+            previous=self._append_plan(path,filename,due)
+            self._approve_plan(path,returned=filename=="third.xlsx")
+            self.assertEqual(self.get(path).json["plan_due"],due)
+        self.post(path+"/remove-report",{"mode":"detach","file_id":previous},actor="T-MIN-A")
+        self.report(path,"CMRT",b"clean")
+        self._approve_plan(path)
+        self.assertEqual(self.get(path).json["plan_due"],"2097-01-01")
+        with closing(connect(self.database)) as db,db:
+            mineral_mail.generate_plans(db,date(2096,12,31))
+            self.assertEqual(one(db,"select state from mineral_task")["state"],"REMEDIATION")
+            mineral_mail.generate_plans(db,date(2097,1,1))
+        self.assertEqual(self.get(path).json["state"],"COMPLETE")
+
+    def test_detached_reports_without_unique_match_keep_original_commitments(self):
+        self.reference("Q1","Conformant")
+        path=self.issue()
+        self.report(path,"EMRT")
+        self.pair(path,"N")
+        first=self._append_plan(path,"first.xlsx","2099-01-01")
+        second=self._append_plan(path,"second.xlsx","2098-01-01")
+        third=self._append_plan(path,"third.xlsx","2097-01-01",cid="CID000003")
+        fourth=self._append_plan(path,"fourth.xlsx","2097-01-01",cid="CID000004")
+        self._approve_plan(path)
+        for old in (first,second,third,fourth):
+            self.post(path+"/remove-report",{"mode":"detach","file_id":old},actor="T-MIN-A")
+        # Two-to-one, same scope at a different manufacturer, and one-to-two.
+        self._append_plan(path,"new.xlsx","2096-01-01")
+        self._append_plan(path,"other.xlsx","2095-01-01",cid="CID000003",factory="N")
+        self._append_plan(path,"fourth-a.xlsx","2095-01-01",cid="CID000004")
+        self._append_plan(path,"fourth-b.xlsx","2095-01-01",cid="CID000004")
+        self._approve_plan(path)
+        with closing(connect(self.database)) as db:
+            self.assertEqual({r["file_id"] for r in db.execute(
+                "select file_id from mineral_plan_followup where phase='CONFIRMED'")},{first,second,third,fourth})
+
+    def test_detached_reapproval_does_not_cancel_previously_cleared_plan(self):
+        self.reference("Q1","Conformant")
+        path=self.issue()
+        self.pair(path,"N")
+        self.report(path,"EMRT")
+        first=self._append_plan(path,"first.xlsx","2099-01-01")
+        second=self._append_plan(path,"second.xlsx","2098-01-01",cid="CID000003")
+        self._approve_plan(path)
+        self.post(path+"/remove-report",{"mode":"detach","file_id":first},actor="T-MIN-A")
+        self.post(path+"/upload",{"factory":"M","kind":"CMRT","mode":"append",
+                  "file":(io.BytesIO(b"clean"),"clean.xlsx")},actor="T-MIN-A",form=True)
+        self._approve_plan(path)
+        # A new report with the same smelter scope cannot replace a plan already cleared.
+        self._append_plan(path,"new.xlsx","2096-01-01")
+        self.save_plan(path,second,"采购团队将在改期前更换该冶炼厂并完成验证。",due="2097-01-01")
+        self._approve_plan(path,returned=True)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select phase from mineral_plan_followup where file_id=?",first)["phase"],"CONFIRMED")
 
     def test_expired_unlisted_plan_is_actionable_without_altering_approval_on_read(self):
         self.reference("Q1","Conformant")

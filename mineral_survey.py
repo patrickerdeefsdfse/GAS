@@ -757,6 +757,9 @@ def register_minerals(app, employee, authorize_account):
         groups=_task_factories(g.db,data,submitted=reviewing)
         temporary=False if reviewing else _policy(g.db)[1]
         followup.annotate(g.db,data)
+        if reviewing:
+            from mineral_mail import annotate_issuance
+            annotate_issuance(g.db,data)
         blocked={} if reviewing else followup.cannot_submit(g.db,data)
         unchanged=set() if reviewing else _unchanged_returns(g.db,data,blocked)
         for task in data:
@@ -805,7 +808,9 @@ def register_minerals(app, employee, authorize_account):
         if not reviewing:
             task.pop("creator",None)
             hide_internal_actors(history,g.user)
-        from mineral_mail import notification_history
+        from mineral_mail import annotate_issuance, notification_history
+        if reviewing:
+            annotate_issuance(g.db,[task])
         notices=notification_history(g.db,ident) if reviewing else []
         if not reviewing:
             # Do not send the parsed reports to a browser belonging to a supplier.

@@ -45,6 +45,7 @@ def readiness(db):
         mail.update(business_mail_contacts_for(db,[x["code"] for x in firms[start:start+300]]))
     tasks=rows(db,f"""select t.id,t.item,t.supplier,t.brand,t.mpn,t.account_hold
         from task t where t.state in ('OPEN','REVIEW') and t.kind='首次认证'
+        and t.issue_source<>'manual'
         and t.reason in ('ERP 自动发起物料认证','订单触发') and {production_source_sql('t')}
         order by t.item,t.brand,t.mpn,t.supplier,t.id""")
     groups=defaultdict(set)

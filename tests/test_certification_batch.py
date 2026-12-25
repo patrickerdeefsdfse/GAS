@@ -1,5 +1,7 @@
 from contextlib import closing
+from datetime import date
 from io import BytesIO
+from openpyxl import load_workbook
 from core import connect,one
 from erp_manual_batch import COLUMNS
 from mineral_excel import export_rows
@@ -21,10 +23,68 @@ class BatchTests(WorkbenchCase):
             db.execute("insert into supplier_login_device values('test','vendor','','','') on conflict do nothing")
 
     def upload(self,entries,status=200):
-        upload=BytesIO(export_rows("模板",COLUMNS,entries))
+        return self.upload_file(BytesIO(export_rows("模板",COLUMNS,entries)),status)
+
+    def upload_file(self,upload,status=200):
         response=self.clients["review"].post(BASE+"preview",data={"file":(upload,"测试.xlsx")},headers=HEADERS)
         self.assertEqual(response.status_code,status,response.json)
         return response.json
+
+    def test_template_keeps_codes_as_text_and_rejects_lossy_numbers(self):
+        book=load_workbook(BytesIO(self.get(BASE+"template.xlsx").data))
+        sheet=book.active
+        for col in "ABCD":
+            self.assertEqual(sheet.column_dimensions[col].number_format,"@")
+            self.assertEqual(sheet[col+"2"].number_format,"@")
+            self.assertEqual(sheet[col+"101"].number_format,"@")
+        sheet["A2"],sheet["B2"],sheet["E2"]=ITEM,12345,"补发"
+        sheet["B2"].number_format="000000"
+        stream=BytesIO()
+        book.save(stream)
+        book.close()
+        stream.seek(0)
+        error=self.upload_file(stream,400)["error"]
+        self.assertIn("第 2 行供应商编码",error)
+        self.assertIn("文本",error)
+        for value in (True,-1,1.25,1234567890123456,date(2026,12,25)):
+            with self.subTest(value=value):
+                self.assertIn("文本",self.upload([dict(ENTRY,supplier=value)],400)["error"])
+
+    def test_padded_supplier_code_ambiguity_rechecked_at_confirmation(self):
+        def distributor(code,account):
+            with closing(connect(self.database)) as db,db:
+                db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values(?,?,'','ERP','',1)",
+                           (code,"公司"+code))
+                db.execute("insert into contact(supplier,name,email) values(?,'乙',?)",(code,code+"@example.com"))
+                db.execute("insert into relation values(?,?,?,?,1,'')",(ITEM,code,RELATION["mpn"],RELATION["brand"]))
+                db.execute("update account set supplier=? where name=?",(code,account))
+                db.execute("insert into supplier_login_device values(?,?,'','','')",(code,account))
+        distributor("12345","vendor")
+        number=dict(ENTRY,supplier=12345)
+        original=self.upload([number])
+        self.assertTrue(original["token"])
+        self.assertEqual(original["items"][0]["supplier"],"12345")
+        # A sync adds the zero-prefixed supplier after preview.
+        distributor("012345","other")
+        result=self.post(BASE+"confirm",dict(token=original["token"],confirm=True),status=400)
+        self.assertIn("前导零",result.json["error"])
+        self.assertIn("文本",self.upload([number],400)["error"])
+        codes=["012345","12345"]
+        precise=self.upload([dict(ENTRY,supplier=code) for code in codes])
+        self.assertEqual([item["supplier"] for item in precise["items"]],codes)
+        self.assertEqual([item["error"] for item in precise["items"]],["",""])
+        self.post(BASE+"confirm",dict(token=self.upload([dict(ENTRY,supplier="012345")])["token"],confirm=True))
+        with closing(connect(self.database)) as db:
+            self.assertEqual([r["supplier"] for r in db.execute("select supplier from task")],["012345"])
+
+    def test_padded_item_and_model_cannot_silently_change_source(self):
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into item(code,description) values('00123','样本')")
+            db.execute("insert into relation values(?,?,'0123','042',1,'')",(ITEM,SUPPLIER))
+        for field,value in (("item",123),("mpn",123),("brand",42)):
+            with self.subTest(field=field):
+                self.assertIn("文本",self.upload([dict(ENTRY,**{field:value})],400)["error"])
+        self.assertTrue(self.upload([dict(ENTRY,brand="042",mpn="0123")])["token"])
 
     def test_preview_duplicates_scope_and_confirm_once(self):
         self.get(BASE+"template.xlsx",user="vendor",status=403)
@@ -59,13 +119,18 @@ class BatchTests(WorkbenchCase):
 
     def test_readiness_summary_and_independent_distributors(self):
         from history import utc_now
-        from openpyxl import load_workbook
         import json
         url="/api/erp-console/readiness"
         with closing(connect(self.database)) as db,db:
             for supplier in (SUPPLIER,"666666"):
                 db.execute("""insert into task(item,supplier,kind,mpn,brand,reason,account_hold)
                     values(?,?,'首次认证','Model','Maker','ERP 自动发起物料认证',1)""",(ITEM,supplier))
+            # Old ERP records can have inferred provenance. Manual entries
+            # must never affect overlap counts even with an identical reason.
+            db.execute("update task set issue_source='audit' where supplier=?",(SUPPLIER,))
+            for supplier,reason in ((SUPPLIER,"订单触发"),("666666","ERP 自动发起物料认证")):
+                db.execute("""insert into task(item,supplier,kind,mpn,brand,reason,issue_source)
+                    values(?,?,'首次认证','Manual model','Maker',?,'manual')""",(ITEM,supplier,reason))
             db.execute("""insert into erp_legacy_message(kind,message_id,digest,raw_payload,received_at,row_count,result)
                 values('syncflow','msg','hash','{}',?,3,?)""",(utc_now(),json.dumps(dict(applied=2,pending=1,failed=0))))
         self.get(url,user="vendor",status=403)

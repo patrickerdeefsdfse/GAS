@@ -106,9 +106,9 @@ export function dueDays(date,today){
 
 export function dateText(value){return value?String(value).slice(2,10):'—';}
 
-// The approved plan has its own deadline, independent of the original survey.
+// An expired draft must not replace the deadline of the approved plan or the return.
 export function surveyDue(task){
-  if((task.plan_tracking||task.plan_overdue||task.plan_confirmed)&&task.plan_due)return task.plan_due;
+  if((task.plan_tracking||task.resume_required||task.plan_confirmed)&&task.plan_due)return task.plan_due;
   return task.state==='REMEDIATION'?(task.correction_due||task.due):task.due;
 }
 

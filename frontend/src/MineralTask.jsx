@@ -229,6 +229,17 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
   </section>;
 }
 
+function SurveyDates({task}){
+  const w=useWords(),due=surveyDue(task);
+  const correcting=task.state==='REMEDIATION'&&(task.correction_due||task.plan_tracking||task.resume_required||task.plan_confirmed);
+  return <>
+    <span>{correcting?w('调查截止日期','Survey due date'):w('截止日期','Due date')} {dateText(task.due)}</span>
+    {correcting&&<span>{w('整改截止日期','Correction due date')} {dateText(due)}</span>}
+    {task.plan_due&&(!correcting||task.plan_due!==due)&&
+      <span>{w('整改完成时间','Planned completion date')} {dateText(task.plan_due)}</span>}
+  </>;
+}
+
 function TaskActions({task,supplier,manage,onChange,scope,pending,showPlan,submitted,correction}){
   const w=useWords(),{run,busy,feedback}=useOperation(scope),[note,setNote]=useState('');
   const [returnFile,setReturnFile]=useState('');
@@ -254,8 +265,7 @@ function TaskActions({task,supplier,manage,onChange,scope,pending,showPlan,submi
       </div>
       <div className="min-response-meta">
         <span>{task.title}</span><span>{task.year}</span>
-        <span>{w('截止日期','Due date')} {dateText(task.due)}</span>
-        {task.plan_due&&<span>{w('整改完成时间','Planned completion date')} {dateText(task.plan_due)}</span>}
+        <SurveyDates task={task}/>
       </div>
     </>}
     {correction}
@@ -316,6 +326,7 @@ export default function MineralTask({id,supplier,manage,today}){
   if(!task)return <p role="status">{w('正在加载调查…','Loading survey…')}</p>;
   const submitted=(task.factories||[]).flatMap(f=>(f.reports||[]).filter(r=>!r.draft).map(report=>({factory:f.name,report})));
   const review=!supplier&&(task.state==='SUBMITTED'||task.dispute?.state==='PENDING');
+  const remaining=task.plan_confirmed||task.state==='COMPLETE'?null:dueDays(surveyDue(task),scope.today);
   const refresh=(updateCount=true)=>{
     setRev(v=>v+1);
     if(updateCount)refreshOverview?.().catch(()=>{});
@@ -331,11 +342,13 @@ export default function MineralTask({id,supplier,manage,today}){
       {!review&&<h2 className="panel-title">{task.title} · {task.year} · {w(...(states[task.state]||[task.state,task.state]))}</h2>}
       <div className="min-task-info"><SupplierIdentity code={task.supplier} name={task.supplier_name}/>
         <span>原厂 · {task.factories?.map(f=>f.name).join(' / ')||'—'}</span>
-        <span>截止日期 {dateText(task.due)}</span>
-        {task.due&&task.state!=='COMPLETE'&&(dueDays(task.due,scope.today)<0?<strong className="min-warning">已超期</strong>:<span>未超期</span>)}
+        <SurveyDates task={task}/>
+        {remaining!==null&&(remaining<0?<strong className="min-warning">已超期</strong>:<span>未超期</span>)}
         <span>报告 {task.state==='OPEN'?0:submitted.length} 份</span></div>
       {!review&&task.requirements&&<p className="min-note">{task.requirements}</p>}
-      {task.state==='OPEN'&&<p className="hint">等待供应商提交。提交后可在下方下载报告、查看冶炼厂明细。</p>}
+      {task.state==='OPEN'&&(task.issuance_warning?
+        <p className="min-warning">{task.issuance_warning}。请先在「供应商管理」核实账号和业务邮箱，再查看下方通知记录，避免重复下发。</p>:
+        <p className="hint">等待供应商提交。提交后可在下方下载报告、查看冶炼厂明细。</p>)}
       {task.state==='REMEDIATION'&&<p className="hint">下方仅展示已提交的报告。</p>}
       {actions}</section>}
     <section className="panel min-task-panel" aria-label={supplier?w('按原厂填报','Manufacturer responses'):'已提交报告与冶炼厂清单'}>
@@ -351,16 +364,36 @@ export default function MineralTask({id,supplier,manage,today}){
     <Panel title={w('办理记录','Survey history')} collapsible>{(task.history||[]).map((h,i)=><p key={i}>{localMinute(h.at)} · {h.actor} · {w(h.action,historyEnglish[h.action]||'Survey update')} {h.note&&' · '+w(h.note,englishNote(h))}</p>)}</Panel></>;
 }
 
+// History is newest first. Reassessment and disputes may add instructions
+// alongside a return, but never carry them across a submission or approval.
+function correctionReasons(task){
+  let generated='',rejected='',returned='';
+  for(const {action,note} of task.history||[]){
+    if(['供应商送审','整改资料复验后送审','审核通过','移除计划审核通过','整改清零已确认，待到期','恢复移除计划跟踪','按移除计划更新报告'].includes(action))break;
+    if(action==='退回供应商'){returned=note;break;}
+    if(action==='生成整改要求'&&!generated)generated=note;
+    if(action==='异议驳回'){
+      if(!rejected)rejected=note;
+      // An initial rejection also generates a correction with the same note.
+      // A later dispute can supersede that rejection without a new submission.
+      if(generated===note)generated='';
+    }
+  }
+  if(task.dispute?.state!=='REJECTED')rejected='';
+  // A recalculation may append the prior return for email. Display it only
+  // once, at its original scope (whole survey or the targeted report).
+  const suffix='。原退回意见：'+returned;
+  if(returned&&generated.endsWith(suffix))generated=generated.slice(0,-suffix.length);
+  return {generated,rejected,returned:task.return_reason??returned};
+}
+
 function Correction({task,supplier,today}){
   const w=useWords(),days=dueDays(surveyDue(task),today);
   const reminder=planNotice(task,today,w);
   const fileReturned=task.factories?.some(f=>f.reports?.some(r=>r.return_reason));
   const tracking=task.plan_tracking||task.resume_required||task.plan_confirmed;
-  const latestReturn=task.history?.find(h=>['退回供应商','异议驳回','生成整改要求'].includes(h.action));
-  // Legacy returns had no file identifier. Never guess an affected report from its kind.
-  const reason=task.return_reason??(!fileReturned&&!task.return_filename&&!tracking&&latestReturn?.note?
-    w(latestReturn.note,englishNote(latestReturn)):'');
-  if(!tracking&&!reason&&fileReturned)return null;
+  const {generated,rejected,returned}=correctionReasons(task);
+  if(!tracking&&!generated&&!rejected&&fileReturned)return null;
   return <aside role="status" className={'min-correction-card'+(tracking&&!task.plan_overdue?' min-plan-tracking':'')}>
     <strong>{task.plan_overdue?w('待处理未收录冶炼厂','Unlisted smelters to address'):
       tracking?w('冶炼厂移除计划','Smelter removal plan'):w('整改要求','Correction requested')}</strong>
@@ -370,7 +403,9 @@ function Correction({task,supplier,today}){
     {tracking&&!task.plan_confirmed&&<p>{w('计划到期且确认未收录冶炼厂已清零后，调查才会完成。','The survey closes only when the plan is due and no unlisted smelters remain after review.')}</p>}
     {supplier&&task.resume_required&&!task.plan_confirmed&&<p>{w('请在对应报告旁点击「按移除计划更新报告」。','Select “Update report for removal plan” next to the affected report.')}</p>}
     {supplier&&task.plan_tracking&&canEditSurvey(task)&&<p>{w('更换报告时，请删除本轮中对应的旧报告并上传新版。上次提交的记录会保留。','To replace a report, delete the affected file from this draft and upload the new one. Your previous submission stays on record.')}</p>}
-    {reason&&<p>{w('整单退回原因：','Survey return reason: ')}{reason}</p>}
+    {generated&&<p>{w('系统整改原因：','Reason for correction: ')}{w(generated,englishNote({action:'生成整改要求',note:generated}))}</p>}
+    {rejected&&<p>{w('异议驳回原因：','Reason for dispute rejection: ')}{rejected}</p>}
+    {!fileReturned&&!task.return_filename&&returned&&<p>{w('整单退回原因：','Survey return reason: ')}{returned}</p>}
     {!fileReturned&&task.report_return_reason&&<p>{task.return_filename} · {w('退回原因：','Reason for return: ')}{task.report_return_reason}</p>}
     {supplier&&canEditSurvey(task)&&task.needs_correction_note&&!tracking&&<p>
       {w('本次退回后资料尚未更新。请更新报告或移除计划后再送审。','Update the reports or removal plan before resubmitting.')}</p>}

@@ -3,6 +3,8 @@ from io import BytesIO
 
 from flask import g, jsonify, request, send_file
 from itsdangerous import BadData, URLSafeTimedSerializer
+from openpyxl import load_workbook
+from openpyxl.comments import Comment
 
 from core import Problem, business_mail_contacts_for, one, pending_source_task, production_source_sql, require, rows
 from erp_account_dispatch import READY
@@ -12,6 +14,23 @@ from portal import manual_issue
 
 COLUMNS = (("item","物料编码"),("supplier","供应商编码"),("brand","品牌"),("mpn","厂家型号"),("reason","补发原因"))
 LIMIT = 100
+
+
+def _template():
+    # Reuse the standard header, but format both the columns and editable
+    # cells so spreadsheet clients preserve leading zeros on entry.
+    book=load_workbook(BytesIO(export_rows("批量补发",COLUMNS,[])))
+    sheet=book.active
+    for col in "ABCD":
+        sheet.column_dimensions[col].number_format="@"
+        sheet[col+"1"].comment=Comment("请以文本格式填写原始值，保留开头的 0。","GPM")
+        for line in range(2,LIMIT+2):
+            sheet[col+str(line)].number_format="@"
+    out=BytesIO()
+    book.save(out)
+    book.close()
+    out.seek(0)
+    return out
 
 
 def parse(data):
@@ -28,14 +47,48 @@ def parse(data):
                 continue
             require(index<=LIMIT+1 and line[-1].value is None,"每次最多 100 行，请按模板的五列分批导入")
             require(all(c.data_type not in ("f","e") for c in line),"第 %d 行含公式或错误值，请粘贴为值"%index)
-            values={k:str(c.value).strip() if c.value is not None else "" for (k,_),c in zip(COLUMNS,line)}
+            values,numeric={},[]
+            for (key,label),cell in zip(COLUMNS,line):
+                value=cell.value
+                if key!="reason" and value is not None and not isinstance(value,str):
+                    # A displayed 012345 may be stored as 12345. Never guess
+                    # the intended recipient or model from the underlying number.
+                    require(cell.data_type=="n" and type(value) in (int,float) and
+                            0<=value<10**15 and value==int(value) and cell.number_format in ("General","0","@"),
+                            f"第 {index} 行{label}可能失真，请按文本格式重新填写原始值，保留前导零")
+                    value=int(value)
+                    numeric.append(key)
+                values[key]="" if value is None else str(value).strip()
             require(all(len(v)<=1000 for v in values.values()),f"第 {index} 行内容过长")
-            entries.append(dict(values,line=index))
+            entries.append(dict(values,line=index,numeric=numeric))
         # A value far below the visible range must not be silently omitted.
         require(not any(any(c.value is not None for c in row) for row in
                         sheet.iter_rows(min_row=LIMIT+2,max_col=5)), "每次最多 100 行，请分批导入")
     require(entries,"请先填写批量补发明细")
     return entries
+
+
+def _check_numeric_sources(db,entries):
+    # General-format integers can also lose leading zeros on paste. Check
+    # the directory once per column, including at confirmation after a sync.
+    padded=set()
+    for key,table in (("supplier","supplier_master"),("item","item")):
+        codes={e[key].lstrip("0") for e in entries if key in e["numeric"]}
+        if codes:
+            marks=",".join("?" for _ in codes)
+            sql=f"select code from {table} where code like ? and code<>'0' and ltrim(code,'0') in ({marks})"
+            padded.update((key,row["code"].lstrip("0")) for row in db.execute(sql,("0%",*codes)))
+    for e in entries:
+        for key,label in COLUMNS[:-1]:
+            if key not in e["numeric"]:
+                continue
+            code=e[key].lstrip("0")
+            ambiguous=(key,code) in padded
+            if key in ("brand","mpn"):
+                ambiguous=one(db,f"""select 1 from relation where item=? and supplier=?
+                    and {key} like ? and {key}<>'0' and ltrim({key},'0')=? limit 1""",
+                    e["item"],e["supplier"],"0%",code)
+            require(not ambiguous,f"第 {e['line']} 行{label}存在前导零歧义，请核对原始值并按文本格式重新填写")
 
 
 def check(db,entry):
@@ -76,6 +129,7 @@ def check(db,entry):
 
 
 def preview(db,entries):
+    _check_numeric_sources(db,entries)
     items, seen = [], set()
     for line in entries:
         entry=dict(line)
@@ -90,7 +144,7 @@ def preview(db,entries):
 
 
 def register(app,employee):
-    sign=URLSafeTimedSerializer(app.secret_key,salt="manual-certification-preview-v1")
+    sign=URLSafeTimedSerializer(app.secret_key,salt="manual-certification-preview-v2")
 
     @app.route("/api/certifications/batch/<mode>",methods=["GET","POST"])
     def certification_batch(mode):
@@ -99,7 +153,7 @@ def register(app,employee):
         actor=g.user["name"]
         if request.method=="GET":
             require(mode=="template.xlsx","请选择补发模板")
-            return send_file(BytesIO(export_rows("批量补发",COLUMNS,[])),download_name="批量补发物料环保认证.xlsx",
+            return send_file(_template(),download_name="批量补发物料环保认证.xlsx",
                 as_attachment=True,mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         if mode=="preview":
             require(len(request.files.getlist("file"))==1,"请选择一份工作簿")
