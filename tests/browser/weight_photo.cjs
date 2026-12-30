@@ -8,9 +8,11 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
   import {createRoot} from 'react-dom/client';
   import {Context} from './ui';
   import SupplierPortal from './SupplierPortal';
+  import {prepareWeighingPhoto} from './prepareWeighingPhoto';
   import {SupplierLanguage} from './SupplierLanguage';
   import {AdminTaskDetail} from './AdminPortal';
   const root=createRoot(document.getElementById('root'));
+  window.preparePhoto=prepareWeighingPhoto;
   let serial=0;
   window.show=({task,role='supplier',history=false,language='zh'})=>{
     const data={user:{role,name:'offline',supplier:'S1'},today:'2026-12-21',tasks:[task],materials:[],contacts:[]};
@@ -35,7 +37,7 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
     const file={name:'物料 3.png',mimeType:'image/png',buffer:bytes};
     const url='/api/tasks/49/weighing-photo';
-    let submitted,fail=false;
+    let submitted,fail='',adjustedName='';
     await page.route('**/*',route=>{
       const request=route.request(),u=new URL(request.url()),p=u.pathname;
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<div id="root"></div>'});
@@ -43,9 +45,9 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
       if(p==='/api/tasks/49')return route.fulfill({json:detail});
       if(p===url&&request.method()==='POST'){
         uploads.push(request);
-        if(fail)return route.fulfill({status:400,json:{error:'请上传可正常打开、格式与扩展名一致的单张称重照片。'}});
-        detail.weighing_photo={filename:u.searchParams.get('filename'),sha:String(uploads.length).repeat(64),size:bytes.length};
-        return route.fulfill({json:{weighing_photo:detail.weighing_photo}});
+        if(fail)return route.fulfill({status:400,json:{error:fail,request_id:'photo-001'}});
+        detail.weighing_photo={filename:adjustedName||u.searchParams.get('filename'),sha:String(uploads.length).repeat(64),size:Number(u.searchParams.get('size'))};
+        return route.fulfill({json:{weighing_photo:detail.weighing_photo,photo_adjusted:Boolean(adjustedName)}});
       }
       if(p===url&&request.method()==='GET')return route.fulfill({contentType:'image/png',body:bytes});
       if(p==='/api/action/task_submit'){
@@ -67,8 +69,11 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     await form.locator('a[href="#weighing-photo-49"]').click();
     assert.equal(await input.evaluate(el=>el===document.activeElement),true);
     await feedback.fill('已提供物料重量');
-    await input.setInputFiles({...file,name:'invalid.pdf'});
-    await page.getByText(/请上传不超过 10 MB/).waitFor();
+    const accept=(await input.getAttribute('accept')).split(',');
+    for(const format of ['image/*','.jpg','.jpeg','.png','.webp','.heic','.heif','.avif','.bmp','.tiff','.tif','.gif'])
+      assert.ok(accept.includes(format));
+    await input.setInputFiles({...file,buffer:Buffer.alloc(0)});
+    await page.getByText(/请上传不超过 30 MB/).waitFor();
     assert.equal(uploads.length,0);
     await input.setInputFiles(file);
     await link.waitFor();
@@ -79,16 +84,93 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     assert.match(request.headers()['content-type'],/^multipart\/form-data; boundary=/);
     assert.ok(request.postDataBuffer().includes('name="file"; filename="'+file.name+'"'));
     assert.ok(request.postDataBuffer().includes(bytes));
-    fail=true;
-    await input.setInputFiles(file);
+    fail='无法读取这张照片，请用看图软件打开后另存为 JPG 或 PNG 再上传。';
+    await input.setInputFiles({...file,name:'invalid.jpg',buffer:Buffer.from('not a photo')});
     const keep=page.getByRole('button',{name:'保留原照片'});
     await keep.waitFor();
+    await page.getByText(/无法读取这张照片.*photo-001/).waitFor();
     assert.equal(await submit.isDisabled(),true);
     await keep.click();
     assert.equal(await submit.isEnabled(),true);
-    fail=false;
+    fail='';
+    // Small files reach the service even with an unfamiliar extension. Use the
+    // service's saved name, never the hint from the picker.
+    adjustedName='scale.png';
+    await input.setInputFiles({...file,name:'scale.unknown',mimeType:'application/octet-stream'});
+    await link.filter({hasText:'scale.png'}).waitFor();
+    assert.ok(uploads[uploads.length-1].postDataBuffer().includes(bytes));
+    await page.getByText(/已按调整后的尺寸/).waitFor();
+    adjustedName='';
+    const checks=await page.evaluate(async()=>{
+      const c=document.createElement('canvas');
+      c.width=4000;c.height=2000;
+      const ctx=c.getContext('2d');
+      ctx.fillStyle='red';ctx.fillRect(0,0,2000,2000);
+      ctx.fillStyle='blue';ctx.fillRect(2000,0,2000,2000);
+      const jpg=await new Promise(r=>c.toBlob(r,'image/jpeg',.96));
+      const exif=new Uint8Array([255,225,0,34,69,120,105,102,0,0,73,73,42,0,8,0,0,0,1,0,18,1,3,0,1,0,0,0,6,0,0,0,0,0,0,0]);
+      const jpeg=(marker)=>new File([jpg.slice(0,2),marker,jpg.slice(2)],'scale.JPEG',{type:'image/jpeg'});
+      const rotated=jpeg(exif);
+      const result=await window.preparePhoto(rotated);
+      const bitmap=await createImageBitmap(result);
+      c.width=2;c.height=4;
+      ctx.drawImage(bitmap,0,0,c.width,c.height);
+      const upright=bitmap.width===1600&&bitmap.height===3200&&ctx.getImageData(0,0,1,1).data[0]>240&&ctx.getImageData(0,3,1,1).data[2]>240;
+      bitmap.close();
+      const native=window.createImageBitmap;
+      const pass=async f=>(await window.preparePhoto(f))===f;
+      const errors=[];
+      const MiB=1024*1024;
+      const small=await new Promise(r=>c.toBlob(r,'image/jpeg',.9));
+      const smallUntouched=await pass(new File([small],'small.jpg',{type:'image/jpeg'}));
+      // Incompressible pixels make a real >2 MiB JPEG without padding or metadata.
+      c.width=1800;c.height=1400;
+      const pixels=ctx.createImageData(c.width,c.height);
+      let sample=17;
+      for(let i=0;i<pixels.data.length;i++){
+        sample=(Math.imul(1664525,sample)+1013904223)>>>0;
+        pixels.data[i]=i%4===3?255:sample>>>24;
+      }
+      ctx.putImageData(pixels,0,0);
+      const dense=await new Promise(r=>c.toBlob(r,'image/jpeg',1));
+      const packed=await window.preparePhoto(new File([dense],'dense.jpeg',{type:'image/jpeg'}));
+      const packedImage=await createImageBitmap(packed);
+      const repacked=dense.size>2*MiB&&packed.size<dense.size&&packedImage.width===c.width&&packedImage.height===c.height;
+      packedImage.close();
+      c.width=c.height=0;
+      const max=new File([new Uint8Array(30*MiB)],'scale.heic');
+      const huge=new File([max,'x'],'large.jpg');
+      const bigPixels=new File([new Uint8Array([255,216,255,192,0,8,8,32,0,32,0,0,255,218,0,3,0,255,217])],'scale.jpg');
+      for(const original of [huge,bigPixels]){
+        try{await window.preparePhoto(original);}catch(e){errors.push(e.message);}
+      }
+      let decoded=0;
+      window.createImageBitmap=async()=>{decoded++;throw Error('decoder unavailable');};
+      const untouched=[];
+      try{
+        for(const f of [max,jpeg(new Uint8Array([255,226,0,6,77,80,70,0])),
+              ...['GIF89a','RIFF1234WEBP','II*','ftypavif','ftypheic','\x89PNG'].map(s=>new File([s,max.slice(0,3*MiB)],'wrong.jpg'))])
+          untouched.push(await pass(f));
+        if(decoded!==0)throw Error('Multi-frame format sent to local JPEG decoder');
+        untouched.push(await pass(rotated));
+        window.createImageBitmap=undefined;
+        untouched.push(await pass(rotated));
+      }finally{window.createImageBitmap=native;}
+      const transfer=new DataTransfer();
+      transfer.items.add(rotated);
+      const input=document.querySelector('#weighing-photo-49');
+      input.files=transfer.files;
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+      return {upright,smaller:result.size<rotated.size,type:result.type,smallUntouched,repacked,untouched:untouched.every(Boolean),errors};
+    });
+    assert.deepEqual(checks,{upright:true,smaller:true,type:'image/jpeg',smallUntouched:true,repacked:true,untouched:true,
+      errors:['请上传不超过 30 MB 的单张称重照片。','照片像素过高，请缩小至 6400 万像素以内。']});
+    await link.filter({hasText:'scale.jpg'}).waitFor();
+    await page.getByText(/已按调整后的尺寸/).waitFor();
+    assert.equal(await feedback.inputValue(),'已提供物料重量');
     await input.setInputFiles({...file,name:'new.png'});
     await link.filter({hasText:'new.png'}).waitFor();
+    assert.equal(await page.getByText(/已按调整后的尺寸/).count(),0);
     const href=url+'?sha='+detail.weighing_photo.sha;
     assert.equal(await link.getAttribute('href'),href);
     await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/action/task_submit')),submit.click()]);
@@ -101,6 +183,13 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     assert.equal(await link.getAttribute('href'),href);
     assert.equal(await input.count(),0);
     await Promise.all([page.waitForEvent('download'),link.click()]);
+    await show({language:'en'});
+    await page.getByText(/30 MB and 64 megapixels/).waitFor();
+    fail='请上传单张静态称重照片，暂不支持动图或多页图片。';
+    await input.setInputFiles({...file,name:'animated.gif',mimeType:'image/gif',buffer:Buffer.from('GIF89a')});
+    await page.getByText(/Animated or multi-page images.*photo-001/).waitFor();
+    await page.getByRole('button',{name:'Keep Existing Photo'}).click();
+    fail='';
     detail.weighing_photo=null;
     detail.task={...task,received:null};
     await show();
@@ -118,6 +207,6 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     await page.getByText('填写调查反馈').waitFor();
     assert.equal(await page.locator('.weighing-photo').count(),0);
     assert.deepEqual(errors,[]);
-    console.log('Weighing photo upload, replacement, submission, history and employee download passed.');
+    console.log('Weighing photo size, orientation, original-file fallback, upload, replacement, submission, history and employee download passed.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

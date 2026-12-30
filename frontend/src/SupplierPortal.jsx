@@ -1,6 +1,7 @@
 import {erpLabel} from './erpDisplay.js';
 import SupplierFilePicker from './SupplierFilePicker';
 import WeighingPhoto from './WeighingPhoto';
+import {prepareWeighingPhoto} from './prepareWeighingPhoto';
 import React, {useEffect, useRef, useState} from 'react';
 const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import {Rectification} from './FlowReview';
@@ -73,6 +74,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   const unavailable = useRef(false);
   const [actionError, setActionError] = useState('');
   const [photoError,setPhotoError]=useState('');
+  const [adjustedPhotoSha,setAdjustedPhotoSha]=useState('');
   const [notice, setNotice] = useState('');
   const [reply, setReply] = useState(task.survey_response || task.supplier_feedback || '');
   const [replyFiles,setReplyFiles]=useState([]);
@@ -171,17 +173,15 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   async function uploadPhoto(file) {
     if(working||loading)return;
     setPhotoError('');
-    if(!/\.(jpe?g|png|webp)$/i.test(file.name)||!file.size||file.size>10*1024*1024){
-      setPhotoError('请上传不超过 10 MB 的 JPG、PNG 或 WebP 称重照片。');
-      return;
-    }
     setWorking('photo');
     try {
-      const {weighing_photo}=await api(url+'/weighing-photo',file);
+      const prepared=await prepareWeighingPhoto(file);
+      const {weighing_photo,photo_adjusted}=await api(url+'/weighing-photo',prepared);
       if(!weighing_photo?.sha)throw Error('未收到称重照片上传结果，请重新上传。');
+      setAdjustedPhotoSha(prepared!==file||photo_adjusted?weighing_photo.sha:'');
       setDetail(prev=>prev&&{...prev,weighing_photo});
     } catch(error) {
-      setPhotoError(error.message);
+      setPhotoError(error.message||'未收到称重照片上传结果，请重新上传。');
     } finally {
       setWorking('');
     }
@@ -214,6 +214,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         {!survey&&detail&&(detail.weighing_photo_required!==undefined||detail.weighing_photo)&&
           <WeighingPhoto taskId={id} photo={detail.weighing_photo} required={detail.weighing_photo_required}
             editable={editable&&Boolean(record.received)} working={working||loading} error={photoError}
+            adjusted={adjustedPhotoSha===detail.weighing_photo?.sha}
             onUpload={uploadPhoto} onKeep={()=>setPhotoError('')}/>}
       </dl>
       {detail?.description && <p>{detail.description}</p>}

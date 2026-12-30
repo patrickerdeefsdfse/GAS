@@ -3,20 +3,35 @@ import hashlib
 import io
 import re
 import struct
+import threading
 import unicodedata
 import zlib
 
-from flask import g, jsonify, request, send_file
+from flask import current_app, g, jsonify, request, send_file
 
 from core import Problem, audit, one, require
 from history import utc_now
+from monitoring import request_id
 
 
-MAX_BYTES = 10 * 1024 * 1024
+# Suggestion attachments use the original strict decoder below. Only task
+# photos may be converted, before assigning a version and its immutable SHA.
 MAX_PIXELS = 25_000_000
 FORMATS = {"jpg":"JPEG", "jpeg":"JPEG", "png":"PNG", "webp":"WEBP"}
+_PHOTO_BYTES = 30 * 1024 * 1024
+_PHOTO_PIXELS = 64_000_000
+_PHOTO_EDGE = 3200
+_STORE_LIMIT = 10 * 1024 * 1024
+_CONVERT_AT = 2 * 1024 * 1024
+_SUFFIXES = {"JPEG":"jpg", "PNG":"png", "WEBP":"webp"}
+_INPUT_EXTENSIONS = set(FORMATS) | {"jfif","jpe","heic","heif","avif","bmp","tiff","tif","gif"}
+# Limit the number of simultaneous full-resolution decodes per web worker.
+_DECODER = threading.BoundedSemaphore(1)
 _META = "version,sha,filename,byte_size as size,uploaded_at"
-_INVALID = "请上传可正常打开、格式与扩展名一致的单张称重照片。"
+_INVALID = "无法读取这张照片，请用看图软件打开后另存为 JPG 或 PNG 再上传。"
+_UNSUPPORTED = "请上传常见图片格式的称重照片，可另存为 JPG 或 PNG 后重试。"
+_MULTIPLE = "请上传单张静态称重照片，暂不支持动图或多页图片。"
+_OVERSIZE = "照片像素过高，请缩小至 6400 万像素以内。"
 _DAMAGED = "物料称重照片与存档摘要不一致，请联系管理员。"
 
 
@@ -45,17 +60,105 @@ def require_photo(db, task_id):
     return {k:v for k,v in row.items() if k not in ("content","mime")}
 
 
+def _open_photo(content):
+    from PIL import Image
+
+    stream = io.BytesIO(content)
+    if content[4:8] == b"ftyp":
+        from pillow_heif import HeifImageFile, get_file_mimetype
+        mime = get_file_mimetype(content)
+        require(not mime.endswith("-sequence"), _MULTIPLE)
+        if mime in ("image/heic", "image/heif"):
+            # Do not register a process-wide opener for unrelated uploads.
+            return HeifImageFile(stream)
+    return Image.open(stream, formats=("JPEG","PNG","WEBP","GIF","BMP","TIFF","AVIF"))
+
+
+def _check_photo(image):
+    require(0 < image.width * image.height <= _PHOTO_PIXELS, _OVERSIZE)
+    require(image.format != "MPO" and not getattr(image, "is_animated", False)
+            and getattr(image, "n_frames", 1) == 1, _MULTIPLE)
+
+
+def _jpeg(image):
+    from PIL import Image, ImageOps
+
+    # Direct RGB conversion clips 16-bit scanner samples above 255 to white.
+    if image.mode.startswith("I;16"):
+        with image.convert("I") as samples:
+            samples.thumbnail((_PHOTO_EDGE, _PHOTO_EDGE), Image.Resampling.LANCZOS)
+            with samples.point(lambda value: value / 257 + 0.5).convert("L") as gray:
+                return _jpeg(gray)
+    # Transpose the pixels before dropping EXIF. Never crop the item or reading.
+    image.thumbnail((_PHOTO_EDGE, _PHOTO_EDGE), Image.Resampling.LANCZOS)
+    ImageOps.exif_transpose(image, in_place=True)
+    if image.has_transparency_data:
+        with image.convert("RGBA") as rgba:
+            rgb = Image.new("RGB", image.size, "white")
+            rgb.paste(rgba, mask=rgba.getchannel("A"))
+    else:
+        rgb = image.convert("RGB")
+    with rgb:
+        rgb.info.clear()
+        for quality in (92, 85, 78):
+            out = io.BytesIO()
+            rgb.save(out, format="JPEG", quality=quality)
+            if out.tell() <= _STORE_LIMIT:
+                return out.getvalue()
+    raise Problem(_OVERSIZE)
+
+
+def _prepare(content):
+    from PIL import Image
+
+    try:
+        with _open_photo(content) as image:
+            _check_photo(image)
+            if image.format == "PNG":
+                # PNG verifies chunk integrity separately from decoding pixels.
+                with _open_photo(content) as verifier:
+                    verifier.verify()
+            kind = image.format
+            large = max(image.size) > _PHOTO_EDGE
+            if large and kind == "JPEG":
+                longest = max(image.size)
+                target = tuple((n * _PHOTO_EDGE + longest - 1) // longest for n in image.size)
+                image.draft("RGB", target)
+            image.load()
+            _check_photo(image)
+            if kind not in _SUFFIXES or large or len(content) > _CONVERT_AT:
+                encoded = _jpeg(image)
+                if kind not in _SUFFIXES or large or len(encoded) < len(content):
+                    return "JPEG", encoded
+            return kind, content
+    except Problem:
+        raise
+    except Image.DecompressionBombError:
+        raise Problem(_OVERSIZE) from None
+    except (OSError, ValueError, SyntaxError, EOFError, OverflowError, IndexError, RuntimeError,
+            TypeError, KeyError, struct.error, zlib.error) as exc:
+        # Record only a diagnostic class, never filenames, image bytes or EXIF.
+        current_app.logger.info("Photo decode failed (%s), request_id=%s", type(exc).__name__, request_id())
+        raise Problem(_INVALID) from None
+
+
 def _image(upload):
     name = (upload.filename or "").strip()
     require(0 < len(name) <= 220 and not any(c in '/\\:' or unicodedata.category(c).startswith("C") for c in name),
             "请使用有效的称重照片文件名。")
-    stem, _, suffix = name.rpartition(".")
-    kind = FORMATS.get(suffix.lower())
-    content = upload.stream.read(MAX_BYTES + 1)
-    require(stem.strip(". ") and kind and 0 < len(content) <= MAX_BYTES,
-            "请上传不超过 10 MB 的 JPG、PNG 或 WebP 称重照片。")
-    validate_still_image(content, kind, _INVALID)
-    return name, "image/" + kind.lower(), content
+    stem, dot, suffix = name.rpartition(".")
+    if not dot:
+        stem, suffix = name, ""
+    require(stem.strip(". ") and (not dot or suffix.lower() in _INPUT_EXTENSIONS), _UNSUPPORTED)
+    require(_DECODER.acquire(timeout=8), "照片正在处理中，请稍后重试。")
+    try:
+        raw = upload.stream.read(_PHOTO_BYTES + 1)
+        require(0 < len(raw) <= _PHOTO_BYTES, "请上传不超过 30 MB 的单张称重照片。")
+        kind, content = _prepare(raw)
+    finally:
+        _DECODER.release()
+    filename = name if FORMATS.get(suffix.lower()) == kind else stem[:215] + "." + _SUFFIXES[kind]
+    return filename, "image/" + kind.lower(), content, content is not raw or filename != name
 
 
 def validate_still_image(content, kind, invalid):
@@ -95,7 +198,7 @@ def register(app, employee):
         uploads = request.files.getlist("file")
         require(request.mimetype == "multipart/form-data" and len(uploads) == 1 and not request.form,
                 "请选择一张物料称重照片。")
-        filename, mime, content = _image(uploads[0])
+        filename, mime, content, adjusted = _image(uploads[0])
         digest = hashlib.sha256(content).hexdigest()
         # Decode outside the writer transaction. Check ownership and state again
         # under the same lock used by task_submit and task_edit.
@@ -107,15 +210,15 @@ def register(app, employee):
         previous = photo(g.db, task_id)
         if previous and previous["sha"] == digest and previous["filename"] == filename:
             require_photo(g.db, task_id)
-            return jsonify(weighing_photo=previous)
+            return jsonify(weighing_photo=previous, photo_adjusted=adjusted)
         version = previous["version"] + 1 if previous else 1
         g.db.execute("""insert into task_weighing_photo
                      (task_id,version,sha,filename,mime,byte_size,content,actor,uploaded_at)
                      values(?,?,?,?,?,?,?,?,?)""",
                      (task_id,version,digest,filename,mime,len(content),content,g.user["name"],utc_now()))
         audit(g.db, g.user["name"], "上传物料称重照片",
-              dict(task_id=task_id, version=version, sha=digest, size=len(content)))
-        return jsonify(weighing_photo=photo(g.db, task_id))
+              dict(task_id=task_id, version=version, sha=digest, size=len(content), server_adjusted=adjusted))
+        return jsonify(weighing_photo=photo(g.db, task_id), photo_adjusted=adjusted)
 
     @app.get("/api/tasks/<int:task_id>/weighing-photo")
     def download_weighing_photo(task_id):

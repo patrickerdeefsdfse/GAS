@@ -225,7 +225,7 @@ Keywords: submit certification, review, missing weight, material status, certifi
 
 1. Select **Submit Material for Review** on each material form. Saving a draft alone leaves it unsubmitted.
 2. Check the materials, reports and locations. The sum of all material weights must be within 5% of the measured item weight.
-3. Select **Upload Weighing Photo** next to **Item Weight**. Each task requires one clear photo showing the item and scale reading. Use JPG, PNG or WebP up to 10 MB and 25 megapixels.
+3. Select **Upload Weighing Photo** next to **Item Weight**. Each task requires one still photo showing the item and scale reading. Use JPG, PNG, WebP, HEIC, HEIF, AVIF, BMP, TIFF or GIF up to 30 MB and 64 megapixels. The system may resize large photos or save a JPG copy. Download the saved photo to check the reading and replace it before submitting if it looks blurry.
 4. Once the filename appears, add your notes and select **Submit Certification for Review**. Confirm the new status in **Workflow Search**.
 
 > Copying a structure does not copy the photo. Use **Replace Weighing Photo** to change it before submission. Check the photo again if you resubmit a returned task.
