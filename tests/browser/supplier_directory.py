@@ -38,6 +38,9 @@ def main():
                             "--outDir", app.static_folder], cwd=frontend, check=True)
         with closing(connect(dbpath)) as db, db:
             from mineral_iqc import _today
+            from supplier_onboarding import prepare, store_initial
+            store_initial(db,prepare(db,[dict(code="010008", name="体验电子 010008", row=2, person="甲；乙",
+                          phone="02112345678", email="check@example.invalid")],"a"*64),"fixture")
             db.execute("""insert into mineral_iqc_unmatched(day,supplier,supplier_name,factory,reason,synced_at)
                          values(?,'530014','模拟缺档厂商','原厂','供应商无唯一匹配','')""",(_today().isoformat(),))
             db.execute("""insert into supplier_directory_review(supplier,supplier_name,batch,reason)

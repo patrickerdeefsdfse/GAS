@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 from app import account, app_for
 from core import connect, one, rows
+from erp import source_record
+from erp_legacy_source import MANUFACTURER_LABEL, MODEL_LABEL
 from mes_pcn_sync import read_records, sync
 from mes_pcn_trigger import eligibility, workflow
 from test_mes_pcn_sync import notice
@@ -40,6 +42,80 @@ class TriggerTests(DatabaseCase):
         response=self.client.post("/api/pcn/"+action,json=data,headers=HEADERS)
         self.assertEqual(response.status_code,status,response.json)
         return response.json
+
+    def add_model(self,mid="001",maker="M",name="M-1 · A",recorded_id=None):
+        src=dict(item="J",supplier="S",brand=MANUFACTURER_LABEL+maker,mpn=name+" · "+MODEL_LABEL+mid)
+        details=dict(manufacturer_code=maker,model_name=name,model_id=recorded_id or mid)
+        with closing(connect(self.database)) as db,db:
+            source_record(db,dict(src,active=True,details=details),{"role":"integration","name":"fixture"})
+        return src
+
+    def test_verified_model_label_keeps_full_native_scope_and_requires_human_issue(self):
+        native=self.add_model()
+        self.pull(source(item="J",厂家型号="M-1 · A"))
+        record=self.client.get("/api/mes/pcn").json["records"][0]
+        self.assertEqual(record["trigger_status"],"LINKED")
+        self.assertEqual(record["supplier_matches"],[{"code":"S","supplies_item":True}])
+        ident=record["internal_id"]
+        scope=self.client.get(f"/api/pcn/{ident}/impact").json
+        self.assertEqual(scope["sources"],[native])
+        self.post("assess",dict(id=ident,expected_scope=scope,note="复核",kind="原材料变更",
+                                customer_plan="待通知",effective="2027-01-05"))
+        with closing(connect(self.database)) as db:
+            self.assertFalse(rows(db,"select id from task"))
+            self.assertFalse(rows(db,"select id from notice"))
+        self.post("issue",dict(id=ident))
+        with closing(connect(self.database)) as db:
+            self.assertEqual(rows(db,"select item,supplier,brand,mpn from task"),[native])
+
+    def test_model_without_vendor_code_is_manual_only_and_rechecks_exact_supplier(self):
+        native=self.add_model()
+        self.pull(source(item="J",供应商编码="",厂家型号="M-1 · A"))
+        row=self.client.get("/api/mes/pcn").json["records"][0]
+        self.assertFalse(row["supplier_code"])
+        self.assertEqual(row["trigger_status"],"WAITING")
+        self.assertEqual(row["supplier_matches"],[{"code":"S","supplies_item":True},
+                                                  {"code":"X","supplies_item":False}])
+        self.assertFalse(self.client.get("/api/pcn").json["records"])
+        body=dict(item="J",source_mes_code="C",kind="设备变更",reason="说明",
+                  effective="2027-01-05",customer_plan="待评估")
+        self.post("create",body,400)
+        self.post("create",dict(body,supplier="X"),400)
+        ident=self.post("create",dict(body,supplier="S"))["id"]
+        self.assertEqual(self.client.get(f"/api/pcn/{ident}/impact").json["sources"],[native])
+        with closing(connect(self.database)) as db:
+            self.assertFalse(rows(db,"select id from task"))
+            self.assertFalse(rows(db,"select id from notice"))
+
+    def test_ambiguous_real_models_and_frozen_sources_are_not_selectable(self):
+        self.add_model()
+        self.add_model("002","M2")
+        batch=source(item="J",厂家型号="M-1 · A")
+        self.pull(batch)
+        row=self.client.get("/api/mes/pcn").json["records"][0]
+        self.assertEqual(row["trigger_status"],"WAITING")
+        self.assertIn("多个",row["trigger_note"])
+        self.assertFalse(row["supplier_matches"][0]["supplies_item"])
+        body=dict(item="J",source_mes_code="C",supplier="S",kind="设备变更",reason="复核",
+                  effective="2027-01-05",customer_plan="待确认")
+        self.post("create",body,400)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update relation set active=0 where brand=?",(MANUFACTURER_LABEL+"M2",))
+            db.execute("insert into gate(supplier,frozen) values('S',1)")
+        self.pull(batch)
+        self.post("create",body,400)
+        self.assertFalse(self.client.get("/api/pcn").json["records"])
+
+    def test_bad_reference_or_internal_id_cannot_be_used_as_model_evidence(self):
+        self.add_model(recorded_id="mismatch")
+        valid=self.add_model(mid="002",name="123456")
+        rejected=["M-1 · A","12345","002",valid["mpn"],"","/"]
+        batch=[source(code=f"BAD-{n}",item="J",厂家型号=model,total=len(rejected)+1)
+               for n,model in enumerate(rejected)]
+        self.pull(*batch,source(code="GOOD",item="J",厂家型号="123456",total=len(batch)+1))
+        records=self.client.get("/api/mes/pcn").json["records"]
+        self.assertEqual([r["code"] for r in records if r["internal_id"]],["GOOD"])
+        self.assertEqual([r["code"] for r in records if r["supplier_matches"][0]["supplies_item"]],["GOOD"])
 
     def test_gate_is_based_on_actual_entry_in_beijing(self):
         now=datetime(2026,12,2,tzinfo=timezone.utc)

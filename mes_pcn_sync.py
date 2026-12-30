@@ -397,8 +397,16 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
         record["project_count"]=boms.get(item,{}).get("project_count",0)
         vendor=record["supplier_code"]
         model=record["model"] if record["flow_status"] or record["approval_at"] else ""
-        record["supplier_matches"]=[{"code":code,"supplies_item":any(not model or s["mpn"]==model for s in sources.get((item,code),[]))}
-                                    for code in suppliers.get(vendor or record["supplier_name"],[]) if not vendor or vendor==code]
+        # Name-only candidates require an explicit employee selection. Never
+        # fill the MES supplier_code used by eligibility or automatic linking.
+        record["supplier_matches"]=[]
+        conflicting=not vendor and any(record["details"].get(k) for k in SUPPLIER_FIELDS)
+        for code in suppliers.get(vendor or record["supplier_name"],[]):
+            if vendor and vendor!=code:
+                continue
+            candidate=dict(record,supplier_code=code,model=model)
+            matched,_=select_source(candidate,sources)
+            record["supplier_matches"].append({"code":code,"supplies_item":bool(matched) and not conflicting})
         if record["is_closed"]:
             record.update(trigger_status="CLOSED",trigger_note="MES 流程已结束、已删除或结案状态待核实，仅供查阅")
         elif record["internal_id"]:

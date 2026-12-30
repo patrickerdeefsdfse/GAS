@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from core import js, one, production_source_sql, rows
+from erp_item_profile import _references
+from erp_legacy_source import MODEL_LABEL, labeled
 
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -78,12 +80,29 @@ def sources_for(db, items):
     for start in range(0,len(ordered),300):
         batch=ordered[start:start+300]
         marks=",".join("?" for _ in batch)
-        for src in rows(db,f"""select r.item,r.supplier,r.brand,r.mpn,s.name from relation r
+        entries=rows(db,f"""select r.item,r.supplier,r.brand,r.mpn,s.name from relation r
                      join supplier_master s on s.code=r.supplier and s.active=1 and s.source='ERP'
                      where r.active=1 and coalesce(trim(r.exempt),'')='' and r.item in ({marks})
                      and trim(r.mpn)<>'' and trim(r.brand)<>'' and {production_source_sql('r')}
-                     order by r.item,r.supplier,r.brand,r.mpn""",*batch):
+                     and not exists(select 1 from gate g where g.supplier=r.supplier and g.frozen=1)
+                     order by r.item,r.supplier,r.brand,r.mpn""",*batch)
+        # A generated MPN contains an ERP ID to distinguish same-name models.
+        # Compare the recorded model only when its own ID reproduces this key.
+        # Keep the native MPN for scope validation, audit and later issuance.
+        decorated={}
+        for src in entries:
+            src["model_name"]=src["mpn"]
+            if MODEL_LABEL in src["mpn"]:
+                src["model_name"]=""
+                decorated[(src["item"],src["supplier"],src["mpn"],src["brand"])]=src
             result[(src["item"],src["supplier"])].append(src)
+        keys=list(decorated)
+        for pos in range(0,len(keys),400):
+            for key,ref in _references(db,"sources",keys[pos:pos+400]).items():
+                details=ref.get("details",{})
+                name,mid=details.get("model_name"),details.get("model_id")
+                if name and mid and labeled("",name+" · "+MODEL_LABEL+mid)==key[2]:
+                    decorated[key]["model_name"]=name
     return result
 
 
@@ -93,8 +112,10 @@ def select_source(record, sources):
         return [],"没有对应的有效 ERP 供货来源，或该来源已免认证"
     if record["supplier_name"] and record["supplier_name"] not in (matching[0]["name"],record["supplier_code"]):
         return [],"MES 供应商名称与 ERP 编码对应的名称不一致"
+    if record["model"] in ("","/") and (record.get("flow_status") or record.get("approval_at")):
+        return [],"MES 未提供明确的厂家型号，请核实"
     if record["model"]:
-        matching=[s for s in matching if s["mpn"]==record["model"]]
+        matching=[s for s in matching if s["model_name"]==record["model"]]
     if not matching:
         return [],"MES 厂家型号与 ERP 有效供货来源不一致"
     if len(matching)!=1:

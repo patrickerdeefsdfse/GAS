@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS supplier_master(
     source_version BIGINT
 );
 CREATE TABLE IF NOT EXISTS contact(id BIGSERIAL PRIMARY KEY,supplier TEXT,name TEXT,job TEXT,email TEXT,phone TEXT,UNIQUE(supplier,email));
+CREATE TABLE IF NOT EXISTS supplier_onboarding_reference(
+    code TEXT PRIMARY KEY CHECK(code<>''), company TEXT NOT NULL CHECK(company<>''),
+    source_row INTEGER NOT NULL UNIQUE CHECK(source_row>1), batch TEXT NOT NULL,
+    people TEXT NOT NULL, phones TEXT NOT NULL, emails TEXT NOT NULL,
+    findings TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS supplier_directory_review(
     supplier TEXT PRIMARY KEY, supplier_name TEXT NOT NULL, batch TEXT NOT NULL,
     reason TEXT NOT NULL CHECK(reason IN ('编码非标准，MES未匹配到记录','近两年无送检记录'))

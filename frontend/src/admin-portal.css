@@ -154,3 +154,9 @@ dialog.linked-material-dialog {width:min(31rem,calc(100% - 1.5rem));}
   .admin-dashboard,.admin-supplier-picker {grid-template-columns: minmax(0,1fr);}
   .admin-inline-fields label {min-width: min(100%,135px);}
 }
+.onboarding-list {margin-bottom: 1rem;}
+.onboarding-list .table-value .onboarding-values {
+  display: block; white-space: pre-line; overflow-wrap: anywhere;
+  min-width: 9em; max-width: 24em; line-height: 1.6;
+}
+.onboarding-list .workbench-table td {vertical-align: top;}

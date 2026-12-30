@@ -843,6 +843,15 @@ def app_for(path, ticket=None):
         from erp_catalog import missing_supplier_masters
         return jsonify(missing_supplier_masters(g.db,request.args.get("q","")))
 
+    @app.get("/api/admin/supplier-onboarding")
+    def supplier_onboarding():
+        if not employee() or g.erp_scope or g.user["role"]!="reviewer":
+            return jsonify(error="需要供应商账号管理权限"),403
+        from supplier_onboarding import directory
+        response=jsonify(directory(g.db,request.args))
+        response.headers["Cache-Control"]="private, no-store"
+        return response
+
     @app.post("/api/admin/suppliers.xlsx")
     def download_supplier_directory():
         if not employee() or g.erp_scope or g.user["role"]!="reviewer":

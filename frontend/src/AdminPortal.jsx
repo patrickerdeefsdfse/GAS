@@ -10,6 +10,7 @@ import {api, associationUsage, decode, fmt, isStaffPending, localMinute as dayTi
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import './admin-portal.css';
 import SupplierContactDirectory from './SupplierContactDirectory';
+import SupplierOnboarding from './SupplierOnboarding';
 import './bulk-targets.css';
 import {useNamedRows} from './ColumnSearch';
 import {AnnouncementContent,AnnouncementDialog,AnnouncementList,AttachmentLinks,CompanyContact,latestAnnouncements,readAnnouncementFiles,readAttachmentFiles} from './Communications';
@@ -458,6 +459,7 @@ function Suppliers({workspace,loading,error,save}) {
       onChange={catalog.retry} save={save}/>}
     <div ref={trainingSection}><SupplierLearningFile supplier={trainingSupplier}/></div>
     <div ref={contactSection}><Panel title="环保联系人">
+      {manages&&<SupplierOnboarding/>}
       <SupplierContactDirectory key={contactSupplier.key} supplier={contactSupplier.code} supplierName={contactSupplier.name} management/>
     </Panel></div>
   </div>;

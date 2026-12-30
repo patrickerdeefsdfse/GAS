@@ -6,7 +6,8 @@ from flask import g, jsonify, request
 
 from core import COMPANY, audit, day, hide_internal_actors, js, one, require, rows, string, task_new
 from history import utc_now
-from mes_pcn_trigger import SUPPLIER_FIELDS, historical_approval, is_closed, mes_scope, workflow
+from mes_pcn_trigger import (SUPPLIER_FIELDS, historical_approval, is_closed, mes_scope,
+                             select_source, sources_for, workflow)
 
 TYPES = ("人员变更", "设备变更", "原材料变更", "工艺变更", "其他变更")
 
@@ -91,14 +92,16 @@ def apply_pcn(db, user, data, operation):
                 require(vendor,"该供应商没有此料号的有效供货关系，请重新核对")
                 if mes is not None:
                     details=json.loads(source["details"])
-                    if (origin_flow["flow_status"] or origin_flow["approval_at"]) and source["model"]:
-                        require(one(db,"select 1 from relation where item=? and supplier=? and active=1 and mpn=?",
-                                    item,supplier,source["model"]),"MES 厂家型号与 ERP 供货关系不一致，请核实")
                     if any(details.get(key) for key in SUPPLIER_FIELDS):
                         require(workflow(details)["supplier_code"]==supplier,"MES 供应商编码不一致，请核实")
                     require(source["supplier_name"] in (vendor["code"],vendor["name"]) or
                             not source["supplier_name"] and workflow(details)["supplier_code"]==supplier,
                             "该供应商与 MES 记录不匹配，请核对供应商及供货范围")
+                    if origin_flow["flow_status"] or origin_flow["approval_at"]:
+                        candidate=dict(source,**origin_flow,item=item)
+                        candidate["supplier_code"]=supplier
+                        _,warning=select_source(candidate,sources_for(db,[item]))
+                        require(not warning,warning)
         ident = "PCN-" + uuid4().hex[:14].upper()
         origin="MES_PCN" if mes is not None else "SUPPLIER_PCN" if is_supplier else "EMPLOYEE_PCN"
         db.execute("""insert into product_change_notice

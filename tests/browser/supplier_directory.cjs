@@ -20,6 +20,7 @@ const fs=require('node:fs');
       const button=panel.getByRole('button',{name:'导出供应商清单（Excel）'});
       await table.getByText('=2+2',{exact:true}).first().waitFor();
       if(role==='READER'){
+        assert.equal(await page.locator('.onboarding-list').count(),0);
         assert.equal(await button.count(),0);
         const status=await page.evaluate(async()=>(await fetch('/api/admin/suppliers.xlsx',{
           method:'POST',body:'{}',headers:{'Content-Type':'application/json','X-Workbench':'1'}
@@ -28,6 +29,13 @@ const fs=require('node:fs');
         await ctx.close();
         continue;
       }
+      const roster=page.locator('.onboarding-list');
+      await roster.locator('summary').click();
+      await roster.getByText('check@example.invalid',{exact:true}).waitFor();
+      await roster.locator('td').filter({hasText:'厂商已停用'}).first().waitFor();
+      await roster.locator('input[type=search]').fill('unknown');
+      await roster.getByText('没有符合条件的厂商。').waitFor();
+      await roster.locator('summary').click();
       const columns=async()=>table.locator('thead th:not(.sticky-actions)').evaluateAll(ths=>ths.map(th=>th.innerText.trim()));
       const rows=async()=>table.locator('tbody tr').evaluateAll(trs=>trs.map(tr=>
         [...tr.querySelectorAll('td:not(.sticky-actions) .table-value')].map(td=>td.innerText.trim())));
