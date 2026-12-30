@@ -102,8 +102,15 @@ def _cas_catalog(path,size,modified):
     return index
 
 
+def _product_limits(matches):
+    # The controlled catalogue remains intact. Exclude only the dedicated
+    # Cr(VI) row; a joint scope (e.g. textiles and coatings) still applies.
+    return [{**r,"cas":list(r["cas"])} for r in matches
+            if not (r["number"]==2 and _normalize(r["scope"])=="皮革leather")]
+
+
 def scope_limits(name="", cas=""):
-    """Look up the original limit wording and scope, with no unit or CAS guesses."""
+    """Look up company product limits, with no unit or CAS guesses."""
     key=_normalize(name)
     key={"pbbs":"pbb","pbdes":"pbde","cr(vi)":"cr6+","crvi":"cr6+","cl+br":"氯+溴",
          "多环芳烃":"pahs","多环芳香烃":"pahs","多氯联苯":"pcbs","聚溴联苯":"pbb",
@@ -113,7 +120,7 @@ def scope_limits(name="", cas=""):
         source=reference_path()
         stat=source.stat()
         rows=_cas_catalog(str(source.resolve()),stat.st_size,stat.st_mtime_ns).get(identifier,[])
-        return [{**r,"cas":list(r["cas"])} for r in rows]
+        return _product_limits(rows)
     number=_ROHS_NUMBER.get(key)
     if not identifier and not key:
         return []
@@ -127,7 +134,7 @@ def scope_limits(name="", cas=""):
                     re.search(r"[\u4e00-\u9fff]",key) and key==re.split(r"[a-z(（]",title)[0]) or
                     re.search(r"(?<![a-z0-9])"+re.escape(key)+r"(?![a-z0-9])",title)):
             matches.append(row)
-    return [{**r,"cas":list(r["cas"])} for r in matches]
+    return _product_limits(matches)
 
 
 def composition_checks(composition, category, application, evidence, material, revision, proofs=None):
@@ -291,10 +298,15 @@ def company_standard():
     return {"customer":"公司","version":VERSION,"anchor":ANCHOR,"rules":result}
 
 
+def screening_rules():
+    """Include only in-scope rules, even when the material class is not yet known."""
+    return [rule for rule in company_standard()["rules"] if a17_policy.in_product_scope(rule)]
+
+
 def applies_to(version,rule,category,application):
     if version==a17_policy.VERSION:
         return a17_policy.applies_to(rule,category,application)
-    if version!=VERSION or application not in APPLICATIONS:
+    if version!=VERSION or application not in APPLICATIONS or not a17_policy.in_product_scope(rule):
         return False
     category=a17_policy._key(category)
     category={"pcb":"PCB","pcb板":"PCB","印制电路板":"PCB"}.get(category,category)

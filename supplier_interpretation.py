@@ -45,6 +45,8 @@ def report_conclusion_status(text):
 
 def non_detect_marker(raw, key=None):
     token = str(raw or "").strip().upper().replace(" ", "")
+    if key=="Cr6+":
+        token=re.sub(r"^(N\.?D\.?)▼$",r"\1",token)
     if key=="Cr6+" and token in {"NEGATIVE","阴性","陰性"}:
         return "Negative"
     if token in {"ND","N.D.","N.D","NOTDETECTED","未检出","未檢出","<MDL","<LOQ","<LOD"}:
@@ -127,8 +129,9 @@ def detection_issues(kind, readings, category=None):
     A standalone material has no guaranteed end use. Check the company's applicable
     numeric rules and combined limits, leaving ambiguous readings for the reviewer.
     """
-    from a18_policy import applications_for, applies_to, company_standard
+    from a18_policy import applications_for, applies_to, screening_rules
     from reports import rohs_not_detected, test_key
+    from rohs_qualifiers import metal_area_negative
     amounts, bounds, issues={},set(),[]
     for row in readings:
         key=test_key(row.get("key") or "")
@@ -138,6 +141,8 @@ def detection_issues(kind, readings, category=None):
             amounts[key]=Decimal(str(value))
             continue
         if not _has_bound(row) or not (rohs_not_detected(key,value) or non_detect_marker(value,key)=="ND"):
+            continue
+        if kind=="TEST" and metal_area_negative(row,category,value):
             continue
         bound=_bound(row)
         if bound is None or bound<=0 or not _MASS.fullmatch(unit):
@@ -152,7 +157,7 @@ def detection_issues(kind, readings, category=None):
         return issues
     rules=[]
     if kind=="TEST":
-        for rule in company_standard()["rules"]:
+        for rule in screening_rules():
             if rule["ppm"] is not None and (not category or any(
                     applies_to("A18",rule,category,use) for use in applications_for(category))):
                 rules.append((rule["substances"],rule["ppm"],rule["scope"]))
@@ -180,6 +185,9 @@ def _preliminary(kind, readings, fields, incomplete, exemptions, extras=()):
     observed=set()
     for row in readings:
         key,value,unit = row["key"],row.get("value"),row.get("unit") or ""
+        if kind=="TEST" and key!="Cr6+" and not row.get("issue") and value=="NA" and row.get("raw")=="--":
+            observed.add(key)
+            continue
         if row.get("issue") or value in (None,"NA"):
             reasons.append({"reason":"unresolved","key":key,"page":row.get("page")})
             continue

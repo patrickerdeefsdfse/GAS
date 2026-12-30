@@ -188,6 +188,7 @@ function ruleReading(column,row) {
   if(column!=='measured')return;
   const readings=Object.entries(row.reported_readings||{});
   if(!readings.length)return readingLabel(row.measured);
+  if(readings.length===1&&row.qualifiers?.[readings[0][0]]==='NA'&&row.verdict==='PASS')return 'NA（原件 --）';
   if(readings.length===1)return readingLabel(readings[0][1]);
   return readings.map(([key,value])=>key+' '+readingLabel(value)).join('、');
 }
@@ -216,7 +217,7 @@ function MaterialAnalysis({card,historical,task,name,onVerify}) {
       <summary>查看检测读数与依据</summary>{expanded&&<>
       {(issues.length>0||points.length>0)&&<ul className="cert-gaps">{[...new Set([...issues,...points])].map(text=><li key={text}>{text}</li>)}</ul>}
       {!!Object.keys(card.readings||{}).length&&<p>{Object.entries(card.readings).map(([item,value])=>item+' '+readingLabel(value)).join('　')}</p>}
-      {card.details?.some(row=>row.reported_readings)&&<p className="hint">RoHS 十项中的 ND 表示未检出。六价铬的 Negative 同样按未检出处理。未检出的单项检测结果符合本阶段要求。</p>}
+      {card.details?.some(row=>row.reported_readings)&&<p className="hint">六价铬至少要有一种有效结果。金属按面积检测时，阴性、Negative、ND 或 N.D. 均合格。按重量检测时，未检出合格，数值按适用限值判断。其他项目在对应样品结果仅为 -- 且填报 NA 时单项符合，合计时不按零计算。</p>}
       {Array.from(claims,([key,claim])=><p className="cert-report-line" key={key}>
         <strong>{claim.substance} {claim.code}</strong>
         {claim.reviewer&&<span>均质审核人　{claim.reviewer}</span>}
@@ -254,7 +255,7 @@ function RecordedDecision({review}) {
   const advice={FAIL:'建议暂缓通过',PENDING:'建议复核',PASS:'建议通过'}[review.automated_verdict];
   const findings=[...(decision.blocking_reasons||[]),...(decision.review_points||[])];
   return <>
-    <p><strong>{decision.automatic&&decision.actor==='GPM自动审核'?<ReviewActor record={decision}/>:<>人工审核　{decision.actor}</>}　{decision.decision}</strong>　{localMinute(decision.decided_at)}　{standard}</p>
+    <p><strong>{decision.automatic&&decision.actor==='GPM自动审核'?<ReviewActor record={decision}/>:<>人工审核　<ReviewActor record={{...decision,automatic:false}}/></>}　{decision.decision}</strong>　{localMinute(decision.decided_at)}　{standard}</p>
     {advice&&<p>当时的系统意见　{advice}{findings.length>0&&'。'+findings[0]}</p>}
     {advice&&findings.length>1&&<details className="cert-disclosure"><summary>其他审核提示（{findings.length-1}）</summary>
       <ul className="cert-gaps">{findings.slice(1).map(text=><li key={text}>{text}</li>)}</ul></details>}

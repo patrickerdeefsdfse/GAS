@@ -4,6 +4,7 @@ import json
 
 from core import COMPANY, js, one, require, rows
 from history import utc_now
+from iam_auth import attach_actor_names
 from reports import effective_expiry
 
 
@@ -29,6 +30,8 @@ def _capture_verification(db, reports, marks, ids):
               s.actor as stamp_reviewer,s.confirmed_at as stamp_confirmed_at,s.official_sha,
               (select status from evidence_issuer_lookup u where u.evidence_id=f.id and u.sha=f.sha
                order by u.attempt desc limit 1) as lookup_result,
+              exists(select 1 from evidence_issuer_lookup u where u.evidence_id=f.id and u.sha=f.sha
+                     and u.status='PREVIEW_DIFFERENT') as preview_difference,
               (select status from evidence_verification v where v.evidence_id=f.id and v.sha=f.sha
                order by case when v.status='UNCONFIRMED' then 1 else 0 end,v.version desc limit 1) as verification,
               exists(select 1 from evidence_official_pending q where q.evidence_id=f.id and q.sha=f.sha) as pending
@@ -46,7 +49,9 @@ def _capture_verification(db, reports, marks, ids):
         report = reports[row.pop("id")]
         pending = row.pop("pending")
         manual, raw = row["verification"], row["comparison"]
-        if manual == "MISMATCH" or raw == "DIFFERENT" and not row["stamp_confirmed_at"]:
+        if row.pop("preview_difference"):
+            status = "MISMATCH" if manual=="MISMATCH" else "DIFFERENT"
+        elif manual == "MISMATCH" or raw == "DIFFERENT" and not row["stamp_confirmed_at"]:
             status = "MISMATCH" if manual == "MISMATCH" else "DIFFERENT"
         elif pending:
             status = "AWAITING_COMPARISON"
@@ -55,7 +60,7 @@ def _capture_verification(db, reports, marks, ids):
         elif raw == "IDENTICAL":
             status = raw
         else:
-            status = manual or raw or ("NO_CODE" if row["lookup_result"]=="NO_CODE" else None)
+            status = manual or raw or (row["lookup_result"] if row["lookup_result"] in ("NO_CODE","PREVIEW_MATCH") else None)
         row.pop("lookup_result")
         # Preserve the raw outcome as well as the effective decision at capture time.
         report.update(row, verification_status=status)
@@ -187,15 +192,14 @@ def history(db, record, user, *, archive_id=None):
     scope = _scope(record)
     if archive_id is None:
         events=rows(db,"select "+_FIELDS+_LOOKUP+" order by id desc",*scope)
-        for event in events:
-            if event["action"]=="approve" and event["actor"]=="GPM自动审核":
-                event["automatic"]=True
-        return dict(events=events)
-    require(type(archive_id) is int and 0 < archive_id < 2**63, "归档编号无效")
-    event=_verified(one(db,"select "+_FIELDS+",snapshot"+_LOOKUP+" and id=?",*scope,archive_id))
-    if event["action"]=="approve" and event["actor"]=="GPM自动审核":
-        event["automatic"]=True
-    return event
+    else:
+        require(type(archive_id) is int and 0 < archive_id < 2**63, "归档编号无效")
+        events=[_verified(one(db,"select "+_FIELDS+",snapshot"+_LOOKUP+" and id=?",*scope,archive_id))]
+    for event in events:
+        if event["action"]=="approve" and event["actor"]=="GPM自动审核":
+            event["automatic"]=True
+    attach_actor_names(db,events)
+    return dict(events=events) if archive_id is None else events[0]
 
 
 def submitted_material_versions(db, task):

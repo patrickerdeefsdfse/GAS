@@ -123,6 +123,42 @@ class BatchTests(WorkbenchCase):
         with closing(connect(self.database)) as db:
             self.assertEqual(one(db,"select count(*) n from task")["n"],0)
 
+    def test_slash_only_matches_an_unnamed_model_and_rechecks_at_confirmation(self):
+        request=dict(ENTRY,brand=RELATION["brand"],mpn="/")
+        self.assertFalse(self.upload([request])["token"])
+        prefix="旧 ERP 型号 ID · "
+        def add(number):
+            with closing(connect(self.database)) as db,db:
+                db.execute("insert into relation values(?,?,?,?,1,'')",
+                           (ITEM,SUPPLIER,prefix+number,request["brand"]))
+        add("1234")
+        batch=self.upload([request])
+        self.assertTrue(batch["token"])
+        self.assertEqual(batch["items"][0]["mpn"],prefix+"1234")
+        self.assertEqual(batch["items"][0]["entered"]["mpn"],"/")
+        add("5678")
+        self.assertIn("多个",self.upload([request])["items"][0]["error"])
+        self.post(BASE+"confirm",dict(token=batch["token"],confirm=True),status=400)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select count(*) n from task")["n"],0)
+
+    def test_fullwidth_backslash_is_model_only_and_cannot_merge_sources(self):
+        stored="MEE20＼ WP95＼ 113uh · 旧 ERP 型号 ID · 8211305"
+        brand="浙江＼ 万阳"
+        request=dict(ENTRY,brand=brand,mpn=r"MEE20\WP95\113uh")
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into relation values(?,?,?,?,1,'')",(ITEM,SUPPLIER,stored,brand))
+        batch=self.upload([request])
+        self.assertTrue(batch["token"])
+        self.assertEqual(batch["items"][0]["mpn"],stored)
+        self.assertFalse(self.upload([dict(request,brand=r"浙江\万阳")])["token"])
+        for changed in ("MEE20/WP95/113uh",r"MEE20\WP95\113uh-T",r"MEE20\WP95\110uh",r"MEE20\WP 95\113uh"):
+            self.assertFalse(self.upload([dict(request,mpn=changed)])["token"])
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into relation values(?,?,?,?,1,'')",(ITEM,SUPPLIER,request["mpn"],brand))
+        self.assertIn("多个",self.upload([request])["items"][0]["error"])
+        self.post(BASE+"confirm",dict(token=batch["token"],confirm=True),status=400)
+
     def test_account_and_changed_relation_are_blocked(self):
         preview=self.upload([ENTRY])
         with closing(connect(self.database)) as db,db:

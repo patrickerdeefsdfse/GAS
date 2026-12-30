@@ -9,6 +9,7 @@ from core import (COMPANY, Problem, _link_usage, assess, audit, js, material_rul
 from history import utc_now
 from material_policy import check_claims, check_composition_total
 from reports import rohs_not_detected, test_key
+from rohs_qualifiers import effective_rows, verified_qualifiers
 
 
 def _pending_text(row):
@@ -35,7 +36,7 @@ def _chromium_unit(db, test, readings):
     if saved:
         summary = json.loads(saved["summary_json"] or "{}")
         if summary.get("source_sha")==test["sha"] and (summary.get("sample") or "")==(saved["sample"] or ""):
-            for r in summary.get("readings",[]):
+            for r in effective_rows(summary.get("readings",[])):
                 if test_key(r.get("key") or "")=="Cr6+":
                     units.update(_unit_kind(r.get(k)) for k in ("source_unit","unit"))
                     for k in ("raw","value"):
@@ -84,8 +85,9 @@ def inspect_material(db, rules, link, reports, prior):
         values["composition"] = composition
     evidence = {"test":test, "composition":msds}
     proofs = json.loads(prior["scope_checks"]) if prior and prior["application"]==application else {}
+    confirmed=verified_qualifiers(db,test,readings,category)
     matches = material_rules(rules,category,values,evidence,mid,rev,
-                             a17_application=application,scope_proofs=proofs)
+                             a17_application=application,scope_proofs=proofs,confirmed=confirmed)
     bounds = json.loads(prior["nd_bounds"]) if prior else {}
     unit = _chromium_unit(db,test,readings)
     resolve_a17_nd(matches,readings,bounds,chromium_unit=unit)
@@ -97,6 +99,8 @@ def inspect_material(db, rules, link, reports, prior):
     for row in matches:
         row["screened_application"] = application
         if (unit in ("area","conflict") and "Cr6+" in row["substances"]
+                and not (unit=="area" and row["substances"]==["Cr6+"] and "Cr6+" in confirmed
+                         and row["source"]==COMPANY and row["version"]=="A18")
                 and row["path"]=="test" and row["op"] in ("<","<=")):
             if row["verdict"]!="FAIL":
                 row["verdict"]="PENDING"
@@ -118,7 +122,7 @@ def inspect_material(db, rules, link, reports, prior):
         for purpose in a18_policy.applications_for(category):
             if purpose=="普通":
                 continue
-            alternative = material_rules(rules,category,values,evidence,mid,rev,a17_application=purpose)
+            alternative = material_rules(rules,category,values,evidence,mid,rev,a17_application=purpose,confirmed=confirmed)
             resolve_a17_nd(alternative,readings,bounds,chromium_unit=unit)
             affected = list(dict.fromkeys("、".join(row["substances"]) for row in alternative
                                          if row["verdict"]!="PASS"))

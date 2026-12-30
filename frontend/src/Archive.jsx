@@ -3,7 +3,7 @@ import AutomaticReviewHint from './AutomaticReviewHint';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import SupplementalResults from './SupplementalResults';
 import ReviewArchive from './ReviewArchive';
-import ReviewActor from './ReviewActor';
+import ReviewActor,{actorRow} from './ReviewActor';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,associationUsage,can,decode,fmt,formatGrams,linkState,localMinute,percentFromPpm,terms} from './domain';
 import {SupplierIdentity,Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
@@ -168,12 +168,12 @@ function ReviewEvents({events,compact=false}) {
     '发起更新':['材料更新','发起'],'发布存档':['历史存档','通过']};
   const records=events.map(event=>{
     const [node,result]=transitions[event.action]||[event.action,''];
-    return {...event,node:t(node),result:t(result),note:event.action==='发布存档'?t(event.note):event.note,basis:event.versions&&Object.entries(event.versions).map(([k,v])=>k+' '+v).join(' / ')};
+    return {...actorRow(event),node:t(node),result:t(result),note:event.action==='发布存档'?t(event.note):event.note,basis:event.versions&&Object.entries(event.versions).map(([k,v])=>k+' '+v).join(' / ')};
   });
   return records.length>0&&<Panel title="材料审核记录" collapsible={compact}><Table rows={records} cols={['occurred_at','node','result','actor','note',...(records.some(r=>r.basis)?['basis']:[])]}
     columnLabels={{occurred_at:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}
     renderCell={(column,row)=>column==='actor'&&row.automatic?<ReviewActor record={row}/>:
-      !supplier&&column==='actor'&&row.action==='审核通过'&&row.actor?'人工审核 · '+row.actor:supplier&&column==='note'&&row.action==='审核退回'&&row.note
+      supplier&&column==='note'&&row.action==='审核退回'&&row.note
       ?<span className="supplier-rejection-reason">{row.note}</span>:undefined}/></Panel>;
 }
 function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
@@ -185,7 +185,7 @@ function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
   if(!material) return <p className="gap-note">{t('找不到第')} {revision} {t('版发布快照，请联系员工核查。')}</p>;
   const reports=detail.reports.filter(r=>r.revision===revision);
   const events=(detail.review_events||[]).filter(e=>e.revision===revision);
-  if(!events.some(e=>e.action==='审核通过')) events.push({occurred_at:recorded.captured_at,actor:recorded.actor,automatic:recorded.actor==='GPM自动审核',
+  if(!events.some(e=>e.action==='审核通过')) events.push({occurred_at:recorded.captured_at,actor:recorded.actor,actor_name:recorded.actor_name,automatic:recorded.actor==='GPM自动审核',
     action:'发布存档',note:recorded.captured_at?'早期记录未记录该版的审核节点':'早期已发布档案，审核时间未记录'});
   return <>
     <p className="document-summary"><strong>{material.id}</strong>{t('第 '+revision+' 版')}<Chip value="通过"/></p>
@@ -223,10 +223,10 @@ function History({detail,showLinkHistory=true}) {
   const {data}=useApp();
   const [record,pick]=useState(null);
   return <>{detail.revisions?.length>0&&<Panel title="已发布版本快照">
-    <Table rows={detail.revisions} cols={['revision','actor','action','captured_at']} columnLabels={{revision:'版本'}}
+    <Table rows={detail.revisions.map(actorRow)} cols={['revision','actor','action','captured_at']} columnLabels={{revision:'版本'}}
       renderCell={(column,row)=>column==='actor'&&row.actor==='GPM自动审核'?<ReviewActor record={{...row,automatic:true}}/>:undefined}
       actions={r=><Btn link onClick={()=>pick({type:'revision',data:r})}>查看发布时资料</Btn>}/></Panel>}
-    {showLinkHistory&&data.user.role!=='supplier'&&detail.link_history?.length>0&&<Panel title="使用位置变更记录"><Table rows={detail.link_history} cols={['link_id','occurred_at','actor','action']} columnLabels={usageColumns}
+    {showLinkHistory&&data.user.role!=='supplier'&&detail.link_history?.length>0&&<Panel title="使用位置变更记录"><Table rows={detail.link_history.map(actorRow)} cols={['link_id','occurred_at','actor','action']} columnLabels={usageColumns}
       actions={r=><Btn link onClick={()=>pick({type:'link',data:r})}>查看变更</Btn>}/></Panel>}
     {record?.type==='revision'&&<Panel title={'第 '+record.data.revision+' 版发布快照'}><Table
       rows={[{...record.data.snapshot.material,flow_status:'通过'}]} cols={['name','model','color','maker','class','supplier','flow_status']} columnLabels={materialColumns}/>

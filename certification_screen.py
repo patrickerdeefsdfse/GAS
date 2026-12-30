@@ -7,6 +7,7 @@ from a18_policy import SHA256
 from core import COMPANY, one, rows
 from engineer_report import TITLES, _saved_reading, _unit
 from reports import ROHS_KEYS, rohs_not_detected, test_key
+from rohs_qualifiers import effective_rows, metal_area_negative, metal_mass_screen, paired_dash
 from supplemental_results import CATALOG
 from supplier_interpretation import _spec, detection_issues, report_conclusion_status
 
@@ -75,20 +76,33 @@ def _reading_issue(source, report):
     if report.get("conclusion") and report_conclusion_status(report["conclusion"])!="pass":
         return "供应商登记的报告结论待核实"
     spec = summary.get("spec_check") or {}
+    declared = json.loads(source.get("values_json") or "{}")
+    readings=summary.get("readings") or []
+    if kind=="TEST":
+        readings=effective_rows(readings)
+        spec=metal_mass_screen(spec,readings,source.get("category"),declared)
     if (spec.get("standard") != "A18" or spec.get("source_sha") != SHA256
             or spec.get("status") != "checked" or spec.get("hits")):
         return "原件的 A18 核对尚未通过"
     required = set(ROHS_KEYS if kind == "TEST" else (row["key"] for row in CATALOG[kind]))
-    declared = json.loads(source.get("values_json") or "{}")
     validated = []
-    observed, nd = set(), set()
-    for row in summary.get("readings") or []:
+    observed, nd, na, area = set(), set(), set(), set()
+    for row in readings:
         key = test_key(row.get("key") or "")
         value, issue = _saved_reading(kind, key, row)
         if (issue or not _located(dict(value=value, page=row.get("page"))) or row["page"]>count
                 or (row.get("sample") or "") != sample or key in observed):
             return "原件读数、页码或样品待确认"
         observed.add(key)
+        if kind=="TEST" and paired_dash(row,declared.get(key)):
+            na.add(key)
+            validated.append({**row,"key":key,"cas":""})
+            continue
+        if kind=="TEST" and metal_area_negative(row,source.get("category"),declared.get(key)):
+            area.add(key)
+            nd.add(key)
+            validated.append({**row,"key":key,"cas":""})
+            continue
         # Validate both the normalized value and its original dimension *before* treating
         # a qualitative result as ND. Historical saved readings may have lost the suffix.
         raw = str(row.get("raw") if row.get("raw") is not None else "").strip()
@@ -102,8 +116,10 @@ def _reading_issue(source, report):
                 return "未检出原文或检出限需人工核实"
             nd.add(key)
             continue
+        if type(value) not in (int,float):
+            return "原件读数或单位待确认"
         number = Decimal(str(value))
-        if (type(value) not in (int,float) or not number.is_finite() or number < 0
+        if (not number.is_finite() or number < 0
                 or exact_ppm(raw)!=number):
             return "原件读数或单位待确认"
     if not required or required != observed or summary.get("additional_readings"):
@@ -117,16 +133,20 @@ def _reading_issue(source, report):
         return bounds[0]
     # A signed receipt predating a rule fix can legitimately say "checked". Re-evaluate
     # current A18 on its immutable readings without rewriting the supplier's archive.
-    if _spec(validated,[],[],"A18")["status"]!="checked":
+    current=_spec(validated,[],[],"A18")
+    if kind=="TEST":
+        current=metal_mass_screen(current,validated,source.get("category"),declared)
+    if current["status"]!="checked":
         return "按现行 A18 复核原件存在超限、申报或适用范围待确认事项"
     if kind=="HALOGEN" and len(nd & {"Cl","Br"})==1:
         return "氯、溴合计含未检出项，需核实合计上限"
     preliminary = summary.get("preliminary") or {}
     reasons = preliminary.get("reasons") or []
-    # Older parsers sometimes marked a legible ND as missing. Never waive an uncertain detection bound.
+    # Reconcile only the exact qualifiers verified above. Other gaps remain pending.
     nd_only = bool(reasons) and all(
-        row.get("reason") in ("unresolved", "no_report_limit") and row.get("key") in nd
-        or row.get("reason") == "incomplete_panel" and row.get("keys") and set(row["keys"]) <= nd
+        row.get("reason") in ("unresolved", "no_report_limit") and row.get("key") in (nd|na)
+        or row.get("reason") in ("unverified_bound","detection_limit") and row.get("key") in area
+        or row.get("reason") == "incomplete_panel" and row.get("keys") and set(row["keys"]) <= (nd|na)
         for row in reasons)
     if preliminary.get("status") != "pass" or reasons:
         if preliminary.get("status") != "pending" or not nd_only:
@@ -186,7 +206,7 @@ def screen(db, task, assessment, checks, review):
         for report in reports:
             eid, kind = report["id"], report["kind"]
             auth = report.get("third_party") or {}
-            if auth.get("status") not in ("IDENTICAL", "STAMP_VERIFIED") or auth.get("blocking") or auth.get("pending"):
+            if auth.get("status") not in ("IDENTICAL", "STAMP_VERIFIED", "PREVIEW_MATCH") or auth.get("blocking") or auth.get("pending"):
                 unverified.add(eid)
                 if auth.get("status") == "DIFFERENT":
                     reasons.append("检测报告与机构记录存在差异")

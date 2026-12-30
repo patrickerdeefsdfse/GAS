@@ -92,6 +92,27 @@ def _check_numeric_sources(db,entries):
             require(not ambiguous,f"第 {e['line']} 行{label}存在前导零歧义，请核对原始值并按文本格式重新填写")
 
 
+def _model_spelling(value):
+    # ERP renders a backslash as a full-width mark, sometimes padded on its
+    # right. Keep other separators, whitespace, dimensions and suffixes intact.
+    return value.replace("＼ ", "\\").replace("＼", "\\")
+
+
+def _matches(key, entered, stored):
+    if not entered or entered == stored:
+        return True
+    visible = display_label(stored)
+    if entered == visible:
+        return True
+    if key != "mpn":
+        return False
+    # A slash denotes an unnamed model. It must not act like a blank filter
+    # which could select an unrelated named model from the same distributor.
+    if entered == "/":
+        return visible == ""
+    return bool(visible) and _model_spelling(entered) == _model_spelling(visible)
+
+
 def check(db,entry):
     item,supplier,brand,mpn,reason=(entry[k] for k,_ in COLUMNS)
     if not item or not supplier or not reason:
@@ -106,7 +127,7 @@ def check(db,entry):
         and {production_source_sql('r')}""",(item,supplier))
     result=[]
     for candidate in candidates:
-        if all(not value or value in (candidate[key],display_label(candidate[key])) for key,value in entered.items()):
+        if all(_matches(key,value,candidate[key]) for key,value in entered.items()):
             result.append(candidate)
             if len(result)==2:
                 break

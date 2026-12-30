@@ -1,6 +1,7 @@
 """Issuer checks bound to one original. Never persist a QR token or send the supplier PDF."""
 from datetime import datetime, timezone
 import hashlib
+import issuer_preview
 
 from core import audit, one, require
 from database import Postgres
@@ -52,7 +53,13 @@ def _lookup(submitted):
     if not urls:
         return "NO_CODE",NO_CODE_NOTE,"","",None
     url=urls[0]
-    status,message,pdf=retrieve(url)
+    if issuer_preview.available() and approved_url(url)=="华测":
+        status,message,pdf=issuer_preview.check(url,submitted)
+    else:
+        status,message,pdf=retrieve(url)
+        if (status=="MANUAL" and approved_url(url)=="SGS" and message.startswith("机构返回在线页面")
+                and issuer_preview.available()):
+            status,message,pdf=issuer_preview.check(url,submitted)
     return status,message,approved_url(url),_digest(url),pdf
 
 
@@ -87,6 +94,9 @@ def run_check(db,report_id,sha,version,actor,*,background=False,authorize=None):
     except ComparisonUnavailable:
         status,message,issuer,digest,official="UNAVAILABLE","本地扫码暂未完成，请稍后重试。","","",None
     details=None
+    proof=official if isinstance(official,dict) else None
+    if proof is not None:
+        official=None
     if official:
         try:
             details=compare_pdfs(submitted,official)
@@ -115,10 +125,11 @@ def run_check(db,report_id,sha,version,actor,*,background=False,authorize=None):
             or (background and not _background_allowed(db,report_id,sha))):
         db.rollback()
         return stale
+    status,message=issuer_preview.bind(db,report_id,sha,status,message,proof)
     db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,issuer,checked_at,actor,link_digest)
         values(?,?,?,?,?,?,?,?,?)""",(report_id,sha,attempt+1,status,message,issuer,
             datetime.now(timezone.utc).isoformat(timespec="seconds"),actor,digest))
-    audit(db,actor,"扫码查询检测机构",dict(evidence_id=report_id,status=status,issuer=issuer,attempt=attempt+1))
+    audit(db,actor,"扫码查询检测机构",dict(evidence_id=report_id,status=status,issuer=issuer,attempt=attempt+1,preview=proof))
     if details:
         response=save_comparison(db,report_id,sha,version,details,official_sha,
                                  issuer+" 官方二维码原件",actor,None if staged else official)

@@ -63,6 +63,7 @@ _PROMPTS = {
         "明确的组别另填 group_label 和 group_result=true。"
         "样品编号照抄并保留前导零；无编号的单一结果列填空字符串，无法对应的多样品列不要输出。"
         "raw 保留读数原文（如 N.D.、<0.1）。六价铬样品结果写 Negative 时原样填写。unit 单独填原文单位，面积单位照录。"
+        "样品结果格明确印有两个短横线时 raw 照录 --。质量法和面积法逐行记录，不可把未列项目、空格或限值栏补成 --。"
         "CTI 表常把 N.D. 的计量单位印在同一行的方法检出限 MDL 栏。"
         "当结果没有自带单位，请在 mdl 填该行 MDL 原文，如 2 mg/kg。不要填限值栏；MDL 数字不能作为结果。"
         + _FIELD_PROMPT + "检测机构照抄签发栏、签章或机构落款的法人全称，保留地区/分公司，原文英文即用英文。"
@@ -165,12 +166,12 @@ def _rohs(row,page):
         if annotated:
             unit=annotated[1]
     from supplier_interpretation import non_detect_marker
-    marker=non_detect_marker(token,key)
+    marker="NA" if raw=="--" else non_detect_marker(token,key)
     mdl=_MDL.fullmatch(normalize("NFKC",_constraint(row,"mdl"))) if marker else None
     if not unit and mdl:
         unit=mdl[1]
     unit_token=normalize("NFKC",unit).lower().replace(" ","").replace("μ","u")
-    value=marker if rohs_not_detected(key,raw) and unit_token in ("","-","—","/") else None
+    value=marker if (raw=="--" or rohs_not_detected(key,raw)) and unit_token in ("","-","—","/") else None
     if unit_token in ("mg/kg","ppm") or (key=="Cr6+" and unit_token in ("ug/cm2","ug/cm^2")):
         if marker:
             value=marker
@@ -302,7 +303,7 @@ def _table_rows(tables,page,*,groups_only=False,declared_samples=None,table_cell
                 attached=_INLINE_RESULT.fullmatch(raw)
                 if attached and (not unit or _unit_dimension(unit)==_unit_dimension(attached[2])):
                     raw,unit=attached.groups()
-                if not units and not mdl and not unit and not rohs_not_detected(key,raw):
+                if not units and not mdl and not unit and raw!="--" and not rohs_not_detected(key,raw):
                     continue
                 try:
                     def bound(cell):
@@ -319,6 +320,8 @@ def _table_rows(tables,page,*,groups_only=False,declared_samples=None,table_cell
 def _reading_fact(row):
     if row["value"] is None or row["issue"]:
         return (None,row["raw"],row["unit"],row["issue"])
+    if row["raw"]=="--":
+        return ("--","not tested")
     unit=normalize("NFKC",row["unit"]).lower().replace(" ","")
     value="ND" if row["key"]=="Cr6+" and row["value"]=="Negative" else row["value"]
     if row["key"]=="Cr6+" and value=="ND" and unit in ("","-","—","/"):
@@ -329,8 +332,10 @@ def _reading_fact(row):
 def _discard_empty_reading(options):
     # A repeated table heading can yield an empty cell on another page.
     # Keep qualified, unit-only, and conflicting readings for review.
-    confirmed=[row for row in options.values() if row["value"] is not None and not row["issue"]]
+    from rohs_qualifiers import usable_result
+    confirmed=[row for row in options.values() if usable_result(row)]
     if confirmed:
+        options.pop(("--","not tested"),None)
         options.pop((None,"","",_MISSING_ROHS_READING),None)
         for fact,row in list(options.items()):
             if row["issue"]==_UNCONFIRMED_RESULT_ROW:

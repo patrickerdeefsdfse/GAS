@@ -53,7 +53,9 @@ def sgs_table(layout, *, include_units=False):
             continue
         parsed = None
         if re.fullmatch(r"(?:mg\s*/\s*kg|ppm)", unit, re.I):
-            if value.upper() in ("ND", "NA"):
+            if value=="--":
+                parsed = "NA"
+            elif value.upper() in ("ND", "NA"):
                 parsed = value.upper()
             elif re.fullmatch(_NUMBER, value) and float(value) <= 1_000_000:
                 parsed = float(value)

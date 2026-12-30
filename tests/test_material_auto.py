@@ -32,7 +32,7 @@ class MaterialAutoTests(WorkbenchCase):
         self.assertFalse(any(map(supported_category,categories)))
         self.assertEqual(len(set(map(category_reason,categories))),4)
 
-    def prepare(self, *, content="100%", model="CU101", verified=True, accreditation=True, dehp="ND"):
+    def prepare(self, *, content="100%", model="CU101", verified=True, accreditation=True, dehp="ND", msds_pdf=None):
         self.act("standard", a18_policy.company_standard())
         self.act("chemical", {"cas":"7440-50-8", "name":"Copper"})
         self.act("material", {"material":MATERIAL, "name":"Copper", "class":"metal", "maker":"Demo Metals",
@@ -50,7 +50,8 @@ class MaterialAutoTests(WorkbenchCase):
                      "Conclusion: Pass"]+[f"{k}: {v} ppm" for k,v in values.items()]
         for kind,lines,number in [("TEST",test,"SYNTHETIC-R"),("MSDS",msds,"SYNTHETIC-S")]:
             eid = self.act("evidence", {"material":MATERIAL, "kind":kind, "number":number, "filename":number+".pdf",
-                "data":base64.b64encode(text_pdf(lines)).decode(), "issued":today, "expires":max_expiry(kind,today),
+                "data":base64.b64encode(msds_pdf if kind=="MSDS" and msds_pdf else text_pdf(lines)).decode(),
+                "issued":today, "expires":max_expiry(kind,today),
                 "values": values if kind=="TEST" else {}}, "vendor")["id"]
             if kind=="TEST":
                 self.report = eid
@@ -298,6 +299,71 @@ class MaterialAutoTests(WorkbenchCase):
     def test_msds_different_model_requires_human(self):
         self.prepare(model="CU102")
         self.assert_manual()
+
+    def test_msds_focuses_on_grade_and_composition_despite_layout(self):
+        import pymupdf
+        lines=["Manufacturer model: CU - 101", "3. Composition / Information on Ingredients",
+               "Chemical name      CAS Number      Content (wt.%)",
+               "Cuprum             7440-50-8       100.00","4. First aid measures"]
+        with pymupdf.open(stream=text_pdf(lines),filetype="pdf") as pdf:
+            pdf.new_page(pno=0)
+            pdf.new_page()
+            page=pdf[1]
+            logo=pymupdf.Pixmap(pymupdf.csGRAY,(0,0,16,16),False)
+            logo.clear_with(100)
+            page.insert_image((490,20,510,40),pixmap=logo)
+            page.insert_link({"kind":pymupdf.LINK_URI,"from":pymupdf.Rect(490,20,510,40),"uri":"https://example.invalid/"})
+            page.insert_text((415,700),"Page 1 of 9")
+            pdf[2].insert_image((0,0,500,650),pixmap=logo)
+            self.prepare(msds_pdf=pdf.tobytes())
+        with closing(connect(self.database)) as db, db:
+            self.assertIn("物质名称",str(review_material(db,MATERIAL)))
+            db.execute("insert into alias(term,cas) values('Cuprum','7440-50-8')")
+            self.assertEqual(review_material(db,MATERIAL),dict(status="ELIGIBLE",reasons=[]))
+            db.execute("delete from alias where term='Cuprum'")
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"MANUAL")
+
+    def test_msds_overlapping_artwork_stays_manual(self):
+        import pymupdf
+        lines=["Model: CU101", "3. Composition / Information on Ingredients",
+               "Chemical name      CAS Number      Content (wt.%)","Copper             7440-50-8       100.00"]
+        with pymupdf.open(stream=text_pdf(lines),filetype="pdf") as pdf:
+            logo=pymupdf.Pixmap(pymupdf.csGRAY,(0,0,16,16),False)
+            logo.clear_with(100)
+            page=pdf[0]
+            page.insert_image(page.search_for("100.00")[0],pixmap=logo)
+            self.prepare(msds_pdf=pdf.tobytes())
+        with closing(connect(self.database)) as db, db:
+            self.assertIn("遮挡",str(review_material(db,MATERIAL)))
+
+    def test_msds_model_and_bilingual_ingredient_labels_preserve_conflicts(self):
+        from msds_screen import _extract_fields, matches_name
+        fields,_=_extract_fields([(1,"产品型号 Product code    CU-101"),(2,"厂家型号：ＣＵ １０１")])
+        self.assertEqual(fields["model"],"cu101")
+        fields,_=_extract_fields([(1,"型号：CU-101"),(2,"材料型号: CU101B")])
+        self.assertTrue(fields["ambiguous"])
+        self.assertFalse(fields["model"])
+        for text in ("产品名称 Product Name：CEM-1\n产品型号 Product code KB-5150",
+                     "物料编号 PRODUCT CODE   KB-5150 (CEM-1)"):
+            fields,_=_extract_fields([(1,text)])
+            self.assertEqual(fields["qualified"],"cem1kb5150")
+        fields,_=_extract_fields([(1,"Product code KB-5150B")])
+        self.assertNotEqual(fields["model"],"kb5150")
+        self.assertFalse(fields["qualified"])
+        labels=dict(cas="7440-50-8",name="Copper [CAS 7440-50-8]",name_zh="铜",aliases=["Cuprum"])
+        for name in ("铜（Copper）","Cuprum/铜","COPPER","铜Copper"):
+            self.assertTrue(matches_name(name,labels))
+        for name in ("铁 Copper","铜(Lead)","Copper oxide","7440-50-8","Copper+"):
+            self.assertFalse(matches_name(name,labels))
+
+    def test_msds_bilingual_and_wrapped_ingredient_headers(self):
+        from msds_screen import _extract_fields
+        for layout in ("二、主要成份表\n序号 No.   材料名称   WT%   CAS#\n1    铜   100    7440-50-8",
+                       "2. Hazardous Ingredients\nCAS. No.\nCommon Name    Chemical Formula    Weight%\n铜    100    7440-50-8"):
+            fields,_=_extract_fields([(1,"物品编码 (Productnumber)：CU-101\n"+layout)])
+            self.assertEqual(fields["model"],"cu101")
+            row,=fields["records"]
+            self.assertEqual((row["name"],row["cas"],row["content"],row["mass_basis"]),("铜","7440-50-8","100 %",True))
 
     def test_missing_accreditation_requires_human(self):
         self.prepare(accreditation=False)

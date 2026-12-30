@@ -38,7 +38,7 @@ _MAX_ROWS = 100
 # Traditional SDS headings and alternative column orders used on bilingual forms.
 _COMPOSITION_ALT = re.compile(r"(?:成[分份]|组分)\s*[/、]?\s*(?:组[成分]信息|辨[識识][資资]料)")
 _CAS_LABEL = re.compile(r"\bCAS\s*[.\-]?\s*(?:NO\b|NUMBER\b|#)|化[學学]文摘",re.I)
-_NAME_LABEL = re.compile(r"成[分份](?:之中英文)?名[称稱]?|\bsubstance\b|\bcomposition\b", re.I)
+_NAME_LABEL = re.compile(r"成[分份](?:之中英文)?名[称稱]?|材料名称|\b(?:common|material)\s*name\b|\bsubstance\b|\bcomposition\b", re.I)
 _PERCENT_LABEL = re.compile(r"含量|[浓濃]度|[重質]量\s*(?:百分比|%)|\bweigh(?:t)?\s*%|\bcontent\b", re.I)
 _TEXT_MASS = re.compile(r"重量\s*%|質量百分比|\bweigh(?:t)?\s*%", re.I)
 _RANGE_CELL = re.compile(rf"\s+({_CONTENT.pattern})\s*$", re.I)
@@ -180,7 +180,7 @@ def _unresolved(page,message):
 def _extract(pages, *, image_pages=()):
     """Limit suggestions to the disclosed composition, not exposure or regulatory lists."""
     records, in_section, table, unit, components = [], False, False, None, False
-    mass_basis = non_mass_basis = content_first = formula_column = False
+    mass_basis = non_mass_basis = content_first = formula_column = serial = False
     for page, text in pages:
         section_page=in_section
         lines = _normalized(text).splitlines()
@@ -233,6 +233,13 @@ def _extract(pages, *, image_pages=()):
                     # Spellings and columns come from the header itself, not a neighbouring row value.
                     before_cas = line[:cas_header.start()]
                     content_first = not components and bool(_PERCENT_LABEL.search(before_cas) or _MASS_BASIS.search(before_cas))
+                    serial=bool(re.match(r"^(?:序号|序號|No\.)\s+",before_cas,re.I))
+                    # A tall, wrapped header may put the CAS label on its own line
+                    # above a second header line with the name and the mass unit.
+                    if not components and cas_header.start()==0 and not line[cas_header.end():].strip(" .:") and index+1<len(lines):
+                        continuation = lines[index+1]
+                        if _NAME_LABEL.search(continuation) and _MASS_BASIS.search(continuation) and not re.search(r"\d",continuation):
+                            content_first = True
                     formula_column=bool(re.search(r"\bformula\b|化[學学]式",line[cas_header.end():],re.I)) and not components
                     if re.search(r"%\s*(?:w\s*/\s*w|m\s*/\s*m)", headers, re.I):
                         unit = "% w/w"
@@ -243,6 +250,8 @@ def _extract(pages, *, image_pages=()):
                     elif ppm:
                         unit = "ppm"
                 continue
+            if table and serial and _CAS_INLINE.search(raw):
+                raw = re.sub(r"^\s*\d{1,3}\s{2,}","",raw)
             row = _row(raw, page, unit, components,content_first,formula_column) if table else None
             if not row and (candidate or (table and len(_COLS.split(line))>=3 and
                                         any(_CONTENT.fullmatch(cell) for cell in _COLS.split(line)))):

@@ -36,6 +36,12 @@ class ReportTableTests(unittest.TestCase):
             "多溴联苯 Polybrominated diphenyl ethers(PBDEs)": None,
             "一溴联苯 Mono-bromobiphenyl": None,
             "邻苯二甲酸二正丁酯 Dibutyl phthalate(DBP) + lead": None,
+            "邻苯二甲酸二正丁酯 Dibutyl phthalate(DBP) CAS#:84-74-2": "DBP",
+            "邻苯二甲酸丁基苄基酯（CAS No. 85-68-7）": "BBP",
+            "DEHP CAS # 117-81-7": "DEHP",
+            "DIBP (CAS:84-69-5)": "DIBP",
+            "DIBP CAS#:84-74-2": None,
+            "DBP BBP CAS#:85-68-7": None,
         }
         for label, expected in labels.items():
             with self.subTest(label=label):

@@ -83,7 +83,7 @@ const english={
   '当前没有可选的豁免条款，请联系环保审核员。':'No exemption is available. Contact the environmental reviewer.',
   '未识别 / 待填':'Not extracted / enter result',
   '测试结果':'Test result','测试单位':'Test unit','六价铬检测单位':'Chromium(VI) test unit',
-  '请按原件补填 ND、NA 或数值。六价铬也可填 Negative，数值单位按原件选择 ppm 或 µg/cm²。':'Use ND, NA or the numeric result from the report. Chromium(VI) also accepts Negative. For numeric results, select ppm or µg/cm² as reported.',
+  '对应样品的结果栏仅为 -- 时填 NA。六价铬须有一种有效结果，按重量填 ND 或实测值，按面积可填阴性、Negative 或 ND。请保留原件单位。':'Enter NA only when the selected sample shows only --. Chromium(VI) needs a valid result. Enter ND or a measured value for mass tests, and Negative or ND for surface tests. Keep the original unit.',
   '六价铬可填 ND、Negative、NA 或有效数值。':'For chromium(VI), enter ND, Negative, NA or a valid numeric result.',
   '均质材料使用总重量':'Total material weight at this location',
   '注意：各均质材料重量之和与物料实际重量的偏差不得超过 5%。':'The combined weight of all homogeneous materials must be within 5% of the actual item weight.',

@@ -35,12 +35,20 @@ class StampReviewFlowTests(WorkbenchCase):
         }).get_json()
 
     def test_verified_report_identity_and_blank_margin_seal_allow_automatic_confirmation(self):
+        self.check_automatic_stamp(overlap=False)
+
+    def test_verified_report_identity_and_legible_overprinted_text_allow_automatic_confirmation(self):
+        self.check_automatic_stamp(overlap=True)
+
+    def check_automatic_stamp(self, *, overlap):
         import pymupdf as fitz
         from datetime import date
         with fitz.open() as doc:
             page=doc.new_page()
             page.insert_text((30,40),"Test Report No. QA-67890    "+date.today().isoformat())
             page.insert_text((30,60),"Sample Name: Synthetic. Test Results: Pb 125 mg/kg. Conclusion: PASS")
+            if overlap:
+                page.insert_text((94,152),"供应商盖章处",fontname="china-s")
             original=doc.tobytes()
             page.draw_oval(fitz.Rect(80,98,212,186),color=(1,0,0),width=2)
             for x in (120,138,156,174):

@@ -221,7 +221,7 @@ def material_conditions(db, material, reports, attachments, stage, case, surveys
         badge = test.get("issuer_check") or {}
         status = badge.get("status")
         waiting = status in ("QUEUED","RUNNING","RETRY")
-        if not waiting and "RoHS" not in no_code and status not in ("IDENTICAL","STAMP_VERIFIED"):
+        if not waiting and "RoHS" not in no_code and status not in ("IDENTICAL","STAMP_VERIFIED","PREVIEW_MATCH"):
             reason = {"DIFFERENT":"RoHS 与机构记录存在差异", "ISSUER_MATCH":"机构回执一致，仍缺原件比对",
                       "AWAITING_COMPARISON":"已取得机构原件，尚未完成比对"}.get(status,"RoHS 尚未与机构原件核验一致")
             add(reason,"查看下方二维码核验结果，对照机构原件核对报告编号、签发日期、样品及检测结果。")

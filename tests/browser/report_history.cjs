@@ -56,13 +56,23 @@ const tableValues=table=>table.locator('tbody tr').evaluateAll(rows=>rows.map(ro
 
 async function verify(page,role,requests){
   const detail=archive();
+  detail.review_events[0].actor=null;
+  if(role==='reviewer'){
+    Object.assign(detail.review_events[0],{actor:'iam:M0088101',actor_name:'陈明'});
+    detail.review_events.unshift({action:'提交审核',revision:1,actor:'530224'},
+      {action:'审核退回',revision:1,actor:'iam:M0088102'});
+  }
   await page.evaluate(([role,detail])=>window.show(role,detail),[role,detail]);
   const panel=page.locator('section.panel').filter({has:page.getByRole('heading',{name:'报告与历史版本',exact:true})});
   await panel.waitFor();
   const badges=page.locator('.gpm-automatic-review');
   assert.equal(await badges.count(),1,'Only an automatic approval gets the AI label');
   assert.match(await badges.first().textContent(),/AI.*自动审核/);
-  assert.match(await page.locator('#root').textContent(),/审核员/);
+  assert.doesNotMatch(await page.locator('#root').textContent(),/iam:|M008810[12]/);
+  if(role==='reviewer'){
+    for(const name of ['陈明','姓名待补充','530224'])
+      await page.getByText(name,{exact:true}).first().waitFor();
+  }else assert.doesNotMatch(await page.locator('#root').textContent(),/陈明|姓名待补充/);
   const history=panel.locator('table').first();
   const files=await tableValues(history);
   assert.deepEqual(files.map(row=>[row[0],row.at(-1)]).sort(),

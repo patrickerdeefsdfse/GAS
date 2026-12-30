@@ -812,7 +812,12 @@ export function StandardsPage() {
   const rules=current?.rules?decode(current.rules,[]):[];
   const originals={A17:'2025-06-20',A18:'2026-11-16'};
   const hasOriginal=current?.customer==='公司'&&Object.prototype.hasOwnProperty.call(originals,current.version);
-  const requirements=Array.isArray(rules)?rules.map(r=>({...r,rule_path:r.path,limit:r.ppm??r.op,
+  // Show the effective product scope only for the active company standard.
+  // Customer requirements and historical publications keep their original wording.
+  const effective=hasOriginal&&current.active;
+  const requirements=Array.isArray(rules)?rules.filter(r=>!effective||r.materials?.length!==1||r.materials[0]!=='皮革')
+    .map(r=>({...r,scope:effective&&r.scope==='普通 · 非皮革、非金属镀层'?'普通 · 其他材料（不含金属镀层）':r.scope,
+    rule_path:r.path,limit:r.ppm??r.op,
     review_method:r.manual?'人工核对适用条件与原件':'按适用用途与基材自动比对'})):[];
   const publishedCompany=standards.find(r=>r.customer==='公司'&&r.active);
   const publishedCustomers=standards.filter(r=>r.customer!=='公司'&&r.active);

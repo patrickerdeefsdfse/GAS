@@ -57,8 +57,9 @@ def _saved_reading(kind,key,row):
     return value,issue
 
 
-def _discrepancies(report, metadata, selected, reading, values):
+def _discrepancies(report, metadata, selected, reading, values, category=None):
     """Only compare readings within the same sample. Preserve qualifiers and original units."""
+    from rohs_qualifiers import metal_area_negative, paired_dash
     findings=[]
     for field,label in FIELDS.items():
         if field=="conclusion" and report.get("kind")=="TEST":
@@ -89,6 +90,11 @@ def _discrepancies(report, metadata, selected, reading, values):
         if value is None and not issue:
             continue
         entered=values.get(key)
+        if report.get("kind")=="TEST":
+            if paired_dash(row,entered) or metal_area_negative(row,category,entered):
+                continue
+            if key=="Cr6+" and str(entered).split(" ")[0]=="NA":
+                issue="六价铬须有重量法或面积法的有效检测结果，请核对原件。"
         form_value,form_unit=entered,"ppm"
         if isinstance(entered,str):
             parts=re.fullmatch(r"(.+?)\s+(µg/cm²|μg/cm²|ug/cm2|μg/cm2)",entered)
@@ -138,15 +144,20 @@ def _report_category(db,evidence_id):
 
 def review_report(db,report,today):
     from supplemental_results import CATALOG
-    from supplier_interpretation import detection_issues, read_saved
+    from supplier_interpretation import _remark, detection_issues, read_saved
     kind=report["kind"]
     metadata=one(db,"select issuer,conclusion from report_metadata where evidence_id=?",report["id"]) or {}
     selected=one(db,"select sample from evidence_sample where evidence_id=?",report["id"]) or {}
     reading=read_saved(db,report["id"]) or {}
+    from rohs_qualifiers import effective_rows, metal_area_negative, metal_mass_screen, paired_dash
+    category=None
+    if kind=="TEST" and reading.get("readings"):
+        reading={**reading,"readings":effective_rows(reading["readings"])}
+        category=_report_category(db,report["id"])
     values=declared_readings(report)
     required=ROHS_KEYS if kind=="TEST" else [row["key"] for row in CATALOG[kind]]
     missing=[key for key in required if (values or {}).get(key) in (None,"")]
-    findings=_discrepancies(report,metadata,selected.get("sample"),reading,values or {})
+    findings=_discrepancies(report,metadata,selected.get("sample"),reading,values or {},category)
     verified=verification_result(db,report)
     blockers=["已保存的报告读数无法读取，请核对后重新提交"] if values is None else []
     if verified["blocking"]:
@@ -156,6 +167,11 @@ def review_report(db,report,today):
     elif report["issued"]>today or report["expires"]<today:
         blockers.append("尚未生效" if report["issued"]>today else "报告已过期")
     spec=reading.get("spec_check") or {}
+    if kind=="TEST" and reading.get("source_sha") and reading.get("source_sha")==report.get("sha"):
+        current=metal_mass_screen(spec,reading.get("readings") or [],category,values or {})
+        if current is not spec and reading.get("remark_text")==_remark(spec["hits"]):
+            reading={**reading,"remark_text":None}
+        spec=current
     source_conclusion=reading.get("fields",{}).get("conclusion") or {}
     negative=None
     if report_conclusion_status(source_conclusion.get("value"))=="fail":
@@ -169,7 +185,6 @@ def review_report(db,report,today):
                 findings.append(dict(field="报告自身结论",reported=label,entered=str(value),
                                      page=source_conclusion.get("page"),reason="结论须人工确认",unconfirmed=True))
     if any(r.get("mdl_raw") for r in reading.get("readings",[])):
-        category=_report_category(db,report["id"]) if kind=="TEST" else None
         for warning in detection_issues(kind,reading["readings"],category):
             reasons.append(warning)
             findings.append(dict(field="检出限",reported=warning,entered="待核实",page=None,
@@ -177,15 +192,19 @@ def review_report(db,report,today):
     has_reading=bool(reading.get("version"))
     preliminary=reading.get("preliminary") or {}
     prelim_reasons=preliminary.get("reasons") or []
-    confirmed_nd=set()
+    confirmed_nd,confirmed_area=set(),set()
     if kind=="TEST" and prelim_reasons:
         for item in reading.get("readings",[]):
             key=test_key(item.get("key") or "")
             read,issue=_saved_reading(kind,key,item)
-            if not issue and rohs_not_detected(key,read) and rohs_not_detected(key,(values or {}).get(key)):
+            entered=(values or {}).get(key)
+            if paired_dash(item,entered) or not issue and rohs_not_detected(key,read) and rohs_not_detected(key,entered):
                 confirmed_nd.add(key)
+            if metal_area_negative(item,category,entered):
+                confirmed_area.add(key)
     nd_only=bool(prelim_reasons) and all(
         reason.get("reason") in ("no_report_limit","unresolved") and reason.get("key") in confirmed_nd
+        or reason.get("reason") in ("unverified_bound","detection_limit") and reason.get("key") in confirmed_area
         or reason.get("reason")=="incomplete_panel" and reason.get("keys") and set(reason["keys"])<=confirmed_nd
         for reason in prelim_reasons)
     check_initial=(preliminary.get("status") in ("conditional","fail") or preliminary.get("status")=="pending" and not nd_only)

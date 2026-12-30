@@ -53,6 +53,33 @@ class AssignmentTests(WorkbenchCase):
         self.act("receive",{"task":task},"vendor")
         return task
 
+    def test_review_history_labels_keep_account_and_supplier_privacy(self):
+        self.submit_material()
+        self.act("approve",{"material":MATERIAL},FIRST)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update account set enabled=0 where name=?",(FIRST,))
+        detail=self.get("/api/material",{"material":MATERIAL}).json
+        body={"material":MATERIAL,"revision":1}
+        event=self.post("/api/reviews/archive",body).json["events"][0]
+        archived=self.post("/api/reviews/archive",{**body,"archive_id":event["id"]}).json
+        for row in (detail["review_events"][-1],detail["revisions"][0],event,archived):
+            self.assertEqual((row["actor"],row.get("actor_name")),(FIRST,"甲员工"))
+        self.assertEqual(archived["digest"],event["digest"])
+        self.assertNotIn("actor_name",detail["review_events"][0])
+        public=self.get("/api/material",{"material":MATERIAL},"vendor").json
+        for marker in (FIRST,"甲员工","actor_name"):
+            self.assertNotIn(marker,str(public))
+
+    def test_review_labels_ignore_id_placeholders_and_non_employees(self):
+        from iam_auth import attach_actor_names
+        with closing(connect(self.database)) as db,db:
+            db.execute("update iam_directory_account set display_name=account_no")
+            db.execute("insert into employee_display(account_name,display_name) values(?,?)",(FIRST,"张工"))
+            db.execute("update rd_owner set display_name=employee where employee=?",(SECOND[4:],))
+            events=[{"actor":actor} for actor in (FIRST,SECOND,"GPM自动审核","530224",None,"iam:unknown")]
+            attach_actor_names(db,events)
+        self.assertEqual([e.get("actor_name") for e in events],["张工",None,None,None,None,None])
+
     def test_review_claim_requires_owner_but_withdrawal_stays_open_until_claimed(self):
         self.submit_material()
         self.act("approve",{"material":MATERIAL},FIRST)
@@ -83,6 +110,8 @@ class AssignmentTests(WorkbenchCase):
         self.assertEqual(self.task_detail()["review_stage"]["reviewer"],FIRST)
         rect={"target":"物料关联与用量","category":"关联或用量错误","checklist":["补充说明"]}
         self.post("/api/admin/task_return",{**current,"reason":"需核实","rectification":rect},FIRST)
+        self.assertEqual(self.task_detail()["flow_records"][-1]["actor_name"],"甲员工")
+        self.assertNotIn("actor_name",str(self.task_detail("vendor")["flow_records"]))
         self.act("task_submit",{"task_id":self.task,"correction_note":"已核实"},"vendor")
         fresh=self.task_detail()["review_stage"]
         self.assertEqual(fresh["reviewer"],SECOND)

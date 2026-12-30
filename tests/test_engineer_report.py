@@ -105,16 +105,15 @@ class EngineerDetectionLimitsTest(WorkbenchCase):
                            (evidence,json.dumps(reading)))
                 result=review_report(db,report,date.today().isoformat())
                 return [r["reason"] for r in result["differences"] if r["field"]=="检出限"]
-            for category in ("塑胶","plastic","金属","不锈钢","PCB"):
+            for category in ("塑胶","plastic","金属","不锈钢","PCB","皮革","leather","","未分类"):
                 self.assertEqual(warnings(category),[],category)
-            for category in ("皮革","leather","","未分类"):
-                self.assertTrue(any("皮革" in r for r in warnings(category)),category)
-            self.assertFalse(warnings("皮革","2.99"))
+            self.assertFalse(warnings("未分类","3.01"))
             self.assertTrue(any("包装" in r for r in warnings("塑胶","50")))
             self.assertTrue(any("其他材料" in r for r in warnings("金属","500")))
             self.assertTrue(any("报告限值" in r for r in warnings("塑胶","3","3")))
             db.execute("update material set revision=2 where id=?",(MATERIAL,))
-            self.assertTrue(any("皮革" in r for r in warnings("金属")))
+            self.assertFalse(warnings("金属"))
+            self.assertTrue(any("包装" in r for r in warnings("金属","50")))
 
 
 @unittest.skipUnless(a18_policy.reference_path().is_file(),"需要受控 A18 原件")

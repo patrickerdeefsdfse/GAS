@@ -14,6 +14,33 @@ class A18RulesTest(unittest.TestCase):
         return {tuple(rule["substances"]):rule for rule in policy.company_standard()["rules"]
                 if policy.applies_to("A18",rule,category,application)}
 
+    def test_product_scope_keeps_published_and_customer_rules_unchanged(self):
+        from core import material_rules
+        from supplier_interpretation import detection_issues
+        published=policy.company_standard()["rules"]
+        leather=next(rule for rule in published if rule["materials"]==["皮革"])
+        self.assertEqual([rule for rule in published if rule!=leather],policy.screening_rules())
+        self.assertEqual(policy.company_standard()["rules"],published)
+        for category in ("皮革","leather",None,"","未分类"):
+            self.assertNotIn(("Cr6+",),self.rules(category,"普通"))
+            row=dict(key="Cr6+",raw="ND",value="ND",unit="ppm",mdl_raw="3.1",limit_raw="1000")
+            self.assertEqual(detection_issues("TEST",[row],category),[])
+        self.assertEqual(self.rules("塑胶","普通")[("Cr6+",)]["ppm"],500)
+        details=material_rules([("公司","A18","controlled",leather),("客户甲","A18","customer",leather)],
+                               "皮革",{"test":{"Cr6+":4}},{},"M",1,a17_application="普通")
+        self.assertEqual([(r["source"],r["verdict"]) for r in details],[("客户甲","FAIL")])
+
+    @unittest.skipUnless(policy.reference_path().is_file(),"需要内部发行的受控 Word 原件")
+    def test_product_lookup_excludes_only_leather_specific_limit(self):
+        self.assertTrue(any(row["number"]==2 and row["ppm"]==3 for row in policy.catalogue()))
+        for key in ("六价铬","Cr6+","Cr(VI)"):
+            limits=policy.scope_limits(key)
+            self.assertFalse(any("皮革" in row["scope"] for row in limits))
+            self.assertTrue(any(row["ppm"]==500 for row in limits))
+            self.assertTrue(any("包装" in row["scope"] for row in limits))
+            self.assertTrue(any(row["kind"]=="banned" for row in limits))
+        self.assertTrue(any("纺织品" in row["scope"] for row in policy.scope_limits(cas="106-48-9")))
+
     def test_scope_is_required_and_packaging_is_a_sum(self):
         self.assertEqual(self.rules("塑胶",None),{})
         rules=self.rules("塑胶","普通")

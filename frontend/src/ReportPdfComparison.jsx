@@ -15,6 +15,7 @@ const differenceLabels={
 };
 const differenceColumns={page:'位置',kind:'差异类型',official:'机构原件',submitted:'供应商提交件'};
 const automaticLabels={OFFICIAL_PDF:'已取得机构原件',MANUAL:'需在官网核验',UNAVAILABLE:'暂未取得机构原件',
+  PREVIEW_MATCH:'机构在线预览一致',PREVIEW_DIFFERENT:'在线预览有差异，请人工核实',
   NO_CODE:noCode.label,UNSUPPORTED:'暂不支持该机构自动核验',MULTIPLE:'识别到多个核验入口'};
 // A QR code may contain a private document key. Navigation always goes via
 // the authenticated GPM endpoint and never via raw text decoded by the UI.
@@ -158,7 +159,7 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
           {operation==='automatic'?'正在向机构查询…':'一键扫码验真'}</button>
         {automatic?.can_open&&!conflict&&<a href={path+'/official'} target="_blank" rel="noreferrer noopener">在官网核验本报告</a>}
       </div>
-      <p className="hint">仅向已支持的检测机构查询二维码信息，不向外部发送供应商 PDF。扫码结果不代表报告内容已核实。</p>
+      <p className="hint">扫码后核对机构在线预览，不向外部发送供应商 PDF。华测请选「报告预览 / Preview」，仅显示「已完成」时仍需核实报告内容。</p>
       {automatic&&<div role="status">
         <strong>最近一次扫码　{automatic.issuer&&automatic.issuer+' · '}{noQr&&compared?'未识别到可用二维码':automaticLabels[automatic.status]||'待核对'}</strong>
         {automatic.checked_at&&<span>　{dateTime(automatic.checked_at)}</span>}
@@ -171,13 +172,15 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
         setConfirmed(false);setConflict(false);setError(null);onReload();
       }}>重新读取比对状态</button>}
     </div>
-    <h4 id={label}>最近一次机构原件比对</h4>
-    <ComparisonResult comparison={comparison} history={data.comparison_history} path={path}/>
+    {(!automatic?.status?.startsWith('PREVIEW_')||comparison)&&<>
+      <h4 id={label}>最近一次机构原件比对</h4>
+      <ComparisonResult comparison={comparison} history={data.comparison_history} path={path}/>
+    </>}
     {stampCandidate&&<div className="pdf-stamp-check">
       <strong>疑似仅加盖章，请复核{comparison.stamp_pages?.length?'第 '+comparison.stamp_pages.join('、')+' 页':''}</strong>
-      {canStamp?<><p>请逐页对照供应商和机构原件。如有遮挡、内容差异或无法确认，请保留差异提示。</p>
+      {canStamp?<><p>印章可与部分文字重叠。请逐页对照两份报告，若原文无法辨认或内容有差异，请保留差异提示。</p>
         <label className="check"><input type="checkbox" checked={stampChecked} disabled={busy} onChange={e=>setStampChecked(e.target.checked)}/>
-          我已核对两份报告，确认仅加盖供应商印章，未遮挡原文，正文、样品、检测数据和结论均未改变。</label>
+          我已核对两份报告，确认仅加盖供应商印章，原文可辨认，正文、样品、检测数据和结论均未改变。</label>
         <button type="button" disabled={busy||!stampChecked} onClick={()=>run('confirm-stamp')}>
           {operation==='confirm-stamp'?'正在保存确认…':'确认仅加盖章'}</button></>:
         <p>请取得可核对的机构原件并完成完整比对后再确认。</p>}

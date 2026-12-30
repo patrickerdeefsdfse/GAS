@@ -22,6 +22,10 @@ MAX_QR_RESULTS = 32
 MAX_RASTER_EDGE = 2048
 MAX_TEXT_CHARS = 250_000
 MAX_WORKER_OUTPUT = 128 * 1024
+# Per-glyph caps on contrast-weighted loss of the original strokes. Protect
+# digits, punctuation and symbols more strictly than alphabetic or CJK text.
+MAX_LETTER_INK_LOSS = 0.40
+MAX_SYMBOL_INK_LOSS = 0.15
 _pdf_worker_slot = BoundedSemaphore(1)
 
 
@@ -38,13 +42,15 @@ def _check_blob(data):
         raise ValueError("请选择 20 MB 以内的 PDF 原件")
 
 
-def _run_worker(mode, *files):
+def _run_worker(mode, *files, dimensions=None):
     for pdf in files:
         _check_blob(pdf)
     if not _pdf_worker_slot.acquire(blocking=False):
         raise ComparisonUnavailable("本地 PDF 核验正在处理另一份报告，请稍后重试。")
     try:
         message = b"".join(struct.pack(">I", len(pdf)) + pdf for pdf in files)
+        if mode=="visible":
+            message += json.dumps(dimensions).encode("ascii")
         result = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), mode],
             input=message, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -85,12 +91,16 @@ def _open_pdf(fitz, pdf):
     raise ValueError("PDF 文件无法读取")
 
 
-def _raster(fitz, page, scale, colorspace, *, alpha=False):
+def _zoom(page, scale):
     rect = page.rect
     extent = max(rect.width, rect.height)
     if rect.is_empty or not 0 < extent <= 1_000_000:
         raise ValueError("PDF 页面尺寸不适合核验")
-    zoom = min(scale, (MAX_RASTER_EDGE - 2) / extent)
+    return min(scale, (MAX_RASTER_EDGE - 2) / extent)
+
+
+def _raster(fitz, page, scale, colorspace, *, alpha=False):
+    zoom = _zoom(page, scale)
     return page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=colorspace,
                            alpha=alpha, annots=True)
 
@@ -174,7 +184,71 @@ def _red_stamp(image):
     return max(xs)-min(xs) >= 30 and max(ys)-min(ys) >= 12
 
 
-def _only_red_stamps(old, new):
+def _seal_over_text(page, old, added, mask, seal, box):
+    """Separate red ink from legible text. Any unexplained mark stays a mismatch."""
+    from PIL import Image, ImageChops
+    from pymupdf import Rect
+
+    # Keep the original page for legibility checks, including glyphs that
+    # extend past the edge of the seal. Only visible text may be underneath.
+    base = old.crop(box)
+    ink = ImageChops.multiply(ImageChops.invert(base.convert("L")), seal)
+    if not ink.getbbox():
+        return added
+    touched = ImageChops.multiply(ink.point(lambda v: 255 if v else 0), mask)
+    red, green, blue = added.split()
+    chroma = ImageChops.subtract(red, ImageChops.lighter(green, blue))
+    covered = touched
+    if touched.getbbox():
+        # An erased letter also leaves the PDF text layer intact. Require
+        # positive red contrast at every changed original pixel, not just a
+        # stamp-like outline around the edit.
+        def affected(channel):
+            return ImageChops.multiply(channel, touched)
+
+        r, g, b = base.split()
+        if (affected(ImageChops.difference(r, g)).getbbox() or affected(ImageChops.difference(r, b)).getbbox()
+                or affected(chroma.point(lambda v: 0 if v else 255)).getbbox()
+                or affected(ImageChops.difference(green, blue)).getextrema()[1] > 55):
+            return None
+        # Faintly tinted whiteouts and near-black substitutions are not red ink.
+        delta = ImageChops.lighter(ImageChops.difference(red, r),
+                                  ImageChops.lighter(ImageChops.difference(green, g), ImageChops.difference(blue, b)))
+        if affected(ImageChops.subtract(delta, chroma.point(lambda v: min(255, 2*v+2)))).getbbox():
+            return None
+        covered = ImageChops.multiply(ink, affected(ImageChops.lighter(chroma, delta)))
+        white = Image.new("L", added.size, 255)
+        tint = ImageChops.invert(chroma)
+        added = Image.composite(Image.merge("RGB", (white, tint, tint)), added, touched)
+
+    # Check each glyph separately. A single covered decimal point or changed
+    # reading must not be averaged away over a whole page or word.
+    remaining = ink.copy()
+    transform = page.rotation_matrix * _zoom(page, 2)
+    region = Rect(box)
+    screen = Rect(0, 0, *old.size).irect
+    offset = (box[0], box[1], box[0], box[1])
+    for span in page.get_texttrace():
+        if span["type"] != 0 or span["opacity"] < 0.9 or not region.intersects(Rect(span["bbox"]) * transform):
+            continue
+        for code, _, _, bounds in span["chars"]:
+            char = chr(code)
+            if char.isspace() or char == "\ufffd":
+                continue
+            glyph = (Rect(bounds) * transform).irect & screen
+            if not region.intersects(glyph):
+                continue
+            local = tuple((glyph & region.irect) - offset)
+            loss = sum(covered.crop(local).tobytes())
+            if loss:
+                total = sum(ImageChops.invert(old.crop(tuple(glyph)).convert("L")).tobytes())
+                if loss > total * (MAX_LETTER_INK_LOSS if char.isalpha() else MAX_SYMBOL_INK_LOSS):
+                    return None
+            remaining.paste(0, local)
+    return None if remaining.getbbox() else added
+
+
+def _only_red_stamps(old, new, page):
     """Account for every changed pixel, including diagonally adjacent seals."""
     from PIL import Image, ImageChops, ImageDraw, ImageOps
     if old.size != new.size:
@@ -200,15 +274,13 @@ def _only_red_stamps(old, new):
         w, h = right-left, bottom-top
         if w > 430 or h > 430:
             return False
-        # Even the spaces inside a stamp must have been white before.
-        # A stamp over a signature, test value or QR is not eligible.
-        blank = old.crop((left-1, top-1, right+1, bottom+1))
-        if blank.getextrema() != ((255, 255),)*3:
-            return False
         seal = ImageOps.expand(outline.crop(box), 1)
         ImageDraw.floodfill(seal, (0, 0), 128)
         seal = seal.crop((1, 1, w+1, h+1)).point(lambda v: 0 if v == 128 else 255)
-        if not _red_stamp(Image.composite(new.crop(box), blank.crop((1, 1, w+1, h+1)), seal)):
+        changed = ImageChops.multiply(mask.crop(box).point(lambda v: 255 if v else 0), seal)
+        added = Image.composite(new.crop(box), Image.new("RGB", (w, h), "white"), changed)
+        stamp = _seal_over_text(page, old, added, changed, seal, box)
+        if stamp is None or not _red_stamp(stamp):
             return False
         mask.paste(0, box, seal)
     return not mask.getbbox()
@@ -247,7 +319,7 @@ def _stamp_only(fitz, submitted, official, changed):
                 (before.rect, before.cropbox, before.mediabox, before.rotation) !=
                 (after.rect, after.cropbox, after.mediabox, after.rotation)):
             return False
-        if not _only_red_stamps(render(before), render(after)):
+        if not _only_red_stamps(render(before), render(after), before):
             return False
     return True
 
@@ -256,7 +328,7 @@ def _stamp_fields(official):
     """Additional evidence for an automatic seal decision, never a fuzzy match.
 
     Called only after full text equality (including readings and qualifiers),
-    matching page geometry and a check for unobscured red seals on white space.
+    matching page geometry and a check for red seals with legible underlying text.
     Image-only or poorly decoded reports stay with the reviewer.
     """
     texts = [page.get_text("text",sort=True) for page in official]
@@ -322,12 +394,76 @@ def _compare(fitz, submitted_pdf, official_pdf):
         summary += "部分页面超出检查范围或无法读取，请对照原件。"
     if stamp_pages:
         pages = "、".join(map(str, stamp_pages))
-        summary = (f"第 {pages} 页空白处疑似仅加盖红章。逐页文字一致，未发现其他可见差异。"
+        summary = (f"第 {pages} 页疑似仅加盖红章。逐页文字一致，未发现其他可见差异。"
                    "请对照机构原件核实印章及报告内容后再确认。")
     return dict(status="DIFFERENT", summary=summary, submitted_sha=submitted_sha, official_sha=official_sha,
                 page_count=page_count, differences=differences, detail_complete=not incomplete, checked_pages=checked,
                 **({"stamp_candidate":True, "stamp_pages":stamp_pages} if stamp_pages else {}),
                 **({"stamp_fields":fields} if fields else {}))
+
+
+def _visible_compare(fitz, submitted_pdf, dimensions):
+    # All page hashes must agree. Text-only matches never grant approval.
+    from PIL import Image
+    with closing(_open_pdf(fitz,submitted_pdf)) as doc:
+        if not 1<=doc.page_count<=MAX_COMPARE_PAGES or len(dimensions)!=doc.page_count:
+            return {}
+        prints=[]
+        for page,(w,h) in zip(doc,dimensions):
+            if any(type(v) is not int or not 620<=v<=2500 for v in (w,h)):
+                return {}
+            text=re.sub(r"\s+","",page.get_text("text"))
+            if (not text or "\ufffd" in text or len(text)>MAX_TEXT_CHARS or page.rect.is_empty
+                    or abs(page.rect.width/page.rect.height-w/h)>.005):
+                return {}
+            pix=page.get_pixmap(matrix=fitz.Matrix(w/page.rect.width,h/page.rect.height),
+                                colorspace=fitz.csRGB,alpha=False,annots=True)
+            if pix.is_unicolor:
+                return {}
+            rgba=Image.frombytes("RGB",(pix.width,pix.height),pix.samples).crop((0,0,w,h)).convert("RGBA")
+            prints.append([hashlib.sha256(text.encode()).hexdigest(),hashlib.sha256(rgba.tobytes()).hexdigest(),w,h])
+        return dict(verdict="match",pages=len(prints),prints=prints,number=_preview_number(doc))
+
+
+def _preview_number(doc):
+    first=doc[0].get_text("text",sort=True)[:8192]
+    numbers=set(re.findall(r"(?:报告编?号|Report\s*(?:No\.?|Number)|Test Report\s+No\.)"
+                           r"[\s:：#]*([A-Z0-9][A-Z0-9./_-]{4,64})",first,re.I))
+    return numbers.pop() if len(numbers)==1 else None
+
+
+def _online_compare(fitz, submitted_pdf, preview_pdf):
+    """Compare an in-memory preview. Never label visual equality as byte identity."""
+    result = _compare(fitz, submitted_pdf, preview_pdf)
+    count = result["page_count"]["official"]
+    if not result["detail_complete"] or count > MAX_COMPARE_PAGES:
+        return dict(verdict="incomplete")
+    with closing(_open_pdf(fitz, preview_pdf)) as original:
+        # Render every page even for byte-identical files. Broken, blank or
+        # image-only previews are not sufficient for an automatic verdict.
+        for page in original:
+            text = page.get_text("text", sort=True)
+            if not text.strip() or "\ufffd" in text or len(text)>MAX_TEXT_CHARS:
+                return dict(verdict="incomplete")
+            if result["status"]=="IDENTICAL":
+                pix = _raster(fitz,page,2,fitz.csGRAY)
+                if pix.is_unicolor:
+                    return dict(verdict="incomplete")
+        number=_preview_number(original)
+        if not number:
+            return dict(verdict="incomplete")
+        if result["differences"] and not result.get("stamp_fields"):
+            # An unreadable page, reflow, annex, or visual-only change (e.g.
+            # an unrecognised seal) is not a confirmed content discrepancy.
+            with closing(_open_pdf(fitz, submitted_pdf)) as supplied:
+                if any(not p.get_text().strip() or "\ufffd" in p.get_text() for p in supplied):
+                    return dict(verdict="incomplete")
+            changed=[d["page"] for d in result["differences"]][:10]
+            mismatch=any(d["kind"]=="TEXT_AND_VISUAL" for d in result["differences"])
+            return dict(verdict="difference" if mismatch else "review",pages=count,number=number,changed=changed)
+        return dict(verdict="stamp" if result.get("stamp_fields") else "match",
+                    pages=count,number=number,stamp_pages=result.get("stamp_pages",[]),
+                    dates=(result.get("stamp_fields") or {}).get("dates",[]))
 
 
 def _qr_link(value):
@@ -414,6 +550,10 @@ def _main(mode):
         pymupdf.TOOLS.mupdf_display_warnings(False)
         if mode == "compare":
             result = _compare(pymupdf, _read_pdf(), _read_pdf())
+        elif mode == "online":
+            result = _online_compare(pymupdf, _read_pdf(), _read_pdf())
+        elif mode == "visible":
+            result = _visible_compare(pymupdf,_read_pdf(),json.loads(sys.stdin.buffer.read(2048)))
         elif mode in ("qr","issuer"):
             import zxingcpp
             result = _qr(pymupdf, zxingcpp, _read_pdf(),issuer_only=mode=="issuer")

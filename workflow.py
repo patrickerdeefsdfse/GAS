@@ -213,8 +213,10 @@ def record_a17_review(db, m, data, actor, reports, key):
     if unit=="ppm" and "Cr6+" in bounds and stored.get("Cr6+",{}).get("unit")=="ppm":
         bounds["Cr6+"]["unit"]="ppm"
     parts={r["cas"]:r["ppm"] for r in rows(db,"select cas,ppm from composition where material=? and revision=?",mid,rev)}
+    from rohs_qualifiers import verified_qualifiers
     details=material_rules(rules,m["class"],{"test":values,"composition":parts},
-                           {"test":report,"composition":reports["MSDS"]},mid,rev,a17_application=application)
+                           {"test":report,"composition":reports["MSDS"]},mid,rev,a17_application=application,
+                           confirmed=verified_qualifiers(db,report,values,m["class"]))
     scope_proofs={}
     if version==a18_policy.VERSION:
         scope_proofs=a18_policy.check_scope_proofs(data.get("scope_checks",{}),a18_policy.required_scopes(details),reports,

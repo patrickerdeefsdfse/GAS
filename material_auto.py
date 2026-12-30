@@ -40,35 +40,34 @@ def _read_pdf(kind):
         resource.setrlimit(resource.RLIMIT_AS, (384*1024**2,)*2)
         resource.setrlimit(resource.RLIMIT_CPU, (9,9))
     from files import MAX_REPORT_BYTES
-    from msds_dates import read_dates
-    from msds_review import _extract
     from pypdf import PdfReader
     from reports import _image_only_page
     from rohs_identity import text_identity
 
-    pdf = PdfReader(BytesIO(sys.stdin.buffer.read(MAX_REPORT_BYTES+1)),strict=True)
+    original = sys.stdin.buffer.read(MAX_REPORT_BYTES+1)
+    if len(original)>MAX_REPORT_BYTES:
+        return
+    pdf = PdfReader(BytesIO(original),strict=True)
     if pdf.is_encrypted or not 1<=len(pdf.pages)<=60:
         return
-    pages, image_pages = [], set()
+    pages = []
     size = 0
     for i,page in enumerate(pdf.pages,1):
-        if _image_only_page(page) or page.get("/Annots") or list(page.cropbox)!=list(page.mediabox):
+        if kind!="MSDS" and (_image_only_page(page) or page.get("/Annots") or list(page.cropbox)!=list(page.mediabox)):
             return
-        if kind=="MSDS" and len(page.images):
-            image_pages.add(i)
         text = page.extract_text(extraction_mode="layout",layout_mode_space_vertically=False) or ""
         size += len(text)
-        if size>500000 or not text.strip() or "\ufffd" in text:
+        if size>500000:
             return
-        if not _numbered_page(text,i,len(pdf.pages)):
+        if kind!="MSDS" and (not text.strip() or "\ufffd" in text or not _numbered_page(text,i,len(pdf.pages))):
             return
         pages.append((i,text,text))
-    result = dict(identity=text_identity(pages),pages=len(pages))
     if kind=="MSDS":
-        result.update(dates=read_dates(pages),records=_extract([(i,text) for i,text,_ in pages],image_pages=image_pages))
+        from msds_screen import extract
+        result = extract(original,[(i,text) for i,text,_ in pages])
     else:
         text = "\n".join(p[1] for p in pages)
-        result["accredited"] = _accredited(text)
+        result = dict(identity=text_identity(pages),pages=len(pages),accredited=_accredited(text))
     print(json.dumps(result,ensure_ascii=True))
 
 
@@ -122,6 +121,7 @@ def _document(db, report, *, cache_only, release_preview=False):
                                  input=original,stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL,timeout=12,check=False)
         require(not process.returncode and 0<len(process.stdout)<=131072,
+                "MSDS 原件未能安全读取，请核对型号和成分表" if report["kind"]=="MSDS" else
                 report["kind"]+" 原件页码、完整性或文字层需人工核实")
         result=json.loads(process.stdout)
     finally:
@@ -161,12 +161,26 @@ def _mass_ppm(content):
 
 
 def _msds(db,m,report,composition,*,cache_only,release_preview=False):
+    from msds_screen import matches_name, model_key
+    from substances import with_aliases
     source = _document(db,report,cache_only=cache_only,release_preview=release_preview)
-    _identity(m,source["identity"],"MSDS")
-    require(source["dates"].get("issued",{}).get("value")==report["issued"],"MSDS 生效日期缺失或不一致")
+    # Both this check and the independent RoHS check compare against the same
+    # submitted homogeneous grade. A finished part's MPN is not that grade.
+    require(not source["components"] or source["model"] and source["records"],
+            "MSDS 按部件列出成分，需核对本次均质材料对应的型号和配方")
+    require(not source["ambiguous"],"MSDS 标明多个不同型号，请核对本次材料对应的成分表")
+    require(source["model"] and source["model"] not in ("/","na","n/a","无","未知","未提供"),
+            "MSDS 未识别到明确的厂家型号，请对照均质型号和 RoHS 报告")
+    declared_model=model_key(m["model"])
+    require(declared_model and declared_model in (source["model"],source["qualified"]),
+            "MSDS 厂家型号与均质型号无法完全对应，请核对规格、系列和后缀")
+    require(not source.get("obscured"),"MSDS 型号或成分所在页可能存在遮挡，请核对原件")
     records = source["records"]
-    require(not any(row.get("issues") for row in records),"MSDS 成分章节有未确认的成分行或图片，需人工核实")
+    require(not any(row.get("content") and re.search(r"[-~<>≥≤≈至到]|\bto\b",row["content"],re.I) for row in records),
+            "MSDS 含量为区间或带限定符，需核对申报的具体占比")
+    require(not any(row.get("issues") for row in records),"MSDS 成分表有未能配对的 CAS、物质名称或含量")
     require(0<len(records)<100 and len(records)==len(composition),"MSDS 成分明细不完整或条数不一致")
+    labels = {r["cas"]:r for r in with_aliases(db,[dict(row) for row in composition.values()])}
     seen = set()
     for row in records:
         cas = row["cas"]
@@ -175,8 +189,7 @@ def _msds(db,m,report,composition,*,cache_only,release_preview=False):
         require(workflow.cas_ok(cas) and cas not in seen and cas in composition,"MSDS 成分 CAS 缺失、重复或不一致")
         seen.add(cas)
         declared = composition[cas]
-        require(_name(row["name"]) and _name(row["name"]) in
-                {_name(declared[k]) for k in ("name","name_zh","name_en")}, "MSDS 物质名称与 CAS 主数据不一致")
+        require(matches_name(row["name"],labels[cas]),"MSDS 物质名称与 CAS "+cas+" 的物质库名称或别名不一致")
         require(_mass_ppm(row["content"])==Decimal(str(declared["ppm"])),
                 "MSDS 含量为区间、单位不明或与申报占比不一致")
 
@@ -208,6 +221,7 @@ def _verification_hold(db,report,auth):
 
 
 def _test(db,m,report,result,*,cache_only,release_preview=False):
+    from rohs_qualifiers import effective_rows, metal_area_negative, paired_dash
     # This branch checks the supplier's readings independently of the issuer lookup.
     original = _sources(db,[report["id"]])[report["id"]]
     require(not original["claimed"],"涉及豁免条款，须人工核实")
@@ -233,9 +247,12 @@ def _test(db,m,report,result,*,cache_only,release_preview=False):
     _identity(m,document["identity"],"RoHS 原件")
     require(all(0<f["page"]<=document["pages"] for f in fields.values()),"RoHS 原件字段页码需核实")
     values = json.loads(report["values_json"])
-    require(set(values)==set(ROHS_KEYS) and len(summary["readings"])==len(ROHS_KEYS),"RoHS 十项未完整对应")
-    for reading in summary["readings"]:
+    readings=effective_rows(summary["readings"])
+    require(set(values)==set(ROHS_KEYS) and len(readings)==len(ROHS_KEYS),"RoHS 十项未完整对应")
+    for reading in readings:
         key = test_key(reading["key"])
+        if paired_dash(reading,values[key]) or metal_area_negative(reading,m["class"],values[key]):
+            continue
         require(reading["page"]<=document["pages"] and _unit(reading.get("unit"))=="ppm"
                 and _unit(reading.get("source_unit") or reading["unit"])=="ppm","RoHS 结果页码或单位不明确")
         raw = str(reading["raw"] if reading.get("raw") is not None else "").strip()
@@ -297,7 +314,7 @@ def _screen(db,m,holds,*,cache_only,release_preview=False):
     require(not issues,"；".join(issues))
     result = review_report(db,reports["TEST"],date.today().isoformat())
     auth = result["third_party"]
-    if auth["status"] not in ("IDENTICAL","STAMP_VERIFIED") or auth["pending"] or auth["blocking"]:
+    if auth["status"] not in ("IDENTICAL","STAMP_VERIFIED","PREVIEW_MATCH") or auth["pending"] or auth["blocking"]:
         holds.append(_verification_hold(db,reports["TEST"],auth))
     for kind,record in current["reports"].items():
         if kind in ("HALOGEN","REACH"):
@@ -314,7 +331,7 @@ def _screen(db,m,holds,*,cache_only,release_preview=False):
     for check in (
         lambda: _test(db,m,reports["TEST"],result,cache_only=cache_only,release_preview=release_preview),
         lambda: _msds(db,m,reports["MSDS"],composition,cache_only=cache_only,release_preview=release_preview),
-        lambda: _limits(m,rules,reports,composition),
+        lambda: _limits(m,rules,reports,composition,db=db),
     ):
         try:
             check()
@@ -325,18 +342,21 @@ def _screen(db,m,holds,*,cache_only,release_preview=False):
     return {k:v["id"] for k,v in reports.items()}
 
 
-def _limits(m,rules,reports,composition):
+def _limits(m,rules,reports,composition,*,db=None):
+    from rohs_qualifiers import verified_qualifiers
     mid,rev = m["id"],m["revision"]
     values = json.loads(reports["TEST"]["values_json"])
+    confirmed=verified_qualifiers(db,reports["TEST"],values,m["class"]) if db is not None else ()
     # Even where A18 only requires four metals, never ignore a problematic voluntary result.
     for _,_,_,rule in rules:
         if rule["substances"][0] in ("PBB","PBDE","DEHP","DBP","BBP","DIBP"):
-            require(rule_detail(rule,values,reports["TEST"],accept_rohs_nd=True)["verdict"]=="PASS",
+            require(rule_detail(rule,values,reports["TEST"],accept_rohs_nd=True,confirmed=confirmed)["verdict"]=="PASS",
                     "RoHS 十项中存在超限或需核实的读数："+rule["substances"][0])
     # A standalone material has no guaranteed end use. All candidate A18 uses must pass.
     for use in a18_policy.applications_for(m["class"]):
         details = material_rules(rules,m["class"],{"test":values,"composition":{k:v["ppm"] for k,v in composition.items()}},
-                                 {"test":reports["TEST"],"composition":reports["MSDS"]},mid,rev,a17_application=use)
+                                 {"test":reports["TEST"],"composition":reports["MSDS"]},mid,rev,a17_application=use,
+                                 confirmed=confirmed)
         require(details and all(row["verdict"]=="PASS" and not row.get("required_scopes") for row in details),
                 "A18 检测或成分判据未全部符合，需核对"+use+"用途")
 

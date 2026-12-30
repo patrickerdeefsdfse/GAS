@@ -3,10 +3,11 @@ import React,{useState} from 'react';
 import {api,associationUsage,decode,fmt,localMinute} from './domain';
 import {Btn,ErrorText,Table} from './ui';
 import {SvhcReviewNotes} from './SupplementalResults';
-import ReviewActor from './ReviewActor';
+import ReviewActor,{actorRow} from './ReviewActor';
 
 const actions={submit:'送审',withdraw:'撤回',reject:'驳回',approve:'通过'};
 const verification={MATCH:'核验一致',MISMATCH:'核验不一致',UNCONFIRMED:'待核实',
+  PREVIEW_MATCH:'机构在线预览一致',
   NO_CODE:'无二维码，需人工核验（无法自动下载机构原档）',
   STAMP_VERIFIED:'验真通过（仅加盖章）',AWAITING_COMPARISON:'已取得机构原件，待完成比对',
   IDENTICAL:'原件一致',DIFFERENT:'原件有差异',NOT_OBTAINED:'未取得机构原件'};
@@ -75,7 +76,7 @@ export default function ReviewArchive({reference}){
     try{
       const result=await api('/api/reviews/archive',{...reference,archive_id:id});
       if(id)select(result);
-      else list(result.events.map(e=>({...e,time:localMinute(e.captured_at),label:actions[e.action]})));
+      else list(result.events.map(e=>({...actorRow(e),time:localMinute(e.captured_at),label:actions[e.action]})));
     }catch(e){fail(e);}finally{wait(false);}
   }
   return <details className="admin-content-detail" onToggle={e=>{if(e.target.open&&!events)load();}}>

@@ -134,7 +134,7 @@ def retrieve(url):
                             return _response(response,sock,deadline,links=links)
         links=_OfficialLinks(url)
         result=request(destination.path+"?"+destination.query,links)
-        if not links.invalid and len(links.paths)==1:
+        if approved_url(url)!="华测" and not links.invalid and len(links.paths)==1:
             return request(links.paths.pop())
         return result
     except ssl.SSLError:

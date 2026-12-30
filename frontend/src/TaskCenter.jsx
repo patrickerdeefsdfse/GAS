@@ -3,7 +3,7 @@ import React, {useContext,useEffect,useState} from 'react';
 import {api,EMPTY_DISPLAY,isBlankValue,isSupplierPending,localMinute,reportLibraryStatus,staffPending,taskFlowNumber,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
-import ReviewActor from './ReviewActor';
+import ReviewActor,{actorRow,reviewerLabel} from './ReviewActor';
 import {CertificationTable,DecisionButtons} from './CertificationReview';
 
 const {itemCertification:certification,materialCertification:material,survey}=terms;
@@ -77,8 +77,7 @@ function emptyReason(row,column) {
 function currentHandler(task,t,supplierView) {
   if(task.account_hold)return t('待开通或激活账号');
   if(task.state==='REVIEW'&&supplierView)return t(task.under_review?'审核员办理中':'待审核员领取');
-  const reviewer=task.reviewer_name&&task.current_reviewer?
-    task.reviewer_name+' ('+task.current_reviewer.replace(/^iam:/,'')+')':task.current_reviewer;
+  const reviewer=task.current_reviewer&&reviewerLabel(task.current_reviewer,task.reviewer_name);
   if(task.state==='REVIEW')return reviewer||t('待审核员领取');
   if(['OPEN','DRAFT'].includes(task.state))return task.supplier;
   return t('已办结');
@@ -361,7 +360,7 @@ export function TaskEvidence({detail, summary=false,readOnly=false}) {
   const {data}=useApp();
   const english=useContext(SupplierLanguage)==='en';
   const t=useSupplierText();
-  const records=(detail.flow_records||[]).map(row=>({...row,basis:row.versions&&Object.entries(row.versions).map(([k,v])=>k+' '+v).join(' / '),when:row.occurred_at?
+  const records=(detail.flow_records||[]).map(row=>({...actorRow(row),basis:row.versions&&Object.entries(row.versions).map(([k,v])=>k+' '+v).join(' / '),when:row.occurred_at?
     formatSubmission(row.occurred_at):'历史时间待核实'}));
   const controls=Object.entries(summary?{}:detail.controls||{}).map(([action,c])=>({
     operation:action==='purchase'?'采购下单':'交期回复',result:c.allowed?'允许':'阻断',
@@ -373,7 +372,6 @@ export function TaskEvidence({detail, summary=false,readOnly=false}) {
       columnLabels={{when:'办理时间',node:terms.flowNode,result:terms.flowResult,note:terms.flowNote,actor:'办理人',basis:'判据版本'}}
       renderCell={(column,row)=>{
         if(column==='actor'&&row.automatic)return <ReviewActor record={row}/>;
-        if(column==='actor'&&data.user.role!=='supplier'&&row.result==='通过'&&row.actor)return '人工审核 · '+row.actor;
         if(data.user.role==='supplier'&&column==='note'&&row.result==='驳回'&&row.note)
           return <span className="supplier-rejection-reason">{row.note}</span>;
         if(column==='result')return t(english&&row.result==='提交'?'已提交':row.result);

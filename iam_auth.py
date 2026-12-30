@@ -240,6 +240,34 @@ def consume_login_state(database_path, state):
         raise IAMFailure("iam_invalid_state", "IAM 登录已失效，请重新发起登录。", 400)
 
 
+def _employee_label(account, *choices):
+    ignored = {account.casefold(),account.removeprefix("iam:").casefold()}
+    return next((s.strip() for s in choices if s and s.strip() and s.strip().isprintable()
+                 and s.strip().casefold() not in ignored), "")
+
+
+def attach_actor_names(db, *groups):
+    """Enrich employee-only response rows, never mutate the audit identity or a saved snapshot."""
+    records = [r for group in groups for r in group if (r.get("actor") or "").startswith("iam:")]
+    accounts = sorted({r["actor"] for r in records})
+    names = {}
+    # A former employee can still be the signatory on an old review.
+    for start in range(0,len(accounts),400):
+        batch = accounts[start:start+400]
+        marks = ",".join("?" for _ in batch)
+        for row in db.execute(f"""select a.name,d.display_name directory_name,e.display_name saved_name,
+                                        o.display_name owner_name
+                                 from account a left join iam_directory_account d on d.account_no=substr(a.name,5)
+                                 left join employee_display e on e.account_name=a.name
+                                 left join rd_owner o on o.employee=substr(a.name,5)
+                                 where a.supplier='' and a.role in ('reviewer','reader')
+                                   and a.name in ({marks})""",batch):
+            names[row["name"]] = _employee_label(row["name"],row["directory_name"],row["saved_name"],row["owner_name"])
+    for record in records:
+        if name := names.get(record["actor"]):
+            record["actor_name"] = name
+
+
 def _employee_accounts(db, *, local=False, name=None, include_legacy=False):
     """Do not turn directory entries, supplier identities or machine readers into employees."""
     # A verified OAuth profile is authoritative until the first directory snapshot. Once
@@ -265,9 +293,7 @@ def _employee_accounts(db, *, local=False, name=None, include_legacy=False):
     for row in db.execute(sql, (name,) if name is not None else ()):
         account = row["name"]
         choices = (row["directory_name"],row["saved_name"]) if account.startswith("iam:") else (row["saved_name"],)
-        ignored = {account.casefold(),account.removeprefix("iam:").casefold()}
-        records[account] = next((s.strip() for s in choices if s and s.strip() and s.strip().isprintable()
-                                 and s.strip().casefold() not in ignored), "")
+        records[account] = _employee_label(account,*choices)
     return records
 
 

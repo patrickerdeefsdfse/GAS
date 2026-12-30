@@ -93,17 +93,24 @@ def verification_result(db, report):
         reason=details.get("summary") if differing else manual.get("note")
         label="机构原件有差异" if differing else "与出具机构记录不一致"
         reference=comparison.get("reference") if differing else manual.get("reference")
+    elif one(db,"""select 1 from evidence_issuer_lookup where evidence_id=? and sha=?
+                    and status='PREVIEW_DIFFERENT'""",*key):
+        status,label,reason="DIFFERENT","在线预览有差异","在线预览与提交件有差异，请复核原文及版本。"
+        reason_code="PREVIEW_DIFFERENT"
     elif pending:
         status,label,reason="AWAITING_COMPARISON","已取得机构原件，待完成比对","请重新提交已取得的机构件完成比对。"
         reference="；".join(dict.fromkeys(row["reference"] for row in pending if row["reference"]))
     elif comparison.get("confirmed_at"):
-        status,label,reason="STAMP_VERIFIED","验真通过（仅加盖章）","员工已核对机构原件，确认仅加盖章且未遮挡、改动报告内容。"
+        status,label,reason="STAMP_VERIFIED","验真通过（仅加盖章）","员工已确认仅加盖章，原文可辨认，报告内容一致。"
         if comparison.get("stamp_actor")==AUTO_STAMP_REVIEWER:
-            reason="已自动比对机构原档。逐页文字与检测数据一致，仅空白处增加红章，未遮挡原文。"
+            reason="已自动逐页核对。仅增加红章，原文可辨认，文字与检测数据一致。"
         reference=comparison.get("reference")
     elif c=="IDENTICAL":
         status,label,reason="IDENTICAL","与机构原件完全一致",details.get("summary")
         reference=comparison.get("reference")
+    elif not c and not m and (lookup:=last_lookup(db,report)) and lookup["status"]=="PREVIEW_MATCH":
+        status,label,reason="PREVIEW_MATCH","机构在线预览一致",lookup["message"]
+        reason_code=status
     elif m=="MATCH":
         status,label,reason="ISSUER_MATCH","机构回执一致，尚未比对原件","机构回执已登记，未取得可比对的机构原件。"
         reference=manual.get("reference")

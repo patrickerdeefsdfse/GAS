@@ -1,0 +1,6 @@
+abi <abi/5.0>,
+include <tunables/global>
+profile env-issuer-viewer /opt/env-issuer-viewer/chromium flags=(unconfined) {
+  userns,
+  @{exec_path} mr,
+}

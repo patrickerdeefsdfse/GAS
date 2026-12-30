@@ -617,6 +617,9 @@ def task_detail(db, task, user):
             shown["automatic"]=True
         if source.get("versions"):
             shown["versions"]=source["versions"]
+    if user["role"] in ("reviewer","reader") and not user.get("supplier"):
+        from iam_auth import attach_actor_names
+        attach_actor_names(db,nodes,flow_records)
     attachments = []
     reply_files = []
     reply_rounds = []

@@ -30,6 +30,8 @@ def _mass_result(result, detection_limit, limit):
     # A surface-method detection limit cannot support a mass-based value or ND.
     if not _MASS.fullmatch(detection_limit) or not _MASS.fullmatch(limit):
         return None
+    if result=="--":
+        return "NA"
     marker = result.replace(".", "").upper()
     if marker in ("ND", "NA"):
         return marker
@@ -86,7 +88,9 @@ def cti_table(layout, *, include_units=False):
         if include_units:
             raw = cells[1] if len(cells) == 4 else None
             mass = re.search(r"mg\s*/\s*kg|ppm", raw or "", re.I)
-            row += (mass[0] if mass else None, raw)
+            surface = (re.fullmatch(r"\d+(?:\.\d+)?\s*([μµu]g\s*/\s*cm(?:²|\^?2))(?:\s*\(LOQ\))?",cells[2],re.I)
+                       if key=="Cr6+" and len(cells)==4 else None)
+            row += (surface[1] if surface and not mass else mass[0] if mass else None, raw)
         rows.append(row)
     return rows, specimen_ids, ambiguous or result_column is not None
 

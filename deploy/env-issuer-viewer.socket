@@ -1,0 +1,11 @@
+[Unit]
+Description=Isolated issuer report preview endpoint
+[Socket]
+ListenStream=/run/env-issuer-viewer.sock
+SocketMode=0660
+SocketGroup=envworkbench
+Accept=yes
+MaxConnections=2
+Backlog=4
+[Install]
+WantedBy=sockets.target

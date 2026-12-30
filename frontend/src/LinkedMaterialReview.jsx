@@ -2,6 +2,7 @@ import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {api,taskFlowNumber} from './domain';
 import {Btn,ErrorText,useApp} from './ui';
 import {ReviewOwner,useReviewClaim} from './FlowReview';
+import {reviewerLabel} from './ReviewActor';
 import AutomaticReviewHint from './AutomaticReviewHint';
 import IssuerCheckResult from './IssuerCheckResult';
 
@@ -19,7 +20,7 @@ export function LinkedMaterialActions({row,current,task,detail,history,readOnly,
     else if(!current||current.revision!==row.revision||current.state!=='REVIEW'||current.supplier!==task.supplier)
       blocked='材料已变化，请刷新';
     else if(current.current_reviewer&&current.current_reviewer!==data.user.name&&!current.can_reassign)
-      blocked='由 '+(current.reviewer_name||current.current_reviewer.replace(/^iam:/,''))+' 办理';
+      blocked='由 '+reviewerLabel(current.current_reviewer,current.reviewer_name)+' 办理';
   }
   return <span className="linked-material-actions">
     {pending&&!blocked&&<>

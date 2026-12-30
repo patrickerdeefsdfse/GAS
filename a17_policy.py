@@ -101,9 +101,18 @@ def company_standard():
     return {"customer": "公司", "version": VERSION, "anchor": ANCHOR, "rules": rules}
 
 
+def in_product_scope(rule):
+    """Filter company assessments without changing the signed A17/A18 publications.
+
+    The product line has no leather applications. Keep every shared rule, including
+    packaging and the other materials' chromium limits, even for unclassified input.
+    """
+    return rule.get("materials") != ["皮革"]
+
+
 def applies_to(rule, category, application):
     """Match an A17 rule only; keep existing customer and other-version logic separate."""
-    if application not in ("普通", "包装", "电池") or rule.get("manual"):
+    if application not in ("普通", "包装", "电池") or rule.get("manual") or not in_product_scope(rule):
         return False
     if rule.get("application") not in (application, "全部"):
         return False

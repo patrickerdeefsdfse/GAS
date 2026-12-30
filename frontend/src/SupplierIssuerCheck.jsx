@@ -6,12 +6,15 @@ import {noCodeResult} from './IssuerCheckResult';
 
 const endpoint='/api/supplier/issuer-check';
 const englishLabels={'自动验真中':'Checking…','等待自动重试':'Waiting to retry','与机构原件完全一致':'Matches the issuer’s original',
+  '机构在线预览一致':'Issuer preview matches','在线预览有差异，需人工核对':'Issuer preview differs. Manual review required.',
   '原件存在差异，需人工核对':'Differences found. Manual review required.','需人工核验':'Manual verification required.'};
 
 function englishNote(result){
   if(!result?.note)return '';
   if(result.status!=='COMPLETE')return 'You can continue filling in the form while the check is pending.';
   switch(result.reason_code){
+    case 'PREVIEW_MATCH':return 'All pages matched the issuer’s online preview.';
+    case 'PREVIEW_DIFFERENT':return 'Please have a reviewer check the report and version.';
     case 'MANUAL':return 'The original could not be retrieved automatically. A reviewer can verify it with the issuer.';
     case 'UNSUPPORTED':return 'This QR code does not lead to a supported issuer verification page.';
     case 'MULTIPLE':return 'Several QR codes were found. A reviewer must confirm which one belongs to this report.';

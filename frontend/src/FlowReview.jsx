@@ -2,6 +2,7 @@ import React,{useRef,useState} from 'react';
 import {api} from './domain';
 import {Btn,ErrorText,Table,useApp} from './ui';
 import {useSupplierText} from './SupplierLanguage';
+import {reviewerLabel} from './ReviewActor';
 
 export function versionsFor(data,customer) {
   return Object.fromEntries((data.rules||[]).filter(x=>x.active&&[customer,'公司'].includes(x.customer)).map(x=>[x.customer,x.version]));
@@ -41,7 +42,7 @@ export function ReviewOwner({stage}){
   const t=useSupplierText();
   const {data}=useApp();
   return stage?.reviewer&&stage.reviewer!==data.user.name&&!stage.can_reassign?
-    <p role="status">{t('此轮由')} {stage.reviewer_name||stage.reviewer.replace(/^iam:/,'')} {t('办理，请联系当前审核人。')}</p>:null;
+    <p role="status">{t('此轮由')} {reviewerLabel(stage.reviewer,stage.reviewer_name)} {t('办理，请联系当前审核人。')}</p>:null;
 }
 
 export function Rectification({detail,record,employee=false,displayedNote}) {

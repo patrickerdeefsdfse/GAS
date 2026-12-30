@@ -689,7 +689,7 @@ def checked_reports(db, mid, rev, checked, *, review_supplemental=False):
     return available, issues
 
 
-def rule_detail(rule, values, evidence, *, accept_rohs_nd=False):
+def rule_detail(rule, values, evidence, *, accept_rohs_nd=False, confirmed=()):
     missing = []
     measurements = []
     qualifiers = {}
@@ -730,7 +730,9 @@ def rule_detail(rule, values, evidence, *, accept_rohs_nd=False):
     op = rule["op"]
     verdict = "PENDING"
     measured = None
-    if nd_keys and len(nd_keys)==len(rule["substances"]) and op in ("ND","禁用","<","<="):
+    dash_na=(accept_rohs_nd and rule["path"]=="test" and len(seen)==1 and len(rule["substances"])==1
+             and "Cr6+" not in seen and seen.issubset(confirmed) and values.get(next(iter(seen)))=="NA")
+    if (dash_na or nd_keys and len(nd_keys)==len(rule["substances"])) and op in ("ND","禁用","<","<="):
         verdict="PASS"
         missing=[]
     elif op in ("ND","禁用"):
@@ -759,10 +761,10 @@ def rule_detail(rule, values, evidence, *, accept_rohs_nd=False):
     return dict(substances=rule["substances"], path=rule["path"], op=op, limit=rule["ppm"],
                 measured=float(measured) if measured is not None else None, verdict=verdict,
                 missing=missing, qualifiers=qualifiers, evidence=evidence.get("id"), report=evidence.get("number"),
-                sha=evidence.get("sha"), **({"reported_readings":reported} if nd_keys else {}))
+                sha=evidence.get("sha"), **({"reported_readings":reported} if nd_keys or dash_na else {}))
 
 
-def material_rules(rules, material_class, readings, evidence, mid, revision, *, a17_application=None, scope_proofs=None):
+def material_rules(rules, material_class, readings, evidence, mid, revision, *, a17_application=None, scope_proofs=None, confirmed=()):
     """Evaluate only the supplied paths; draft input and certified items share the comparisons."""
     details = []
     for source, version, anchor, rule in rules:
@@ -774,7 +776,8 @@ def material_rules(rules, material_class, readings, evidence, mid, revision, *, 
                 continue
         elif material_key(rule["scope"]) not in ("*", material_key(material_class)):
             continue
-        row = rule_detail(rule, readings[path], evidence.get(path, {}), accept_rohs_nd=source==COMPANY and version=="A18")
+        row = rule_detail(rule, readings[path], evidence.get(path, {}), accept_rohs_nd=source==COMPANY and version=="A18",
+                          confirmed=confirmed)
         row.update(material=mid, revision=revision, source=source, version=version, anchor=anchor)
         if rule.get("reference"):
             row["reference"]=rule["reference"]
@@ -885,10 +888,13 @@ def assess(db, item, customer, actor=None, supplier=None, checked=None, review_r
         if a17_checked is not None and not review:
             gaps.append(f"{mid} 第 {rev} 版尚未在本轮物料认证第一阶段登记 {version} 复核依据")
         values = json.loads(valid["TEST"]["values_json"]) if "TEST" in valid else {}
+        from rohs_qualifiers import verified_qualifiers
+        confirmed=verified_qualifiers(db,valid.get("TEST",{}),values,link["class"]) if "NA" in values.values() else ()
         comps = {r["cas"]:r["ppm"] for r in rows(db,"select cas,ppm from composition where material=? and revision=?",mid,rev)} if "MSDS" in valid else {}
         matches = material_rules(rules, link["class"], {"test":values, "composition":comps},
                                  {"test":valid.get("TEST", {}), "composition":valid.get("MSDS", {})},
                                  mid, rev, a17_application=review["application"] if review else None,
+                                 confirmed=confirmed,
                                  scope_proofs=json.loads(review["scope_checks"]) if review and version=="A18" else None)
         if review:
             bounds=json.loads(review["nd_bounds"])

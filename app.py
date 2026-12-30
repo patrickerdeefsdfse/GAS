@@ -949,7 +949,11 @@ def app_for(path, ticket=None):
             if g.user["role"]!="reviewer":
                 return jsonify(error="仅审核员可登记材料结论"),403
             return jsonify(portal.save_material_decision(g.db,task,customer,g.user,request.get_json()))
-        return jsonify(portal.task_material_checks(g.db,task,customer))
+        checks=portal.task_material_checks(g.db,task,customer)
+        if checks.get("employee_decision"):
+            from iam_auth import attach_actor_names
+            attach_actor_names(g.db,[checks["employee_decision"]])
+        return jsonify(checks)
 
     @app.post("/api/reviews/ai-brief")
     def certification_ai_brief():
@@ -1790,6 +1794,9 @@ def app_for(path, ticket=None):
         if g.user["role"]=="supplier":
             for records in (review_events,material_records["revisions"],material_records["link_history"]):
                 hide_internal_actors(records,g.user)
+        elif employee():
+            from iam_auth import attach_actor_names
+            attach_actor_names(g.db,events,material_records["revisions"],material_records["link_history"])
         m["returned"]=portal.material_returned(m,review_events)
         if employee():
             owner=one(g.db,"select name from supplier_master where code=?",m["supplier"])

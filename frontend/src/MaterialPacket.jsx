@@ -52,7 +52,8 @@ function rohsValues(tests,required=false) {
       if(required) throw Error('请填写 '+label+' ('+key+') 的检测结果。');
       continue;
     }
-    if(key==='Cr6+'&&raw==='NEGATIVE') results[key]='Negative';
+    if(key==='Cr6+'&&/^(?:NEGATIVE|阴性|陰性)$/.test(raw)) results[key]='Negative';
+    else if(key==='Cr6+'&&/^(?:N\.?D\.?|未检出|未檢出)\s*▼?$/.test(raw)) results[key]='ND';
     else if(raw==='ND'||raw==='NA') results[key]=raw;
     else if(validPpm(raw)) {
       results[key]=Number(raw);
@@ -849,7 +850,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
         for(const key of confirmedNdKeys)editedTests.current.add(key);
         setTests(prev=>({...prev,...Object.fromEntries(confirmedNdKeys.map(key=>[key,'ND']))}));
       }}>填入原件已证实的 ND</Btn>}
-      <p className="hint">{t('请按原件补填 ND、NA 或数值。六价铬也可填 Negative，数值单位按原件选择 ppm 或 µg/cm²。')}</p>
+      <p className="hint">{t('对应样品的结果栏仅为 -- 时填 NA。六价铬须有一种有效结果，按重量填 ND 或实测值，按面积可填阴性、Negative 或 ND。请保留原件单位。')}</p>
       <ErrorText error={policyError}/>
       <p className="material-scroll-tip">{t('左右滑动表格可核对测试结果和豁免条款。')}</p>
       <div className="material-table rohs-grid" role="region" aria-label={t('RoHS 测试项目')} tabIndex={0}><FlexibleTable tableId="material-rohs-values"><thead><tr>{['序号','物质缩写','中文物质名称','测试结果','测试单位','豁免条款'].map(c=><th key={c} scope="col" data-keep={['测试结果','测试单位','豁免条款'].includes(c)?'true':undefined}>{t(c)}</th>)}</tr></thead><tbody>

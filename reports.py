@@ -22,7 +22,7 @@ ROHS_ITEMS = (
     ("Cr6+", "六价铬", ("Cr6", "Cr(VI)", "Cr6＋", "Hexavalent chromium", "Chromium VI", "Chromium(VI)")),
     ("PBB", "多溴联苯", ("PBBs", "Polybrominated biphenyls", "Polybromobiphenyl")),
     ("PBDE", "多溴二苯醚", ("PBDEs", "Polybrominated diphenyl ethers", "Polybromodiphenyl ether")),
-    ("BBP", "邻苯二甲酸丁苄酯", ("Benzyl butyl phthalate", "Butyl benzyl phthalate")),
+    ("BBP", "邻苯二甲酸丁苄酯", ("Benzyl butyl phthalate", "Butyl benzyl phthalate", "邻苯二甲酸丁基苄基酯")),
     ("DBP", "邻苯二甲酸二丁酯", ("Dibutyl phthalate", "邻苯二甲酸二正丁酯")),
     ("DEHP", "邻苯二甲酸二(2-乙基己)酯", ("Bis(2-ethylhexyl) phthalate", "Di(2-ethylhexyl) phthalate", "Di-(2-ethylhexyl) phthalate", "邻苯二甲酸二(2-乙基)己酯")),
     ("DIBP", "邻苯二甲酸二异丁酯", ("Diisobutyl phthalate", "Di-iso-butyl phthalate")),
@@ -67,6 +67,7 @@ def rohs_not_detected(key, value):
     token = re.sub(r"\s+(?:ppm|mg\s*/\s*kg)$", "", token)
     if key == "Cr6+":
         token = re.sub(r"\s+(?:μ|u)g\s*/\s*cm\^?2$", "", token)
+        token = re.sub(r"^(n\.?d\.?)\s*▼$",r"\1",token)
         if token in ("negative", "阴性", "陰性"):
             return True
     return token in ("nd", "n.d.", "n.d", "not detected", "未检出", "未檢出")
@@ -183,7 +184,7 @@ _LABELS = {
     key: re.compile("|".join(sorted((_label_pattern(label) for label in (key, chinese, *aliases)), key=len, reverse=True)), re.I)
     for key, chinese, aliases in ROHS_ITEMS
 }
-_RESULT = re.compile(r"\s*[:=：]?\s*(N\.?D\.?|NA|Not Detected|未[检檢]出|Negative|[阴陰]性|\d+(?:\.\d+)?)\s*(ppm|mg\s*/\s*kg)?\s*", re.I)
+_RESULT = re.compile(r"\s*[:=：]?\s*(N\.?D\.?|NA|--|Not Detected|未[检檢]出|Negative|[阴陰]性|\d+(?:\.\d+)?)\s*(ppm|mg\s*/\s*kg)?\s*", re.I)
 
 
 def _text_rows(text):
@@ -205,7 +206,7 @@ def _text_rows(text):
         source, unit = result.groups()
         if rohs_not_detected(key,source):
             value = "Negative" if source.casefold() in ("negative","阴性","陰性") else "ND"
-        elif source.upper()=="NA":
+        elif source.upper() in ("NA","--"):
             value="NA"
         elif unit and source[0].isdigit() and float(source) <= 1_000_000:
             value = float(source)
@@ -243,7 +244,21 @@ def printed_group_key(label):
     return None
 
 
+_PHTHALATE_CAS = {"DBP":"84-74-2", "DIBP":"84-69-5", "DEHP":"117-81-7", "BBP":"85-68-7"}
+
+
 def table_reading_key(label):
+    # Some CTI labels include a CAS suffix in the same cell. Both identifiers
+    # must agree, including on bilingual rows. Never infer a key from CAS alone.
+    match = re.fullmatch(r"(.+?)\s*[\[(]?\s*CAS\s*(?:No\.?|#)?\s*:?\s*(\d+-\d+-\d)\s*[\])]?\s*",
+                         unicodedata.normalize("NFKC",label),re.I|re.S)
+    if match:
+        key = _table_label(match[1])
+        return key if _PHTHALATE_CAS.get(key)==match[2] else None
+    return _table_label(label)
+
+
+def _table_label(label):
     text = _normalize(label)
     if text in _TABLE_LABELS:
         return _TABLE_LABELS[text]
@@ -268,11 +283,16 @@ def _table_readings(tables):
         for label, value, specimen, *fields in columns:
             key = table_reading_key(label)
             if key:
+                if (key=="Cr6+" and len(fields)==2 and value is None and rohs_not_detected(key,fields[1])
+                        and re.fullmatch(r"[µμu]g\s*/\s*cm(?:²|\^?2)",fields[0] or "",re.I)):
+                    value="ND"
                 candidates.setdefault(key, []).append((value, page, specimen, fields))
     if ambiguous or len(specimens) > 1:
         return {}, {}, "报告含多个样品或无法确认适用的结果列，请按原件逐项核对。"
     readings, notes = {}, {}
     for key, results in candidates.items():
+        if any(type(r[0]) in (int,float) or rohs_not_detected(key,r[0]) for r in results):
+            results=[r for r in results if len(r[3])!=2 or r[3][1]!="--" or r[0] not in (None,"NA")]
         value, page, specimen, fields = results[0]
         origin = dict(zip(("unit","raw"),fields))
         mixed_units=key=="Cr6+" and len({"g/cm" in _normalize(r[3][0] or "") for r in results if r[3]})>1
@@ -380,6 +400,8 @@ def compare_report(db, report_id):
         both_nd = rohs_not_detected(key,actual) and rohs_not_detected(key,filled)
         outcome = "缺少填报" if filled is None else "人工核对" if actual is None else "一致" if actual == filled or both_nd else "有差异"
         if key=="Cr6+" and filled is not None:
+            if actual=="NA":
+                outcome="人工核对"
             entered_area="g/cm" in _normalize(str(filled))
             source_area=any("g/cm" in _normalize(str(v)) for v in (reading.get("unit"),actual,reading.get("raw")))
             if entered_area!=source_area or (entered_area and not both_nd):
@@ -484,6 +506,8 @@ def _read_pdf(validate=False, count_pages=False):
     else:
         readings, notes, warning = {}, {}, None
         for key, found in text.items():
+            if any(type(r[0]) in (int,float) or rohs_not_detected(key,r[0]) for r in found):
+                found=[r for r in found if r[3]!="--"]
             value, page, unit, raw = found[0]
             if len({r[0] for r in found}) != 1:
                 notes[key] = {"page":page, "note":"原件有多个读数，请确认样品和适用读数。"}

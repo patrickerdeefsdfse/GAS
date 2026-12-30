@@ -47,7 +47,8 @@ class A17PolicyTest(unittest.TestCase):
         self.assertEqual({k:r["ppm"] for k,r in self.applicable("glass","普通").items()},
                          {("Pb",):700,("Hg",):100,("Cd",):70,("Cr6+",):700})
         self.assertEqual(self.applicable("玻璃","普通"), self.applicable("glass","普通"))
-        self.assertEqual(self.applicable("皮革","普通")[("Cr6+",)]["ppm"],3)
+        self.assertNotIn(("Cr6+",),self.applicable("皮革","普通"))
+        self.assertNotIn(("Cr6+",),self.applicable("leather","普通"))
         self.assertNotIn(("Cr6+",),self.applicable("表面金属镀层","普通"))
         self.assertNotIn(("Pb",),self.applicable("塑胶","普通"))
         self.assertEqual(self.applicable("其他未核实类别","普通"),{})

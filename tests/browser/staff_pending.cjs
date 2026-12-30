@@ -86,6 +86,10 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await show('流程查询');
     await page.getByText('PN-102',{exact:true}).waitFor();
     const history=await exportList();
+    for(const text of [history,await page.locator('.flow-list tbody').innerText()]){
+      assert.match(text,/同名员工/);
+      assert.doesNotMatch(text,/iam:|\((ME|OTHER|DEPARTED)\)/);
+    }
     for(const ref of ['PN-101','PN-102','PN-105','MAT-1','SURVEY1'])assert.ok(history.includes(ref));
     for(const brand of ['方向电子','CAPXON','ACME · Electronics']){
       await page.locator('.flow-list tbody').getByText(brand,{exact:true}).waitFor();

@@ -31,6 +31,10 @@ def _public(job):
     kind=json.loads(job["comparison"] or "{}").get("status")
     label={"IDENTICAL":"与机构原件完全一致","DIFFERENT":"原件存在差异，需人工核对"}.get(kind,"需人工核验")
     code=job["outcome"]
+    if code=="PREVIEW_MATCH":
+        label="机构在线预览一致"
+    if code=="PREVIEW_DIFFERENT":
+        label="在线预览有差异，需人工核对"
     return dict(status=state,label=NO_CODE_LABEL if code=="NO_CODE" else label,reason_code=code,
                 note=NO_CODE_NOTE if code=="NO_CODE" else job["message"],checked_at=job["checked_at"])
 
@@ -98,13 +102,17 @@ def _attach(db,job,ident):
                   and not exists(select 1 from evidence_issuer_lookup l where l.evidence_id=e.id and l.sha=e.sha)""",
                *key,job["supplier"]):
         return
+    import issuer_preview
+    comparison=json.loads(job["comparison"] or "{}")
+    proof=comparison.get("preview")
+    outcome,message=issuer_preview.bind(db,*key,job["outcome"],job["message"],proof)
     db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,issuer,checked_at,actor,link_digest)
-                values(?,?,1,?,?,?,?,?,?)""",(*key,job["outcome"],job["message"],job["issuer"],job["checked_at"],ACTOR,job["link_digest"]))
-    if job["comparison"]:
-        _,status=save_comparison(db,*key,0,json.loads(job["comparison"]),job["official_sha"],
+                  values(?,?,1,?,?,?,?,?,?)""",(*key,outcome,message,job["issuer"],job["checked_at"],ACTOR,job["link_digest"]))
+    if comparison and not proof:
+        _,status=save_comparison(db,*key,0,comparison,job["official_sha"],
                                  job["issuer"]+" 官方二维码原件",ACTOR)
         require(status==200,"机构比对版本已变化")
-    audit(db,ACTOR,"上传报告自动验真",dict(evidence_id=ident,status=job["outcome"],issuer=job["issuer"]))
+    audit(db,ACTOR,"上传报告自动验真",dict(evidence_id=ident,status=outcome,issuer=job["issuer"],preview=proof))
 
 
 def badge(db,ident,sha=None):
@@ -129,6 +137,8 @@ def _inspect(db,sha):
         raw=stored_file_bytes(db,sha)
         db.commit()
         status,message,issuer,digest,official=_lookup(raw)
+        if isinstance(official,dict):
+            return status,message,issuer,digest,None,dict(preview=official)
         details=compare_pdfs(raw,official) if official else None
         return status,message,issuer,digest,official,details
     except (ComparisonUnavailable,ValueError,OSError):
@@ -182,7 +192,7 @@ def process(db,limit=4):
         outcome,message,issuer,digest,official,details=_inspect(db,job["sha"])
         retry=outcome=="UNAVAILABLE" and attempt<3
         stamp=_now()
-        official_sha=hashlib.sha256(official).hexdigest() if details else None
+        official_sha=hashlib.sha256(official).hexdigest() if details and official else None
         with db:
             db.execute("begin immediate")
             changed=db.execute("""update supplier_issuer_job set state=?,available_at=?,checked_at=?,outcome=?,message=?,
@@ -192,7 +202,7 @@ def process(db,limit=4):
                      outcome,message,issuer,digest,official_sha,js(details) if details else None,*key,attempt))
             if changed.rowcount!=1 or retry:
                 continue
-            if details:
+            if official_sha:
                 db.execute("insert into evidence_issuer_pdf(official_sha,data) values(?,?) on conflict(official_sha) do nothing",
                            (official_sha,official))
             result=one(db,_JOB,*key)

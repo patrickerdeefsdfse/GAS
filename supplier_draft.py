@@ -53,6 +53,8 @@ _CHINESE_COLUMNS={"测试项目":"item","检测项目":"item","测定项目":"it
 
 def _reading(raw,key):
     from supplier_interpretation import non_detect_marker
+    if raw=="--":
+        return "NA"
     if marker:=non_detect_marker(raw,key):
         return marker
     marker=raw.upper().replace(".","")
@@ -166,7 +168,7 @@ def _table_rows(layout,page):
                 elif key=="Cr6+" and re.fullmatch(_AREA_UNIT,unit,re.I):
                     unit="µg/cm²"
                     value=_reading(raw,key)
-                elif rohs_not_detected(key,raw) and unit in ("-","—","/"):
+                elif (raw=="--" or rohs_not_detected(key,raw)) and unit in ("-","—","/"):
                     value=_reading(raw,key)
                 rows.append(dict(_row(key,raw,unit,value,sample,page,label=cells[0]),mdl_raw=mdl,limit_raw=limit))
         elif kind=="CTI":
@@ -190,7 +192,7 @@ def _table_rows(layout,page):
                         marker=_reading(raw,key)
                         if marker in ("ND","NA","Negative") and re.fullmatch(r"mg\s*/\s*kg|ppm",actual_unit,re.I):
                             value=marker
-                        elif rohs_not_detected(key,raw) and actual_unit in ("","-","—","/"):
+                        elif (raw=="--" or rohs_not_detected(key,raw)) and actual_unit in ("","-","—","/"):
                             value=marker
                     rows.append(dict(_row(key,raw,actual_unit,value,sample,page,issue if value is None else None,label=cells[0]),mdl_raw=mdl,limit_raw=limit))
             elif issue:
@@ -229,6 +231,8 @@ def rohs_draft(pages):
         return _empty("原件包含较多样品或结果，请对照原件手动填报。")
     result_keys={(row["sample"],row["key"]) for row in records if row["issue"]!=_CTI_GROUP_ISSUE}
     records=[row for row in records if row["issue"]!=_CTI_GROUP_ISSUE or (row["sample"],row["key"]) not in result_keys]
+    from rohs_qualifiers import effective_rows
+    records=effective_rows(records)
     grouped=defaultdict(set)
     for row in records:
         dimension="area" if re.fullmatch(_AREA_UNIT,row["unit"] or "",re.I) else "mass"
