@@ -35,13 +35,16 @@ window.show=(language,detail)=>root.render(
     const bare=[['7440-21-3','92.47'],['7440-42-8','0.07'],['7440-57-5','6.11'],['7429-90-5','0.62'],['7723-14-0','0.0049']]
       .map(([cas,content])=>({cas,content,name:cas,page:2,mass_basis:false,issues:['原件含量基准待核对']}));
     const source_sha='a'.repeat(64);
-    let modelReads=0;
+    let modelReads=0,added=false;
     await page.route('**/*',route=>{
       const url=new URL(route.request().url());
       if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(url.pathname==='/api/material-policy')return route.fulfill({json:{clauses:[]}});
       if(url.pathname==='/api/chemicals' && route.request().method()==='GET' && url.searchParams.get('resolve')==='1'){
         const cas=url.searchParams.get('q');
+        if(cas==='30231-49-3')return route.fulfill({json:added?{
+          chemicals:[{cas,name:'Synthetic polymer',name_en:'Synthetic polymer',name_zh:'测试共聚物'}],exact_cas:[cas]}:
+          {chemicals:[],exact_cas:[],missing_cas:true}});
         const found=[...bare,...composition].filter(row=>row.cas===cas);
         if(found.length===1)return route.fulfill({json:{chemicals:found,exact_cas:[cas]}});
       }
@@ -127,6 +130,18 @@ window.show=(language,detail)=>root.render(
       await page.getByText(/2024-02-29/).first().waitFor();
       assert.equal(await date.inputValue(),'2023-02-03');
       assert.equal(await expiry.inputValue(),'2027-10-01');
+      await show(lang);
+      await upload('components.pdf');
+      const number=page.locator('[data-entry="cas-1"]');
+      await percent(1).fill('0.35');
+      added=false;
+      await number.fill('30231-49-3');
+      await page.getByText(lang==='en'?/not in the library/:/暂未收录该 CAS/).waitFor();
+      added=true;
+      await number.press('Enter');
+      await page.locator('.component-grid').getByText('Synthetic polymer',{exact:true}).first().waitFor();
+      assert.equal(await percent(1).inputValue(),'0.35');
+      assert.equal(await number.inputValue(),'30231-49-3');
       await show(lang,{material:{id:'M-01',state:'DRAFT',revision:2},draft_fields:{reports:{MSDS:{issued:'',expires:''}}},
         draft_files:{MSDS:{sha:'test',filename:'saved.pdf'}}});
       await page.getByText(/2024-02-29/).first().waitFor();

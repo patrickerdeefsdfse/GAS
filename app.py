@@ -1050,7 +1050,12 @@ def app_for(path, ticket=None):
             return jsonify(browse_chemicals(g.db,request.args.get("after",""),int(limit),request.args.get("page")))
         query=request.args.get("q","")
         if request.args.get("resolve")=="1":
+            import unicodedata
+            from workflow import cas_ok
             exact=list_chemicals(g.db,query,exact_only=True)
+            if not exact and cas_ok(unicodedata.normalize("NFKC",query).strip()):
+                # Do not offer a similarly numbered substance as a replacement.
+                return jsonify(exact_cas=[],chemicals=[],missing_cas=True)
             return jsonify(exact_cas=[r["cas"] for r in exact],
                            chemicals=exact or (list_chemicals(g.db,query) if query.strip() else []))
         return jsonify(chemicals=list_chemicals(g.db,query))

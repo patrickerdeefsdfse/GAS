@@ -250,6 +250,7 @@ export const flowEnglish = {
   "匹配的物质": "Matching substances",
   "请选择与原件相符的物质。": "Choose the substance that matches your document.",
   "未找到匹配物质，请核对名称或输入 CAS 号。": "No matching substance. Check the name or enter a CAS number.",
+  "物质库暂未收录该 CAS 号，请提供 MSDS 成分页给环保联系人核对。补录后按回车重新查询。": "This CAS number is not in the library. Send the MSDS composition page to the environmental contact for review. Press Enter to search again after the entry is added.",
   "物质库查询失败，请按回车重试。": "The substance directory could not be reached. Press Enter to retry.",
   "PDF 原件": "Original PDF",
   "PDF 文件为空，请重新选择原件。": "This PDF is empty. Choose a valid original.",

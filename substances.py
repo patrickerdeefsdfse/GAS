@@ -68,7 +68,7 @@ def list_chemicals(db, query, limit=50, *, exact_only=False):
     records = []
     if query == "/" or cas_ok(query):
         records = rows(db, sql + " where c.cas=?", query)
-        if records:
+        if records or exact_only:
             return with_aliases(db, records, "%" + query + "%")
     if query and not records:
         term = query.lower()
@@ -137,12 +137,20 @@ def list_chemicals(db, query, limit=50, *, exact_only=False):
 
 
 def exact_chemical_names(db, term, escaped, limit):
-    # The name and alias equality predicates use the lower-case B-tree indexes.
-    # Narrow disambiguated names by a literal prefix for the PostgreSQL text index.
-    return rows(db, """with exact as (
+    # The long, common words in a polymer name can make the trigram LIKE
+    # branch more expensive than a scan. With byte ordering the existing
+    # lower(name) B-tree can select precisely the range of "name [cas ...]".
+    prefix = "lower(name) like ? escape '!'"
+    params = [escaped + " [cas %]"]
+    if isinstance(db, Postgres):
+        locale=one(db,"select datcollate from pg_database where datname=current_database()")
+        if locale and locale["datcollate"] in ("C","C.UTF-8","C.utf8","POSIX"):
+            prefix = "lower(name)>=? and lower(name)<?"
+            params = [term+" [cas ",term+" [cas!"]
+    return rows(db, f"""with exact as (
             select cas,0 as priority from chemical where lower(name)=?
             union all
-            select cas,1 from chemical where lower(name) like ? escape '!'
+            select cas,1 from chemical where {prefix}
                 and lower(name)=? || ' [cas ' || cas || ']'
             union all
             select cas,2 from alias where lower(term)=?
@@ -154,7 +162,7 @@ def exact_chemical_names(db, term, escaped, limit):
             select cas,min(priority) as priority from exact group by cas
         ) """ + DICTIONARY_SELECT + """
         join ranked r on r.cas=c.cas order by r.priority,c.name,c.cas limit ?""",
-        term, escaped + " [cas %]", term, term, term, term, limit)
+        term, *params, term, term, term, term, limit)
 
 
 _TOTALS = OrderedDict()

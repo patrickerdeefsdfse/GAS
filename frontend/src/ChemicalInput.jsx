@@ -46,6 +46,13 @@ export default function ChemicalInput({value,index,onChange,remember,knownNumber
     try {
       request.result=await api('/api/chemicals?q='+encodeURIComponent(query)+'&resolve=1',undefined,request.controller.signal);
       if(job.current!==request||input.current?.value.normalize('NFKC').trim()!==query)return;
+      if(request.result.missing_cas){
+        // Dictionary updates are live. Retry the same number on Enter or refocus.
+        job.current=null;
+        setOptions([]);setActive(-1);
+        setMessage('物质库暂未收录该 CAS 号，请提供 MSDS 成分页给环保联系人核对。补录后按回车重新查询。');
+        return;
+      }
       if(request.result.exact_cas.includes(query)) {
         latest.current.remember(request.result.chemicals);
         if(raw===query){setMessage('');return;}
@@ -99,7 +106,7 @@ export default function ChemicalInput({value,index,onChange,remember,knownNumber
         search(raw,commit);
       }}
       onFocus={event=>{if(!knownNumber&&event.currentTarget.value.trim())search(event.currentTarget.value);}}
-      onBlur={()=>{setOptions([]);setActive(-1);setMessage('');}}/>
+      onBlur={()=>{setOptions([]);setActive(-1);if(job.current)setMessage('');}}/>
     <small role="status">{message&&t(message)}</small>
     <ul id={id} role="listbox" aria-label={t('匹配的物质')} hidden={!options.length} className="chemical-options">
       {options.map((record,i)=><li key={record.cas} id={id+'-'+i} role="option" aria-selected={i===active}

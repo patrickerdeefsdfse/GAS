@@ -190,6 +190,18 @@ class ChemicalContentSearchTest(WorkbenchCase):
             self.assertEqual(list_chemicals(db, "%_nonexistent"), [])
             self.assertEqual(list_chemicals(db, "lead\x00salt"), [])
 
+    def test_missing_cas_resolves_after_review_and_preserves_same_name_choices(self):
+        def lookup(query):
+            return self.get("/api/chemicals",{"q":query,"resolve":"1"},"vendor").json
+        number="30231-49-3"
+        self.assertEqual(lookup(number),dict(missing_cas=True,exact_cas=[],chemicals=[]))
+        name="Synthetic polymer"
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into chemical(cas,name) values(?,?)",[
+                (number,name),("7440-50-8",name+" [CAS 7440-50-8]"),("1317-38-0",name+" alternate")])
+        self.assertEqual(lookup(number)["exact_cas"],[number])
+        self.assertCountEqual(lookup(name)["exact_cas"],[number,"7440-50-8"])
+
     def test_supplier_resolves_names_from_display_labels_and_keeps_ambiguity(self):
         with closing(connect(self.database)) as db, db:
             db.executemany("insert into chemical(cas,name) values(?,?)", [
