@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from flask import current_app, g, jsonify, request, session
 
 from core import audit, one, require, rows
+from communications import company_directory
+from mineral_mail import SUPPLIER_ENTRY
 from notification_worker import PLATFORM_NAME, SUPPLIER_PORTAL_URL, SendFailure, SmtpSender, configured_sender, mailbox
 
 CODE_SECONDS = 600
@@ -37,31 +39,48 @@ def access_notice(db, target, name, purpose, code, key, link_token):
     title_vendor = f"{vendor} / {identifier}" if has_company else identifier
     addressee = f"{vendor} 负责人" if has_company else "供应商环保负责人"
     fallback = "如需核实，请联系日常对接的麦格米特采购或环保专员。"
-    contacts = rows(db,"select name,email,phone from company_contact_directory order by id limit 3")
-    help_lines = ["　".join(mail_line(c[field]) for field in ("name","email","phone") if c[field]) for c in contacts]
+    contacts = company_directory(db)
+    if purpose != "activate":
+        contacts = contacts[:3]
+    help_lines = []
+    for c in contacts:
+        line = "　".join(mail_line(c[field]) for field in ("name","email","phone") if c[field])
+        if purpose == "activate" and c.get("component_types"):
+            line += "　负责" + c["component_types"]
+        help_lines.append(line)
     help_text = "麦格米特环保联系人\n"+"\n".join(help_lines) if any(help_lines) else fallback
     fragment = urlencode({"account":name,"challenge":key,"link_token":link_token,"purpose":purpose})
     if purpose == "activate":
-        title = f"新系统启用及供应商账号激活邀请（{title_vendor}）"
+        title = f"请激活供应商账号（{title_vendor}）"
         origin = mail_line(mailbox(os.environ["ENV_SMTP_FROM"]))
-        intro = (f"【新系统上线与邮箱切换说明】\n深圳麦格米特电气股份有限公司已正式启用「{PLATFORM_NAME}」，"
-                 "逐步替代旧环保系统。现邀请贵司作为首批供应商启用新账号。\n"
-                 f"后续系统通知、认证任务和报告到期提醒统一由 {origin} 发出，原系统发件邮箱停止用于这些通知。"
-                 "建议将新邮箱加入白名单，避免漏收。\n\n"
-                 "【账号信息】\n登录账号沿用上述厂商代码。原系统密码无法直接用于新平台，请自行设置至少 12 位的新密码。")
-        validity = "24 小时"
-        after = "首次登录请确认环保负责人的邮箱及联系方式。进入「材料填报 → 创建均质材料」上传 RoHS、MSDS，可用 AI 识别报告并核对填报结果。\n"
+        body = (f"{addressee}，您好！\n\n"
+                f"自2027年1月1日起，麦格米特原环保系统停止使用，环保业务正式切换至「{PLATFORM_NAME}」。"
+                "请贵司环保负责人激活账号，后续在新平台接收认证任务、提交资料和更新报告。\n\n"
+                f"【供应商登录入口】\n{SUPPLIER_ENTRY}\n登录账号（厂商代码）　{identifier}\n"
+                "请认准 megmeet.com 域名。原系统密码无法直接使用。\n\n"
+                "【激活账号】\n请点击以下一次性链接，设置至少 12 位的新密码。链接在 24 小时内有效，请勿转发。\n"
+                f"{SUPPLIER_ENTRY}#{fragment}\n\n"
+                f"本次激活账号验证码为 {code}，10 分钟内有效。通过上方链接设置密码时无需输入验证码。\n"
+                "如链接已过期或无法打开，请从上方供应商入口选择「首次激活」，输入厂商代码，"
+                "重新获取验证码，并使用最新邮件中的验证码设置密码。\n\n"
+                "【首次登录后】\n请确认环保负责人、业务负责人和公司负责人的联系方式，"
+                "再到「认证流程 → 待办任务」查看需要办理的事项。"
+                "如需新建均质材料，请进入「材料填报 → 创建均质材料」上传 RoHS 测试报告和 MSDS 文件。\n"
+                f"认证任务和报告到期提醒将由 {origin} 发出，建议将该邮箱加入白名单，避免漏收。\n\n"
+                f"【业务咨询】\n{help_text}\n\n"
+                "本邮件由系统自动发送，请勿直接回复。如您并非账号负责人，请勿转发激活链接或验证码，"
+                "请联系贵司环保负责人核对登记邮箱。\n深圳麦格米特电气股份有限公司 · 环保合规团队")
+        return {"kind":title,"subject":tag+title,"recipient":target["email"],"body":body,"ref":message_ref}
     else:
         title = f"供应商账号密码重置链接（{identifier}）"
         intro = "深圳麦格米特电气股份有限公司已为贵司发送密码重置链接。请由账号负责人设置新密码。"
         validity = "10 分钟"
-        after = ""
     body = (f"{addressee}，您好！\n\n厂商代码 {identifier}\n请认准 megmeet.com 域名，供应商平台入口如下\n{SUPPLIER_PORTAL_URL}\n\n{intro}\n\n"
             f"方式一　点开以下一次性链接，设置至少 12 位的新密码。链接在 {validity}内有效。\n"
             f"{SUPPLIER_PORTAL_URL}#{fragment}\n\n"
-            f"方式二　如不便点击链接或链接已过期，请在浏览器输入上述平台网址，进入「供应商 → {'首次激活' if purpose=='activate' else '忘记密码'}」，填写厂商代码并获取验证码，"
+            f"方式二　如不便点击链接或链接已过期，请在浏览器输入上述平台网址，进入「供应商 → 忘记密码」，填写厂商代码并获取验证码，"
             f"使用最新邮件中的六位验证码设置新密码。本次{operation}验证码为 {code}，10 分钟内有效。\n\n"
-            f"{after}\n【核实与联系】\n{help_text}\n\n本邮件由{PLATFORM_NAME}自动发送，请勿直接回复。如您并非负责人，请告知贵司环保负责人从官方入口办理。\n"
+            f"\n【核实与联系】\n{help_text}\n\n本邮件由{PLATFORM_NAME}自动发送，请勿直接回复。如您并非负责人，请告知贵司环保负责人从官方入口办理。\n"
             "深圳麦格米特电气股份有限公司 · 环保合规团队")
     return {"kind":title,"subject":tag+title,"recipient":target["email"],"body":body,"ref":message_ref}
 

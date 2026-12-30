@@ -7,6 +7,7 @@ import tempfile
 import zipfile
 
 from core import _weight_total, catalog_links, one, rows
+from display_labels import display_label, display_model
 from dossier_evidence import dossier_reports
 from files import evidence_bytes, report_pdf_signature, stored_file_bytes
 from substances import material_components
@@ -24,7 +25,7 @@ def filename_part(value, fallback):
 def dossier_sources(db, item, scope="all"):
     # An ERP source without a material breakdown still needs a blank template.
     # Do not infer suppliers from manufacturers, or drop historical material links.
-    sources=rows(db, """select x.code,coalesce(s.name,'') as name from (
+    sources=rows(db, """select x.code,coalesce(s.name,'') as name,s.active from (
                         select supplier as code from relation where item=?
                         union select m.supplier from link l join material m on m.id=l.material
                             where l.item=? and m.state<>'DELETED') x
@@ -136,6 +137,36 @@ def write_report_group(db, archive, materials, kind, issues, folder="", *, direc
         material["attachment_names"][kind] = "\n".join(prefix + n for n in material["attachment_names"][kind])
 
 
+def _source_variants(db,codes,scope):
+    """Model alternatives belong to an exact distributor, not every supplier of a part."""
+    from erp_catalog import _scope_filter
+    from erp_item_profile import _references
+
+    variants={}
+    for start in range(0,len(codes),300):
+        block=codes[start:start+300]
+        marks=",".join("?" for _ in block)
+        data=rows(db,f"""select item,supplier,mpn,brand,active from relation r
+                       where item in ({marks}) and {_scope_filter("relations",scope,"r")}
+                       order by item,supplier,active desc,brand,mpn""",*block)
+        for offset in range(0,len(data),350):
+            batch=data[offset:offset+350]
+            keys=[(r["item"],r["supplier"],r["mpn"],r["brand"]) for r in batch]
+            refs=_references(db,"sources",keys)
+            for key,r in zip(keys,batch):
+                item,supplier,mpn,brand=key
+                d=refs.get(key,{}).get("details",{})
+                # Keep the four-part source key intact until after the lookup.
+                maker=display_label(d.get("manufacturer_name") or brand or d.get("manufacturer_code"))
+                model=display_model(d.get("model_name") or mpn, d.get("model_code"), d.get("model_id"))
+                variants.setdefault((item,supplier),[]).append((maker,model,bool(r["active"])))
+    return variants
+
+
+def _supplier_status(source):
+    return {1:"启用",0:"停用"}.get(source.get("active"),"")
+
+
 def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier=False, project="", bom="", files=None):
     from bom_export_rows import export_rows
     from item_workbook import item_workbook
@@ -148,6 +179,8 @@ def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier
             return _bom_package(db, structure, scope, issues, files)
     stem = filename_part(item["code"], "物料")
     describe_items(db,[item],_scope_filter("relations",scope,"r"))
+    summary=files is not None and not single_supplier
+    variants=_source_variants(db,[item["code"]],scope) if summary else {}
     package = tempfile.TemporaryFile() if files is None else None
     try:
         with nullcontext(files) if files is not None else zipfile.ZipFile(package, "w") as archive:
@@ -170,7 +203,15 @@ def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier
                 profile={**item,"supplier_code":supplier,"supplier_name":source["name"]}
                 if not single_supplier:
                     profile["bom_note"]="未找到以此料号为母件的 BOM，仅导出料号本身。若为产品，请先核对 ERP 的母件和版本。"
-                archive.writestr(folder+stem+"-物料明细.xlsx",item_workbook(profile,materials,notes))
+                    if profile["bom_note"] not in issues:
+                        issues.append(profile["bom_note"])
+                if summary:
+                    profile.update(variants=variants.get((item["code"],supplier),[]),
+                                   supplier_status=_supplier_status(source),
+                                   source_status="供货关系" if (item["code"],supplier) in variants
+                                   else "仅材料关联" if supplier else "未获取",
+                                   note=profile["bom_note"],level=0)
+                archive.writestr(folder+stem+"-物料明细.xlsx",item_workbook(profile,materials,notes,summary=summary))
                 issues.extend(notes)
         if files is not None:
             return files, ""
@@ -213,8 +254,12 @@ def _bom_package(db, structure, scope, issues, files):
     from item_workbook import item_workbook
     codes = list(dict.fromkeys(row["item"] for row in structure if row["item"]))
     profiles, sources = _bom_profiles(db, codes, scope)
+    variants = _source_variants(db,codes,scope)
     seen, entries, unique = {}, [], {}
-    for index, row in enumerate(structure, 1):
+    index=0
+    for row in structure:
+        if row["level"]:
+            index+=1
         code = row["item"]
         chosen = row["selected_supplier"]
         pool = sources.get(code, {})
@@ -240,10 +285,11 @@ def _bom_package(db, structure, scope, issues, files):
             label = ("BOM 已指定" if chosen else "候选（未指定）" if supplier else "未获取")
             if supplier and not source.get("enabled"):
                 label += " · 供货待核对"
-            entry = {**profiles.get(code, {"code":code, "description":""}), **row,
-                     "index":index, "first":not pos, "source_status":label,
+            entry = {**profiles.get(code, {"code":code, "description":row.get("fallback_description","")}), **row,
+                     "index":index if row["level"] else None, "first":not pos, "source_status":label,
+                     "variants":variants.get(key,[]),
                      "supplier_code":supplier, "supplier_name":source.get("name") or "",
-                     "supplier_status":{1:"启用",0:"停用"}.get(source.get("active"),"")}
+                     "supplier_status":_supplier_status(source)}
             entries.append((entry, seen[key]))
     first = entries[0][0]
     stem = filename_part(first["code"] or first["bom"], "产品")

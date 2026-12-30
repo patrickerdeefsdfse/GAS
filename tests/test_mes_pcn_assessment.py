@@ -44,11 +44,15 @@ class MesAssessmentTests(DatabaseCase):
         self.assertEqual(self.pull()["changed_count"],0)
         api="/api/mes/pcn"
         pending=self.client.get(api+"?environmental=yes&linked=no&open_only=yes").json
-        self.assertEqual((pending["total"],pending["pcn_count"]),(2,1))
-        self.assertEqual(self.client.get("/api/overview?slim=1").json["mes_pending_environmental"],2)
+        self.assertEqual((pending["total"],pending["pcn_count"]),(0,0))
+        self.assertEqual(self.client.get("/api/overview?slim=1").json["mes_pending_environmental"],0)
+        self.assertEqual(pending["flow_status_counts"],[])
+        pending=self.client.get(api+"?environmental=yes&linked=no").json
         self.assertEqual(pending["flow_status_counts"],[{"status":"已删除","count":6},{"status":"流程审批中","count":2}])
-        self.assertEqual(pending["records"][0]["approval_at"],"2026-11-04T09:28:28+08:00")
-        self.assertTrue(all("历史单" in row["trigger_note"] for row in pending["records"]))
+        old=[r for r in pending["records"] if r["out_of_scope"]]
+        self.assertEqual(len(old),2)
+        self.assertEqual(old[0]["approval_at"],"2026-11-04T09:28:28+08:00")
+        self.assertTrue(all("历史单" in row["trigger_note"] and row["trigger_status"]=="EXCLUDED" for row in old))
         for key in ("flow_status","query"):
             self.assertEqual(self.client.get(api,query_string={key:"流程审批中"}).json["total"],2)
         deleted=self.client.get(api,query_string={"flow_status":"已删除","page":9}).json
@@ -62,6 +66,9 @@ class MesAssessmentTests(DatabaseCase):
         blocked=self.client.post("/api/pcn/create",json=body,headers=HEADERS)
         self.assertEqual(blocked.status_code,400)
         self.assertIn("已删除",blocked.json["error"])
+        blocked=self.client.post("/api/pcn/create",json={**body,"item":"A"},headers=HEADERS)
+        self.assertEqual(blocked.status_code,400)
+        self.assertIn("不纳入",blocked.json["error"])
         self.assertEqual(self.client.get("/api/pcn").json["records"],[])
 
     def test_status_changes_with_no_vendor_code_need_matching_model_and_manual_review(self):

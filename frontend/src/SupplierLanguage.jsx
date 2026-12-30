@@ -694,7 +694,7 @@ const english={
 
 export function supplierText(language,value) {
   if(language!=='en'||typeof value!=='string')return value;
-  if(Object.hasOwn(english,value))return english[value];
+  if(Object.prototype.hasOwnProperty.call(english,value))return english[value];
   if(!/[\u3400-\u9fff]/u.test(value))return value;
   const ref=/^([\s\S]+)；问题编号：([A-Za-z0-9_-]{8,80})$/.exec(value);
   if(ref)return supplierText(language,ref[1])+' (Request ID: '+ref[2]+')';

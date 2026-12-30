@@ -1,0 +1,164 @@
+"""Reconcile synthetic MES site evidence against real, isolated ERP projections."""
+import json
+from contextlib import closing
+
+import test_erp_flow_retry as fixture
+from core import connect, initialize, one, rows
+from erp_legacy_source import LEGACY_IDENTITIES
+from mes_vendor_reader import VendorReadError, VendorSites, VendorSnapshot
+from mes_vendor_sync import StopIndex, reconcile
+from test_erp_legacy_source import ITEM, MF, SOURCE, SUP
+from test_workflows import DatabaseCase
+from workflow import apply
+
+
+KEY = (ITEM["CODE"], MF["MPN_CODE"], MF["MPN_MODEL_NAME"], SUP["NAME"])
+ON = VendorSites(enabled={("101", "A")}, rows=1)
+OFF = VendorSites(disabled={("101", "A")}, rows=1)
+
+
+def snapshot(sites=ON, *, key=KEY, other=None):
+    groups = {key: sites} if sites else {}
+    groups.update(other or {})
+    return VendorSnapshot(SUP["CODE"], sum(s.rows for s in groups.values()), groups, "a" * 64)
+
+
+class MesVendorSyncTests(DatabaseCase):
+    send = fixture.FlowRetryTests.send
+    count = fixture.FlowRetryTests.count
+
+    def setUp(self):
+        super().setUp()
+        initialize(self.database)
+        self.db = self.enterContext(closing(connect(self.database)))
+        self.assertEqual(self.send("syncsupplier", "vendors", SUP), 1)
+        self.assertEqual(self.send("syncpart", "item", dict(ITEM, STATUS="1")), 1)
+        self.assertEqual(self.send("syncpartmpnrel", "model", MF), 1)
+
+    def sync(self, evidence, **kwargs):
+        counts = reconcile(self.db, evidence, apply=True, **kwargs)
+        for table in ("task", "notice", "erp_v2_cert_request", "order_line", "event"):
+            self.assertEqual(self.count(table), 0, table)
+        return counts
+
+    def relations(self):
+        with self.db:
+            return rows(self.db, "select * from relation order by item,supplier,brand,mpn")
+
+    def reference(self, kind):
+        with self.db:
+            return json.loads(one(self.db, "select payload from erp_reference where kind=?", kind)["payload"])
+
+    def test_preview_add_repeat_and_empty_snapshot_never_remove_or_issue_tasks(self):
+        mixed = snapshot(VendorSites(enabled={("101", "A")}, disabled={("381", "B")}, rows=3))
+        self.assertEqual(reconcile(self.db, mixed), {"rows": 3, "added": 1})
+        for table in ("relation", "mes_vendor_link", "mes_vendor_sync_state"):
+            self.assertEqual(self.count(table), 0, table)
+        self.assertEqual(self.sync(mixed), {"rows": 3, "added": 1})
+        original, = self.relations()
+        self.assertEqual((original["item"], original["supplier"], original["active"]),
+                         (ITEM["CODE"], SUP["CODE"], 1))
+        self.assertEqual(self.reference(LEGACY_IDENTITIES)["model_id"], MF["MPN_MODEL_ID"])
+        self.assertEqual(self.reference("sources")["details"]["supplier_id"], SUP["ID"])
+        self.assertEqual(self.sync(mixed), {"rows": 3})
+        self.assertEqual(self.sync(snapshot(None)), {"rows": 0, "pending": 1})
+        self.assertEqual(self.relations(), [original])
+        self.assertEqual(self.count("mes_vendor_link"), 1)
+        with self.db:
+            state = one(self.db, "select * from mes_vendor_sync_state where supplier=?", SUP["CODE"])
+            self.assertEqual((state["status"], state["row_count"], state["disabled"], state["pending"]),
+                             ("success", 0, 0, 1))
+            self.assertTrue(state["success_at"])
+            self.assertEqual(one(self.db, "select count(*) n from audit where action='MES分销关系同步'")["n"], 1)
+
+    def test_only_explicit_disabled_evidence_can_stop_and_active_can_resume(self):
+        self.assertEqual(self.sync(snapshot(OFF)), {"rows": 1})
+        self.assertFalse(self.relations())
+        self.assertEqual(self.sync(snapshot())["added"], 1)
+        original, = self.relations()
+        self.assertEqual(self.sync(snapshot(OFF)), {"rows": 1, "disabled": 1})
+        self.assertEqual(self.relations(), [dict(original, active=0)])
+        self.assertFalse(self.reference("sources")["active"])
+        self.assertEqual(self.sync(snapshot(OFF)), {"rows": 1})
+        self.assertEqual(self.sync(snapshot()), {"rows": 1, "resumed": 1})
+        self.assertEqual(self.relations(), [original])
+        self.assertTrue(self.reference("sources")["active"])
+        self.assertEqual(self.count("mes_vendor_link"), 1)
+
+    def test_conflicting_company_or_missing_location_cannot_disable(self):
+        self.sync(snapshot())
+        original = self.relations()
+        different = (*KEY[:3], "另一家合成公司")
+        for evidence in (snapshot(OFF, key=different), snapshot(OFF, other={different: ON}),
+                         snapshot(VendorSites(disabled={("", "")}, rows=1))):
+            self.assertEqual(self.sync(evidence)["pending"], 1)
+            self.assertEqual(self.relations(), original)
+
+    def test_existing_erp_relation_is_never_owned_or_disabled_by_mes(self):
+        self.assertEqual(self.send("syncpartsupplierrel", "original", SOURCE), 1)
+        original, source = self.relations(), self.reference("sources")
+        self.assertEqual(self.sync(snapshot()), {"rows": 1})
+        self.assertEqual(self.sync(snapshot(OFF))["pending"], 1)
+        self.assertEqual(self.relations(), original)
+        self.assertEqual(self.reference("sources"), source)
+        self.assertEqual(self.count("mes_vendor_link"), 0)
+
+    def test_erp_takeover_and_new_stop_are_respected_even_with_cached_stop_index(self):
+        cache = StopIndex()
+        self.assertEqual(self.sync(snapshot(), stop_index=cache)["added"], 1)
+        self.assertEqual(self.send("syncpartsupplierrel", "takeover", SOURCE), 1)
+        self.assertEqual(self.count("mes_vendor_link"), 0)
+        self.assertEqual(self.sync(snapshot(OFF), stop_index=cache)["pending"], 1)
+        self.assertEqual(self.send("syncpartsupplierrel", "stop", dict(SOURCE, SUPPLIER_STATUS="0")), 1)
+        self.assertEqual(self.sync(snapshot(), stop_index=cache)["pending"], 1)
+        self.assertEqual(self.relations()[0]["active"], 0)
+        self.assertIn((ITEM["CODE"], SUP["CODE"], MF["MPN_CODE"]), cache.stops)
+
+    def test_employee_reaffirmation_removes_permission_to_change_the_relation(self):
+        self.sync(snapshot())
+        original, = self.relations()
+        with self.db:
+            apply(self.db, "relation", dict(original, active=True), {"role": "reviewer", "name": "测试员"})
+        self.assertEqual(self.count("mes_vendor_link"), 0)
+        self.assertEqual(self.sync(snapshot(OFF))["pending"], 1)
+        self.assertEqual(self.relations(), [original])
+
+    def test_frozen_supplier_rejected_without_writes(self):
+        with self.db:
+            self.db.execute("insert into gate(supplier,frozen) values(?,1)", (SUP["CODE"],))
+        with self.assertRaises(VendorReadError):
+            reconcile(self.db, snapshot(), apply=True)
+        for table in ("relation", "mes_vendor_link", "mes_vendor_sync_state", "task", "notice"):
+            self.assertEqual(self.count(table), 0, table)
+
+    def test_mismatched_or_missing_masters_wait_while_valid_rows_apply(self):
+        others = {("UNKNOWN", *KEY[1:]): ON, (KEY[0], "OTHER", *KEY[2:]): ON,
+                  (*KEY[:2], "OTHER", KEY[3]): ON, (*KEY[:2], "", KEY[3]): ON}
+        self.assertEqual(self.sync(snapshot(other=others)), {"rows": 5, "added": 1, "pending": 4})
+        self.assertEqual(self.count("relation"), 1)
+        self.assertEqual(self.count("mes_vendor_link"), 1)
+
+    def test_distinct_models_share_vendor_and_keep_independent_status(self):
+        second = dict(MF, MPN_MODEL_ID="008", MPN_MODEL_NAME="M2")
+        self.assertEqual(self.send("syncpartmpnrel", "more", second), 1)
+        another = (*KEY[:2], second["MPN_MODEL_NAME"], KEY[3])
+        self.assertEqual(self.sync(snapshot(other={another: ON})), {"rows": 2, "added": 2})
+        self.assertEqual(self.sync(snapshot(other={another: OFF})), {"rows": 2, "disabled": 1})
+        self.assertEqual([r["active"] for r in self.relations()], [1, 0])
+        self.assertEqual(self.count("mes_vendor_link"), 2)
+
+    def test_ambiguous_model_cannot_create_relation(self):
+        self.assertEqual(self.send("syncpartmpnrel", "more", dict(MF, MPN_MODEL_ID="008")), 1)
+        self.assertEqual(self.sync(snapshot()), {"rows": 1, "pending": 1})
+        self.assertFalse(self.relations())
+
+    def test_disabled_part_blocks_new_relationship(self):
+        self.assertEqual(self.send("syncpart", "disabled", dict(ITEM, STATUS="0")), 1)
+        self.assertEqual(self.sync(snapshot()), {"rows": 1, "pending": 1})
+        self.assertFalse(self.relations())
+
+    def test_unmapped_erp_stop_blocks_matching_mes_addition(self):
+        self.assertEqual(self.send("syncpartsupplierrel", "unresolved",
+                                   dict(SOURCE, SUPPLIER_STATUS="0", MPN_MODEL_ID="", MPN_MODEL="")), 0)
+        self.assertEqual(self.sync(snapshot()), {"rows": 1, "pending": 1})
+        self.assertFalse(self.relations())

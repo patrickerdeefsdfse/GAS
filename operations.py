@@ -113,7 +113,7 @@ def item_check(db,code,today):
                 incomplete=sum(r["issues"]!="基础资料齐备" for r in linked))
 
 
-def register(app, employee):
+def register(app, employee, role_admin):
     @app.get("/api/operations")
     def dashboard():
         if not employee() or g.user.get("supplier"):
@@ -122,6 +122,9 @@ def register(app, employee):
         section=request.args.get("section","health")
         if section=="health":
             result=dict(check=current(now))
+            if role_admin() and not g.erp_scope:
+                from mes_vendor_status import summary as vendor_summary
+                result["mes_vendor"]=vendor_summary(g.db)
         elif section=="reviews":
             from review_insights import summary
             result=summary(g.db,now.date().isoformat())

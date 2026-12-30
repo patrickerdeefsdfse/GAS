@@ -1,3 +1,4 @@
+import {tableValue} from './erpDisplay.js';
 import Pager from './Pager';
 import React,{createContext,useContext,useDeferredValue,useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {can,EMPTY_DISPLAY,fmt,forms,isBlankValue,labels,pathLabel,tableDateValue} from './domain';
@@ -47,7 +48,8 @@ export function Chip({value}) {
   const title=({FAIL:'✕ 超出标准',PASS:'✓ 符合',PENDING:'待定',DECLARE:'需申报'})[value]||fmt(value);
   return <span className={'status '+css}>{t(title)}</span>;
 }
-function cell(key,value,t) {
+function cell(key,raw,t) {
+  const value=tableValue(key,raw);
   if(isBlankValue(value))return EMPTY_DISPLAY;
   const displayed=tableDateValue(key,value);
   if(displayed!==value)return displayed;
@@ -202,7 +204,7 @@ export function SearchTable({rows:inputRows=[],cols,actions,headerFilters=true,f
     if(!term&&!active.length)return rows;
     return rows.filter(r=>active.every(([k,v])=>[].concat(r[k]||[]).includes(v))&&(!term||searchColumns.some(k=>{
       if(supplierKeys.includes(k)&&searchText(r,k,english).includes(term))return true;
-      const value=fmt(r[k]);
+      const value=fmt(tableValue(k,r[k]));
       return value.toLowerCase().includes(term)||String(tableDateValue(k,value)).toLowerCase().includes(term)
         ||(english&&supplierText('en',value).toLowerCase().includes(term));
     })));

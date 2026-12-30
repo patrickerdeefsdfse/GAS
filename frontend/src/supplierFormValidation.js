@@ -25,7 +25,7 @@ export function validSupplierEmail(value) {
   if(parts.length!==2||parts[0].length>64||!parts[0].split('.').every(part=>/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+$/.test(part)))return false;
   const labels=parts[1].split('.');
   return labels.length>=2&&labels.every(part=>/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(part))
-    &&/^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/i.test(labels.at(-1));
+    &&/^(?:[a-z]{2,63}|xn--[a-z0-9-]+)$/i.test(labels[labels.length-1]);
 }
 
 // Browsers choose built-in validation messages using the browser's own language.

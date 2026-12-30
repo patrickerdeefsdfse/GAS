@@ -187,7 +187,7 @@ const labels={'姓名':'name','邮箱':'email address','电话':'phone number','
 export function supplierErrorEnglish(message) {
   if(typeof message!=='string')return undefined;
   const text=message.trim().replace(/[。.]$/,'');
-  if(Object.hasOwn(messages,text))return messages[text];
+  if(Object.prototype.hasOwnProperty.call(messages,text))return messages[text];
   let m;
   if((m=/^账号或密码错误。15 分钟内还可尝试 (\d+) 次，累计 5 次后暂时限制登录$/.exec(text)))return 'Incorrect account or password. Remaining sign-in attempts in this 15-minute window: '+m[1]+'. Sign-in is temporarily restricted after five failed attempts.';
   if((m=/^账号或密码错误。当前网络一分钟内还可尝试 (\d+) 次$/.exec(text)))return 'Incorrect account or password. Remaining sign-in attempts from this network in this one-minute window: '+m[1]+'.';

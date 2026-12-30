@@ -101,22 +101,18 @@ function SurveyRows({list,supplier,today,open,submitted}){
       {supplier&&<th>{w('报告','Reports')}</th>}<th>{w('截止日期','Due date')}</th><th>{w('整改完成时间','Planned completion date')}</th><th>{w('办理期限','Time remaining')}</th>{!supplier&&<th>最近整改说明</th>}<th data-keep="true">{w('操作','Action')}</th></tr></thead>
       <tbody>{(list.items||[]).map(row=>{
         const days=dueDays(surveyDue(row),list.server_today||today);
-        const reminder=planNotice(row,list.server_today||today,w);
         const pending=['OPEN','REMEDIATION'].includes(row.state)&&!row.plan_confirmed;
         const names=row.factories||[],label=names.join(' / ')||'—',canSubmit=ready.includes(row),selectable=canSubmit;
         return <tr key={row.id} className={pending&&days<0?'min-overdue':''}>
           {supplier&&<td data-keep="true"><input type="checkbox" aria-label={w('选择','Select')+' '+row.title+' · '+label}
             checked={!!selectable&&chosen.includes(row.id)} disabled={busy||!selectable}
             onChange={e=>setChosen(e.target.checked?[...chosen,row.id]:chosen.filter(id=>id!==row.id))}/></td>}
-          {!supplier&&<td>{row.title}</td>}{!supplier&&<td><SupplierIdentity code={row.supplier} name={row.supplier_name}/></td>}
+          {!supplier&&<td>{row.title}</td>}{!supplier&&<td><SupplierIdentity code={row.supplier} name={row.supplier_name}/>
+            {row.issuance_warning&&<small className="min-warning" title={row.issuance_warning}>下发待核实</small>}</td>}
           <td><strong>{label}</strong>{names.length>1&&<small>{w('历史合并调查，需一并提交','Legacy survey. Submit all manufacturers together.')}</small>}</td>
           <td>{row.year}</td><td><span className={supplier?'min-state min-state-'+row.state:undefined}>
-            {supplier&&row.state==='OPEN'&&canSubmit?w('可提交','Ready to submit'):w(...(states[row.state]||[row.state,row.state]))}</span>
-            {reminder&&<span className="min-plan-notice">{reminder}</span>}
-            {!supplier&&row.issuance_warning&&<small className="min-warning">{row.issuance_warning}</small>}
-            {pending&&!reminder&&(row.plan_overdue||supplier&&row.needs_plan)&&<span className="min-warning min-unlisted">
-              {row.unlisted_count?w('待处理未收录冶炼厂 '+row.unlisted_count+' 家','Unlisted smelters to address: '+row.unlisted_count):
-                w('待处理未收录冶炼厂','Unlisted smelters to address')}</span>}</td>
+            {row.plan_confirmed?w('已确认清零','Clearance confirmed'):supplier&&row.state==='OPEN'&&canSubmit?
+              w('可提交','Ready to submit'):w(...(states[row.state]||[row.state,row.state]))}</span></td>
           {supplier&&<td>{['CMRT','EMRT'].map(kind=><span key={kind} className={'min-report-count'+(kind==='CMRT'&&row.needs_plan?' min-incomplete':'')}>
             {kind} {row.report_counts?.[kind]||0}</span>)}</td>}
           <td>{dateText(row.due)}</td><td>{row.plan_due?dateText(row.plan_due):'—'}</td>
@@ -153,7 +149,7 @@ export default function MineralInvestigations(){
     }
     setId('');refresh(n=>n+1);
   }
-  if(id)return <div className={supplier?'minerals min-supplier':'minerals'}><div className="actions min-task-nav"><button type="button" className="quiet" onClick={back}>{w('返回调查台账','Back to surveys')}</button></div>
+  if(id)return <div className={'minerals min-task-view'+(supplier?' min-supplier':'')}><div className="actions min-task-nav"><button type="button" className="link" onClick={back}>{w('返回调查台账','Back to surveys')}</button></div>
     <MineralTask key={id} id={id} supplier={supplier} manage={manage} today={data.today}/></div>;
   const flagged=supplier&&list?.items?.find(r=>!r.plan_confirmed&&(r.needs_plan||r.plan_reminder)&&['OPEN','REMEDIATION'].includes(r.state));
   return <div className={supplier?'minerals min-supplier':'minerals'}>

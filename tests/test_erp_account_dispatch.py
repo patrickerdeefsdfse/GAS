@@ -33,10 +33,50 @@ class AccountDispatchTests(DatabaseCase):
         with self.db:
             return one(self.db,"select t.*,n.flow_no from task t join task_flow_number n on n.task_id=t.id")
 
+    def test_change_cannot_reopen_a_disabled_vendor_through_active_source(self):
+        from core import change
+        with self.db:
+            self.db.execute("insert into item values('RETIRED-ITEM','test')")
+            self.db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('310001','off','','ERP','',0)")
+            self.db.execute("insert into relation values('RETIRED-ITEM','310001','M','B',1,'')")
+            with self.assertRaises(Problem):
+                change(self.db,dict(item="RETIRED-ITEM",reason="变更",before={"x":1},after={"x":2}))
+            self.assertFalse(one(self.db,"select 1 from task where supplier='310001'"))
+
     def account(self,active=1):
         with self.db:
             self.db.execute("insert into account(name,role,supplier,salt,digest,enabled) values(?,?,?,?,?,?)",
                             ("partner","supplier",SUP["CODE"],b"s",b"d",active))
+
+    def test_purchase_order_does_not_reuse_survey_or_notify_unactivated_account(self):
+        from erp_v2 import submit
+        from test_erp_legacy_source import USER,SOURCE
+        db=self.db
+        gate.enable(db,today())
+        with db:
+            db.execute("begin immediate")
+            survey=db.execute("insert into task(item,supplier,kind) values(?,?,'环保调查')",
+                              (SOURCE["PART"],SOURCE["SUPPLIER"])).lastrowid
+            order=dict(item=SOURCE["PART"],supplier=SOURCE["SUPPLIER"],mpn=SOURCE["MPN_MODEL"],
+                       brand=SOURCE["MPN"],event_id="EV-1",order_no="PO-1",line="01")
+            def push(batch,**changes):
+                return submit(db,"orders",dict(batch_id=batch,records=[dict(order,**changes)]),USER)["rows"][0]
+            db.execute("update relation set exempt='免认证'")
+            self.assertEqual(push("exempt",event_id="EV-0",line="00")["status"],"SKIPPED")
+            db.execute("update relation set exempt=''")
+            first=push("purchase")
+            self.assertEqual(first["status"],"OPEN",first)
+            self.assertNotEqual(first["task"],survey)
+            task=one(db,"select reason,account_hold,due from task where id=?",first["task"])
+            self.assertEqual(task,dict(reason="订单触发",account_hold=1,due=None))
+            self.assertEqual(push("duplicate",event_id="EV-2",line="02")["task"],first["task"])
+            self.assertEqual(one(db,"select count(*) n from notice")["n"],0)
+        self.account()
+        with db:
+            audit(db,"partner","供应商邮箱激活",{})
+        self.assertEqual(gate.release(db),1)
+        self.assertEqual(gate.release(db),0)
+        self.assertEqual(self.count("notice"),1)
 
     def test_activation_release_preserves_number_revalidates_and_notifies_once(self):
         db=self.db

@@ -53,7 +53,7 @@ export default function ActionForm({action,onSaved,...initial}) {
           for(const [index,row] of value.entries()) {
             const name=(row.title||'').trim();
             if(!name) throw Error('第 '+(index+1)+' 行客户列名为空，请填写后再发布。');
-            if(Object.hasOwn(mapping,name)) throw Error('客户列名「'+name+'」重复，请修改后再发布。');
+            if(Object.prototype.hasOwnProperty.call(mapping,name)) throw Error('客户列名「'+name+'」重复，请修改后再发布。');
             mapping[name]=row.field;
           }
           payload.mapping=mapping;

@@ -15,6 +15,7 @@ RESOURCE_FIELDS = {
     "items": {"item", "description", "details"},
     "suppliers": {"code", "name", "address", "active", "source_version", "details"},
     "supply-sources": {*SOURCE, "active", "exempt", "details"},
+    "orders": {*SOURCE, "event_id", "order_no", "line", "details"},
     "boms": {"project", "bom", "version", "source_version", "items", "components", "details"},
     "certification-requests": {*SOURCE, "request_id", "trigger_mode"},
 }
@@ -72,6 +73,7 @@ RESOURCES = {
     "items": erp.item_record,
     "manufacturer-models": erp.manufacturer_record,
     "supply-sources": erp.source_record,
+    "orders": erp.order_record,
     "boms": erp.bom_record,
     "certification-requests": certification_request,
 }

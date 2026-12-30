@@ -24,7 +24,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const page=await browser.newPage({viewport:{width:1366,height:768}});
     page.setDefaultTimeout(6000);
     const errors=[],posts=[];
-    const a={supplier:'051001',supplier_name:'示例一',brand:'原厂编码',mpn:'M1',model_name:'显示型号',active:1};
+    const a={supplier:'051001',supplier_name:'示例一',brand:'旧 ERP 厂家编码 · 原厂编码',
+      mpn:'显示型号 · 旧 ERP 型号 ID · 123456',model_name:'显示型号',active:1};
     const b={...a,supplier:'051002',supplier_name:'示例二'};
     const pending={...a,task_status:'REVIEW',task_id:22,flow_no:'PN-0022'};
     const rows={ONE:[a],TWO:[a,b],REVIEW:[pending],MIX:[pending,b],BAD:[{...a,mpn:''}],
@@ -43,6 +44,14 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(p==='/api/admin/manual_issue'&&req.method()==='POST'){
         posts.push(req.postDataJSON());return send({task_id:33,existing:posts.length>1});
       }
+      if(p==='/api/certifications/vendor'){
+        if(req.method()==='POST'){
+          posts.push(req.postDataJSON());return send({task_id:34,flow_no:'PN-0034'});
+        }
+        if(q.q)return catalog([{code:'051002',name:'示例二'}]);
+        return send({item:q.item,supplier:q.supplier,description:'目标物料',name:'示例二',
+          choices:q.item==='TWO'?[{label:'当前厂商 · A'}]:[],linked:q.item==='TWO',token:q.item+'token'});
+      }
       errors.push(p);return route.abort();
     });
     await page.goto('http://127.0.0.1/');
@@ -54,6 +63,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const reason=page.getByLabel('补发原因',{exact:true}),submit=btn('下发任务');
     await item.fill('ONE');await wait('请填写补发原因');
     assert.equal(JSON.parse(await source.inputValue())[0],a.supplier);
+    assert.match(await source.textContent(),/原厂编码.*显示型号/);
+    assert.doesNotMatch(await source.textContent(),/旧 ERP|123456/);
     await reason.fill('   ');assert.ok(await submit.isDisabled());
     await reason.fill('旧原因');assert.ok(await submit.isEnabled());
     await item.fill('TWO');await wait('请选择供货来源');
@@ -76,6 +87,24 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.ok(await submit.isDisabled());
     await item.fill('ONE');await wait('请填写补发原因');
     await reason.fill('补发');await submit.click();await wait('已有待办任务 PN-0033。');
+    await item.fill('NONE');await wait('尚未匹配到供货关系');
+    await btn('按厂商号码查找').click();
+    await page.getByLabel('厂商号码或名称').fill('0510');
+    await page.getByLabel('接收厂商').selectOption('051002');
+    await wait('未登记该料号与厂商的供货关系');
+    const confirm=page.getByRole('checkbox',{name:/我已核实/});
+    await reason.fill('核实');assert.ok(await submit.isDisabled());
+    await confirm.check();assert.ok(await submit.isEnabled());
+    await item.fill('TWO');await wait('已匹配该料号的供货关系');
+    assert.ok(!(await confirm.isChecked()));assert.equal(await reason.inputValue(),'');
+    assert.match(await page.getByLabel('厂家及型号').textContent(),/当前厂商/);
+    await item.fill('NONE');await wait('未登记该料号与厂商的供货关系');
+    await page.getByLabel('厂家名称（选填）').fill('已核实厂家');
+    await reason.fill('已核实供货');await confirm.check();
+    await submit.click();await btn('查看流程 PN-0034').click();
+    assert.deepEqual(posts.at(-1),{item:'NONE',supplier:'051002',reason:'已核实供货',
+      token:'NONEtoken',confirm:true,brand:'已核实厂家',mpn:''});
+    assert.deepEqual(await page.evaluate(()=>window.opened),['流程查询',34]);
     await page.evaluate(()=>window.renderIssue('reader'));
     await item.waitFor({state:'hidden'});
     assert.deepEqual(errors,[]);

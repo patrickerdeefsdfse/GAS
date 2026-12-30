@@ -122,26 +122,56 @@ def source_record(db, record, user):
     return {"status":"APPLIED",**fields}
 
 
+def _order_source(db,fields,details,previous):
+    """V1/V2 share one order line, including lines from before the rollout."""
+    keys=("item","supplier","mpn","brand")
+    source=tuple(fields[k] for k in keys)
+    if previous:
+        # Re-delivery is immutable even if a source has since changed.
+        original=reference_record(db,"orders",fields)
+        if original and all(original["record"].get(k)==fields[k] for k in keys):
+            item,supplier,mpn,brand=json.loads(previous["payload"])
+            require((item,supplier)==source[:2],"订单行上下文冲突")
+            return {"mpn":mpn,"brand":brand}
+        return None   # core.order still enforces equality with the saved source.
+    if one(db,"select 1 from relation where item=? and supplier=? and mpn=? and brand=?",*source):
+        return None
+    # Native ERP orders carry commercial labels. Older imported sources may
+    # store generated keys, e.g. a manufacturer prefix and an ASL ID suffix.
+    # Never derive a source just because the supplier only has one relation.
+    from erp_legacy_source import order_source
+    return order_source(db,fields,details or {})
+
+
 def order_record(db, record, user):
     fields = {key:string(record,key) for key in ("event_id","order_no","line","item","supplier","mpn","brand")}
     details = normalize_record_details("orders",record)
     key = (fields["order_no"],fields["line"])
     require(one(db,"select code from item where code=?",fields["item"]),"请先同步物料")
     require(one(db,"select code from supplier_master where code=?",fields["supplier"]),"请先同步供应商")
-    source = tuple(fields[key] for key in ("item","supplier","mpn","brand"))
-    # Missing reference data can arrive later. Keep existing orders replayable.
-    previous = one(db,"select 1 from order_line where order_no=? and line=?",*key)
-    require(previous or one(db,"select 1 from relation where item=? and supplier=? and mpn=? and brand=?",*source),
-            "请先同步该料号、供应商、厂家型号和品牌的供货关系")
-    result = event(db,{**fields,"details":details} if details else fields,"order",user["name"])
+    previous = one(db,"select payload from order_line where order_no=? and line=?",*key)
+    resolved=_order_source(db,fields,details,previous)
+    result = event(db,{**fields,"details":details} if details else fields,"order",user["name"],
+                   order_source=resolved)
     if not previous:
         store_record_details(db,"orders",key,details,base=fields)
     return result
 
 
-def bom_record(db, record, user):
+def bom_record(db, record, user, *, pending_master=frozenset()):
     project,bom,version = (string(record,key) for key in ("project","bom","version"))
     codes, components = normalize_bom_components(record)
+    # Only the internal legacy projector can defer a software component.
+    # The public batch format still rejects any supplied pending_* fields.
+    if pending_master:
+        require(components and all(c.startswith("R31") for c in pending_master)
+                and bom not in pending_master,"仅可暂存缺少主档的 R31 子件或替代料")
+        for component in components:
+            if component["item"] in pending_master:
+                component["pending_master"]=True
+            waiting=sorted(pending_master.intersection(component.get("replacement_list", ())))
+            if waiting:
+                component["pending_replacements"]=waiting
     source_version = record.get("source_version")
     require(type(source_version) is int and 0<=source_version<2**63,"BOM 源版本须为非负整数")
     details = normalize_record_details("bom",record)
@@ -164,10 +194,12 @@ def bom_record(db, record, user):
         chunk=referenced_codes[start:start+400]
         placeholders=",".join("?" for _ in chunk)
         known={row["code"] for row in rows(db,f"select code from item where code in ({placeholders})",*chunk)}
-        missing=next((code for code in chunk if code not in known),None)
+        missing=next((code for code in chunk if code not in known and code not in pending_master),None)
         require(not missing,f"BOM 引用的料号尚未同步：{missing}")
     current = {row["item"] for row in rows(db,"select item from bom where project=? and bom=?",project,bom)}
-    update_bom_members(db,project,bom,current,set(codes))
+    # The snapshot keeps every code and quantity. Membership has a real FK to
+    # item; never create a synthetic item, supplier or compliance decision.
+    update_bom_members(db,project,bom,current,set(codes)-pending_master)
     db.execute("""insert into erp_bom_snapshot(project,bom,version,source_version,digest) values(?,?,?,?,?)
                   on conflict(project,bom) do update set version=excluded.version,
                   source_version=excluded.source_version,digest=excluded.digest""",(project,bom,version,source_version,digest))

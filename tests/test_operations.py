@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import secrets
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from unittest.mock import patch
 import operations
 import operations_check as checks
 from core import connect, initialize
-from test_workflows import DatabaseCase, WorkbenchCase
+from test_workflows import DatabaseCase, WorkbenchCase, account, sign_in_fixture
 
 
 NOW = datetime(2026,12,21,8,0,tzinfo=checks.BEIJING)
@@ -22,6 +23,32 @@ def sample(now):
 
 
 class DashboardAccess(WorkbenchCase):
+    @patch.object(operations, "current", return_value=None)
+    def test_mes_vendor_summary_shows_only_aggregate_counts_for_admins(self, current):
+        empty = self.get("/api/operations").json["mes_vendor"]
+        self.assertEqual(empty, dict(queried=0, last_attempt=None, last_success=None, failed=0,
+                                     row_count=0, pending=0, added=0, disabled=0, resumed=0))
+        t1, t2, t3 = ("2026-12-30T0" + str(i) + ":00:00+00:00" for i in (1, 2, 3))
+        with closing(connect(self.database)) as db, db:
+            db.executemany("""insert into mes_vendor_sync_state(supplier,attempted_at,success_at,status,
+                row_count,pending,added,disabled,resumed,message) values(?,?,?,?,?,?,?,?,?,?)""",
+                [("INTERNAL-VENDOR-A", t1, t1, "success", 300, 5, 7, 0, 2, "private"),
+                 ("INTERNAL-VENDOR-B", t1, t1, "success", 120, 3, 0, 1, 2, "private"),
+                 ("INTERNAL-VENDOR-C", t3, t2, "failed", 900, 99, 99, 99, 99, "private"),
+                 ("INTERNAL-VENDOR-D", t3, "", "failed", 0, 0, 0, 0, 0, "private")])
+            account(db, "reader", secrets.token_urlsafe(18), "reader")
+        response = self.get("/api/operations", {"section":"health"})
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.json["mes_vendor"], dict(queried=4, last_attempt=t3, last_success=t2, failed=2,
+                                                           row_count=420, pending=8, added=7, disabled=1, resumed=4))
+        self.assertNotIn(b"INTERNAL-VENDOR", response.data)
+        self.assertNotIn(b"private", response.data)
+        self.clients["reader"] = self.app.test_client()
+        sign_in_fixture(self.clients["reader"], self.database, "reader")
+        self.assertNotIn("mes_vendor", self.get("/api/operations", user="reader").json)
+        for user in ("vendor", "erp"):
+            self.get("/api/operations", user=user, status=403)
+
     def test_employee_only_and_no_shared_cache(self):
         with patch.object(operations,"current",return_value=None):
             for section in ("health","reviews","suppliers","expiry","item"):

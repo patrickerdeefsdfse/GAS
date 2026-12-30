@@ -136,6 +136,20 @@ MES 的 PCN 变更数据使用 `query_pcn_env_impact` 接口读取。将接口�
 
 默认 PostgreSQL 连接为 `postgresql:///envworkbench`。服务通过本机 Unix 套接字及 peer 认证，使用系统账号 `envworkbench` 访问同名数据库。维护时使用上面的 `sudo bash /opt/env-workbench/deploy/manage.sh ...`，脚本会切换到该系统账号，再创建工作台登录账号。
 
+### MES 分销商自动同步
+
+分销商名单取自 MES 合格供应商列表（`query_item` 的 `vendor` 查询）。沿用 `ENV_MES_PCN_USER_CODE` 查询身份。以供应商代码 CODE、企业名称、料号、制造商和型号核对。地点有启用记录就保留，只有全部明确停用才会停用仍由 MES 维护的供货关系。空结果、缺页和身份冲突都不会撤销供货。ERP 或人工维护过的记录优先。同步本身不会创建认证任务或发送邮件。
+
+新环境在 `/etc/env-workbench.env` 中配置 `ENV_MES_VENDOR_ENABLED=1` 后执行安装，可自动启用定时器。已安装服务可直接执行 `systemctl enable --now env-workbench-mes-vendor.timer`。每轮结束 15 分钟后检查队列，成功后满 24 小时、失败后满 1 小时的厂商进入队列。每轮最多在 40 分钟内启动新的厂商查询，已开始的查询会继续到该厂商完成。连续 5 家失败时提前结束本轮。
+
+管理员从「运营看板 → 系统巡检 → MES 分销商同步」查看最近结果。读取行数包含不同业务实体及地点，待复核条数按料号、厂商、制造商和型号汇总。排查单家时，在应用目录以服务账户加载同一环境，执行 `.venv/bin/python -B mes_vendor_sync.py --supplier 厂商代码` 预览。需要立即写入时附加 `--apply`。同一时间只允许一轮执行。需要暂停时先停用定时器，再等待本轮结束。
+
+### 产品基础资料与补发
+
+确认产品 BOM 唯一有效且编码与名称可核实后，`backfill_bom_basics.py --db 数据库地址` 可预览补齐范围。检查结果后加 `--apply --expect-sha256 预览指纹` 分批补齐，再用 `--verify` 核对。仅建立基础信息，正式物料资料到达后自动更新。未收到的环保要求或认证结果保持空白。
+
+员工在「产品管理 → 补发物料环保认证」中可按厂商号码或名称查找。已登记的关系按原规则核对，未登记的关系经核实并明确确认后仅作本次下发使用，保留操作审计。
+
 ### 到期提醒与邮件
 
 Ubuntu 安装脚本启用 `env-workbench-notifications.timer`，每 15 分钟检查一次。管理员在「系统设置」维护任务和报告各自的提前天数、重复间隔和启用状态。默认提前 15 天、每隔 1 天提醒一次。值班人员可在「待办任务」查看收件人、投递结果及失败重试。
@@ -189,7 +203,9 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 - 先为现有数据库执行 `deploy/erp_flow_retry.sql`，新库随 schema 初始化。以应用服务账号、同一 `ENV_DATABASE_URL` 运行 `erp_flow_retry.py --enable` 固定起始归档号，已启用时再次执行不会移动起点。将 `deploy/env-workbench-flow-retry.service` 和同名 timer 安装到 systemd，重载单元并开启 timer。保留原有每小时补齐主档的任务。
 - 直接运行脚本只读预览。使用 `journalctl -u env-workbench-flow-retry.service` 检查结果。checked 为本轮检查行数，ready 为候选，applied 为实际新建，skipped 为复用或跳过，changed 为写入前状态变化，errors 表示未完成的处理。员工可在「ERP 联调 → 旧接口收件箱」查看逐行原因、流程与通知条件。供应商账号和邮件推送需独立管理。
 - 临时维护时停止 timer，等本轮服务结束，恢复后会继续处理停机期间收到的申请。需要重新划分范围时才使用 `--pause`，再次 `--enable` 将排除此前全部收件。回退代码前先停止该 timer 和服务，并备份策略表、回执、任务、通知和认证请求。停用服务不会撤销已有流程。
-- ERP 端请先发物料、分销商、制造商型号及供货关系，再发申请。同一申请重试保持消息编号稳定。若作业 ID 等于物料 ID，独立申请应提供新的 `MESSAGE_ID`，无稳定消息编号时按原作业键去重。同来源在办流程与有效认证仍按业务规则复用。
+- ERP 端先发物料、分销商和制造商型号主档。`SyncFlow` 中的 `SUPPLIER` 按分销商 `CODE` 识别。对应料号、制造商及型号唯一匹配且启用时，申请可直接建立供货关系，无需另发 `SyncPartSupplierRel`。同一型号的每家分销商分别登记。已有停用和免认证设置保留，待核对的停用通知也会阻止新增。
+- 建立关系时核对 `PART_ID`、`MPN_ID` 和完整型号，登记制造商档案中的型号 ID，另存申请的 `MPN_MODEL_ID` 供追溯。双方都未填型号名称时，仅在该料号和制造商下只有一个无名型号且申请带型号 ID 时建立关系。缺主档、型号冲突或匹配不唯一时保留待核对。
+- 同一申请重试保持消息编号稳定。若作业 ID 等于物料 ID，独立申请应提供新的 `MESSAGE_ID`，无稳定消息编号时按原作业键去重。同来源在办流程与有效认证仍按业务规则复用。
 
 ## 审核与入口运维
 

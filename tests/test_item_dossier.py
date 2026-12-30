@@ -63,6 +63,16 @@ class ItemDossierTests(WorkbenchCase):
         self.addCleanup(book.close)
         return book
 
+    def product_rows(self, book, title="BOM清单"):
+        self.assertEqual(book.active.title,title)
+        header,*lines=book.active.values
+        self.assertEqual(header[:26],(
+            "序号","供应商","供应商状态","物料编号","中文名称","英文名称","规格描述","环保要求","零件重量（mg）",
+            "数量","单位","品牌 / 制造商","厂家型号","供应商编码","供货来源","层级","母件料号","修订版","备注",
+            "豁免条款","RoHS测试报告编码","RoHS测试报告日期","REACH测试报告编码","REACH测试报告日期",
+            "无卤测试报告编码","无卤测试报告日期"))
+        return lines
+
     def direct(self, **query):
         result = self.get("/api/item", {"export":"dossier","download":"files",**query}).get_json()
         files = {}
@@ -86,7 +96,11 @@ class ItemDossierTests(WorkbenchCase):
         result, files = self.direct(item="R07030867",scope="formal")
         self.assertEqual(list(files),["R07030867-物料明细.xlsx"])
         self.assertGreater(result["warnings"],0)
-        self.assertEqual(self.book(files).active["A3"].value,"R07030867")
+        book=self.book(files)
+        product,=self.product_rows(book,"料号清单")
+        self.assertEqual(product[:5],(None,None,None,"R07030867","测试电源"))
+        self.assertEqual(product[8:10],(None,None))
+        self.assertEqual(book["物料明细"]["A3"].value,"R07030867")
         url=result["files"][0]["url"]
         self.get(url,user="vendor",status=403)
         from employee_downloads import _root
@@ -97,6 +111,32 @@ class ItemDossierTests(WorkbenchCase):
             clock.time.return_value=result["expires"]+1
             self.get(url,status=404)
         self.assertFalse(folder.exists())
+
+    def test_direct_download_keeps_model_names_and_business_codes_without_internal_source_labels(self):
+        from erp_legacy_source import MANUFACTURER_LABEL, MODEL_LABEL
+        from erp_record_details import store_reference
+        item = "R-EXPORT"
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into item values(?,'电阻')",(item,))
+            for maker, model, code, ident in (("国巨","AC0805FR-0725K5L","10226650","10226650"),
+                                              ("中络","","162133","162133"),
+                                              ("实测品牌","123456","BUSINESS-123","162134")):
+                key=(item,SUPPLIER,(model+" · " if model else "")+MODEL_LABEL+ident,MANUFACTURER_LABEL+maker)
+                db.execute("insert into relation values(?,?,?,?,1,'')",key)
+                store_reference(db,"manufacturers",(item,maker,code),dict(
+                    item=item,manufacturer_name=maker,manufacturer_code=maker,brand=key[3],model_name=model,
+                    model_code=code,model_id=ident,active=True))
+                store_reference(db,"sources",key,dict(details=dict(manufacturer_code=maker,model_code=code,model_id=ident)))
+        _,files=self.direct(item=item)
+        book=self.book(files)
+        product=self.product_rows(book,"料号清单")
+        self.assertCountEqual([r[11:13] for r in product],[("国巨","AC0805FR-0725K5L"),("中络",None),("实测品牌","123456")])
+        makers=list(book["制造商明细"].values)[1:]
+        self.assertCountEqual([r[4:7] for r in makers],[("国巨","AC0805FR-0725K5L","—"),("中络","—","—"),
+                                                       ("实测品牌","123456","BUSINESS-123")])
+        cells=str([row for sheet in book for row in sheet.values])
+        for internal in ("旧 ERP","10226650","162133","162134"):
+            self.assertNotIn(internal,cells)
 
     def test_direct_flat_originals_keep_index_and_supplier_separation(self):
         other="合成供应商 B"
@@ -109,9 +149,20 @@ class ItemDossierTests(WorkbenchCase):
         _,files=self.direct(item=ITEM)
         self.assertEqual(len(files),7)
         self.assertEqual(sum(k.endswith(".xlsx") for k in files),2)
+        weights=[]
+        for name,data in files.items():
+            if name.endswith(".xlsx"):
+                book=self.book({name:data})
+                row,=self.product_rows(book,"料号清单")
+                self.assertEqual((row[3],row[13]),(ITEM,book["基础信息"]["B4"].value))
+                self.assertEqual(book["物料明细"]["A3"].value,ITEM)
+                weights.append((row[13],row[8]))
+        self.assertCountEqual(weights,[(SUPPLIER,10000),(other,5000)])
         _,single=self.direct(item=ITEM,supplier=SUPPLIER)
         self.assertEqual(len(single),4)
-        for row in list(self.book(single)["报告索引"].values)[1:]:
+        book=self.book(single)
+        self.assertEqual(book.active.title,"物料明细")
+        for row in list(book["报告索引"].values)[1:]:
             self.assertEqual(single[row[6]],pdf_fixture("T-"+row[1]))
             self.assertEqual(single[row[7]],pdf_fixture("COMMON"))
         self.assertNotIn(pdf_fixture("T-C"),single.values())
@@ -204,6 +255,7 @@ class ItemDossierTests(WorkbenchCase):
         self.assertEqual(len(files),3)
         self.assertCountEqual([v for k,v in files.items() if k.endswith(".pdf")],[rohs,msds])
         sheet = self.book(files).active
+        self.assertEqual(sheet.title,"物料明细")
         self.assertEqual((sheet.max_column,sheet.max_row),(34,4))
         self.assertEqual({str(r) for r in sheet.merged_cells.ranges},
                          {"H1:Q1",*(f"{get_column_letter(i)}1:{get_column_letter(i)}2"
@@ -267,6 +319,9 @@ class ItemDossierTests(WorkbenchCase):
         self.assertCountEqual([(r[3],r[2],r[6]) for r in list(book.active.values)[2:]],
                               [("A",None,None),("B",None,5)])
         self.assertTrue(any("重量" in row[0] for row in book["资料提示"].values))
+        _,files=self.direct(item=ITEM)
+        product,=self.product_rows(self.book(files),"料号清单")
+        self.assertIsNone(product[8])
 
     def test_supplements_only_include_current_nonremoved_slot_files(self):
         with closing(connect(self.database)) as db,db:
@@ -371,32 +426,97 @@ class ItemDossierTests(WorkbenchCase):
                 self.report(db,"DOC-A",kind,"000-"+kind)
             db.execute("""insert into evidence_exemption select id,'Pb','6c','合金' from evidence
                           where material='DOC-A' and kind='TEST'""")
+            db.execute("""insert into supplier_master(code,name,address,source,synced_at)
+                          values(?,'合成电子','','ERP','2026-01-01')""",(SUPPLIER,))
             db.execute("insert into item values('PRODUCT','整机')")
             db.execute("insert into item values('SUB','缺供货的子件')")
             bom_record(db,dict(project=PROJECT,bom="PRODUCT",source_version=1,version="1",components=[
                 dict(item=ITEM,quantity="2.5",unit="g"),dict(item="SUB",quantity="1")]),{"name":"fixture"})
         for query in ({"item":"PRODUCT"},{"project":PROJECT,"bom":"PRODUCT"}):
             _,files=self.direct(**query)
-            self.assertEqual(self.book(files).active.title,"BOM清单")
+            direct=self.book(files)
+            lines=self.product_rows(direct)
+            self.assertEqual([(r[0],r[3],r[9],r[15],r[16]) for r in lines],[
+                (None,"PRODUCT",None,0,None),(1,ITEM,2.5,1,"PRODUCT"),(2,"SUB",1,1,"PRODUCT")])
+            product,item_row,unlinked=lines
+            self.assertNotIn("旧 ERP",str(lines))
+            self.assertIsNone(product[8])
+            self.assertEqual(item_row[1:3],("合成电子","启用"))
+            self.assertEqual((item_row[4],direct.active["E3"].data_type),("=SYNTHETIC ITEM","s"))
+            self.assertEqual(item_row[8:14],(5000,2.5,"g",RELATION["brand"],RELATION["mpn"],SUPPLIER))
+            self.assertEqual((direct.active["I3"].data_type,direct.active["J3"].data_type),("n","n"))
+            self.assertEqual((unlinked[1],unlinked[8],unlinked[13]),(None,None,None))
+            self.assertIn("6c",item_row[19])
+            self.assertEqual(item_row[20:26:2],("000-TEST","000-REACH","000-HALOGEN"))
+            self.assertEqual(item_row[21:26:2],(datetime(2026,1,2),)*3)
             self.assertCountEqual([v for n,v in files.items() if n.endswith(".pdf")],
                                   [pdf_fixture("000-"+k) for k in ("TEST","MSDS","REACH","HALOGEN")])
             with self.get("/api/item",{**query,"export":"dossier"}) as response, zipfile.ZipFile(BytesIO(response.data)) as archive:
                 book=self.book({k:archive.read(k) for k in archive.namelist()})
                 self.assertEqual(len([k for k in archive.namelist() if k.endswith(".pdf")]),4)
-                self.assertEqual(book.active.title,"BOM清单")
-                lines=list(book.active.values)[1:]
-                self.assertEqual(lines[0][2],"PRODUCT")
-                self.assertCountEqual([(r[2],r[5]) for r in lines[1:]],[(ITEM,2.5),("SUB",1)])
+                self.assertEqual(self.product_rows(book),lines)
                 sheet=book["物料明细"]
+                self.assertEqual(list(sheet.values),list(direct["物料明细"].values))
                 detail=next(r for r in list(sheet.values)[2:] if r[0]==ITEM)
                 self.assertEqual(detail[17],"000-TEST")
                 self.assertEqual(detail[22],2.5)
                 self.assertIn("6c",detail[24])
                 self.assertEqual(detail[25:29],("000-REACH",datetime(2026,1,2),"000-HALOGEN",datetime(2026,1,2)))
                 self.assertEqual(detail[30],SUPPLIER)
+                self.assertEqual(detail[31:33],(item_row[0],item_row[16]))
                 self.assertIsNone(next(r[17] for r in list(sheet.values)[2:] if r[0]=="SUB"))
         self.get("/api/item",{"export":"dossier","project":PROJECT,"bom":"PRODUCT","supplier":SUPPLIER},status=400)
         self.get("/api/item",{"export":"dossier","project":PROJECT,"bom":"PRODUCT","scope":"demo"},status=400)
+
+    def test_nested_supplier_candidates_share_one_quantity_and_keep_their_own_reports(self):
+        from erp import bom_record, item_record
+        from erp_legacy_bom import PROJECT
+        other="合成供应商 B"
+        user={"name":"fixture","role":"integration"}
+        self.act("relation",{**RELATION,"mpn":"MPN-A2","active":True},"erp")
+        self.act("relation",{**RELATION,"supplier":other,"brand":"品牌乙","mpn":"MPN-B","active":True},"erp")
+        with closing(connect(self.database)) as db,db:
+            item_record(db,dict(item=ITEM,description="贴片电阻/1KΩ/1206",
+                details=dict(english_name="Chip resistor",remark1="RoHS2.0",revision="R2")),user)
+            for code,supplier in (("A",SUPPLIER),("B",other)):
+                self.material(db,code,supplier)
+                self.report(db,code,"TEST","TEST-"+code)
+            db.execute("update link set weight=12,unit='mg' where material='B'")
+            db.execute("insert into item values('ROOT','产品'),('SUB','单板')")
+            for parent,child,qty in (("ROOT","SUB","3"),("SUB",ITEM,"4")):
+                bom_record(db,dict(project=PROJECT,bom=parent,source_version=1,version="1",
+                    components=[dict(item=child,quantity=qty)]),user)
+        _,files=self.direct(item="ROOT")
+        book=self.book(files)
+        root,sub,*candidates=self.product_rows(book)
+        self.assertEqual((root[3],sub[3],sub[9]),("ROOT","SUB",3))
+        self.assertEqual([r[9] for r in candidates],[4,None,None])
+        self.assertCountEqual([(r[13],r[11],r[12],r[8],r[20]) for r in candidates],
+                              [(SUPPLIER,RELATION["brand"],RELATION["mpn"],5000,"TEST-A"),
+                               (SUPPLIER,RELATION["brand"],"MPN-A2",5000,"TEST-A"),
+                               (other,"品牌乙","MPN-B",12,"TEST-B")])
+        for row in candidates:
+            self.assertEqual((row[0],row[3],row[15],row[16],row[17]),(2,ITEM,2,"SUB","R2"))
+            self.assertEqual(row[4:8],("贴片电阻/1KΩ/1206","Chip resistor","1KΩ/1206","RoHS2.0"))
+            self.assertEqual(row[26:28],("BOM（按母件）","SUB"))
+        detail=[r for r in list(book["物料明细"].values)[2:] if r[0]==ITEM]
+        self.assertCountEqual([(r[30],r[31],r[17]) for r in detail],[(SUPPLIER,2,"TEST-A"),(other,2,"TEST-B")])
+
+    def test_deferred_software_survives_nested_export_without_a_fake_material(self):
+        from erp import bom_record
+        from erp_legacy_bom import PROJECT
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into item values('ROOT','产品'),('SUB','单板')")
+            for parent,child in (("ROOT","SUB"),("SUB","R31SW")):
+                bom_record(db,dict(project=PROJECT,bom=parent,source_version=1,version="1",
+                    components=[dict(item=child,quantity="2")]),{"name":"fixture"},
+                    pending_master={"R31SW"} if parent=="SUB" else set())
+        _,files=self.direct(item="ROOT")
+        _,_,last=self.product_rows(self.book(files))
+        self.assertEqual((last[0],last[3],last[9],last[15],last[16]),(2,"R31SW",2,2,"SUB"))
+        self.assertIsNone(last[8])
+        self.assertIn("主档待补",last[18])
+        self.assertFalse(any(last[19:26]))
 
     def test_draft_revision_cannot_supply_a_new_report_or_new_material_identity(self):
         with closing(connect(self.database)) as db,db:

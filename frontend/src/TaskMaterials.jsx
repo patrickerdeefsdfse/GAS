@@ -1,3 +1,4 @@
+import {erpLabel} from './erpDisplay.js';
 import React,{useContext,useRef,useState} from 'react';
 import {api,localMinute,reportLibraryStatus,taskFlowNumber,terms} from './domain';
 import {Btn,Panel,SearchTable,useApp} from './ui';
@@ -23,7 +24,7 @@ function BulkAssociations({task,materials}) {
   const recipients=[task,...extra.map(id=>byId.get(id)||{id})];
   const hidden=extra.length-visible.filter(row=>extra.includes(row.id)).length;
   const stale=extra.some(id=>!byId.has(id));
-  const label=r=>[r.item||w('已不可选','No longer available'),r.mpn,taskFlowNumber(r,'#')].filter(Boolean).join(' · ');
+  const label=r=>[r.item||w('已不可选','No longer available'),erpLabel(r.mpn),taskFlowNumber(r,'#')].filter(Boolean).join(' · ');
   const remove=id=>setExtra(previous=>previous.filter(value=>value!==id));
   function update(id,field,value){choose(prev=>({...prev,[id]:{...prev[id],[field]:value}}));}
   function toggle(row){
@@ -55,7 +56,7 @@ function BulkAssociations({task,materials}) {
       <option value="select">{t('按均质名称或型号多选')}</option><option value="history">{t('从历史结案单据复制结构')}</option><option value="copy">{t('从其他物料复制结构')}</option></select></label>
     {mode==='history'?<label>{t('历史结案单据')}<select value={source} onChange={e=>setSource(e.target.value)}>
       <option value="">{t(historical.length?'请选择':'暂无已保存结构的结案单据')}</option>
-      {historical.map(row=><option key={row.id} value={row.id}>{taskFlowNumber(row,'#')} · {row.item} · {row.mpn||'—'} · {localMinute(row.structure_approved_at)}</option>)}</select></label>:
+      {historical.map(row=><option key={row.id} value={row.id}>{taskFlowNumber(row,'#')} · {row.item} · {erpLabel(row.mpn)||'—'} · {localMinute(row.structure_approved_at)}</option>)}</select></label>:
       mode==='copy'?<label>{t('结构来源料号')}<select value={source} onChange={e=>setSource(e.target.value)}><option value="">{t('请选择')}</option>
       {sources.map(item=><option key={item}>{item}</option>)}</select></label>:<>
       <label>{t('搜索均质材料')}<input value={query} onChange={e=>search(e.target.value)} placeholder={t('编码、名称或型号')}/></label>

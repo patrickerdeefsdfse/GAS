@@ -487,5 +487,6 @@ class IQCSuggestions(DatabaseCase):
             db.execute("insert into item values('X','Component')")
             db.execute("insert into relation values('X','001','model','brand',1,'')")
             db.execute("insert into bom values('P','B','X')")
-        export = product_rows(self.db,"P","B",[dict(supplier="001",factory="芯片厂",kind="CMRT",cid="CID000001")])
-        self.assertEqual((export[0]["factory"],export[0]["cid"]),("未获取","未获取"))
+        facilities, export = product_rows(self.db,"P","B")
+        self.assertEqual((export[0]["factory"],export[0]["match"]),("未获取","原厂缺失"))
+        self.assertEqual(facilities,[])

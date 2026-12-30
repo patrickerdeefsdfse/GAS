@@ -6,7 +6,8 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from openpyxl import load_workbook
 from openpyxl.comments import Comment
 
-from core import Problem, business_mail_contacts_for, one, pending_source_task, production_source_sql, require, rows
+from core import Problem, business_mail_contacts_for, one, pending_source_task, production_source_sql, require
+from display_labels import display_label
 from erp_account_dispatch import READY
 from erp_catalog import business_supplier_filter
 from mineral_excel import _workbook, export_rows, read_mineral_upload
@@ -82,12 +83,12 @@ def _check_numeric_sources(db,entries):
         for key,label in COLUMNS[:-1]:
             if key not in e["numeric"]:
                 continue
-            code=e[key].lstrip("0")
+            code=e.get("entered",{}).get(key,e[key]).lstrip("0")
             ambiguous=(key,code) in padded
             if key in ("brand","mpn"):
-                ambiguous=one(db,f"""select 1 from relation where item=? and supplier=?
-                    and {key} like ? and {key}<>'0' and ltrim({key},'0')=? limit 1""",
-                    e["item"],e["supplier"],"0%",code)
+                values=(display_label(r[key]) or "" for r in db.execute(
+                    f"select {key} from relation where item=? and supplier=?",(e["item"],e["supplier"])))
+                ambiguous=any(v.startswith("0") and v!="0" and v.lstrip("0")==code for v in values)
             require(not ambiguous,f"第 {e['line']} 行{label}存在前导零歧义，请核对原始值并按文本格式重新填写")
 
 
@@ -95,17 +96,26 @@ def check(db,entry):
     item,supplier,brand,mpn,reason=(entry[k] for k,_ in COLUMNS)
     if not item or not supplier or not reason:
         return "请填写物料编码、供应商编码和补发原因"
-    result=rows(db,f"""select r.brand,r.mpn,r.exempt,m.name,
+    # Recheck the very same input at confirmation, including ambiguous labels
+    # added since preview. Keep the exact database key in the signed selection.
+    entered=entry.get("entered",dict(brand=brand,mpn=mpn))
+    candidates=db.execute(f"""select r.brand,r.mpn,r.exempt,m.name,
         case when {READY.replace("t.supplier","r.supplier")} then 1 else 0 end usable
         from relation r join supplier_master m on m.code=r.supplier
         where r.item=? and r.supplier=? and r.active=1 and {business_supplier_filter("m",db)}
-        and {production_source_sql('r')} and (?='' or r.brand=?) and (?='' or r.mpn=?) limit 2""",
-        item,supplier,brand,brand,mpn,mpn)
+        and {production_source_sql('r')}""",(item,supplier))
+    result=[]
+    for candidate in candidates:
+        if all(not value or value in (candidate[key],display_label(candidate[key])) for key,value in entered.items()):
+            result.append(candidate)
+            if len(result)==2:
+                break
     if not result:
         return "未匹配到正式启用的供货关系，请核对料号、分销商 CODE、品牌和型号"
     if len(result)>1:
         return "有多个供货来源，请补全品牌和厂家型号"
     source=result[0]
+    entry["entered"]=entered
     entry.update(brand=source["brand"],mpn=source["mpn"],name=source["name"])
     if not source["brand"] or not source["mpn"]:
         return "供货关系缺少品牌或厂家型号"
@@ -144,6 +154,8 @@ def preview(db,entries):
 
 
 def register(app,employee):
+    from erp_manual_vendor import register as register_vendor
+    register_vendor(app,employee)
     sign=URLSafeTimedSerializer(app.secret_key,salt="manual-certification-preview-v2")
 
     @app.route("/api/certifications/batch/<mode>",methods=["GET","POST"])

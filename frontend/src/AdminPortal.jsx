@@ -1,3 +1,4 @@
+import {sourceModel,erpLabel} from './erpDisplay.js';
 import ItemLinks from './ItemLinks';
 import Pager from './Pager';
 import WeighingPhoto from './WeighingPhoto';
@@ -14,6 +15,8 @@ import {useNamedRows} from './ColumnSearch';
 import {AnnouncementContent,AnnouncementDialog,AnnouncementList,AttachmentLinks,CompanyContact,latestAnnouncements,readAnnouncementFiles,readAttachmentFiles} from './Communications';
 import {SupplierLearningFile} from './LearningCenter';
 import IamDirectory from './IamDirectory';
+import MailLedger from './MailLedger';
+import ManualVendorIssue from './ManualVendorIssue';
 import PriorityTasks from './PriorityTasks';
 import CertificationReview from './CertificationReview';
 import ReviewArchive from './ReviewArchive';
@@ -175,6 +178,7 @@ function Announcements({workspace,loading,error,save}) {
   }
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
+    {workspace?.can_manage&&<MailLedger/>}
     {workspace?.can_manage&&<Panel title={edit.id?'编辑公告':'新建公告'}>
       <form className="admin-form" onSubmit={submit}>
         <Field label="标题" required maxLength={150} value={edit.title} onChange={title=>setEdit({...edit,title})}/>
@@ -286,6 +290,7 @@ function Settings({workspace,loading,error,save,children}) {
   });
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
+    {workspace?.can_manage&&<MailLedger/>}
     <Panel title="自动提醒设置">
       <p className="hint">提醒周期适用于尚未完成的流程和需要更新的报告。发送结果可在下方「通知投递记录」查看。</p>
       {(workspace?.reminder_policies||[]).map(policy=><PolicyEditor key={policy.kind} policy={policy} save={save} editable={workspace.can_manage}/>)}
@@ -354,7 +359,7 @@ function SupplierExport({catalog}) {
       const blob=await response.blob();
       if(controller.signal.aborted)return;
       const href=URL.createObjectURL(blob),link=document.createElement('a');
-      link.href=href;link.download='供应商管理.xlsx';
+      link.href=href;link.download='供应商清单.xlsx';
       document.body.append(link);link.click();link.remove();
       window.setTimeout(()=>URL.revokeObjectURL(href),3000);
       setNotice('已导出 '+(response.headers.get('X-Supplier-Count')||catalog.total)+' 家供应商。');
@@ -362,8 +367,8 @@ function SupplierExport({catalog}) {
     finally{if(request.current===controller){request.current=null;setBusy(false);}}
   }
   return <div className="toolbar">
-    <Btn quiet disabled={busy||catalog.loading||!!catalog.error||!catalog.total} onClick={download}>
-      {busy?'正在导出…':'导出筛选结果（Excel）'}</Btn>
+    <Btn disabled={busy||catalog.loading||!!catalog.error||!catalog.total} onClick={download}>
+      {busy?'正在导出…':'导出供应商清单（Excel）'}</Btn>
     {!catalog.loading&&!catalog.error&&<span className="hint">导出全部匹配的 {catalog.total} 家供应商，包含其他页。</span>}
     {notice&&<span role="status" className="admin-success">{notice}</span>}
     <ErrorText error={error}/>
@@ -405,10 +410,11 @@ function Suppliers({workspace,loading,error,save}) {
   const [contactQuery,setContactQuery] = useState('');
   const [contactState,setContactState]=useState('');
   const [supplierQuery,setSupplierQuery]=useState('');
+  const [supplierState,setSupplierState]=useState('');
   const [accountState,setAccountState]=useState('');
   const [activity,setActivity]=useState('all'),[detailCode,setDetailCode]=useState('');
   const manages=Boolean(workspace?.can_manage);
-  const catalog=useCatalog('suppliers',{q:supplierQuery,contact:contactQuery,account:accountState,directory:'management',
+  const catalog=useCatalog('suppliers',{q:supplierQuery,active:supplierState,contact:contactQuery,account:accountState,directory:'management',
     ...(manages?{activity,contact_state:contactState}: {})});
   const suppliers=catalog.rows.map(s=>{
     return {...s,supplier_code:s.code,synced_at:dayTime(s.synced_at),
@@ -421,14 +427,16 @@ function Suppliers({workspace,loading,error,save}) {
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
     <Panel title="供应商账号与主数据">
-      <p className="hint">从 ERP 全量主档筛选启用厂商，排除 31 开头的间采、00 开头的个人和 9 开头的费用类厂商，保留蓝色河谷（902762）。不要求有送检、供货或联系人记录。内部测试请搜索完整 QA 编码。</p>
+      <p className="hint">显示 ERP 已同步的全部厂商，包含停用厂商。停用厂商可查阅、导出，不能新开账号或下发任务。内部测试请搜索完整 QA 编码。</p>
       {manages&&catalog.activitySummary&&<div className="admin-metrics activity-counts">{activityFilters.map(([code,title])=>
         <button type="button" className="admin-metric" aria-pressed={activity===code} key={code}
           onClick={()=>setActivity(code===activity?'all':code)}><span>{title}</span><strong>{catalog.activitySummary[code]??0}</strong></button>)}</div>}
-      {manages&&current&&<SupplierAccountEditor key={current.supplier_code} current={current} save={save} onSaved={catalog.retry} onCancel={()=>setSelected('')}/>}
+      {manages&&current&&!!current.active&&<SupplierAccountEditor key={current.supplier_code} current={current} save={save} onSaved={catalog.retry} onCancel={()=>setSelected('')}/>}
       <Field label="按联系人筛选供应商" placeholder="姓名、邮箱、电话或职务" value={contactQuery} onChange={setContactQuery}/>
       <div className="toolbar">
         <Field label="搜索厂商代码、账号或名称" type="search" value={supplierQuery} onChange={setSupplierQuery}/>
+        <Field label="供应商状态" value={supplierState} onChange={setSupplierState}
+          options={[['','全部'],['1','有效'],['0','停用']]}/>
         {manages&&<Field label="联系人情况" value={contactState} onChange={setContactState}
           options={[['','全部'],['registered','已登记'],['reference','待核实（含补充资料）'],['missing','未登记']]}/>}
         {workspace?.can_manage&&<Field label="账号状态" value={accountState} onChange={setAccountState}
@@ -440,7 +448,7 @@ function Suppliers({workspace,loading,error,save}) {
       <Table {...catalog.tableFilters} rows={suppliers} cols={['supplier_code','name',...(manages?['activity_label','display_login','display_action']:[]),'address','source','synced_at','supplier_status','contact_names',...(manages?['account_status','contact_confirmed']:[])]}
         columnLabels={{...tables.supplier,contact_names:'联系人',activity_label:'活跃状态',display_login:'最近登录',display_action:'最近业务操作'}} actions={s=><div className="supplier-list-actions">
           {manages&&<Btn link onClick={()=>setDetailCode(s.supplier_code)}>活跃明细</Btn>}
-          {workspace?.can_manage&&<Btn link onClick={()=>setSelected(s.supplier_code)}>{s.account_name?'编辑账号':'开通账号'}</Btn>}
+          {workspace?.can_manage&&!!s.active&&<Btn link onClick={()=>setSelected(s.supplier_code)}>{s.account_name?'编辑账号':'开通账号'}</Btn>}
           <Btn link onClick={()=>{setContactSupplier(prev=>({key:prev.key+1,code:s.supplier_code,name:s.name}));locate(contactSection)}}>查看联系人</Btn>
           <Btn link onClick={()=>{setTrainingSupplier(s.supplier_code);locate(trainingSection)}}>查看培训档案</Btn>
         </div>}/>
@@ -576,7 +584,7 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
             <div><dt>{terms.flowType}</dt><dd>{taskFlowType(record)}</dd></div>
             <div><dt>认证来源</dt><dd>{certificationOrigin(record)}</dd></div>
             {record.issue_source==='MES_PCN'&&record.reason&&<div><dt>变更依据</dt><dd>{record.reason}</dd></div>}
-            <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{record.mpn||'待 ERP 回填'} / {record.brand||'待 ERP 回填'}</dd></div>
+            <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{erpLabel(record.mpn)||'—'} / {erpLabel(record.brand)||'—'}</dd></div>
             <div><dt>{terms.flowIssued}</dt><dd>{record.account_hold?'暂未下发':fmt(dayTime(record.issued))}</dd></div>
             <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>
             <div><dt>{terms.itemWeight}</dt><dd>{Number.isFinite(detail.item_weight_g)?fmt(detail.item_weight_g)+' g':linked.length?'待核实':'—'}</dd></div>
@@ -736,7 +744,7 @@ function Surveys({workspace,loading,error,save}) {
             仅选搜索结果{term&&!catalog.loading?'（'+catalog.total+' 家）':''}</Btn>
           <Btn link onClick={()=>selectScope(true)}>全选所有启用供应商</Btn>
         </div>
-        <p className="hint">全选范围与供应商管理的正式名单一致，忽略搜索条件。逐家勾选可跨页累加，「仅选搜索结果」会替换已选名单。内部测试请搜索完整 QA 编码并单独下发。</p>
+        <p className="hint">全选仅包含已启用的正式供应商，忽略搜索条件。逐家勾选可跨页累加，「仅选搜索结果」会替换已选名单。内部测试请搜索完整 QA 编码并单独下发。</p>
         <div className="admin-supplier-picker" role="group" aria-label="可选供应商">{suppliers.map(s=><label key={s.code} className="check">
           <input type="checkbox" checked={picked.has(s.code)} onChange={e=>toggle(s.code,e.target.checked,s.name)}/>
           {s.name} · {s.code}
@@ -783,8 +791,8 @@ const sourceKey=r=>JSON.stringify([r.supplier,r.mpn,r.brand]);
 const pendingIssue=r=>r.task_id&&['OPEN','REVIEW'].includes(r.task_status);
 const completeSource=r=>[r.supplier,r.mpn,r.brand].every(v=>typeof v==='string'&&v.trim()&&v.length<=1000);
 function issueLabel(r){
-  const state=pendingIssue(r)?'已有流程 '+(r.flow_no||'#'+r.task_id):!completeSource(r)?'资料不全':'';
-  return [r.supplier,r.supplier_name,r.source_brand||r.manufacturer_name||r.brand,r.model_name||r.mpn,state].filter(Boolean).join(' · ');
+  const state=pendingIssue(r)?'已有流程 '+(r.flow_no||'#'+r.task_id):r.exempt?'免认证':!completeSource(r)?'资料不全':'';
+  return [r.supplier,r.supplier_name,erpLabel(r.source_brand||r.manufacturer_name||r.brand),sourceModel(r),state].filter(Boolean).join(' · ');
 }
 
 function ErpCheckMessage({text}){
@@ -800,6 +808,7 @@ function ErpCheckMessage({text}){
 
 export function ManualIssue() {
   const {data,refresh,navigate}=useApp();
+  const [vendorMode,setVendorMode]=useState(false);
   const [item,setItem]=useState('');
   const [source,setSource]=useState('');
   const [reason,setReason]=useState('');
@@ -811,12 +820,12 @@ export function ManualIssue() {
   const code=item.trim(),enabled=reviewer&&!!code;
   // The overview flag can be absent or stale. Check this exact item in the live catalog.
   const itemOptions=useCatalog('items',{q:code},enabled);
-  const sourceOptions=useCatalog('relations',{item:code,eligible:'1',profile:'1'},enabled,100);
-  const missing=enabled&&!sourceOptions.loading&&!sourceOptions.error&&!sourceOptions.total;
+  const sourceOptions=useCatalog('relations',{item:code,eligible:'1',profile:'1'},enabled&&!vendorMode,100);
+  const missing=enabled&&!vendorMode&&!sourceOptions.loading&&!sourceOptions.error&&!sourceOptions.total;
   const allSources=useCatalog('relations',{item:code},missing);
   if(!reviewer)return null;
   const sources=sourceOptions.rows;
-  const available=sources.filter(r=>completeSource(r)&&!pendingIssue(r));
+  const available=sources.filter(r=>completeSource(r)&&!pendingIssue(r)&&!r.exempt);
   const only=available.length===1&&sourceOptions.total===sources.length?available[0]:null;
   const selected=source?sources.find(r=>sourceKey(r)===source):only;
   const focus=selected||(sources.length===1?sources[0]:null);
@@ -832,7 +841,7 @@ export function ManualIssue() {
     const reason=allSources.total
       ?allSources.rows.some(r=>r.active)?'存在供货关系，但供应商已停用':'供货关系或对应供应商已停用'
       :itemMatch?'尚未匹配到供货关系':'未查到有效供货来源';
-    check='GPM 物料 '+code+' '+reason+'。请核对 ERP 的分销商代码（SUPPLIER 对应 CODE）、启用状态、制造商和型号，并通过 SyncPartSupplierRel 同步有效供货关系。';
+    check='GPM 物料 '+code+' '+reason+'。请核对 ERP 和 MES 的分销商代码、启用状态及制造商型号，已停用的关系需另行核实。';
   }else if(incomplete&&!pending){
     check='GPM 物料 '+code+' 的供货资料不全。请 ERP 核对并补齐供应商代码、品牌和厂家型号后重新同步。';
   }
@@ -841,7 +850,8 @@ export function ManualIssue() {
     flowId?'该来源已有认证任务，不能重复下发。':
     missing&&!itemMatch&&!allSources.total&&!itemOptions.error?
       (itemOptions.total?'请从候选中选择完整物料编码。':'未找到该物料，请核对完整料号。'):
-    check?'暂无法下发，请先核对 ERP 数据。':
+    focus?.exempt?'该供货来源免认证，不能补发。':
+    check?'缺少供货关系时，可按厂商号码查找。':
     !selected?'请选择供货来源，核对供应商、品牌和厂家型号。':
     !reason.trim()?'请填写补发原因。':'';
   function reset(){
@@ -862,14 +872,21 @@ export function ManualIssue() {
     setReceipt({...result,number});
     return (result.existing?'已有待办任务 '+number+'。':'任务 '+number+' 已下发。')+warning;
   }
+  const itemInput=<>
+    <Field label="物料编码" value={item} disabled={form.busy} onChange={changeItem} list={itemId} required/>
+    <datalist id={itemId}>{itemOptions.rows.map(i=><option key={i.code} value={i.code}>{i.description}</option>)}</datalist>
+  </>;
   return <Panel title="补发物料环保认证">
-    <p className="hint">ERP 漏发时可手动补发。只有一条可用来源时自动选中，核对后点击“下发任务”。</p>
+    <div className="actions">{['按供货关系选择','按厂商号码查找'].map((label,i)=>
+      <Btn key={label} disabled={form.busy} quiet={vendorMode!==!!i} aria-pressed={vendorMode===!!i}
+        onClick={()=>{setVendorMode(!!i);setSource('');reset();}}>{label}</Btn>)}</div>
+    {vendorMode?<ManualVendorIssue itemInput={itemInput} code={code} form={form}/>:<>
+    <p className="hint">只有一条可用来源时自动选中。未找到目标供应商时，可按厂商号码从全库查找。</p>
     <form className="admin-inline-fields" onSubmit={e=>{
       if(hint||form.busy)return e.preventDefault();
       setShowFeedback(true);form.submit(e,issue);
     }}>
-      <Field label="物料编码" value={item} disabled={form.busy} onChange={changeItem} list={itemId} required/>
-      <datalist id={itemId}>{itemOptions.rows.map(i=><option key={i.code} value={i.code}>{i.description}</option>)}</datalist>
+      {itemInput}
       <Field label="供货来源" required disabled={form.busy||!sources.length} value={selected?sourceKey(selected):''}
         onChange={value=>{setSource(value);reset();}} options={[[ '',sources.length?'请选择':reading?'正在读取…':!code?'请先输入物料编码':'暂无可选来源'],
           ...sources.map(r=>[sourceKey(r),issueLabel(r)])]}/>
@@ -891,6 +908,7 @@ export function ManualIssue() {
     {code&&!sourceOptions.loading&&<CatalogControls catalog={sourceOptions}/>}
     {missing&&allSources.error&&<CatalogControls catalog={allSources}/>}
     {showFeedback&&form.feedback}
+    </>}
   </Panel>;
 }
 
@@ -903,14 +921,14 @@ export function StandardsPage() {
   const current=selection&&standards.find(r=>r.customer===selection.customer&&r.version===selection.version);
   const rules=current?.rules?decode(current.rules,[]):[];
   const originals={A17:'2025-06-20',A18:'2026-11-16'};
-  const hasOriginal=current?.customer==='公司'&&Object.hasOwn(originals,current.version);
+  const hasOriginal=current?.customer==='公司'&&Object.prototype.hasOwnProperty.call(originals,current.version);
   const requirements=Array.isArray(rules)?rules.map(r=>({...r,rule_path:r.path,limit:r.ppm??r.op,
     review_method:r.manual?'人工核对适用条件与原件':'按适用用途与基材自动比对'})):[];
   const publishedCompany=standards.find(r=>r.customer==='公司'&&r.active);
   const publishedCustomers=standards.filter(r=>r.customer!=='公司'&&r.active);
   return <div className="admin-workspace">
     <Panel title="麦米物料环保认证规范">
-      {publishedCompany&&Object.hasOwn(originals,publishedCompany.version)?<>
+      {publishedCompany&&Object.prototype.hasOwnProperty.call(originals,publishedCompany.version)?<>
         <p>M-3-WI-QA-019 · {publishedCompany.version} · 发行日期 {dayTime(originals[publishedCompany.version])}</p>
         <a href={'/api/standard-reference/'+publishedCompany.version.toLowerCase()} target="_blank" rel="noreferrer">打开认证规范原件</a>
       </>:<p>当前公司标准：{publishedCompany?.version||'尚未发布'}</p>}

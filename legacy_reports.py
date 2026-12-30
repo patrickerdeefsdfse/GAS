@@ -15,6 +15,40 @@ REPORT_FIELDS = ("r.id","r.report_number","r.registration","r.sample","r.filenam
 OWNER_FIELDS = ("r.owner_code","r.owner_name")
 PART_MATCH = """exists(select 1 from legacy_report_part p where p.report_id=r.id
                  and lower(p.part_code) like ? escape '!')"""
+FILENAME_CODE = re.compile(r"(?<![A-Z0-9])R[A-Z0-9]{7,10}(?![A-Z0-9])",re.I|re.ASCII)
+
+
+def filename_candidates(db, records):
+    """Keep hints separate from the immutable source links and approved evidence."""
+    indexed={r["id"]:sorted(set(FILENAME_CODE.findall((r["filename"] or "").upper()))) for r in records}
+    indexed={k:v for k,v in indexed.items() if v}
+    if not indexed:
+        return {}
+    def batches(values):
+        seq=list(values)
+        for pos in range(0,len(seq),350):
+            chunk=seq[pos:pos+350]
+            yield chunk,",".join("?" for _ in chunk)
+    linked=set()
+    for chunk,marks in batches(indexed):
+        linked.update(r["report_id"] for r in rows(db,f"""select p.report_id from legacy_report_part p
+              join item i on i.code=p.part_code where p.report_id in ({marks})""",*chunk))
+    codes={c for k,v in indexed.items() if k not in linked for c in v}
+    names,sources={},set()
+    for chunk,marks in batches(codes):
+        names.update((r["code"],r["description"]) for r in rows(db,
+                     f"select code,description from item where code in ({marks})",*chunk))
+        sources.update((r["item"],r["supplier"]) for r in rows(db,f"""select distinct item,supplier
+                       from relation where active=1 and item in ({marks})""",*chunk))
+    matches={}
+    for r in records:
+        if r["id"] in linked:
+            continue
+        hints=[dict(code=c,name=names[c],supply_match=(c,r["owner_code"]) in sources)
+               for c in indexed.get(r["id"],()) if c in names]
+        if hints:
+            matches[r["id"]]=hints
+    return matches
 
 
 def download_name(name, identifier, media_type):
@@ -66,6 +100,18 @@ def register(app):
                 else:
                     clauses.append(text_match(groups[key],value))
         where = " where " + " and ".join(clauses) if clauses else ""
+        candidates=None
+        if request.args.get("candidates")=="yes":
+            candidates=filename_candidates(g.db,rows(g.db,
+                "select r.id,r.filename,r.owner_code from legacy_report r"+where,*params))
+            # Filter before pagination. Pass the IDs as one parameter to keep
+            # the database placeholder count bounded for large archives.
+            import json
+            import sqlite3
+            ids_sql=("select value from json_each(?)" if isinstance(g.db,sqlite3.Connection)
+                     else "select value from jsonb_array_elements_text(cast(? as jsonb))")
+            where+=(" and " if where else " where ")+f"r.id in ({ids_sql})"
+            params.append(json.dumps(list(candidates)))
         total = one(g.db, "select count(*) n from legacy_report r" + where, *params)["n"]
         page_size = 25
         entries = rows(g.db, """select r.id,r.category,r.owner_code,r.owner_name,r.expiry,
@@ -78,7 +124,10 @@ def register(app):
             for link in rows(g.db, "select report_id,part_code from legacy_report_part where report_id in ("
                              + ",".join("?" for _ in ids) + ") order by part_code", *ids):
                 links.setdefault(link["report_id"], []).append(link["part_code"])
+        if candidates is None:
+            candidates=filename_candidates(g.db,entries)
         for item in entries:
+            item["candidate_parts"]=candidates.get(item["id"],[])
             item["parts"] = links.get(item["id"], [])
             item["category_label"] = CATEGORY_LABELS.get(item["category"],item["category"])
             item["verified"] = bool(item.pop("original_sha"))

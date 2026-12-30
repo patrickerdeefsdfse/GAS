@@ -8,7 +8,9 @@ import erp_legacy_source
 from auto_retry_erp import run
 from core import Problem, connect, initialize, one, rows
 from erp_legacy import receive, receipt
-from erp_legacy_bom import PROJECT, reference
+from erp_legacy_bom import EVENT_KIND, PROJECT, OWNER_KIND, reference, _combine, digest
+from erp_record_details import store_reference
+from repair_bom_quantities import run as repair_quantities
 from test_workflows import DatabaseCase
 
 
@@ -198,7 +200,7 @@ class AutoRetryTests(DatabaseCase):
 
     def test_ambiguous_snapshots_and_qa_inputs_stay_on_hold(self):
         self.send("syncbom", "a", bom("P", "C"))
-        self.send("syncbom", "b", bom("P", "A", "102"))
+        self.send("syncbom", "b", bom("P", "A", "100"))  # Same job, different content is ambiguous.
         alt = bom("P3")
         alt["ITEMS"][0]["REPLACE"] = ["id-QA-P"]
         self.send("syncbom", "test", bom("QA-P"), bom("P2", "QA-P"), alt)
@@ -219,6 +221,170 @@ class AutoRetryTests(DatabaseCase):
         self.assertEqual(self.retry(apply=True, limit=1)["applied"], 0)
         self.assertEqual(one(self.db, "select count(*) n from erp_bom_snapshot")["n"], 2)
         self.assert_no_dispatch()
+
+    def test_latest_numeric_job_wins_even_if_arrival_order_is_reversed(self):
+        self.send("syncbom","newer",bom("P","NEW","110"))
+        self.send("syncbom","late",bom("P","C","100"))
+        self.items("P","C")
+        self.assertEqual(self.retry(apply=True)["applied"],0)
+        self.items("NEW")
+        self.assertEqual(self.retry()["ready"],2)
+        out=self.retry(apply=True)
+        self.assertEqual((out["applied"],out["skipped"],out["errors"]),(1,1,0))
+        self.assertEqual(self.result("newer")["rows"][0]["status"],"APPLIED")
+        self.assertEqual(self.result("late")["rows"][0]["status"],"SKIPPED")
+        self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["items"],["NEW"])
+        self.assert_no_dispatch()
+
+    def test_pending_newer_job_replaces_only_older_owned_snapshot(self):
+        self.items("P","A")
+        self.send("syncbom","first",bom("P","C","210"))
+        self.send("syncbom","late",bom("P","A","209"))
+        self.items("C")
+        self.assertEqual(self.retry(apply=True)["applied"],1)
+        self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["items"],["C"])
+        self.send("syncbom","repeat",bom("P","A","208"))
+        self.assertEqual(self.result("repeat")["rows"][0]["status"],"SKIPPED")
+        self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["items"],["C"])
+        self.assert_no_dispatch()
+
+    def test_r31_reconciliation_preserves_the_receipt_and_clears_only_resolved_flags(self):
+        self.items("P","A")
+        data=bom("P","R31001")
+        data["ITEMS"].append({"PART":"A","NUM":"1","REPLACE":"R31002"})
+        self.send("syncbom","mixed",data)
+        original=self.result("mixed")
+        self.assertEqual(original["applied"],1)
+        self.assertEqual(self.retry()["masters_ready"],0)
+        self.items("R31001")
+        self.assertEqual(self.retry()["masters_ready"],1)
+        self.assertEqual(self.retry(apply=True)["masters_applied"],1)
+        a,b=reference(self.db,"bom",(PROJECT,"P"))["components"]
+        self.assertEqual(a["pending_replacements"],["R31002"])
+        self.assertNotIn("pending_master",b)
+        self.assertEqual(b["quantity"],"2.5")
+        self.items("R31002")
+        self.assertEqual(self.retry(apply=True)["masters_applied"],1)
+        self.assertEqual(self.retry(apply=True)["masters_applied"],0)
+        self.assertEqual(self.result("mixed"),original)
+        self.assertEqual(one(self.db,"select count(*) n from bom")["n"],2)
+        self.assertNotIn("pending_replacements",reference(self.db,"bom",(PROJECT,"P"))["components"][0])
+        self.assert_no_dispatch()
+
+    def test_id_only_r31_reconciliation_resolves_parent_and_holds_all_test_references(self):
+        self.items("P","P2","P3","QA-X")
+        valid=bom("P","R31001")
+        parent=bom("QA-X","R31001")
+        child=bom("P2","R31001")
+        child["ITEMS"].append({"PART_ID":"id-QA-X","NUM":1})
+        alternate=bom("P3","R31001")
+        alternate["ITEMS"][0]["REPLACE"]="id-QA-X"
+        for record in (valid,parent,child,alternate):
+            record.pop("PARENT_PART")
+        self.send("syncbom","only-id",valid,parent,child,alternate)
+        self.assertEqual(self.result("only-id")["applied"],4)
+        self.items("R31001")
+        out=self.retry(apply=True)
+        self.assertEqual((out["masters_applied"],out["errors"]),(1,0))
+        self.assertEqual(rows(self.db,"select bom from bom where item='R31001'"),[{"bom":"P"}])
+        self.assertNotIn("pending_master",reference(self.db,"bom",(PROJECT,"P"))["components"][0])
+        self.assertEqual(self.retry(apply=True)["masters_applied"],0)
+
+    def _old_max(self,job="100"):
+        self.items("P","A")
+        record=bom("P","A",job)
+        if not job:
+            record.pop("ID")
+        record["ITEMS"]+=[{**record["ITEMS"][0],"NUM":"1"}]
+        with (patch("erp_legacy_bom._combine",side_effect=lambda *args,**kw:_combine(*args,legacy_max=True)),
+              patch("erp_legacy_bom._business_digest",side_effect=lambda d,c:digest([d,c]))):
+            self.send("syncbom","old-max",record)
+        with self.db:
+            key=(PROJECT,"P")
+            meta=reference(self.db,OWNER_KIND,key)
+            meta.pop("sum_lines")
+            store_reference(self.db,OWNER_KIND,key,meta)
+            event_key=(*key,"JOB",job) if job else (*key,"CONTENT",meta["sha"])
+            event=reference(self.db,EVENT_KIND,event_key)
+            event.pop("sum_lines")
+            store_reference(self.db,EVENT_KIND,event_key,event)
+            self.assertEqual(reference(self.db,"bom",key)["components"][0]["quantity"],"2.5")
+        return record
+
+    def test_pre_upgrade_unnumbered_replay_never_overwrites_a_newer_snapshot(self):
+        record=self._old_max(None)
+        newer=bom("P","A","102")
+        newer["ITEMS"][0]["NUM"]="10"
+        self.send("syncbom","current",newer)
+        self.send("syncbom","old-copy",record)
+        self.assertEqual(self.result("old-copy")["rows"][0]["status"],"PENDING")
+        record["ITEMS"][1]["UPDATE_TIME"]="2026-12-25"
+        self.send("syncbom","timestamp-copy",record)
+        self.assertEqual(self.result("timestamp-copy")["rows"][0]["status"],"PENDING")
+        self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["components"][0]["quantity"],"10")
+
+    def test_old_unnumbered_event_is_found_by_max_digest_even_after_unnumbered_revision(self):
+        from erp import bom_record
+        record=self._old_max(None)
+        # Recreate the second unnumbered snapshot accepted before the upgrade.
+        key=(PROJECT,"P")
+        with self.db:
+            newer=reference(self.db,"bom",key)
+            newer.update(version="旧 ERP 接收修订 2",source_version=2)
+            newer["components"][0]["quantity"]="10"
+            bom_record(self.db,newer,ERP)
+            meta=reference(self.db,OWNER_KIND,key)
+            meta.update(sha=digest([newer["details"],newer["components"]]),native_version=2,
+                        native_digest=one(self.db,"select digest from erp_bom_snapshot")["digest"])
+            store_reference(self.db,OWNER_KIND,key,meta)
+        self.send("syncbom","old-copy",record)
+        self.assertEqual(self.result("old-copy")["rows"][0]["status"],"PENDING")
+        for line in record["ITEMS"]:
+            line["UPDATE_TIME"]="2026-12-25 12:34:56"
+        self.send("syncbom","timestamp-copy",record)
+        self.assertEqual(self.result("timestamp-copy")["rows"][0]["status"],"PENDING")
+        self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["components"][0]["quantity"],"10")
+
+    def test_old_numbered_event_rechecks_real_sum_not_just_max_on_replay(self):
+        record=self._old_max("101")
+        newer=bom("P","A","102")
+        newer["ITEMS"][0]["NUM"]="10"
+        self.send("syncbom","current",newer)
+        self.send("syncbom","old-copy",record)
+        self.assertEqual(self.result("old-copy")["rows"][0]["status"],"SKIPPED")
+        record["ITEMS"][1]["NUM"]="2"
+        self.send("syncbom","same-max-different-sum",record)
+        self.assertEqual(self.result("same-max-different-sum")["rows"][0]["status"],"ERROR")
+        record["ITEMS"].pop()
+        self.send("syncbom","new-sum-equals-old-max",record)
+        self.assertEqual(self.result("new-sum-equals-old-max")["rows"][0]["status"],"ERROR")
+        self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["components"][0]["quantity"],"10")
+
+    def test_historical_max_preview_and_repair_are_idempotent(self):
+        record=self._old_max()
+        self.assertEqual(repair_quantities(self.db,parent="P")["ready"],1)
+        self.assertEqual(repair_quantities(self.db,parent="other")["checked"],0)
+        with self.db:
+            original=self.result("old-max")
+            self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["components"][0]["quantity"],"2.5")
+        self.assertEqual(repair_quantities(self.db,apply=True)["applied"],1)
+        self.assertEqual(repair_quantities(self.db,apply=True)["ready"],0)
+        self.send("syncbom","new-copy",record)
+        self.assertEqual(self.result("new-copy")["rows"][0]["status"],"SKIPPED")
+        self.assertEqual(self.result("old-max"),original)
+        current=reference(self.db,"bom",(PROJECT,"P"))
+        self.assertEqual((current["components"][0]["quantity"],current["source_version"]),("3.5",2))
+        self.assert_no_dispatch()
+
+    def test_historical_repair_rolls_back_on_audit_failure_and_honors_new_snapshot(self):
+        self._old_max()
+        with patch("repair_bom_quantities.audit",side_effect=RuntimeError("failure")):
+            self.assertEqual(repair_quantities(self.db,apply=True)["errors"],1)
+        with self.db:
+            self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["source_version"],1)
+        self.send("syncbom","new-job",bom("P","A","150"))
+        self.assertEqual(repair_quantities(self.db,apply=True)["ready"],0)
+        self.assertEqual(reference(self.db,"bom",(PROJECT,"P"))["components"][0]["quantity"],"2.5")
 
     def test_lookup_pages_do_not_merge_or_reorder_messages(self):
         parents = [f"PN-{n:02d}" for n in range(11)]

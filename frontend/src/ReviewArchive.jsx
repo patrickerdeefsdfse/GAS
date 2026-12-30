@@ -1,3 +1,4 @@
+import {erpLabel} from './erpDisplay.js';
 import React,{useState} from 'react';
 import {api,associationUsage,decode,fmt,localMinute} from './domain';
 import {Btn,ErrorText,Table} from './ui';
@@ -51,7 +52,7 @@ function FrozenEvent({event}){
   const messages=[...new Set([s.note,...(s.rectification?.checklist||[])].filter(Boolean))];
   return <section aria-label="本次归档资料">
     <h3>{actions[event.action]} · {localMinute(event.captured_at)} · <ReviewActor record={event}/></h3>
-    <p>{[record.item,record.description,record.supplier,record.supplier_name,record.mpn,record.brand].filter(Boolean).join(' · ')}</p>
+    <p>{[record.item,record.description,record.supplier,record.supplier_name,erpLabel(record.mpn),erpLabel(record.brand)].filter(Boolean).join(' · ')}</p>
     {record.feedback&&<p>供应商反馈　{record.feedback}</p>}
     {record.weighing_photo&&<p>物料称重照片　<a href={'/api/tasks/'+record.id+'/weighing-photo?sha='+encodeURIComponent(record.weighing_photo.sha)}
       download>{record.weighing_photo.filename}</a></p>}

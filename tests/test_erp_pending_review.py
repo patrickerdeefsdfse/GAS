@@ -105,11 +105,29 @@ class PendingReviewTests(unittest.TestCase):
                     self.assertEqual(self.client.get(path,headers={"Test-Role":role}).status_code,403)
         response=self.client.get(self.base).json
         self.assertEqual(response["current"][0]["counts"],{"replaced":1,"item":1})
+        self.assertEqual((response["archived_count"],response["pending_count"]),(2,1))
         self.assertEqual(response["gaps"]["rows"],1)
         self.assertEqual(response["gaps"]["top"][0]["identifier"],"C")
         self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-05-31").status_code,400)
         self.assertEqual(self.client.get(self.base+"?from=2020-02-30").status_code,400)
         self.assertEqual(self.client.get(self.base+"?from=2020-01-01&to=2020-01-01").json["pending_count"],0)
+
+    def test_later_matching_source_clears_gap_without_changing_original_receipt(self):
+        from erp_record_details import store_reference
+        self.db.execute("insert into item values('P','part')")
+        self.db.execute("insert into supplier_master(code,name,address,source,synced_at) values('S','S','','ERP','')")
+        row=dict(ID="1",SUPPLIER="S",PART="P",MPN="MC",MPN_MODEL_ID="5",MPN_MODEL="ABC",SUPPLIER_STATUS="1")
+        self.message("syncpartsupplierrel","A",[row],"物料 P 尚未同步")
+        self.assertEqual(self.client.get(self.base).json["pending_count"],1)
+        ident={"item":"P","supplier":"S","mpn":"ABC","brand":"maker"}
+        self.db.execute("insert into relation values('P','S','ABC','maker',1,'')")
+        store_reference(self.db,"sources",tuple(ident.values()),{**ident,"details":{"manufacturer_code":"MC","model_id":"5","model_name":"ABC"}})
+        store_reference(self.db,erp_legacy_source.LEGACY_IDENTITIES,tuple(ident.values()),
+                        {**ident,"manufacturer_code":"MC","model_id":"5","model_name":"ABC","archive_id":2})
+        self.db.commit()
+        report=self.client.get(self.base+"?refresh=1").json
+        self.assertEqual((report["resolved_count"],report["pending_count"],report["gaps"]["total"]),(1,0,0))
+        self.assertEqual(json.loads(self.db.execute("select result from erp_legacy_message").fetchone()[0])["pending"],1)
 
     def test_first_gap_deduplicates_across_interfaces_and_keeps_model_identifiers(self):
         self.db.execute("insert into item values ('P','Parent'),('C','Child')")

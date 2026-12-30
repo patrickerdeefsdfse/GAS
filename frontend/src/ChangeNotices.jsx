@@ -1,3 +1,4 @@
+import {erpLabel} from './erpDisplay.js';
 import React,{useEffect,useId,useRef,useState} from 'react';
 import {useCatalog} from './Catalog';
 import {api,taskFlowNumber} from './domain';
@@ -91,7 +92,7 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
         {impact?.mes_warning&&<p className="gap-note" role="alert">{impact.mes_warning}</p>}
         {impact&&!impact.mes_warning&&!impact.sources?.length&&<p className="gap-note">暂无有效供货来源，请核实供货关系后刷新影响范围。</p>}
         {scope?<><p>{scope.items?.join('、')||'暂无关联料号'}</p>
-        <p>项目 / BOM　{(scope.projects||[]).map(p=>p.project+' / '+p.bom).join('、')||'暂无关联项目'}</p>
+        <p>项目 / BOM　{(scope.projects||[]).map(p=>erpLabel(p.project)+' / '+p.bom).join('、')||'暂无关联项目'}</p>
         <p>已有业务记录的客户　{scope.customers?.join('、')||'暂无记录，请在评估时核实'}</p>
         <Table rows={scope.sources||[]} cols={['item','supplier','brand','mpn']}/></>:impactError?<ErrorText error={impactError}/>:<p role="status">{evaluating?'正在读取影响范围…':'尚无影响评估记录。'}</p>}
         {current.assessment?.assessment_note&&<p>评估意见　{current.assessment.assessment_note}</p>}
@@ -108,7 +109,7 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
         {canEdit&&unsaved&&<p className="gap-note">请先保存评估修改，再下发重认证任务。</p>}
         {canEdit&&needsIssue&&<Btn disabled={blocked||!!scopeChanged||!!unsaved} onClick={()=>{
           if(current.source_mes_code&&!window.confirm('确认下发 MES PCN '+current.source_mes_code+' 的变更重认证任务？\n'+
-            impact.sources.map(s=>[s.item,s.supplier,s.brand,s.mpn].join(' / ')).join('\n')+
+            impact.sources.map(s=>[s.item,s.supplier,erpLabel(s.brand)||'—',erpLabel(s.mpn)||'—'].join(' / ')).join('\n')+
             '\n下发后供应商会收到待办，并可能收到邮件。'))return;
           save('issue',{id});
         }}>下发重认证任务</Btn>}

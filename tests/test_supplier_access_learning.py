@@ -40,9 +40,11 @@ class SupplierAccessLearningTest(DatabaseCase):
         captured=[]
         with closing(connect(self.database)) as db,db:
             db.execute("update supplier_master set name=? where code='QA-MAIL'",("Synthetic\r\nLine",))
-            for i in range(4):
+            contacts = [("彭迪凯","定制件、配套件、线路板、包装辅材"),("刘敏","半导体、线缆连接器、低压电器"),
+                        ("张勤","被动件、绝缘材料、化工辅料"),("皮丹","磁性件、结构件、机加件、导热材料")]
+            for i,(name,_) in enumerate(contacts):
                 db.execute("insert into company_contact_directory(name,email,phone) values(?,?,?)",
-                           ("Contact "+str(i),f"a{i}@example.invalid","555-0100"))
+                           (name,f"a{i}@example.invalid","555-0100"))
         options={"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid","ENV_IAM_PUBLIC_ORIGIN":"https://unused.invalid"}
         with patch.dict(os.environ,options),patch("supplier_access.SmtpSender",return_value=captured.append):
             sent=self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
@@ -51,16 +53,18 @@ class SupplierAccessLearningTest(DatabaseCase):
             self.assertNotRegex(n["subject"],r"[\r\n]")
             self.assertIn("Synthetic Line / QA-MAIL",n["subject"])
             self.assertTrue(n["subject"].startswith("【麦格米特绿色产品GPM管理平台】"))
-            for text in ("【新系统上线与邮箱切换说明】","首批供应商","逐步替代旧环保系统",
+            for text in ("自2027年1月1日起","原环保系统停止使用","正式切换","首次激活","待办任务",
                          "sender@example.invalid","报告到期提醒","白名单","原系统密码","24 小时",
                          "至少 12 位","请认准 megmeet.com","深圳麦格米特电气股份有限公司 · 环保合规团队"):
                 self.assertIn(text,n["body"])
             self.assertNotIn("unused.invalid",n["body"])
-            self.assertIn("Contact 2",n["body"])
-            self.assertNotIn("Contact 3",n["body"])
+            for i,(name,categories) in enumerate(contacts):
+                self.assertIn(f"{name}　a{i}@example.invalid　555-0100　负责{categories}",n["body"].splitlines())
+            self.assertNotIn(":7443",n["body"])
+            self.assertNotIn("首批供应商",n["body"])
             url=urlsplit(next(l for l in n["body"].splitlines() if "/#" in l))
-            self.assertEqual((url.netloc,url.path),("gpm.megmeet.com:7443","/"))
-            self.assertIn("https://gpm.megmeet.com:7443/", n["body"].splitlines())
+            self.assertEqual((url.netloc,url.path),("gpm.megmeet.com:7442","/"))
+            self.assertIn("https://gpm.megmeet.com:7442/", n["body"].splitlines())
             fields={k:v[0] for k,v in parse_qs(url.fragment).items()}
             self.assertNotIn("code",fields)
             code=re.search(r"验证码为 ([0-9]{6})",n["body"])[1]
@@ -74,6 +78,7 @@ class SupplierAccessLearningTest(DatabaseCase):
                 self.assertEqual((sent["expires_in"],sent["purpose"]),(600,"recover"))
             n=captured.pop()
             self.assertIn("密码重置链接",n["subject"])
+            self.assertNotIn("正式切换",n["body"])
             self.assertIn("https://gpm.megmeet.com:7443/#",n["body"])
             newer=parse_qs(urlsplit(next(l for l in n["body"].splitlines() if "/#" in l)).fragment)
             with patch("supplier_access.time.time",return_value=live+4211):

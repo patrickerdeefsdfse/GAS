@@ -71,6 +71,9 @@ Always use a NEW, empty PostgreSQL 18 database, isolated from production and out
   pg_restore --exit-on-error --no-privileges --no-owner --dbname="$TARGET_DB" database.dump
 Restore the attachments directory, including all original filenames and subdirectories.
 Set ownership of the restored working copy of attachments to envworkbench, not of this backup.
+If product-bom.sqlite is present, restore the verified file before starting the application.
+  install -d -o root -g envworkbench -m 750 /data/env-workbench/gpcm-reference
+  install -o root -g envworkbench -m 440 product-bom.sqlite /data/env-workbench/gpcm-reference/bom.sqlite
 Recover code, configuration, units and required credentials from the same snapshot.
 The runtime/ folder maps to the corresponding files in /etc/, with root-only access except
 for the envworkbench group where required. Do not start notification and ERP jobs in a drill.
@@ -98,6 +101,19 @@ PY
 attachment_options=(-a --checksum --exclude='*.pending' --exclude='.exports/')
 if [ -n "$previous_attachments" ]; then attachment_options+=(--link-dest="$previous_attachments"); fi
 rsync "${attachment_options[@]}" "$ENV_ATTACHMENT_DIR/" "$backup_dir/attachments/"
+# This immutable supplemental database is outside both PostgreSQL and uploads.
+# Share only a previous verified backup's copy, never a link to the live file.
+product_db=/data/env-workbench/gpcm-reference/bom.sqlite
+if [ -d "${product_db%/*}" ]; then
+    test -s "$product_db" && test ! -L "$product_db" || exit 1
+    previous_product="${previous_attachments%/*}/product-bom.sqlite"
+    if [ -n "$previous_attachments" ] && [ -f "$previous_product" ] && [ ! -L "$previous_product" ] &&
+            cmp -s "$product_db" "$previous_product"; then
+        ln "$previous_product" "$backup_dir/product-bom.sqlite"
+    else
+        install -m 600 "$product_db" "$backup_dir/product-bom.sqlite"
+    fi
+fi
 pg_restore --data-only --schema=public --table=evidence --table=material_file_version \
     --table=material_staged_pdf --table=rohs_claim_review --table=rohs_clause_review_config \
     --table=material_draft_form --file=- "$backup_dir/database.dump" |
@@ -143,7 +159,7 @@ save_runtime_file "${ENV_IAM_DIRECTORY_CONFIG_FILE:-/etc/env-workbench-secrets/i
 save_runtime_file "${ENV_COMPANY_MODEL_KEY_FILE:-/etc/env-workbench-secrets/company-gateway.key}" env-workbench-secrets/company-gateway.key
 save_runtime_file "${ENV_COMPANY_MODEL_GUIDE_FILE:-/etc/env-workbench-secrets/company-gateway-guide.json}" env-workbench-secrets/company-gateway-guide.json
 # Preserve the installed units and their overrides, including the report-vision setting.
-for unit in env-workbench.service env-workbench-{backup,notifications,mes-pcn,iam-directory,erp-retry,issuer,iqc,certification}.{service,timer}; do
+for unit in env-workbench.service env-workbench-{backup,notifications,mes-pcn,mes-vendor,iam-directory,erp-retry,issuer,iqc,certification}.{service,timer}; do
     unit_path="/etc/systemd/system/$unit"
     if [ -f "$unit_path" ]; then
         install -D -m 600 "$unit_path" "$backup_dir/systemd/$unit"
@@ -173,7 +189,7 @@ pg_restore --exit-on-error --file=/dev/null "$backup_dir/database.dump"
 (
     cd "$backup_dir"
     sha256sum database.dump RESTORE.txt application.env session.key nginx.conf source.tar.gz requirements.lock.txt originals-check.json > SHA256SUMS
-    for optional in mes-pcn-sql-id iam-client-secret iam-ca.pem erp-token.json erp-v2-token.json nginx-tuning.conf postgresql-tuning.conf; do
+    for optional in product-bom.sqlite mes-pcn-sql-id iam-client-secret iam-ca.pem erp-token.json erp-v2-token.json nginx-tuning.conf postgresql-tuning.conf; do
         if [ -f "$optional" ]; then
             sha256sum "$optional" >> SHA256SUMS
         fi

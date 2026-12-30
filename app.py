@@ -184,7 +184,7 @@ def app_for(path, ticket=None):
             return  # v2 validates its own service token, independent of browser sessions and v1 mode.
         if request.endpoint in ("legacy_sync", "erp_get_token"):
             if erp_auth != "direct":
-                return jsonify(error="旧 ERP 直连接入尚未启用"),404
+                return jsonify(error="ERP 直连接入尚未启用"),404
             if "Origin" in request.headers or "Sec-Fetch-Site" in request.headers:
                 return jsonify(error="ERP 接口仅接受服务端调用", request_id=request_id()),403
             if request.endpoint=="erp_get_token":
@@ -219,7 +219,8 @@ def app_for(path, ticket=None):
             require(isinstance(request.get_json(silent=erp_direct), dict), "请求内容须为对象")
         g.db=connect(path)
         writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "automatic_issuer_check", "import_components", "stage_material_pdf", "rd_import",
-            "upload_weighing_photo", "report_job", "renew_employee_download", "merge_supplier_page")
+            "upload_weighing_photo", "report_job", "renew_employee_download", "merge_supplier_page",
+            "mineral_product_start")
                     or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
         if request.endpoint=="certification_batch" and request.view_args.get("mode")=="preview":
             writable=False
@@ -527,6 +528,12 @@ def app_for(path, ticket=None):
     def read_catalog(kind):
         if not employee() or g.erp_scope:
             return jsonify(error="仅员工可查看 ERP 目录"),403
+        if kind in ("item-clues","item-clues.xlsx"):
+            from item_clues import item_clues, reference_sheet
+            if kind=="item-clues":
+                return jsonify(item_clues(g.db,request.args))
+            return send_file(io.BytesIO(reference_sheet(g.db,request.args)),as_attachment=True,
+                             download_name="BOM-待核对.xlsx")
         if kind=="active-supplier-codes" and g.user["role"]=="reviewer":
             from erp_catalog import active_supplier_codes
             return jsonify(active_supplier_codes(g.db,request.args))
@@ -717,8 +724,10 @@ def app_for(path, ticket=None):
     def role_admin():
         return employee() and g.user["role"]=="reviewer" and not g.user["supplier"]
 
+    from mail_ledger import register as register_mail_ledger
+    register_mail_ledger(app,role_admin)
     from operations import register as register_operations
-    register_operations(app,employee)
+    register_operations(app,employee,role_admin)
     from employee_downloads import file_set, register as register_employee_downloads
     register_employee_downloads(app,employee)
     from weighing_photo import register as register_weighing_photo
@@ -1496,7 +1505,7 @@ def app_for(path, ticket=None):
         from erp_legacy import ACTIONS, MAX_REQUEST_BYTES, payload_from, receipt, receive, wrapper
         kind=verb.lower()
         if kind not in ACTIONS and kind not in ("getsyncresult","returnflow"):
-            return jsonify(wrapper(None,404,"未支持的旧接口")),404
+            return jsonify(wrapper(None,404,"未支持的接口")),404
         try:
             if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
                 return jsonify(wrapper(None,413,"报文超过服务上传大小")),413
@@ -1520,7 +1529,7 @@ def app_for(path, ticket=None):
     @app.get("/api/erp-console/legacy")
     def erp_legacy_console():
         if not employee():
-            return jsonify(error="仅公司员工可查看 ERP 旧接口收件箱"),403
+            return jsonify(error="仅公司员工可查看 ERP 接口收件箱"),403
         from erp_legacy import console
         result=console(g.db,request.args)
         if result is None:
@@ -1588,7 +1597,14 @@ def app_for(path, ticket=None):
     @app.get("/api/bom/sources")
     def read_bom_sources():
         internal()
-        result = bom_sources(g.db,string(request.args,"project"),string(request.args,"bom"))
+        project,code=string(request.args,"project"),string(request.args,"bom")
+        if employee() and not g.erp_scope:
+            from product_bom import PRODUCT, product_detail
+            if project==PRODUCT:
+                result=product_detail(g.db,code)
+                if result:
+                    return jsonify(result)
+        result = bom_sources(g.db,project,code)
         if employee():
             from erp_reference import reference_record
             reference = reference_record(g.db,"bom",request.args)
@@ -1614,6 +1630,9 @@ def app_for(path, ticket=None):
             else:
                 code=string(request.args,"item")
                 item=one(g.db,"select code,description from item where code=?",code)
+                if not item and "supplier" not in request.args:
+                    from product_bom import supplement
+                    item=supplement(g.db,code,scope)
                 if not item:
                     return jsonify(error="料号不存在"),404
                 require(scope=="all" or code.startswith("QA-")== (scope=="demo"),"此料号不在当前数据范围内。")

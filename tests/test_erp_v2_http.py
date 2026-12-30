@@ -96,6 +96,27 @@ class ErpV2HttpTest(DatabaseCase):
                 self.assertEqual(source["workflow_state"],"AWAITING_RECEIPT")
                 self.assertEqual(source["certification_state"],"NEEDS_REVIEW")
 
+    def test_new_purchase_line_on_existing_material_opens_only_one_task(self):
+        source=dict(item="QA-V2-I",supplier="QA-V2-S",mpn="M",brand="B")
+        def push(resource,batch,record):
+            result=self.envelope(self.machine.post(BASE+"/"+resource,headers=self.headers,
+                json=dict(batch_id=batch,records=[record])))
+            return result["rows"][0]
+        self.assertEqual(push("items","i",dict(item=source["item"],description="旧物料"))["status"],"APPLIED")
+        self.assertEqual(push("suppliers","s",dict(code=source["supplier"],name="合成",active=True))["status"],"APPLIED")
+        self.assertEqual(push("supply-sources","r",dict(source,active=True))["status"],"APPLIED")
+        order=dict(source,event_id="QA-E",order_no="QA-ORDER",line="1")
+        self.envelope(self.machine.post(BASE+"/orders",json=dict(batch_id="o",records=[order])),401)
+        first=push("orders","o",order)
+        self.assertEqual(first["status"],"OPEN",first)
+        self.assertEqual(push("orders","o",order),first)
+        self.assertEqual(push("orders","duplicate",order),first)
+        self.assertEqual(push("orders","next",dict(order,event_id="QA-E2",line="2"))["task"],first["task"])
+        receipt=self.envelope(self.machine.get(BASE+"/receipts",headers=self.headers,
+                               query_string=dict(resource="orders",batch_id="o")))
+        self.assertEqual(receipt["rows"],[first])
+        self.assertEqual(push("orders","missing",dict(order,event_id="QA-E3",line=""))["status"],"ERROR")
+
     def test_partial_batch_conflict_missing_and_recovery(self):
         batch={"batch_id":"00012/12","records":[{"item":"QA-V2-011","description":"合成"},{"item":"QA-V2-012"}]}
         r=self.machine.post(ITEM,json=batch,headers=self.headers)

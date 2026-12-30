@@ -1,3 +1,4 @@
+import {tableValue} from './erpDisplay.js';
 import React,{useContext,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {api,fmt,tableDateValue} from './domain';
 import {SupplierLanguage,supplierText} from './SupplierLanguage';
@@ -32,7 +33,7 @@ export function useNamedRows(rows,enabled,identity) {
 }
 
 export function searchText(row,key,english) {
-  const raw=row[key], formatted=fmt(raw);
+  const raw=tableValue(key,row[key]), formatted=fmt(raw);
   const label=String(tableDateValue(key,formatted));
   const values=[formatted,label];
   if(key==='flow_id'&&row.id!=null&&row.id!==raw)values.push(row.id);

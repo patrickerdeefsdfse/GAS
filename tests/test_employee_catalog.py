@@ -138,8 +138,8 @@ class EmployeeCatalogTest(DatabaseCase):
         def get(term,client=self.client,**filters):
             return client.get(endpoint,query_string=dict(directory="management",target_q=term,**filters))
         result=get(" alpha%_ ",page=2).json
-        self.assertEqual(result["total"],23)
-        self.assertEqual([r["supplier"] for r in result["rows"]],["051020","051021","051022"])
+        self.assertEqual(result["total"],25)
+        self.assertEqual([r["supplier"] for r in result["rows"]],["051020","051021","051022","311111","911111"])
         self.assertTrue(result["more_supplier_choices"])
         self.assertEqual(len(result["supplier_choices"]),10)
         self.assertEqual(get("05102",q="021@example").json["total"],1)
@@ -149,7 +149,9 @@ class EmployeeCatalogTest(DatabaseCase):
         missing=get("未登记").json
         self.assertEqual(missing["total"],0)
         self.assertEqual(missing["supplier_choices"],[dict(code="051023",name="示例Alpha%_厂未登记")])
-        for term in ("停用厂","示例联系人","间采","费用","王小明","alpha%ZZ"):
+        for term,code in (("停用厂","OLD"),("间采","311111"),("费用","911111"),("王小明","001111")):
+            self.assertEqual([r["code"] for r in get(term).json["supplier_choices"]],[code])
+        for term in ("示例联系人","alpha%ZZ"):
             self.assertEqual(get(term).json["supplier_choices"],[])
         self.assertEqual(get("示例",scope="demo").json["supplier_choices"],[])
         self.assertEqual(get("示例",scope="demo").json["total"],0)

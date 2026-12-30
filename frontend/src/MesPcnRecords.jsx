@@ -16,7 +16,7 @@ function statusOptions(counts=[],selected) {
   const values=new Map(counts.map(({status,count})=>[status||missingStatus,count]));
   // Preserve the selection when another filter removes every matching row.
   if(selected&&selected!==openOnly&&!values.has(selected))values.set(selected,0);
-  return [['','全部状态'],[openOnly,'未终止记录'],...[...values].map(([key,n])=>
+  return [['','全部状态'],[openOnly,'未终止（排除历史单）'],...[...values].map(([key,n])=>
     [key,(key===missingStatus?'未提供状态':key)+'（'+n+' 条）'])];
 }
 
@@ -28,7 +28,7 @@ function mesRow(record) {
     erp_status:record.in_erp_item?'已同步':'待同步',bom_status:record.project_count+' / '+record.bom_count,
     supply_status:matches.map(s=>s.code+(s.supplies_item?'（有效供货）':'（仅档案匹配）')).join('、')||'暂无匹配',
     internal_status:record.internal_id?record.internal_id+' · '+record.internal_state:
-      record.trigger_status==='READY'?'待转入':'未转入'};
+      record.trigger_status==='EXCLUDED'?'不纳入评估':record.trigger_status==='READY'?'待转入':'未转入'};
 }
 
 function PcnDetail({record,onClose,onShowItems,onOpenInternal,canEdit}) {
@@ -62,10 +62,11 @@ function PcnDetail({record,onClose,onShowItems,onOpenInternal,canEdit}) {
     </div>
     {record.is_closed?<p className="hint">该 MES 记录仅供查阅，不能转入内部评估。</p>
       :record.internal_id?<Btn onClick={()=>onOpenInternal(record.internal_id)}>查看 {record.internal_id} · {record.internal_state}</Btn>
+      :record.out_of_scope?null
       :!record.in_erp_item?<p className="gap-note">该料号尚未由 ERP 同步入库，待 ERP 推入后即可转入评估。</p>
       :!matches.length?<p className="gap-note">请先核实该料号与厂商的有效供货关系，再转入评估。</p>
       :canEdit&&!editing?<Btn onClick={()=>setEditing(true)}>转入内部 PCN 评估</Btn>:null}
-    {editing&&!record.is_closed&&<form className="admin-form" onSubmit={convert}>
+    {editing&&!record.is_closed&&!record.out_of_scope&&<form className="admin-form" onSubmit={convert}>
       <p className="hint">仅建立内部评估单。核对变更和供货来源后，须另行确认下发重认证。</p>
       <div className="grid">
         <Field required label="变更类型" value={kind} options={['','人员变更','设备变更','原材料变更','工艺变更','其他变更']} onChange={setKind}/>
@@ -127,7 +128,7 @@ export default function MesPcnRecords({onOpenInternal,internalVersion=0,onSynced
   const filters=[['影响描述关键词',environmental,setEnv,'包含“环保”','不含“环保”'],['ERP 料号',erp,setErp,'已同步','待同步'],
     ['内部评估',linked,setLinked,'已转入','未转入']];
   return <Panel title="MES 供应商变更记录">
-    <p className="hint">2026 年 12 月 1 日前进入审批的历史单，以及缺少流程状态或进入审批时间的记录，均不自动转入评估。员工确认下发后供应商才会收到重认证任务。</p>
+    <p className="hint">2026 年 12 月 1 日前进入审批的历史单仅供查阅，不纳入环保评估。缺少状态或进入审批时间时不自动转入。员工确认下发后供应商才会收到重认证任务。</p>
     <div className="toolbar">
       <Field label="查询 MES 变更" type="search" placeholder="PCN 编码、物料编码、供应商或厂家型号"
         value={query} maxLength={256} onChange={value=>{setQuery(value);setPage(1);}}/>

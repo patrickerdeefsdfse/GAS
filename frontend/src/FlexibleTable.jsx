@@ -24,7 +24,7 @@ function attach(table,storageKey,english){
     base=null;
   }
   function apply(){
-    if(!keys.some(k=>Object.hasOwn(widths,k))){if(base)reset();return}
+    if(!keys.some(k=>Object.prototype.hasOwnProperty.call(widths,k))){if(base)reset();return}
     if(!base){
       if(!table.clientWidth||getComputedStyle(table).display!=='table')return;
       base=heads.map(h=>h.getBoundingClientRect().width);
@@ -130,7 +130,7 @@ function attach(table,storageKey,english){
   const observer=new ResizeObserver(()=>{
     const visible=table.clientWidth>0&&getComputedStyle(table).display==='table';
     if(!visible&&base)reset();
-    if(visible&&!base&&keys.some(k=>Object.hasOwn(widths,k)))apply();
+    if(visible&&!base&&keys.some(k=>Object.prototype.hasOwnProperty.call(widths,k)))apply();
     if(visible&&hidden)heads.forEach((h,i)=>handles[i]?.setAttribute('aria-valuenow',String(h.offsetWidth)));
     hidden=!visible;
   });

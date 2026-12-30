@@ -1,0 +1,12 @@
+.mail-filters{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px}
+.mail-filters label{min-width:0;max-width:100%}
+.mail-filters label:first-child{flex:1 1 325px}
+.mail-filters :is(input,select){width:100%}
+.mail-detail{overflow-wrap:anywhere}
+.mail-detail dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 15px}
+.mail-detail dt{color:var(--muted)}
+.mail-detail dd{margin:0}
+.mail-detail details{padding:8px 0;border-top:1px solid var(--line)}
+.mail-detail summary{cursor:pointer}
+.mail-body{white-space:pre-wrap;line-height:1.7;background:var(--wash);padding:12px;border-radius:6px}
+@media(max-width:600px){.mail-filters label{flex:1 1 145px}}

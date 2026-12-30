@@ -30,9 +30,15 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   try{
     const page=await browser.newPage({viewport:{width:1440,height:900}});
     page.setDefaultTimeout(5000);
-    const errors=[],lists=[],relations=[],boms=[],members=[],exports=[],downloads=[];
+    const errors=[],lists=[],relations=[],boms=[],members=[],exports=[],downloads=[],clues=[];
     const code='R009+15',supplier='005001',supplier_name='示例电子有限公司',brand='TestBrand',mpn='MPN-718';
     const project='示例工程 A & B',bom='BOM-42/1',component='COMPONENT-001';
+    const pending='R07051077',part='R07030867',model='MCI100WT-4.2-HL-N',mixed='R12345678';
+    const board='R-TEST-BOARD',smd='R-TEST-SMD',historyPart='R-TEST-HISTORY',supplement='R-TEST-NOMASTER';
+    const sheet='/api/catalog/item-clues.xlsx?item='+pending+'&scope=all&ref=fixture';
+    const parts=[{code:part,description:'成品 '+model,bom_count:0},{code:board,description:'制成板 '+model,bom_count:1},
+      {code:smd,description:'SMD 组件 '+model,bom_count:0},{code:historyPart,description:'原有物料',bom_count:1},
+      {code:supplement,description:'产品',bom_count:1,supplemental:true}].map(row=>({...row,relation_count:0}));
     const attachments=[
       {name:'环保明细 + 1.xlsx',type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',body:Buffer.from('PK\x03\x04QA spreadsheet')},
       {name:'测试报告 A.pdf',type:'application/pdf',body:Buffer.from('%PDF-1.4\nQA report\n%%EOF')}
@@ -41,7 +47,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       url:'/api/employee-downloads/'+'a'.repeat(32)+'/'+i+'/'+encodeURIComponent(name)}));
     // Chromium can fetch <a download> attachments outside Playwright's page routes.
     server.on('request',(req,res)=>{
-      const file=attachments[manifest.findIndex(f=>f.url===req.url)];
+      const file=req.url===sheet?{...attachments[0],name:'待核对参考清单.xlsx'}:attachments[manifest.findIndex(f=>f.url===req.url)];
       if(!file)return res.writeHead(404).end();
       res.writeHead(200,{'Content-Type':file.type,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.name)});
       res.end(file.body);
@@ -97,9 +103,10 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         downloads.push(params);
         return send({files:params.bom||params.supplier?manifest:manifest.slice(0,1),warnings:1});
       }
-      if(manifest.some(file=>file.url===p))return route.continue();
+      if(manifest.some(file=>file.url===p)||p==='/api/catalog/item-clues.xlsx')return route.continue();
       if(p==='/api/erp-console/pending-review')return send({
         ...params,as_of:'2026-12-21T00:00:00Z',batch_count:2,pending_count:12,snapshot:'frozen',
+        archived_count:15,resolved_count:2,replaced_count:1,
         current:[{kind:'SyncFlow',counts:{supply:12}}],recorded:{item:12},
         categories:[{key:'supply',label:'缺精确供货关系',help:'请核对型号'}],
         gaps:{total:1,rows:12,counts:{supply:1},top:[{status:'缺精确供货关系',identifier:'TEST-001',
@@ -111,28 +118,59 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       }
       if(p==='/api/catalog/items'){
         lists.push(params);
-        if(params.scope==='demo')return result([{code:'QA-SAMPLE',description:'演示件',relation_count:0,bom_count:0}]);
+        if(params.scope==='demo')return result(params.q?[]:[{code:'QA-SAMPLE',description:'演示件',relation_count:0,bom_count:0}]);
+        if(parts.some(row=>row.code===params.q))return result(parts.filter(row=>row.code===params.q));
+        if(params.q===mixed)return result([{...item,description:'适用于 '+mixed}]);
         if(params.q==='MULTI'){
           const makers=Array.from({length:12},(_,i)=>({manufacturer_code:i<10?'X':'Y',
             manufacturer_name:i<10?'甲厂':'乙厂',brand:'同品牌',model_name:'PART-'+String(i).padStart(2,'0'),active:true}));
+          makers.push({...makers[0],model_name:'',model_code:'162133',model_id:'162133'});
+          makers.push({...makers[0],model_name:'',model_code:'00688',model_id:'226560'});
           return result([{...item,code:'MULTI',makers,maker_count:makers.length}]);
         }
         const match=params.lookup==='relation'?supplier_name:params.lookup==='bom'?bom:code;
         return result(!params.q||match.includes(params.q)?[item]:[]);
       }
+      if(p==='/api/catalog/item-clues'){
+        clues.push(params);
+        const base={item:params.item,has_master:true,has_parent_bom:true,has_environment:true,candidates:[],pending_boms:[]};
+        if([pending,mixed].includes(params.item)&&params.scope!=='demo')return send({...base,has_master:false,has_parent_bom:false,has_environment:false,
+          pending_boms:[{source:'ERP',parent_id:'P-01',bom:params.item,version:'JOB-2',received_at:'2026-12-24T00:01:00Z',
+            message_id:'TEST-PENDING',reason:'主档尚未同步',sheet_url:params.scope==='all'&&params.item===pending?sheet:undefined,
+            components:[{line_id:'11',item:board,description:parts[1].description,quantity:'0.00125',unit:'pcs',has_master:true},
+              {line_id:'12',item:'TEST-MISSING',description:'缺主档子件',quantity:'2',unit:'pcs',has_master:false}]}]});
+        if(params.item===part){
+          if(clues.filter(x=>x.item===part).length===1)return route.fulfill({status:503,json:{error:'暂未取得核对资料'}});
+          return send({...base,has_parent_bom:false,has_environment:false,model,candidates:[{...parts[1],bom_count:7},parts[2]]});
+        }
+        if(params.item===board)return send({...base,has_environment:false});
+        if(params.item===smd)return send({...base,has_parent_bom:false});
+        if([historyPart,supplement].includes(params.item))return send({...base,has_master:params.item!==supplement,
+          notices:['替代料不计入用量。'],pending_boms:[{source:'ERP',bom:params.item,reason:'早期回执'}]});
+        const known=[code,'MULTI'].includes(params.item);
+        return send({...base,has_master:known,has_parent_bom:known,has_environment:known});
+      }
       if(p==='/api/catalog/relations'){
         relations.push(params);
+        if(parts.some(row=>row.code===params.item))return result([]);
         if(params.columns)return route.fulfill({status:503,json:{error:'供货筛选失败'}});
-        return result([mpn,'MPN-719'].map((model,index)=>({item:code,supplier,supplier_name,brand,mpn:model,active:1,exempt:'',
+        return result([mpn,'MPN-719'].map((model,index)=>({item:code,supplier,supplier_name,brand:'旧 ERP 厂家编码 · '+brand,
+          mpn:model+' · 旧 ERP 型号 ID · 10226650',active:1,exempt:'',
           ...(index?{task_status:'OPEN',account_hold:1,task_id:603}:{task_status:'REVIEW',flow_no:'PN-202612220001',task_id:517})})));
       }
       if(p==='/api/catalog/boms'){
         boms.push(params);
+        if((params.linked_item||params.q)===board)return result([{project,bom:'BOM-BOARD',is_parent:1}]);
+        if([historyPart,supplement].includes(params.linked_item||params.q))return result([
+          {project:'产品 BOM',bom:params.linked_item||params.q,is_parent:1,supplemental:true}]);
+        if([pending,part,smd,mixed,'UNKNOWN-ITEM','unknown name'].includes(params.linked_item||params.q))return result([]);
         if(params.columns)return route.fulfill({status:503,json:{error:'BOM 筛选失败'}});
         return result([{project,bom,is_parent:0}]);
       }
       if(p==='/api/bom/sources'){
         members.push(params);
+        if(params.project==='产品 BOM')return send({items:[{item:'TEST-HISTORY-1',description:'子件 1',options:[]}],
+          erp:{components:[{item:'TEST-HISTORY-1',quantity:'4.6',unit:'pcs',replacement_list:['ALT-1','ALT-2']}]}});
         return send({items:[{item:component,description:'子件',supplier,options:[{supplier}]}]});
       }
       errors.push(p);
@@ -167,11 +205,12 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     };
     await exportSingle();
     assert.deepEqual(downloads[0],{item:code,scope:'formal',export:'dossier',download:'files'});
-    assert.deepEqual([relations,boms,members],[[],[],[]]);
+    assert.deepEqual([relations,boms,members,clues],[[],[],[],[]]);
     const toggle=page.getByRole('button',{name:code});
     assert.equal(await toggle.getAttribute('aria-expanded'),'false');
     await toggle.click();
     for(const value of [supplier,supplier_name,brand,mpn,'MPN-719',project,bom])await cell(value).waitFor();
+    assert.doesNotMatch(await page.locator('.erp-item-detail').innerText(),/旧\s*ERP|10226650/);
     assert.equal(await toggle.getAttribute('aria-expanded'),'true');
     assert.equal(await toggle.evaluate(el=>el.closest('tr').nextElementSibling.querySelectorAll('table').length),3);
     assert.equal(relations[0].profile,'1');
@@ -192,6 +231,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await cell('M-01').waitFor();
     assert.deepEqual(relations.map(r=>[r.item,r.scope]),[[code,'formal']]);
     assert.deepEqual(boms.map(b=>[b.linked_item,b.scope]),[[code,'formal']]);
+    assert.deepEqual(clues,[{item:code,scope:'formal'}]);
     assert.deepEqual(members,[]);
     for(const [index,error,found] of [[0,'供货筛选失败',mpn],[1,'BOM 筛选失败',bom]]){
       const detail=page.locator('.erp-item-detail');
@@ -228,6 +268,20 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     }
     // Each expanded list is read once, filtered once, then restored once.
     assert.deepEqual([relations.length,boms.length,members.length],[3,3,1]);
+    assert.equal(clues.length,1);
+    await lookup.selectOption('item');
+    await search.fill(pending);
+    const preview=page.getByRole('region',{name:'ERP 待核对 BOM'});
+    await preview.getByText('主档尚未同步').waitFor();
+    assert.deepEqual(clues.at(-1),{item:pending,scope:'formal'});
+    assert.equal(await preview.getByRole('link',{name:'下载参考清单'}).count(),0);
+    await scope.selectOption('demo');
+    await cell('QA-SAMPLE').waitFor();
+    await search.fill(pending);
+    await page.getByText(/没有匹配的物料或待核对 BOM/).waitFor();
+    assert.deepEqual(clues.at(-1),{item:pending,scope:'demo'});
+    assert.equal(await preview.count(),0);
+    await scope.selectOption('formal');
     await page.getByText('待匹配复核',{exact:true}).click();
     await page.getByRole('button',{name:'核对当前主档'}).click();
     await page.getByText('需补齐或核实 1 项，涉及 12 行').waitFor();
@@ -240,9 +294,10 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       assert.match((await downloaded).suggestedFilename(),/\.csv$/);
     }
     assert.deepEqual(exports.map(x=>[x.view,x.snapshot]),[['gaps','frozen'],['details','frozen']]);
-    await tabs.getByRole('button',{name:'旧接口收件箱'}).click();
+    await tabs.getByRole('button',{name:'接口收件箱'}).click();
     const openReceipt=mid=>page.getByRole('row').filter({has:page.getByText(mid,{exact:true})}).getByRole('button',{name:'查看逐行回执'}).click();
     await openReceipt('AUTO');
+    await page.getByText(/SyncFlow 中的供应商是分销商/).waitFor();
     await page.getByText(/每 5 分钟复核本批待处理的自动申请/).waitFor();
     for(const text of ['待补资料','请先同步分销商主档','资料已齐，待自动复核','仅人工核对','已自动补发','已复用或跳过'])
       await cell(text).waitFor();
@@ -263,7 +318,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.getByRole('button',{name:'查看流程',exact:true}).click();
     assert.equal(await page.evaluate(()=>window.taskOpened),603);
     await openReceipt('SUPPLY');
-    await page.getByText(/系统每 5 分钟复核最新批次中待处理的供货关系/).waitFor();
+    await page.getByText(/系统每 5 分钟复核最新批次，资料齐全且来源唯一时自动补齐/).waitFor();
     await openReceipt('OLD');
     await page.getByText(/本批不参与定时复核/).waitFor();
     await cell('历史回执').waitFor();
@@ -311,7 +366,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const secondMaker=await toggles.last().evaluate(el=>el.closest('tr').innerText);
     assert.match(firstMaker,/甲厂/);
     assert.match(firstMaker,/PART-00[\s\S]+PART-09/);
-    assert.doesNotMatch(firstMaker,/乙厂|PART-10/);
+    assert.doesNotMatch(firstMaker,/乙厂|PART-10|162133|226560/);
+    assert.match(firstMaker,/00688/);
     assert.match(secondMaker,/乙厂/);
     assert.match(secondMaker,/PART-10[\s\S]+PART-11/);
     assert.doesNotMatch(secondMaker,/甲厂|PART-09/);
@@ -319,6 +375,101 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.locator('.erp-item-detail').getByText('供货关系 · MULTI').waitFor();
     assert.equal(await toggles.first().getAttribute('aria-expanded'),'false');
     assert.equal(await toggles.last().getAttribute('aria-expanded'),'true');
+
+    // An unconfirmed receipt is read-only and separate from real BOM actions.
+    const productSearch=page.getByRole('searchbox',{name:'料号、品名、BOM 编号或项目'});
+    await page.evaluate(()=>window.pickedBom=null);
+    await productSearch.fill(pending);
+    await page.getByText(pending+' · 待补物料主档').waitFor();
+    await preview.getByText(/TEST-PENDING/).waitFor();
+    assert.equal(await page.getByText(/当前范围内没有匹配的物料/).count(),0);
+    assert.equal(await page.getByText(/缺母件 BOM|待补环保资料/).count(),0);
+    assert.equal(await exportAll.count(),0);
+    assert.equal(await page.getByRole('button',{name:'选择并查看'}).count(),0);
+    const [reference]=await Promise.all([page.waitForEvent('download'),preview.getByRole('link',{name:'下载参考清单'}).click()]);
+    assert.equal(reference.url(),origin+sheet);
+    assert.equal(reference.suggestedFilename(),'待核对参考清单.xlsx');
+    assert.deepEqual(await readFile(await reference.path()),attachments[0].body);
+    await preview.getByRole('button',{name:/查看子件/}).click();
+    await preview.getByText('0.00125').waitFor();
+    await preview.getByText('待补',{exact:true}).waitFor();
+    assert.equal(await preview.getByRole('button',{name:'TEST-MISSING'}).count(),0);
+    const childSearch=preview.getByRole('searchbox',{name:'搜索待核对子件'});
+    await childSearch.fill('待补');
+    await preview.getByText('0.00125').waitFor({state:'detached'});
+    await preview.getByText('TEST-MISSING').waitFor();
+    await childSearch.fill('');
+    await preview.getByRole('button',{name:board,exact:true}).click();
+    await page.getByText('供货关系 · '+board).waitFor();
+    assert.equal(await productSearch.inputValue(),board);
+    assert.equal(await preview.count(),0);
+    await page.getByRole('button',{name:'返回查询 '+pending}).click();
+    await preview.waitFor();
+
+    // Exact matches expose gaps and suggestions without expanding. Exports are
+    // always scoped to the original item, even when the extra check fails.
+    await productSearch.fill(part);
+    await page.getByRole('alert').filter({hasText:'暂未取得核对资料'}).waitFor();
+    await exportSingle();
+    assert.deepEqual(downloads.at(-1),{item:part,scope:'all',export:'dossier',download:'files'});
+    await page.getByRole('button',{name:'重新核对料号'}).click();
+    await page.getByText(part+' · 缺母件 BOM').waitFor();
+    await page.getByText(part+' · 待补环保资料').waitFor();
+    const candidates=page.getByRole('table',{name:'同型号候选物料'});
+    await candidates.getByText('7',{exact:true}).waitFor();
+    await candidates.getByText(parts[2].description,{exact:true}).waitFor();
+    assert.equal(await page.locator('.erp-item-toggle').filter({hasText:part}).getAttribute('aria-expanded'),'false');
+    assert.equal(await page.getByRole('button',{name:'选择并查看'}).count(),0);
+    await candidates.getByRole('button',{name:board,exact:true}).click();
+    await page.getByText('供货关系 · '+board).waitFor();
+    await page.getByText(/子件资料请按 BOM 分别核对/).waitFor();
+    await page.locator('.erp-item-detail').getByText('BOM-BOARD').waitFor();
+    assert.equal(await candidates.count(),0);
+    assert.equal(await page.getByText(/缺母件 BOM/).count(),0);
+    await page.setViewportSize({width:390,height:844});
+    await page.getByRole('button',{name:'返回查询 '+part}).click();
+    await page.getByText('供货关系 · '+part).waitFor();
+    assert.equal(await candidates.evaluate(table=>table.getBoundingClientRect().bottom<=table.closest('.erp-item-candidates').getBoundingClientRect().bottom),true);
+    await candidates.getByRole('button',{name:smd,exact:true}).click();
+    await page.getByText(smd+' · 缺母件 BOM').waitFor();
+    assert.equal(await page.getByText(/待补环保资料/).count(),0);
+    assert.equal(await page.evaluate(()=>window.pickedBom),null);
+    await productSearch.fill('UNKNOWN-ITEM');
+    await page.getByText(/没有匹配的物料或待核对 BOM/).waitFor();
+    assert.equal(await page.getByRole('button',{name:/返回查询/}).count(),0);
+    await productSearch.fill('unknown name');
+    await page.getByText('当前范围内没有匹配的物料。').waitFor();
+    assert.equal(clues.at(-1).item,'UNKNOWN-ITEM');
+    await productSearch.fill(mixed);
+    await page.getByText('适用于 '+mixed).waitFor();
+    await page.getByText(mixed+' · 待补物料主档').waitFor();
+    await page.getByRole('heading',{name:'其他匹配的物料'}).waitFor();
+    assert.equal(await preview.getByRole('button',{name:/导出/}).count(),0);
+    assert.equal(await exportAll.count(),1);
+    // Product BOMs are browsable and exportable even without an item master.
+    // An existing master keeps its read actions, but neither case enables BOM writes.
+    for(const item of [historyPart,supplement]){
+      await productSearch.fill(item);
+      await page.getByText('替代料不计入用量。').waitFor();
+      assert.equal(await page.getByText(/物料主档待补充|待补环保资料/).count(),0);
+      assert.equal(await page.getByText(/早期回执|GPCM|待核对 BOM|下载参考清单|缺母件 BOM/).count(),0);
+      await exportSingle();
+      assert.equal(downloads.at(-1).item,item);
+      await page.locator('.erp-item-toggle').filter({hasText:item}).click();
+      const detail=page.locator('.erp-item-detail');
+      await detail.getByRole('button',{name:item,exact:true}).click();
+      const panel=detail.getByRole('region',{name:'BOM 成员'});
+      for(const text of ['TEST-HISTORY-1','子件 1','ALT-1、ALT-2','4.6'])await panel.getByText(text,{exact:true}).waitFor();
+      assert.equal(await detail.getByRole('button',{name:'查看环保资料'}).count(),item===supplement?0:1);
+      assert.equal(await page.getByRole('button',{name:'选择并查看'}).count(),0);
+      await detail.getByRole('button',{name:'导出该 BOM 明细及报告'}).click();
+      await dialog.waitFor();await closeDialog();
+      assert.deepEqual(downloads.at(-1),{scope:'all',export:'dossier',download:'files',project:'产品 BOM',bom:item});
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      const products=page.locator('.admin-product-results');
+      await products.getByRole('button',{name:'查看子件'}).click();
+      await products.getByText('TEST-HISTORY-1',{exact:true}).waitFor();
+    }
     assert.deepEqual(errors,[]);
     console.log('ERP item, supply and BOM navigation passed');
   }finally{server.close();await browser.close();}

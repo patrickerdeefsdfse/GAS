@@ -38,7 +38,7 @@ class PageContent extends React.Component {
   render(){
     const en=this.props.language==='en';
     if(this.state.failed)return <div role="alert">
-      <p>{en?'The page could not be loaded. Check your connection and reload.':'页面加载失败，请检查网络后重新加载。'}</p>
+      <p>{en?'The page could not be displayed. Reload it or try the latest Edge or Chrome. If this continues, tell support your account, page and time.':'页面暂时无法显示。请重新加载，或用新版 Edge、Chrome 打开。若仍有问题，请将账号、页面名称和时间反馈给平台管理员。'}</p>
       <button type="button" onClick={()=>location.reload()}>{en?'Reload page':'重新加载页面'}</button></div>;
     return <Suspense fallback={<p role="status">{en?'Loading page…':'正在加载页面…'}</p>}>{this.props.children}</Suspense>;
   }

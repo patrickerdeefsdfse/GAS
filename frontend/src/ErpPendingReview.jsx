@@ -1,3 +1,4 @@
+import {receiptNote} from './erpDisplay.js';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,localMinute} from './domain';
 import {Btn,ErrorText,Field,Table} from './ui';
@@ -21,7 +22,7 @@ export default function ErpPendingReview(){
     const controller=new AbortController();active.current=controller;
     setBusy('review');setError(null);setResult(null);
     try{
-      const data=await api(endpoint+'?'+new URLSearchParams(range),undefined,controller.signal);
+      const data=await api(endpoint+'?'+new URLSearchParams({...range,refresh:'1'}),undefined,controller.signal);
       if(!controller.signal.aborted)setResult(data);
     }catch(e){if(!controller.signal.aborted)setError(e);}
     finally{if(active.current===controller){active.current=null;setBusy('');}}
@@ -48,10 +49,10 @@ export default function ErpPendingReview(){
   const categories=result?.categories||[];
   const gaps=result?.gaps;
   const lines=(result?.current||[]).flatMap(group=>categories.filter(c=>group.counts[c.key])
-    .map(c=>({kind:group.kind,status:c.label,count:group.counts[c.key],help:c.help})));
+    .map(c=>({kind:group.kind,status:c.label,count:group.counts[c.key],help:receiptNote(c.help)})));
   return <details className="panel">
     <summary>待匹配复核</summary>
-    <p>按接收日期查询旧接口待匹配报文，最多 31 天。点击「核对当前主档」只查询资料，不会下发认证。</p>
+    <p>按接收日期查询接口待匹配报文，最多 31 天。点击「核对当前主档」只查询资料，不会下发认证。</p>
     <form className="toolbar monitor-filters" onSubmit={check}>
       <Field label="接收日期从" type="date" value={range.from} max={range.to} onChange={v=>change('from',v)} required/>
       <Field label="至" type="date" value={range.to} min={range.from} max={dateInShanghai(0)} onChange={v=>change('to',v)} required/>
@@ -59,9 +60,10 @@ export default function ErpPendingReview(){
     </form>
     <ErrorText error={error}/>
     {result&&<>
-      <p role="status">复核时间 {localMinute(result.as_of)}，结果保留 5 分钟。区间内 {result.batch_count} 个批次，共 {result.pending_count} 行待匹配。</p>
-      {result.pending_count>0&&<>
-        {lines.some(row=>row.kind.toLowerCase()==='syncflow')&&<p className="hint">请到「旧接口收件箱 → 查看逐行回执」核对认证申请的自动复核进度。仅启用后收到的自动申请（TYPE=1）参与定时复核，历史积压和人工申请（TYPE=0）不自动补发。</p>}
+      <p role="status">复核时间 {localMinute(result.as_of)}。当前仍需核对 <strong>{result.pending_count} 行</strong>，其中 {gaps?.rows||0} 行缺少资料或对应关系。</p>
+      <p className="hint">原回执共 {result.archived_count} 行，后续已补齐 {result.resolved_count} 行，已被新报文替代 {result.replaced_count} 行。再次核对可刷新结果。</p>
+      {result.archived_count>0&&<>
+        {lines.some(row=>row.kind.toLowerCase()==='syncflow')&&<p className="hint">请到「接口收件箱 → 查看逐行回执」核对认证申请的自动复核进度。仅启用后收到的自动申请（TYPE=1）参与定时复核，历史积压和人工申请（TYPE=0）不自动补发。</p>}
         {gaps?.total>0&&<>
           <h3>需补齐或核实 {gaps.total} 项，涉及 {gaps.rows} 行</h3>
           <p>{categories.filter(c=>gaps.counts[c.key]).map(c=>c.label+' '+gaps.counts[c.key]+' 项').join(' · ')}</p>

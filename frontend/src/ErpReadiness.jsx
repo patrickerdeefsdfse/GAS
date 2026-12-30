@@ -20,13 +20,13 @@ export function ErpReadiness(){
   return <details className="panel">
     <summary>ERP 接收趋势与供应商办理情况</summary>
     <div className="toolbar"><button disabled={busy} onClick={check}>{busy?'正在核对…':'核对最近 7 天'}</button>
-      <a href={path+'.xlsx'} download>下载暂存、跨分销商复核及供应商清单</a></div>
+      <a href={path+'.xlsx'} download>下载暂存、跨分销商复核及启用供应商清单</a></div>
     <ErrorText error={error}/>
     {result&&<>
-      <p>正式供应商 {fmt(stats.total)} 家，已激活 {fmt(stats.active)} 家，待激活 {fmt(stats.inactive)} 家，无启用账号 {fmt(stats.missing)} 家。缺业务邮箱 {fmt(stats.no_contact)} 家，关闭推送 {fmt(stats.muted)} 家。</p>
+      <p>ERP 已启用的正式供应商 {fmt(stats.total)} 家，已激活 {fmt(stats.active)} 家，待激活 {fmt(stats.inactive)} 家，无启用账号 {fmt(stats.missing)} 家。缺业务邮箱 {fmt(stats.no_contact)} 家，关闭推送 {fmt(stats.muted)} 家。</p>
       <p>ERP 认证暂存 {fmt(stats.held)} 条，涉及 {fmt(stats.vendors)} 家供应商。同料号、品牌、型号对应多家分销商的在办申请共 {fmt(stats.shared)} 组，按分销商独立办理。</p>
       <Table rows={days} cols={Object.keys(cols)} columnLabels={cols} headerFilters={false}/>
-      <p className="hint">按北京时间统计旧接口各接收批次的报文行数，含重传。处理率为当前回执已处理行数占当天认证申请行数的比例，含复用和跳过。具体缺口见「待匹配复核」。</p>
+      <p className="hint">按北京时间统计接口各接收批次的报文行数，含重传。处理率为当前回执已处理行数占当天认证申请行数的比例，含复用和跳过。具体缺口见「待匹配复核」。</p>
     </>}
   </details>;
 }

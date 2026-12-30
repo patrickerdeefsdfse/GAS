@@ -38,7 +38,9 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const page=await browser.newPage(),errors=[],writes=[],ids=[];
     const pn='PN-202612180001',id=78493;
     const primary={flow_no:pn,id,item:'PART-A',kind:'首次认证',state:'REVIEW',supplier:'S1',supplier_name:'Example',due:'2026-12-21'};
-    const legacy={...primary,id:56841,item:'PART-B',flow_no:null};
+    primary.brand='旧 ERP 厂家编码 · 国巨';
+    primary.mpn='AC0603FR-0771K5L · 旧 ERP 型号 ID · 10226676';
+    const legacy={...primary,id:56841,item:'PART-B',flow_no:null,mpn:'旧 ERP 型号 ID · 162133'};
     const survey={...primary,id:30862,item:'',kind:'环保调查',survey_title:'环保样例',flow_no:null};
     let tasks;
     page.setDefaultTimeout(5000);
@@ -78,7 +80,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       await show('流程查询');
       for(const number of [pn,legacy.id,survey.id,'MAT-202612180004'])await cell(number).waitFor();
       const search=page.getByRole('searchbox');
-      for(const term of [pn.toLowerCase(),String(id)]){
+      assert.doesNotMatch(await page.locator('body').innerText(),/旧 ERP|10226676|162133/);
+      for(const term of [pn.toLowerCase(),String(id),'AC0603FR-0771K5L']){
         await search.fill(term);
         await cell(legacy.id).waitFor({state:'hidden'});
         await cell(pn).waitFor();
@@ -96,6 +99,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       for await(const chunk of await download.createReadStream())chunks.push(chunk);
       const csv=Buffer.concat(chunks).toString('utf8');
       assert.ok(csv.includes('"'+pn+'"')&&!csv.includes(String(legacy.id)));
+      assert.ok(csv.includes('"国巨"')&&csv.includes('"AC0603FR-0771K5L"'));
+      assert.doesNotMatch(csv,/旧 ERP|10226676/);
       await show('待办任务');
       await cell(pn).waitFor();
       const row=page.getByRole('row').filter({hasText:pn});
@@ -105,6 +110,9 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       }
       await row.getByRole('button',{name:employee?'查看资料':'签收',exact:true}).click();
       await page.locator('dl').getByText(pn,{exact:true}).waitFor();
+      const detail=await page.locator('body').innerText();
+      assert.match(detail,/AC0603FR-0771K5L/);
+      assert.doesNotMatch(detail,/旧 ERP|10226676/);
       if(!employee){
         await button('签收').click();
         await page.getByText('任务已签收。',{exact:true}).waitFor();

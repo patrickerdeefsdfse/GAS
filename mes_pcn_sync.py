@@ -16,7 +16,7 @@ from pathlib import Path
 from core import connect, one, require, rows
 from history import utc_now
 from mes_pcn_trigger import (APPROVAL_FIELDS, CLOSED_STATUSES, SHANGHAI, SUPPLIER_FIELDS, eligibility, is_closed,
-                             open_assessments, select_source, sources_for, workflow)
+                             historical_approval, open_assessments, select_source, sources_for, workflow)
 
 
 FROM_DATE = "2026-10-01"
@@ -304,16 +304,30 @@ def _detail_text(db, key):
 
 
 def _open_filter(db):
+    # Use the same Beijing-time parser as assessment creation, including UTC
+    # offsets and multiple aliases. Only send exclusions back to the page query.
     marks=",".join("?" for _ in CLOSED_STATUSES)
-    return (f"{_detail_text(db,'流程状态')} not in ({marks}) and "
-            f"{_detail_text(db,'结案状态')} in ('','未结案')")
+    sql=(f"{_detail_text(db,'流程状态')} not in ({marks}) and "
+         f"{_detail_text(db,'结案状态')} in ('','未结案')")
+    args=list(CLOSED_STATUSES)
+    old=[(r["code"],r["item"]) for r in db.execute(
+        "select code,item,details from mes_pcn_record m where is_current=1 and "+sql,tuple(args))
+        if historical_approval(workflow(json.loads(r["details"])))]
+    if old:
+        pairs=("select json_extract(value,'$[0]'),json_extract(value,'$[1]') from json_each(?)"
+               if isinstance(db,sqlite3.Connection) else
+               "select value->>0,value->>1 from jsonb_array_elements(cast(? as jsonb))")
+        sql+=" and (m.code,m.item) not in ("+pairs+")"
+        args.append(json.dumps(old,ensure_ascii=False))
+    return sql,args
 
 
 def pending_environmental(db):
+    eligible,args=_open_filter(db)
     return one(db,f"""select count(*) as n from mes_pcn_record m where m.is_current=1 and m.impact like ?
-                  and {_open_filter(db)}
+                  and {eligible}
                   and not exists (select 1 from mes_pcn_link l where l.code=m.code and l.item=m.item)""",
-               "%环保%",*CLOSED_STATUSES)["n"]
+               "%环保%",*args)["n"]
 
 
 def read_records(db, query="", page=1, page_size=30, code="", *, environmental="",erp="",linked="",flow_status="",open_only=""):
@@ -342,14 +356,15 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
         where += " and (" + " or ".join(f"lower({col}) like lower(?) escape '!'" for col in columns) + ")"
         args.extend(["%" + literal + "%"] * len(columns))
     state_field=_detail_text(db,"流程状态")
+    if open_only=="yes":
+        eligible,extra=_open_filter(db)
+        where+=" and "+eligible
+        args.extend(extra)
     statuses=rows(db,f"select {state_field} as status,count(*) as count"+joins+where+
                   " group by 1 order by 2 desc,1",*args)
     if flow_status:
         where+=f" and {state_field}=?"
         args.append("" if flow_status=="__missing__" else flow_status)
-    elif open_only=="yes":
-        where+=" and "+_open_filter(db)
-        args.extend(CLOSED_STATUSES)
     counts = one(db, "select count(*) as total,count(distinct m.code) as pcn_count" + joins + where, *args)
     page = min(page, max(1, (counts["total"] + page_size - 1) // page_size))
     records = rows(db, "select " + ",".join("m."+f for f in _FIELDS)
@@ -360,6 +375,7 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
         detail=json.loads(record["details"])
         record.update(workflow(detail))
         record["is_closed"]=is_closed(record)
+        record["out_of_scope"]=historical_approval(record)
         detail[_EVIDENCE]=bool(detail[_EVIDENCE])
         record["details"]=detail
     sources=sources_for(db,(r["item"] for r in records))
@@ -387,6 +403,8 @@ def read_records(db, query="", page=1, page_size=30, code="", *, environmental="
             record.update(trigger_status="CLOSED",trigger_note="MES 流程已结束、已删除或结案状态待核实，仅供查阅")
         elif record["internal_id"]:
             record.update(trigger_status="LINKED",trigger_note="已转入内部 PCN，"+record["internal_state"])
+        elif record["out_of_scope"]:
+            record.update(trigger_status="EXCLUDED",trigger_note="2026-12-01 前进入审批的历史单不纳入环保评估，仅供查阅")
         else:
             warning=eligibility(record,datetime.now(timezone.utc))
             if not warning:

@@ -18,7 +18,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
 `},bundle:true,write:false,outfile:'test.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
 
 const code='R+009/15',mid='MAT-202612210003';
-const health={check:{
+const health={mes_vendor:{queried:3500,failed:2,row_count:4056000,pending:149,added:21,disabled:7,resumed:5,
+  last_attempt:'2026-12-21T03:21:00+00:00',last_success:'2026-12-21T03:06:00+00:00'},check:{
   checked:'2026-12-21T03:00:00Z',stale:true,erp:18,alerts:[{text:'BOM 待核对',page:'ERP 联调'}],
   http:{requests:850,errors:0,slow:1,limited:0},ai:{n:21,errors:1},backup:'备份校验成功',
   services:[{label:'ERP 自动补齐',status:'成功',finished:'12-21 10:56'}],
@@ -87,6 +88,13 @@ const item={found:true,code,description:'示例零件',sources:2,incomplete:1,mi
     assert.equal(await tabs.getByRole('button').count(),5);
     assert.equal(await button('系统巡检').getAttribute('aria-pressed'),'true');
     await metrics(['1','18','850','0']);
+    await page.getByText('MES 分销商同步',{exact:true}).waitFor();
+    await page.getByText(/最近成功 .*11:06/).waitFor();
+    await page.getByText('已查询 3,500 家',{exact:true}).waitFor();
+    await page.getByText('读取 4,056,000 行',{exact:true}).waitFor();
+    await page.getByText('待复核 149 条',{exact:true}).waitFor();
+    await page.getByText('查询失败 2 家',{exact:true}).waitFor();
+    await page.getByText('新增 21 · 停用 7 · 恢复 5',{exact:true}).waitFor();
     await page.locator('.ops-alert button').click();
     assert.equal(await page.title(),'ERP 联调');
     await fits();
@@ -140,6 +148,15 @@ const item={found:true,code,description:'示例零件',sources:2,incomplete:1,mi
     await button('系统巡检').click();
     await page.locator('.ops-alert').waitFor();
     await fits();
+    health.mes_vendor={queried:0};
+    await button('刷新数据').click();
+    await page.getByText(/尚无同步记录/).waitFor();
+    await fits();
+    delete health.mes_vendor;
+    health.check.checked='2026-12-21T03:52:00Z';
+    await button('刷新数据').click();
+    await page.getByText(/巡检于 .*11:52/).waitFor();
+    assert.equal(await page.getByText('MES 分销商同步',{exact:true}).count(),0);
     assert.deepEqual(errors,[]);
     console.log('Operations dashboard passed all five sections, desktop and mobile');
   }finally{await browser.close();}

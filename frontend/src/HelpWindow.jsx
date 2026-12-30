@@ -31,7 +31,7 @@ function blocks(text) {
     const bullet=line.match(/^[-*]\s+(.+)$/);
     if(step||bullet){
       const type=step?'steps':'bullets', number=step?Number(step[1]):null;
-      const prev=result.at(-1);
+      const prev=result[result.length-1];
       if(prev?.type===type&&(!step||prev.start+prev.lines.length===number)){
         prev.lines.push(step?step[2]:bullet[1]);
       }else result.push({type,start:number,lines:[step?step[2]:bullet[1]]});

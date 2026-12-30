@@ -102,7 +102,7 @@ function FactorySelection({supplier:s,edit}){
     <span>已选 {chosen.size} / 共 {candidates.length} 家原厂</span>
     {!s.conflicts&&<button type="button" className="link" onClick={edit}>编辑</button>}
     {!!labels.length&&<div className="min-factory-tags">{!chosen.size&&<small>未勾选候选</small>}{labels.slice(0,expanded?undefined:3).map(name=>
-      <b key={name}>{name}{s.extraFactories.includes(name)&&<small> · 手工补充</small>}</b>)}
+      <b key={name}>{name}</b>)}
       {labels.length>3&&<button type="button" className="link" aria-expanded={expanded} onClick={()=>expand(!expanded)}>
         {expanded?'收起':'+'+(labels.length-3)}</button>}</div>}
     {s.conflicts?<FactoryNames supplier={s}/>:s.pending&&<small className="min-warning">{s.pending}</small>}
@@ -123,8 +123,11 @@ function Editor({title,children,close}){
 
 function FactoryEditor({supplier:s,save,close}){
   const [term,setTerm]=useState(''),[manual,setManual]=useState(''),[checked,setChecked]=useState(s.checked);
-  const candidates=[...s.extraFactories,...s.iqc_factories];
-  const visible=candidates.filter(name=>factoryKey(name).includes(factoryKey(term)));
+  const groups=[['手工补充',s.extraFactories],['IQC 近一年候选',s.iqc_factories]];
+  const hasCandidates=groups.some(([,names])=>names.length);
+  const query=factoryKey(term);
+  const matching=groups.map(([source,names])=>[source,names.filter(name=>factoryKey(name).includes(query))]);
+  const visible=matching.flatMap(([,names])=>names);
   const additions=distinctFactories(manual.split(/[\n；;、]+/));
   const all=distinctFactories([...s.iqc_factories,...s.extraFactories,...additions]);
   const keys=new Set([...checked,...additions].map(factoryKey));
@@ -139,21 +142,24 @@ function FactoryEditor({supplier:s,save,close}){
   }
   return <Editor title="勾选原厂候选" close={close}>
     <div className="min-issue-meta"><SupplierIdentity code={s.code} name={s.name}/><b>已选 {selected.length} / 共 {all.length} 家</b></div>
-    {!!candidates.length&&<div role="group" aria-label="原厂候选">
+    {hasCandidates&&<div role="group" aria-label="原厂候选">
       <div className="min-issue-tools">
         <input type="search" placeholder="筛选原厂名称" aria-label="筛选原厂名称" value={term} onChange={e=>setTerm(e.target.value)}/>
         {[['全选','all'],['反选','invert'],['全不选','none']].map(([text,mode])=>
           <button type="button" className="link" key={mode} disabled={!visible.length} onClick={()=>change(mode)}>{text}</button>)}
       </div>
       {term&&<small>匹配 {visible.length} 家，仅操作匹配项</small>}
-      <div className="min-issue-choices">{visible.map(name=>{
-        const stats=s.observations?.[name];
-        return <label key={name}><input type="checkbox" checked={checked.includes(name)} onChange={e=>setChecked(e.target.checked?
-          [...checked,name]:checked.filter(a=>a!==name))}/><strong>{name}</strong>
-          <small>{s.extraFactories.includes(name)?'手工补充':stats?'近一年 '+stats.days+' 天来料 · 最近 '+stats.latest.slice(5):'IQC 近一年候选'}</small></label>;
-      })}</div>
+      <div className="min-issue-choices">{matching.map(([source,matches])=>matches.length>0&&<div key={source} role="group" aria-label={source}>
+          <h4>{source}</h4>
+          {matches.map(name=>{
+            const stats=s.observations?.[name];
+            return <label key={name}><input type="checkbox" checked={checked.includes(name)} onChange={e=>setChecked(e.target.checked?
+              [...checked,name]:checked.filter(a=>a!==name))}/><strong>{name}</strong>
+              {stats&&<small>近一年 {stats.days} 天来料 · 最近 {stats.latest.slice(5)}</small>}</label>;
+          })}
+        </div>)}</div>
     </div>}
-    <details open={!candidates.length||undefined} className="min-manual-factories"><summary>手工补充原厂</summary>
+    <details open={!hasCandidates||undefined} className="min-manual-factories"><summary>手工补充原厂</summary>
       <textarea aria-label={s.code+' 的其他原厂'} rows="3" placeholder="每行一家，请填写实际原厂全称" value={manual}
         onChange={e=>setManual(e.target.value)}/><small>保存后自动加入候选并勾选，可再次编辑取消勾选。</small></details>
     {s.pending&&<p className="min-warning">{s.pending}。可编辑原厂，核实后方可下发。</p>}

@@ -923,6 +923,8 @@ def manual_issue(db, data, actor):
                         from relation r left join supplier_master s on s.code=r.supplier
                         where r.item=? and r.supplier=? and r.mpn=? and r.brand=?""", item, supplier, mpn, brand)
     require(source and source["active"] and source["supplier_active"] != 0, "请先选择有效的物料、厂家型号和供应商关系")
+    require(not source["exempt"], "该供货来源免认证，不能补发")
+    require(not one(db,"select 1 from gate where supplier=? and frozen=1",supplier), "供应商已冻结，不能补发")
     previous = pending_source_task(db, (item, supplier, mpn, brand))
     if previous:
         return {"task_id": previous["id"], "existing": True}
@@ -994,10 +996,11 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
     if action == "supplier_account":
         supplier, enabled = string(data, "supplier"), data.get("enabled")
         require(type(enabled) is bool, "请选择账号状态")
-        require(one(db, "select 1 from supplier_master where code=?", supplier)
-                and not supplier.startswith("iam:"), "厂商代码未登记或不可用")
+        master = one(db, "select active from supplier_master where code=?", supplier)
+        require(master and not supplier.startswith("iam:"), "厂商代码未登记或不可用")
         account = one(db, "select name,role,supplier,enabled from account where name=?", supplier)
         require(not account or account["role"] == "supplier" and account["supplier"] == supplier, "厂商代码已被其他账号使用")
+        require(master["active"] or (account and not enabled), "供应商已停用，不能开通或启用账号")
         password = data.get("password")
         from supplier_access import manage_recovery_mailbox
         manage_recovery_mailbox(db,supplier,data.get("recovery_email"))

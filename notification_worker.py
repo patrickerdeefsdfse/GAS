@@ -13,6 +13,7 @@ from email.message import EmailMessage
 from core import active_reports_due, business_mail_contacts, business_mail_contacts_for, generate_reminders, notify, one, reminder_policy, rows
 from database import connect
 import mineral_mail
+from supplier_digest import render_digest
 
 
 LOG = logging.getLogger(__name__)
@@ -127,6 +128,8 @@ class SmtpSender:
         key = "\x00".join((self.origin, recipient, notice["kind"], notice["ref"]))
         msg["Message-ID"] = "<" + hashlib.sha256(key.encode()).hexdigest() + "@" + self.origin.rsplit("@", 1)[1] + ">"
         msg.set_content(notice["body"])
+        if notice.get("html"):
+            msg.add_alternative(notice["html"], subtype="html")
         for document in notice.get("attachments", ()):
             msg.add_attachment(document["data"], maintype="application", subtype=document["subtype"],
                                filename=document["filename"])
@@ -263,6 +266,7 @@ def source(db, notice, today, *, tasks=None, reports=None, task_policy=None, min
                 return None
             action = f"截止日期 {task['due']}。请在平台办理任务。"
         subject = f"环保调查《{task['survey_title']}》" if task["survey_title"] else f"料号 {task['item']} 的{task['kind']}"
+        notice["task_kind"] = task["kind"]
         flow = f"流程编号 {task['flow_no']}。" if task.get("flow_no") else ""
         return task["supplier"], f"{task['supplier']}，{subject}任务 #{ref}。{flow}{action}"
     if kind == "报告更新":
@@ -276,6 +280,7 @@ def source(db, notice, today, *, tasks=None, reports=None, task_policy=None, min
         else:
             report = reports.get(key)
         if report:
+            notice["report_material"] = report["material"]
             kind_name = "RoHS" if report["kind"] == "TEST" else report["kind"]
             body = (f"{report['supplier']}，材料 {report['material']} 的 {kind_name} 报告 "
                     f"{report['number']} 失效日期：{report['expires']}。请在平台更新报告。")
@@ -407,39 +412,24 @@ def delivery_groups(db, cutoff, batch):
     return groups
 
 
-def digest_message(owner, notices):
-    items = {}
-    for n in notices:
-        namespace = n["kind"] if n["kind"] in ("报告更新","新公告") else "任务"
-        if n["kind"] in mineral_mail.KINDS:
-            namespace = "矿产调查"
-        key = (namespace, n["ref"].partition("@")[0])
-        items.setdefault(key, []).append(n)
-    lines = []
-    for number, same_item in enumerate(items.values(), 1):
-        labels = "、".join(dict.fromkeys(n["kind"] for n in same_item))
-        descriptions = []
-        for n in same_item:
-            description = n["body"].removeprefix(owner + "，")
-            if descriptions and description.partition("。")[0] == descriptions[0].partition("。")[0]:
-                description = description.partition("。")[2]
-            if description and description not in descriptions:
-                descriptions.append(description)
-        lines.append(f"{number}. 【{labels}】" + "".join(descriptions))
-    body = f"{owner}，{PLATFORM_NAME}本次共有 {len(items)} 项通知。\n\n" + "\n\n".join(lines)
-    body += f"\n\n供应商平台入口\n{SUPPLIER_PORTAL_URL}"
+def digest_message(owner, notices, *, db=None, today=None):
+    today = today or datetime.now(SHANGHAI).date()
+    count, body, html = render_digest(db, owner, notices, today, PLATFORM_NAME)
     if len(notices) == 1:
-        if notices[0]["kind"] in mineral_mail.KINDS:
-            return dict(notices[0])
-        return {**notices[0], "body":body}
-    ids = ",".join(str(n["id"]) for n in notices)
-    return {"kind":f"待办与提醒（{len(items)} 项）","ref":hashlib.sha256(ids.encode()).hexdigest(),
-            "recipient":notices[0]["recipient"],"body":body,
-            "attachments":[a for n in notices for a in n.get("attachments",())]}
+        message = dict(notices[0])
+    else:
+        ids = ",".join(str(n["id"]) for n in notices)
+        message = {"kind":f"待办与提醒（{count} 项）","ref":hashlib.sha256(ids.encode()).hexdigest(),
+                   "recipient":notices[0]["recipient"],
+                   "attachments":[a for n in notices for a in n.get("attachments",())]}
+    message.update(body=body, html=html, subject=message.get("subject") or f"【{PLATFORM_NAME}】{message['kind']}")
+    return message
 
 
-def restore_unsent(db, claimed):
+def restore_unsent(db, claimed, delivery_id, completed):
+    from mail_ledger import finish_delivery
     # Connection failed before submission to the relay. Preserve each original retry budget.
+    # Release the corresponding attempt key in the same transaction as the notices.
     with db:
         db.execute("begin immediate")
         for n in claimed:
@@ -450,6 +440,7 @@ def restore_unsent(db, claimed):
             elif restored:
                 db.execute("""update notice_delivery set attempts=?,claimed_at=?,retry_at=?,last_error=?
                               where notice_id=?""",(n["attempts"],n["claimed_at"],n["retry_at"],n["last_error"],n["id"]))
+        finish_delivery(db, delivery_id, stamp(completed), "未投递")
 
 
 def claim_notices(db, owner, notice_ids, now, clock, demo_contacts, *, preview=False):
@@ -505,6 +496,7 @@ def defer_group(db, notice_ids, now):
 
 def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
     from communications import expire_announcements
+    from mail_ledger import begin_delivery, finish_delivery, reconcile_deliveries
     clock = clock or (lambda: datetime.now(timezone.utc))
     now = clock()
     today = now.astimezone(SHANGHAI).date()
@@ -519,6 +511,7 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
         db.execute("""update notice set status='待核实' where status='投递中' and id in
                       (select notice_id from notice_delivery where claimed_at<?)""",
                    (stamp(now - timedelta(minutes=30)),))
+        reconcile_deliveries(db, stamp(now - timedelta(minutes=30)))
         db.execute("""update notice set status='已失效' where kind in ('认证催办','调查催办','报告更新')
                       and status in ('缺联系人','已关闭邮件推送','待投递') and substr(ref,length(ref)-9,10)<>?""",
                    (today.isoformat(),))
@@ -550,13 +543,17 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
             if not sender or not claimed:
                 continue
             submitting = False
+            delivery_id = None
             try:
-                message = digest_message(owner, claimed)
+                with db:
+                    db.execute("begin immediate")
+                    message = digest_message(owner, claimed, db=db, today=clock().astimezone(SHANGHAI).date())
+                    delivery_id = begin_delivery(db, owner, claimed, message, stamp(clock()))
                 submitting = True
                 sender(message)
             except SendFailure as error:
                 if error.transport:
-                    restore_unsent(db, claimed)
+                    restore_unsent(db, claimed, delivery_id, clock())
                     LOG.warning("邮件通道暂不可用 %s，队列将在下轮继续", error)
                     return {**totals, "channel_unavailable": True}
                 outcome = error
@@ -568,6 +565,7 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
             completed = clock()
             with db:
                 db.execute("begin immediate")
+                statuses = set()
                 for notice in claimed:
                     attempts = (notice["attempts"] or 0)+1
                     if outcome is None:
@@ -578,10 +576,13 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
                         status = "投递失败"
                     else:
                         status = "待重试"
+                    statuses.add(status)
                     retry = stamp(completed + timedelta(minutes=15 * 2 ** (attempts - 1))) if status == "待重试" else None
                     db.execute("update notice set status=? where id=? and status='投递中'", (status, notice["id"]))
                     db.execute("update notice_delivery set retry_at=?,sent_at=?,last_error=? where notice_id=?",
                                (retry, stamp(completed) if not outcome else None, str(outcome) if outcome else None, notice["id"]))
+                if submitting:
+                    finish_delivery(db, delivery_id, stamp(completed), "投递失败" if len(statuses)>1 else status)
             totals["failed" if outcome else "sent"] += 1
             if outcome:
                 LOG.warning("供应商通知合并投递异常，涉及 %d 条通知：%s", len(claimed), outcome)

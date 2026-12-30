@@ -1,3 +1,4 @@
+import {erpLabel} from './erpDisplay.js';
 import SupplierFilePicker from './SupplierFilePicker';
 import WeighingPhoto from './WeighingPhoto';
 import React, {useEffect, useRef, useState} from 'react';
@@ -216,7 +217,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
             onUpload={uploadPhoto} onKeep={()=>setPhotoError('')}/>}
       </dl>
       {detail?.description && <p>{detail.description}</p>}
-      {!survey&&<p className={!record.mpn||!record.brand?'error-msg':'hint'}>{t('品牌')} · {record.brand||t('待 ERP 回填')}　{t('厂家型号')} · {record.mpn||t('待 ERP 回填')}</p>}
+      {!survey&&<p className={!record.mpn||!record.brand?'error-msg':'hint'}>{t('品牌')} · {erpLabel(record.brand)||'—'}　{t('厂家型号')} · {erpLabel(record.mpn)||'—'}</p>}
       {record.reason && !survey && !history && <p className="supplier-note-text">{t(record.reason)}</p>}
       {survey && <p className="supplier-note-text">{record.survey_prompt || t('请按本调查要求填写反馈。')}</p>}
       {survey&&!!detail?.survey_attachments?.length&&<div>

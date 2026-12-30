@@ -1,6 +1,8 @@
 """The item-level RoHS and composition sheet used in the employee product dossier."""
 import json
 import math
+import re
+from unicodedata import east_asian_width
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -10,6 +12,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from customer_layouts import write_cell
+from core import require
+from display_labels import display_label, display_model
 from material_policy import required_results
 from reports import test_key
 
@@ -186,36 +190,131 @@ def _makers(entries):
             groups.setdefault(key, []).append(maker)
         for group in groups.values():
             def joined(field):
-                return "\n".join(dict.fromkeys(m[field] for m in group if m.get(field)))
+                return "\n".join(dict.fromkeys(display_label(m[field]) for m in group if m.get(field)))
             yield (item["code"], item["description"], joined("manufacturer_code"), joined("manufacturer_name"),
-                   joined("brand"), "\n".join(m.get("model_name") or "—" for m in group),
-                   "\n".join(m.get("model_code") or "—" for m in group),
+                   joined("brand"), "\n".join(display_model(m.get("model_name")) or "—" for m in group),
+                   "\n".join(display_model("", m.get("model_code"), m.get("model_id")) or "—" for m in group),
                    "\n".join({True:"启用",False:"停用"}.get(m.get("active"), "未提供") for m in group))
+
+
+_BOM_REPORT_HEADERS = ("豁免条款","RoHS测试报告编码","RoHS测试报告日期","REACH测试报告编码",
+                       "REACH测试报告日期","无卤测试报告编码","无卤测试报告日期")
+
+
+def _bom_reports(materials):
+    # Keep number and issue date paired even when a product has several
+    # materials or the same report is used more than once.
+    exemptions = dict.fromkeys(m["reports"].get("TEST",{}).get("exemption_clauses") for m in materials)
+    yield "\n".join(filter(None,exemptions))
+    for kind in ("TEST","REACH","HALOGEN"):
+        pairs = dict.fromkeys((r.get("number"),r.get("issued")) for m in materials
+                              if (r:=m["reports"].get(kind)) and (r.get("number") or r.get("issued")))
+        if len(pairs)<=1:
+            number,issued=next(iter(pairs),(None,None))
+            yield number
+            yield _date_value(issued)
+        else:
+            yield "\n".join(str(n or "—") for n,_ in pairs)
+            yield "\n".join(str(d or "—") for _,d in pairs)
+
+
+_PRODUCT_HEADERS = ("序号","供应商","供应商状态","物料编号","中文名称","英文名称","规格描述","环保要求","零件重量（mg）",
+                    "数量","单位","品牌 / 制造商","厂家型号","供应商编码","供货来源","层级","母件料号","修订版",
+                    "备注",*_BOM_REPORT_HEADERS,"项目","BOM","子件行号","替代料号","物料分类","所属组织")
+_PRODUCT_WIDTHS = (9,30,14,19,34,35,29,19,19,15,10,25,27,18,25,9,21,12,40,
+                   36,28,22,28,22,28,22,27,23,16,32,22,20)
+
+
+def _specification(description):
+    # Keep the complete source description in the previous column. Extract
+    # only the specification part of ERP's common 名称/规格 convention.
+    name,sep,spec=description.partition("/")
+    if sep and re.search(r"[\u4e00-\u9fff]",name):
+        return spec.strip()
+    return ""
 
 
 def _structure(entries):
     for item, materials in entries:
         grams = materials[0]["item_weight_g"] if materials else None
-        yield (item["index"],item["level"],item["code"],item["description"],item["english_name"] if "english_name" in item else "",
-               _quantity(item["quantity"]) if item["first"] else None, item["unit"], item["supplier_code"], item["supplier_name"],
-               item["supplier_status"],item["source_status"],item.get("environment"),
-               Decimal(str(grams))*1000 if grams is not None else None, item["parent"], item["project"],item["bom"],
-               item["line_id"],"、".join(item["replacement_list"]),item["note"])
+        reports=tuple(_bom_reports(materials))
+        variants=item.get("variants") or [(None,None,None)]
+        for pos,(maker,model,active) in enumerate(variants):
+            status=item["source_status"]
+            if active is False:
+                status+=" · 关系停用"
+            quantity=_quantity(item.get("quantity")) if item.get("first") and pos==0 else None
+            yield (item.get("index"),item["supplier_name"],item["supplier_status"],item["code"],item["description"],
+                   item.get("english_name"),_specification(item["description"]),item.get("environment"),
+                   Decimal(str(grams))*1000 if grams is not None else None,quantity,item.get("unit"),maker,model,
+                   item["supplier_code"],status,item["level"],item.get("parent"),display_label(item.get("revision")),
+                   item.get("note"),*reports,display_label(item.get("project")),item.get("bom"),item.get("line_id"),
+                   "、".join(item.get("replacement_list",())),item.get("category_name"),item.get("organization"))
 
 
-def item_workbook(item, materials, issues, *, entries=None):
+def _lines(value,width):
+    return sum(max(1,math.ceil(sum(2 if east_asian_width(c) in ("W","F") else 1 for c in line)/(width-3)))
+               for line in value.split("\n"))
+
+
+def _product_sheet(book,entries,title):
+    sheet=book.create_sheet(title)
+    _column_widths(sheet,_PRODUCT_WIDTHS)
+    for col,label in enumerate(_PRODUCT_HEADERS,1):
+        _header(sheet,1,col,label)
+    sheet.row_dimensions[1].height=35
+    sheet.freeze_panes="E2"
+    sheet.sheet_properties.outlinePr.summaryBelow=False
+    sheet.sheet_view.showGridLines=False
+    sheet.sheet_view.zoomScale=85
+    sheet.print_title_rows="1:1"
+    sheet.sheet_properties.pageSetUpPr.fitToPage=True
+    sheet.page_setup.orientation="landscape"
+    sheet.page_setup.paperSize=sheet.PAPERSIZE_A3
+    sheet.page_setup.fitToWidth=2
+    sheet.page_setup.fitToHeight=0
+    product_fill=PatternFill("solid",fgColor="C7E5DB")
+    band=PatternFill("solid",fgColor="F2F7F5")
+    bold=Font(name="Microsoft YaHei",size=10,bold=True,color="124D41")
+    normal=Font(name="Microsoft YaHei",size=10,color="203933")
+    for row,values in enumerate(_structure(entries),2):
+        require(row<=1048576,"展开供货来源后超过 Excel 行数上限，请按子件分别导出")
+        serial,level=values[0],values[15]
+        fill=product_fill if not level else band if serial%2==0 else None
+        dim=sheet.row_dimensions[row]
+        dim.outlineLevel=min(level,7)
+        lines=1
+        for col,(value,width) in enumerate(zip(values,_PRODUCT_WIDTHS,strict=True),1):
+            if value is None or value=="":
+                if fill:
+                    sheet.cell(row,col).fill=fill
+                continue
+            write_cell(sheet,row,col,value)
+            cell=sheet.cell(row,col)
+            cell.font=bold if not level or col==4 else normal
+            cell.alignment=_CENTER if col in (1,3,11,16,18,22,24,26) else _BODY
+            if fill:
+                cell.fill=fill
+            if isinstance(value,date):
+                cell.number_format="yyyy-mm-dd"
+            elif isinstance(value,str):
+                lines=max(lines,_lines(value,width))
+        dim.height=min(405,max(31 if not level else 24,lines*17+6))
+    sheet.auto_filter.ref=sheet.dimensions
+
+
+def item_workbook(item, materials, issues, *, entries=None, summary=False):
     """Keep structure, evidence rows and manufacturer alternatives on independent sheets."""
     workbook = Workbook()
     workbook.properties.creator = "麦格米特"
     workbook.properties.title = f"{item['code']} 物料明细"
     workbook.remove(workbook.active)
     if entries is not None:
-        _listing(workbook, "BOM清单",
-            ("序号","层级","物料编码","中文名称","英文名称","数量","单位","供应商编码","供应商名称","供应商状态","供货来源",
-             "环保要求","零件重量（mg）","母件料号","项目","BOM","子件行号","替代料号","备注"),
-            (10,9,21,38,40,17,10,18,36,15,28,22,18,21,26,24,16,34,40), _structure(entries), "D2")
+        _product_sheet(workbook,entries,"BOM清单")
     else:
         entries = [(item, materials)]
+        if summary:
+            _product_sheet(workbook,entries,"料号清单")
     sheet = workbook.create_sheet("物料明细")
     _main_header(sheet)
     index_rows = []
@@ -243,16 +342,23 @@ def item_workbook(item, materials, issues, *, entries=None):
         ("english_name","英文名称"), ("category_code","物料分类编码"), ("category_name","物料分类"),
         ("environment","环保要求"), ("erp_status","ERP 状态码"), ("revision","修订版"), ("organization","所属组织")
     ),2):
-        _add_row(profile,i,(label,item.get(field)))
+        value = item.get(field)
+        _add_row(profile,i,(label,display_label(value) if field == "revision" else value))
     _add_row(profile, 13, ("豁免条款", "按所选 RoHS 报告的申报记录列示，适用性以审核结论为准。"))
     _add_row(profile, 14, ("检测结果", "空白表示未取得相应资料，不能据此判定未检出或合规。"))
     if "BOM清单" in workbook.sheetnames:
-        _add_row(profile, 15, ("数量", "以 BOM 清单为准，表示相对于直接母件的单级用量。同序号的候选供应商只计一次。物料明细按成分重复列示，不可累加。"))
+        _add_row(profile, 15, ("数量", "以 BOM 清单为准，表示相对于直接母件的单级用量。同序号的供应商和型号共用一次数量。物料明细按成分重复列示，不可累加。"))
         _add_row(profile, 16, ("来源", "未指定供应商的行仅列候选资料，须确认实际供货来源。替代料未计入装配数量。"))
         profile.row_dimensions[15].height = 48
     elif item.get("bom_note"):
         _add_row(profile, 15, ("BOM", item["bom_note"]))
         profile.row_dimensions[15].height = 38
+    if summary or "BOM清单" in workbook.sheetnames:
+        _add_row(profile,17,("规格描述","按 ERP 中文名称中第一个斜杠后的内容展示。完整品名、厂家型号和修订版另列。"))
+        _add_row(profile,18,("零件重量","按该供应商的物料拆分总重换算为毫克，未乘 BOM 数量。重量资料不全时留空。"))
+        _add_row(profile,19,("报告范围","按物料与供应商列示已发布的均质材料报告，同供应商多种型号共用该组资料。"))
+        for i in range(16,20):
+            profile.row_dimensions[i].height=36
     if issues:
         notes = workbook.create_sheet("资料提示")
         _column_widths(notes, (96,))

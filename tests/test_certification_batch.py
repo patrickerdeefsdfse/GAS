@@ -105,6 +105,24 @@ class BatchTests(WorkbenchCase):
             db.execute("update task set state='CLOSED'")
         self.post(BASE+"confirm",data,status=400)
 
+    def test_visible_brand_and_model_must_still_identify_one_exact_source(self):
+        brand="旧 ERP 厂家编码 · 国巨"
+        model="AC0805FR-0725K5L · 旧 ERP 型号 ID · "
+        def add(number):
+            with closing(connect(self.database)) as db,db:
+                db.execute("insert into relation values(?,?,?,?,1,'')",(ITEM,SUPPLIER,model+number,brand))
+        add("10226650")
+        request=dict(ENTRY,brand="国巨",mpn="AC0805FR-0725K5L")
+        batch=self.upload([request])
+        self.assertTrue(batch["token"])
+        self.assertEqual(batch["items"][0]["mpn"],model+"10226650")
+        self.assertFalse(self.upload([dict(request,mpn="10226650")])["token"])
+        add("10226651")
+        self.assertFalse(self.upload([request])["token"])
+        self.post(BASE+"confirm",dict(token=batch["token"],confirm=True),status=400)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select count(*) n from task")["n"],0)
+
     def test_account_and_changed_relation_are_blocked(self):
         preview=self.upload([ENTRY])
         with closing(connect(self.database)) as db,db:

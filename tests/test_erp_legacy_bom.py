@@ -3,7 +3,7 @@ import os
 from contextlib import closing
 from pathlib import Path
 
-from core import Problem,connect,initialize,one,rows
+from core import Problem,bom_sources,connect,initialize,one,rows
 from erp import bom_record,item_record
 from erp_legacy_bom import PROJECT,project_bom,reference
 from test_workflows import DatabaseCase
@@ -85,10 +85,10 @@ class LegacyBomTests(DatabaseCase):
         self.assertEqual(self.send(self.bom(),1)["status"],"PENDING")
         self.assertEqual(self.saved()["version"],"R8")
 
-    def test_legacy_repeated_child_uses_max_usage_and_rejects_conflicting_units(self):
+    def test_legacy_repeated_child_sums_usage_and_rejects_conflicting_units(self):
         data=self.bom("001",[{"PART":"A","NUM":"1.0"},{"PART":"A","NUM":"1.02"}])
         self.assertEqual(self.send(data,1)["status"],"APPLIED")
-        self.assertEqual(self.saved()["components"],[{"item":"A","unit":"pcs","quantity":"1.02"}])
+        self.assertEqual(self.saved()["components"],[{"item":"A","unit":"pcs","quantity":"2.02"}])
         data=self.bom("002",[{"PART":"A","NUM":"2","UNIT":"g"},{"PART":"A","NUM":"3","UNIT":"kg"}])
         self.assertEqual(self.send(data,2)["status"],"PENDING")
 
@@ -97,7 +97,8 @@ class LegacyBomTests(DatabaseCase):
         b=".009259259259259259259259259259259259259259"
         data=self.bom("101",[{"PART":"A","NUM":a},{"PART":"A","NUM":a[:-1]+"5"},{"PART":"B","NUM":b}])
         self.assertEqual(self.send(data,1)["status"],"APPLIED")
-        self.assertEqual([r["quantity"] for r in self.saved()["components"]],["0"+a,"0"+b])
+        self.assertEqual([r["quantity"] for r in self.saved()["components"]],
+                         ["0.015151515151515151515151515151515151515151","0"+b])
         self.assertEqual(self.send(data,2)["status"],"SKIPPED")
         self.assertEqual(self.saved()["source_version"],1)
 
@@ -109,6 +110,58 @@ class LegacyBomTests(DatabaseCase):
                 self.send(self.bom("102",[{"PART":"A","NUM":invalid}]),2)
         self.assertEqual(self.saved()["components"][0]["quantity"],limit)
         self.assertEqual(self.saved()["source_version"],1)
+
+    def test_line_ids_are_local_to_each_snapshot_and_time_is_not_an_attribute(self):
+        line={"PART":"A","NUM":1,"UPDATE_TIME":"2026-12-13 10:36:51"}
+        later={**line,"UPDATE_TIME":"2026-12-13 10:36:52"}
+        data=self.bom("120",[line,later,{**line,"LINE_ID":"1"},{**later,"LINE_ID":"1"},
+                             {**line,"LINE_ID":"2","NUM":2}])
+        self.assertEqual(self.send(data,1)["status"],"APPLIED")
+        self.assertEqual(self.saved()["components"][0]["quantity"],"5")
+        self.assertEqual(self.saved()["components"][0]["updated_at"],later["UPDATE_TIME"])
+        data["ITEMS"][1]["UPDATE_TIME"]="2026-12-14"
+        self.assertEqual(self.send(data,2)["status"],"SKIPPED")
+        self.assertEqual(self.send({**data,"ID":"121"},3)["status"],"SKIPPED")
+        self.assertEqual(self.saved()["source_version"],1)
+        for conflicting in ({"PART":"B"},{"NUM":2},{"IS_TOUCH":1},{"REPLACE":"ALT"}):
+            bad=self.bom("122",[{**line,"LINE_ID":1},{**later,"LINE_ID":"1",**conflicting}])
+            self.assertEqual(self.send(bad,4)["status"],"PENDING")
+        with self.assertRaises(Problem):
+            self.send(self.bom("123",[line,{**line,"NUM":"9"*38}]),5)
+        self.assertEqual(self.saved()["components"][0]["quantity"],"5")
+
+    def test_software_pending_is_never_a_real_item_or_a_native_api_exception(self):
+        from delivery import package
+        from erp_catalog import _bom_links,page
+        row=self.bom("123",[{"PART":"R31010G0A","NUM":"1.5","REPLACE":["R31010G08"]}])
+        self.assertEqual(self.send(row,1)["status"],"APPLIED")
+        data=self.saved()
+        self.assertEqual(data["items"],["R31010G0A"])
+        child=data["components"][0]
+        self.assertEqual((child["quantity"],child["pending_master"],child["pending_replacements"]),
+                         ("1.5",True,["R31010G08"]))
+        self.assertEqual(one(self.db,"select count(*) n from item where code like 'R31%'")["n"],0)
+        self.assertFalse(one(self.db,"select 1 from bom"))
+        source=bom_sources(self.db,PROJECT,"P")["items"][0]
+        self.assertFalse(source["valid"])
+        self.assertTrue(source["pending_master"])
+        sql,params=_bom_links(["P"],"formal")
+        self.assertEqual(one(self.db,sql,*params)["is_parent"],1)
+        self.assertEqual(page(self.db,"boms",{"q":"P"})["total"],1)
+        listing=page(self.db,"items",{"lookup":"bom","links":"1","q":"P"})
+        self.assertEqual([(r["code"],r["bom_count"]) for r in listing["rows"]],[("P",1)])
+        summary,_=package(self.db,PROJECT,"P",["测试"],True,"test",mode="working")
+        self.assertEqual((summary["ready"],summary["item_count"]),(False,1))
+        self.assertTrue(any("R31 子件" in gap["issue"] for gap in summary["gaps"]))
+        self.assertTrue(any("R31010G08" in gap["issue"] for gap in summary["gaps"]))
+        with self.assertRaises(Problem):
+            bom_record(self.db,{"project":"native","bom":"P","version":"1","source_version":1,
+                                "items":["R31010G0A"]},USER)
+        for bad in (self.bom("124",[{"PART":"R32001","NUM":1}]),
+                    self.bom("125",[{"PART":"R31010G0A","PART_ID":"000B","NUM":1}]),
+                    self.bom("126",PARENT_PART="R31ALSO",PARENT_PART_ID=None)):
+            self.assertEqual(self.send(bad,2)["status"],"PENDING")
+        self.assertEqual(self.saved(),data)
 
     def test_real_archived_parent_rows_if_available(self):
         # Optional local workbook sample is never copied into the codebase or transmitted.

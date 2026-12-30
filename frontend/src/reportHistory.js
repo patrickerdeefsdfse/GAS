@@ -14,7 +14,7 @@ export function reportHistory(reports) {
   for(const revisions of byKind.values()){
     const versions=[];
     for(const row of [...revisions.values()].sort((a,b)=>a.revision-b.revision)){
-      if(row.sha&&versions.at(-1)?.sha===row.sha)versions.pop();
+      if(row.sha&&versions[versions.length-1]?.sha===row.sha)versions.pop();
       versions.push({...row,report_version:versions.length+1});
     }
     history.push(...versions.reverse());

@@ -1,3 +1,4 @@
+import {receiptNote} from './erpDisplay.js';
 import {ErpReadiness} from './ErpReadiness';
 import Pager from './Pager';
 import {CatalogTable} from './Catalog';
@@ -9,7 +10,7 @@ import ItemLinks,{columnLabels,sampleKey,useErpRead,withScope} from './ItemLinks
 
 const coreKinds={suppliers:'供应商',items:'物料',sources:'供货关系',bom:'BOM',orders:'订单事件'};
 const kinds={...coreKinds,manufacturers:'制造商及型号',processes:'供货工艺关系'};
-const views={batches:'批次回执',legacy:'旧接口收件箱',suppliers:'供应商',items:'物料与供货、BOM',orders:'订单事件'};
+const views={batches:'批次回执',legacy:'接口收件箱',suppliers:'供应商',items:'物料与供货、BOM',orders:'订单事件'};
 const statuses={APPLIED:'已写入',PROCESSED:'全部处理完成',PARTIAL:'部分失败',ERROR:'处理失败',
   OPEN:'已关联认证流程',REUSED:'复用已有认证',SKIPPED:'已跳过',PENDING:'已收件，待处理'};
 const catalogKeys={manufacturers:['item','manufacturer_code','model_code'],
@@ -17,10 +18,10 @@ const catalogKeys={manufacturers:['item','manufacturer_code','model_code'],
 const receiptFields={suppliers:['code'],items:['item'],sources:['item','supplier','mpn','brand'],
   bom:['project','bom','version','item_count'],orders:['task'],...catalogKeys};
 const legacyActions={syncsupplier:'供应商',syncpart:'物料',syncpartmpnrel:'制造商及型号',
-  syncpartsupplierrel:'供货关系',syncbom:'BOM',syncflow:'旧认证流程',syncpartcategory:'物料分类',syncuser:'用户资料'};
+  syncpartsupplierrel:'供货关系',syncbom:'BOM',syncflow:'认证流程',syncpartcategory:'物料分类',syncuser:'用户资料'};
 const legacyStatus={0:'已收件，待处理',1:'已处理',2:'含处理失败'};
 const legacyColumns=['message_id','api_name','legacy_kind','outcome','row_count','result_counts','received_at'];
-const legacyLabels={...columnLabels,message_id:'消息编号',api_name:'旧接口',legacy_kind:'数据类型',reason:'处理说明',
+const legacyLabels={...columnLabels,message_id:'消息编号',api_name:'接口',legacy_kind:'数据类型',reason:'回执说明',current_review:'当前复核结果',
   retry_status:'自动复核',auto_retry_reason:'复核说明',delivery_hint:'办理与通知条件'};
 const retryLabels={waiting:'待补资料',ready:'资料已齐，待自动复核',manual:'仅人工核对',applied:'已自动补发',skipped:'已复用或跳过'};
 const previewFields={syncsupplier:['supplier','name','source_status'],
@@ -44,7 +45,7 @@ function legacyRow(row) {
   return {...row,
     legacy_kind:legacyActions[String(row.kind||row.api_name).toLowerCase()]||row.kind,
     outcome:legacyStatus[row.total_status]||statuses[row.total_status]||'待核对',
-    result_counts:`已处理 ${row.applied??0} · 待处理 ${row.pending??0} · 失败 ${row.failed??0}`};
+    result_counts:`回执已处理 ${row.applied??0} · 原待处理 ${row.pending??0} · 失败 ${row.failed??0}`};
 }
 
 const inboxDefaults={method:'',status:'',q:'',from:'',to:''};
@@ -69,9 +70,10 @@ function LegacyInbox({version,select}) {
     <ErrorText error={result.error}/>
     {result.data&&<>
       <details><summary>全部接口收件汇总</summary>
+        <p className="hint">这里统计各批次保存的回执。后续已补齐的资料仍保留原回执，请以「待匹配复核」里的当前结果为准。</p>
         <Table rows={result.data.summary.map(row=>({...row,kind:legacyActions[row.kind]||row.kind}))}
           cols={['kind','batches','pending_batches','last_success_at']} columnLabels={{kind:'接口',batches:'已收批次',
-            pending_batches:'含待处理行的批次',last_success_at:'最近一批全部处理成功的收件时间'}}/>
+            pending_batches:'回执含待处理行的批次',last_success_at:'最近一批全部处理成功的收件时间'}}/>
       </details>
       <Table rows={result.data.messages.map(legacyRow)} cols={legacyColumns} mobileColumns={legacyColumns}
         columnLabels={legacyLabels} actions={row=><Btn link onClick={()=>select(row)}>查看逐行回执</Btn>}
@@ -112,24 +114,27 @@ function FlowRetryHint({eligible}){
 
 function LegacyDetails({loaded,detailUrl,version}) {
   const {navigate}=useApp();
-  if(loaded.loading) return <p className="hint" role="status">正在读取旧接口回执…</p>;
+  if(loaded.loading) return <p className="hint" role="status">正在读取接口回执…</p>;
   if(loaded.error) return <ErrorText error={loaded.error}/>;
   const message=loaded.data?.message;
   if(!message) return null;
   const summary=legacyRow(message);
   const flow=message.kind==='syncflow';
   const rows=(message.rows||[]).map(row=>({...row,
+    reason:receiptNote(row.reason),current_review:receiptNote(row.current_review),auto_retry_reason:receiptNote(row.auto_retry_reason),
     outcome:row.account_hold?terms.accountHold:statuses[row.status]||legacyStatus[row.status]||'待核对',
     retry_status:row.account_hold&&row.auto_retry==='applied'?'已自动建单，暂存':
       row.auto_retry?(retryLabels[row.auto_retry]||'待核对'):''}));
   const columns=['row','outcome','reason'];
+  if(rows.some(row=>row.current_review))columns.push('current_review');
   if(flow&&rows.some(r=>r.auto_retry))columns.push('retry_status','auto_retry_reason');
   const hasDelivery=flow&&rows.some(r=>r.delivery_hint);
   if(hasDelivery)columns.push('delivery_hint');
   return <>
     <p className="document-summary">{summary.legacy_kind} · {summary.outcome} · {summary.result_counts}</p>
     {flow&&<FlowRetryHint eligible={message.auto_retry_eligible}/>}
-    {message.kind==='syncpartsupplierrel'&&<p className="hint">系统每 5 分钟复核最新批次中待处理的供货关系。资料齐全、来源唯一且符合条件时自动补齐。请刷新 ERP 数据查看最新回执。</p>}
+    {flow&&<p className="hint">SyncFlow 中的供应商是分销商。料号、分销商代码和制造商型号与档案唯一匹配后，系统会建立缺少的供货关系。已停用或免认证的关系沿用原设置。</p>}
+    {message.kind==='syncpartsupplierrel'&&<p className="hint">原回执保留接收时的结果。当前复核为「后续已补齐」的行无需补传。系统每 5 分钟复核最新批次，资料齐全且来源唯一时自动补齐。</p>}
     {flow&&rows.some(row=>row.account_hold)&&<p className="hint">暂存的 ERP 自动申请已保留流程编号。请核实供应商账号开通和激活情况。取得办理权限后才开始计时，无需重复补发。</p>}
     {hasDelivery&&<p className="hint">「办理与通知条件」显示供应商当前账号和邮件设置。流程已创建不代表邮件已送达或供应商已读。</p>}
     <div className="actions"><a href={detailUrl+'&download=1'} download>下载原始报文（JSON）</a></div>
@@ -283,7 +288,7 @@ export default function ErpConsole() {
     </section>}
     <Panel title={views[view]}>
       {view==='batches'&&<p className="hint">显示最近 100 个接收批次。逐行回执可核对失败原因与触发的任务。</p>}
-      {view==='legacy'&&<p className="hint">查看旧接口的来件、逐行处理情况及原始报文。接收成功只表示报文已保存，待处理的行尚未进入业务流程。</p>}
+      {view==='legacy'&&<p className="hint">查看接口的来件、逐行处理情况及原始报文。接收成功只表示报文已保存，待处理的行尚未进入业务流程。</p>}
       {view==='orders'&&<p className="hint">订单事件记录接收时的处理结果。点击「查看流程」可核对当前流程状态。</p>}
       {view==='items'?<ItemLinks key={scope+':'+version} scope={scope}/>:view==='legacy'?<LegacyInbox version={version} select={select}/>:listState.loading?<p className="hint" role="status">正在读取 ERP 记录…</p>:
         listState.error?<><ErrorText error={listState.error}/><Btn quiet onClick={()=>setVersion(value=>value+1)}>重试读取</Btn></>:
@@ -292,7 +297,7 @@ export default function ErpConsole() {
             prepare={records=>overviewRows({[masterCatalog]:records},view)} cols={columns} mobileColumns={mobileColumns}
             columnLabels={columnLabels} actions={rowAction}/>:<SearchTable key={view+':'+scope} rows={rows} cols={columns} mobileColumns={mobileColumns}
             columnLabels={view==='legacy'?legacyLabels:columnLabels} filters={listFilters} actions={rowAction}
-            empty={view==='legacy'?'暂未收到 ERP 通过旧接口推送的报文。':
+            empty={view==='legacy'?'暂未收到 ERP 通过接口推送的报文。':
               scope==='demo'?`暂无联调演示${views[view]}。相关推送完成后会在这里显示。`:`当前范围暂无${views[view]}。`}/>}
     </Panel>
   </>;

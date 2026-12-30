@@ -13,6 +13,22 @@ from deploy.import_legacy_reports import archive_schema, attach, import_catalog,
 class LegacyReportTests(WorkbenchCase):
     identifier = "01234567-89ab-cdef-0123-456789abcdef"
 
+    def test_candidate_filter_uses_exact_existing_code_without_converting_to_evidence(self):
+        ident=self.identifier
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into item values('R30041127','接插件')")
+            db.execute("""insert into legacy_report(id,category,owner_code,captured_at,source_json,filename)
+                          values(?,'R','530063','2026-12-14','{}','R30041127成份组成表.pdf')""",(ident,))
+        uri="/api/legacy-reports"
+        report=self.get(uri,{"candidates":"yes","q":"r30041127"}).json
+        self.assertEqual(report["total"],1)
+        self.assertEqual(report["rows"][0]["parts"],[])
+        self.assertEqual(report["rows"][0]["candidate_parts"],[dict(code="R30041127",name="接插件",supply_match=False)])
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into legacy_report_part values(?,'R30041127')",(ident,))
+        self.assertEqual(self.get(uri,{"candidates":"yes"}).json["total"],0)
+        self.get(uri,{"candidates":"yes"},user="vendor",status=403)
+
     def test_employee_column_filters_match_archived_source_before_paging(self):
         docs=[]
         details=[]

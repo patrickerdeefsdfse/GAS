@@ -515,7 +515,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
   const currentFor=kind=>current.find(report=>report.kind===kind);
   const returned=Boolean(m.returned||detail.rectification&&!detail.rectification.resubmitted);
   const returnReason=supplierForm&&m.returned&&(
-    detail.review_events?.findLast(event=>event.action==='审核退回'&&(event.revision==null||event.revision===m.revision))?.note
+    detail.review_events?.slice().reverse().find(event=>event.action==='审核退回'&&(event.revision==null||event.revision===m.revision))?.note
     ||m.review_note||detail.rectification?.checklist?.join('\n'));
   const issues=[];
   const issue=(section,key,text,kind=null)=>issues.push({section,key,text,kind});
@@ -678,7 +678,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
       const documents=attachments.map(entry=>entry.document),uploads=attachments.flatMap(entry=>entry.upload?[entry.upload]:[]);
       const corrections=attachments.flatMap(entry=>entry.correction?[entry.correction]:[]);
       const removals=Object.keys(proof).filter(kind=>proof[kind].pendingRemoval);
-      const selected=Object.fromEntries(Object.entries(claims).filter(([k,v])=>v&&Object.hasOwn(values,k)));
+      const selected=Object.fromEntries(Object.entries(claims).filter(([k,v])=>v&&Object.prototype.hasOwnProperty.call(values,k)));
       const details={};
       if(!supplierForm){
         for(const key of Object.keys(submit?selected:Object.fromEntries(Object.entries(claims).filter(([,v])=>v)))){

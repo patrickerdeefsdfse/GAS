@@ -49,7 +49,8 @@ REGISTERED_CONTACTS = (("supplier_role_contact", "role"), ("contact", "job"))
 # Table names and expressions are fixed. All user-supplied values are bound parameters.
 CATALOGS = {
     "items": ("item x", "x.*", ("code", "description"), ("code",), ("code",)),
-    "boms": ("(select distinct project,bom from bom) x", "x.*", ("project", "bom"), ("project", "bom"), ("project", "bom")),
+    "boms": (f"""(select project,bom from bom union select project,bom from erp_bom_snapshot
+                 where project='{LEGACY_BOM_PROJECT}') x""", "x.*", ("project", "bom"), ("project", "bom"), ("project", "bom")),
     "relations": ("relation x", "x.*", ("item", "supplier", "mpn", "brand", "exempt"), ("item", "supplier", "mpn", "brand"), ("item", "supplier")),
     "suppliers": ("supplier_master x", "x.*", ("code", "name", "address", "source"), ("code",), ("code",)),
     "contacts": ("contact x", "x.*", ("supplier","name","job","email","phone"), ("supplier","id"), ("supplier",)),
@@ -80,33 +81,19 @@ def survey_targets(query, master="x"):
     return f"(lower({master}.code) like ? escape '!' or lower({master}.name) like ? escape '!')", (pattern,pattern)
 
 
-def _material_vendor(code, name, db):
-    # SyncSupplier has no natural-person flag. Only classify person-shaped 00
-    # names, including the observed employee-number and locality suffixes.
-    # Leave uncertain/organizational names in the directory for review.
-    op = "~" if isinstance(db, Postgres) else "regexp"
-    person = "^[一-鿿]{2,4}([0-9]+|[（(][一-鿿]{1,4}[）)]){0,1}$"
-    company = "(公司|厂|店|商行|集团|中心|银行|商贸|科技|电子|电器|五金|电气|材料|实业|合作社|门市|经营部|事务所|研究院|工作室)"
-    return f"""substr({code},1,2)<>'31'
-               and (substr({code},1,1)<>'9' or {code}='902762')
-               and not (substr({code},1,2)='00' and trim({name}) {op} '{person}'
-                        and not (trim({name}) {op} '{company}'))"""
-
-
 def business_supplier_filter(master, db, *, include_test=False):
-    """Current ERP status and material scope only. MES history never excludes a firm."""
+    """Issuance and readiness use active suppliers only, regardless of code or MES history."""
     formal = "" if include_test else f" and {master}.source<>'内部测试'"
-    return (f"{master}.active=1{formal} and "
-            + _material_vendor(master+".code", master+".name", db))
+    return f"{master}.active=1{formal}"
 
 
-def _directory_filter(master, db, term):
-    # Allow an exact QA code for internal tests, never add tests to select-all.
+def _directory_filter(master, term):
+    # Reconciliation and exports show inactive companies too. A test account
+    # can only be found via its exact code, never in an unfiltered roster.
     code = term.strip().upper()
-    test = code.startswith("QA-")
-    clause = business_supplier_filter(master, db, include_test=test)
-    if test:
-        return clause + f" and ({master}.source<>'内部测试' or upper({master}.code)=?)", (code,)
+    clause = f"{master}.source<>'内部测试'"
+    if code.startswith("QA-"):
+        return f"({clause} or upper({master}.code)=?)", (code,)
     return clause, ()
 
 
@@ -123,7 +110,7 @@ def missing_supplier_masters(db, term):
         ), f as (
             select supplier code, supplier_name name, max(day) last_day
             from inspections i
-            where day between ? and ? and trim(supplier)<>'' and {_material_vendor('i.supplier','i.supplier_name',db)}
+            where day between ? and ? and trim(supplier)<>''
               and not exists(select 1 from supplier_master s where s.code=i.supplier)
             group by supplier,supplier_name
         )
@@ -134,8 +121,8 @@ def missing_supplier_masters(db, term):
 
 
 def active_supplier_codes(db, query):
-    rule, params = _directory_filter("x", db, query.get("target_q",""))
-    sql = "select x.code from supplier_master x where "+rule
+    rule, params = _directory_filter("x", query.get("target_q",""))
+    sql = "select x.code from supplier_master x where x.active=1 and "+rule
     if "target_q" in query:
         clause,args = survey_targets(query)
         params += args
@@ -198,9 +185,12 @@ def _bom_links(codes, scope, parents=()):
         select item as code,project,bom,0 as is_parent from bom where item in ({marks})
         union all
         select bom as code,project,bom,1 as is_parent from bom where project=? and bom in ({marks})
+        union all
+        select bom as code,project,bom,1 as is_parent from erp_bom_snapshot where project=? and bom in ({marks})
         {extra}
     ) b where {_scope_filter("boms", scope, "b")} group by b.code,b.project,b.bom"""
-    return sql, (*codes, LEGACY_BOM_PROJECT, *codes, *(v for parent in parents for v in parent))
+    return sql, (*codes, LEGACY_BOM_PROJECT, *codes, LEGACY_BOM_PROJECT, *codes,
+                 *(v for parent in parents for v in parent))
 
 
 def _item_counts(db, records, scope, parents=()):
@@ -238,10 +228,23 @@ def page(db, kind, query, *, manage=False, export=False):
     lookup = query.get("lookup", "")
     require(not lookup or (links and lookup in ("relation", "bom")), "物料反查方式无效")
     clauses, params = [], []
+    from product_bom import PRODUCT, supplements
+    product = virtual_item = None
+    if profile and links and lookup!="relation":
+        code = query.get("q","").strip().upper()
+        product = supplements(db, [code], scope, parents).get(code)
+        if product and not one(db, "select 1 from item where code=?", code):
+            # A structural parent may not have a master yet. Add it only to
+            # this exact product search, before filters, counts and pagination.
+            source = "(select code,description from item union all select ?,?) x"
+            params.extend((code, product["description"] or ""))
+            virtual_item = code
     if "linked_item" in query:
         require(kind == "boms", "当前目录不支持关联物料筛选")
         item = string(query, "linked_item")
         require(item.isprintable(), "物料编码无效")
+        if profile and supplements(db,[item],scope,parents):
+            parents.append((item,PRODUCT,item))
         linked, link_params = _bom_links([item], scope, parents)
         source = f"({linked}) x"
         columns = "x.project,x.bom,x.is_parent"
@@ -270,7 +273,7 @@ def page(db, kind, query, *, manage=False, export=False):
         # Keep the raw ERP reconciliation catalog independent.
         require(kind in ("suppliers","directory-contacts"), "当前目录不支持供应商管理筛选")
         term = query.get("target_q") or query.get("q" if kind=="suppliers" else "supplier","")
-        rule, values = _directory_filter("x" if kind=="suppliers" else "sm", db, term)
+        rule, values = _directory_filter("x" if kind=="suppliers" else "sm", term)
         clauses.append(rule)
         params.extend(values)
 
@@ -287,7 +290,11 @@ def page(db, kind, query, *, manage=False, export=False):
     term = query.get("q", "").strip()
     if lookup and term:
         require(len(term) <= 200 and term.isprintable(), "反查关键词最多 200 字")
-        if lookup == "relation":
+        if product and lookup == "bom":
+            # The product row opens its direct children and the full export.
+            clauses.append("x.code=?")
+            params.append(product["code"])
+        elif lookup == "relation":
             fields = ("r.supplier", "sm.name", "r.brand", "r.mpn")
             clauses.append(f"""x.code in (select r.item from relation r
                 left join supplier_master sm on sm.code=r.supplier
@@ -298,6 +305,11 @@ def page(db, kind, query, *, manage=False, export=False):
             if parents:
                 extra="union all select * from (values "+",".join("(?,?,?)" for _ in parents)+") supplied"
                 params.extend(v for parent in parents for v in parent)
+            # A parent can consist entirely of pending R31 components. Its
+            # snapshot exists before the first FK-backed child membership.
+            extra+=f""" union all select s.bom,s.project,s.bom from erp_bom_snapshot s
+                      where s.project=? and {_scope_filter("boms",scope,"s")}"""
+            params.append(LEGACY_BOM_PROJECT)
             clauses.append(f"""x.code in (with members as (
                 select b.item,b.project,b.bom from bom b where {_scope_filter("boms", scope, "b")}
                 {extra}), matched as (select * from members b where {match(term, ("b.project", "b.bom"))})
@@ -402,10 +414,19 @@ def page(db, kind, query, *, manage=False, export=False):
         else:
             total = one(db, f"select count(*) n from {source}{where}", *params)["n"]
         if links and data:
+            products = supplements(db,[r["code"] for r in data],scope,parents) if profile else {}
+            parents.extend((code,PRODUCT,code) for code in products)
             _item_counts(db, data, scope, parents)
             if profile:
                 from erp_item_profile import describe_items
                 describe_items(db,data,_scope_filter("relations",scope,"r"))
+                for row in data:
+                    if row["code"]==virtual_item:
+                        row["supplemental"]=True
+        if profile and kind=="boms" and any(p==PRODUCT and code==b for code,p,b in parents):
+            for row in data:
+                if row["project"]==PRODUCT and row["bom"]==item:
+                    row["supplemental"]=True
         if profile and kind=="relations" and data:
             from erp_item_profile import describe_relations
             describe_relations(db,data)

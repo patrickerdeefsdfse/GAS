@@ -2,11 +2,11 @@ import Pager from './Pager';
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {FlexibleTable} from './FlexibleTable';
 import {api,localMinute} from './domain';
-import {Panel,SupplierIdentity,useApp} from './ui';
+import {SupplierIdentity,useApp} from './ui';
 import EmployeeDownloads from './EmployeeDownloads';
 import SupplierFilePicker from './SupplierFilePicker';
 import {Feedback} from './MineralAdmin';
-import {base,dateText,dueDays,flagged,message,post,states,useOperation,useQuery,useWords,verdicts,
+import {base,dueDays,flagged,message,post,states,useOperation,useQuery,useWords,verdicts,
   canEditSurvey,canSubmitSurvey,planNotice,surveyDue} from './mineralUi';
 
 const reasons=[
@@ -47,7 +47,7 @@ function EvidencePicker({required=false}){
 function Smelters({rows,kind}){
   const w=useWords(),[page,setPage]=useState(0),per=25;
   const current=Math.min(page,Math.max(0,Math.ceil(rows.length/per)-1));
-  return <details><summary>{w('冶炼厂明细','Smelter details')}（{rows.length}）</summary>
+  return <section className="min-smelter-details"><strong>{w('冶炼厂明细','Smelter details')}（{rows.length}）</strong>
     <div className="min-scroll"><FlexibleTable tableId={'mineral-smelters-'+kind}><thead><tr>
       <th>{w('金属','Metal')}</th><th>CID</th><th>{w('冶炼厂','Smelter')}</th><th>{w('国家 / 地区','Country / region')}</th>
       {kind==='CMRT'&&<><th>{w('RMAP 状态','RMAP status')}</th><th>{w('判定','Assessment')}</th><th>{w('清单版本','List version')}</th></>}
@@ -56,7 +56,7 @@ function Smelters({rows,kind}){
       {kind==='CMRT'&&<><td>{s.status||'—'}</td><td>{w(...(verdicts[s.verdict]||verdicts.pending))}</td><td>{s.list_version||'—'}</td></>}
     </tr>)}</tbody></FlexibleTable></div>{rows.length>per&&<Pager page={current+1} pages={Math.ceil(rows.length/per)}
       label={w('冶炼厂明细','Smelter details')} onChange={n=>setPage(n-1)}/>}
-  </details>;
+  </section>;
 }
 
 // The supplier receives only the identifiers necessary to act on unlisted CMRT entries.
@@ -125,9 +125,18 @@ function fileSize(bytes){
   return bytes>=1048576?(bytes/1048576).toFixed(1)+' MB':Math.max(1,Math.round(bytes/1024))+' KB';
 }
 
+function unlistedCount(report){
+  return report.unlisted_cids?.length??report.rows?.filter(row=>row.verdict==='unlisted').length;
+}
+
+function trackingPlan(task){
+  return task.plan_tracking||task.resume_required||task.plan_confirmed;
+}
+
 function Factory({factory,task,supplier,onChange,scope,showPlan}){
   const w=useWords(),[slot,setSlot]=useState(''),{run,busy,working,feedback}=useOperation(scope);
   const [progress,setProgress]=useState(''),[failures,setFailures]=useState([]);
+  const [expanded,expand]=useState({});
   const editable=supplier&&canEditSurvey(task);
   const visible=(factory.reports||[]).filter(r=>supplier||(!r.draft&&task.state!=='OPEN'));
   const route='/tasks/'+encodeURIComponent(task.id);
@@ -179,9 +188,8 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
       w('已上传并解析报告。','Reports uploaded and parsed.'));
   }
   return <section className="min-factory" aria-label={factory.name}>
-    <div className="min-factory-head"><h3>{w('原厂','Manufacturer')} · {factory.name}</h3>
-      {supplier&&<small>{w('共 '+visible.length+' 份报告',visible.length+' report(s)')}</small>}</div>
-    {editable&&<p className="hint">{w('请分别上传 CMRT 和 EMRT，可多选。文件自动保存为草稿，提交审核后审核人才能看到。','Upload CMRT and EMRT reports separately. You can select multiple files. Reviewers only see submitted reports.')}</p>}
+    {(supplier||task.factories.length>1)&&<div className="min-factory-head"><h3>{w('原厂','Manufacturer')} · {factory.name}</h3>
+      <small>{w('共 '+visible.length+' 份报告',visible.length+' report(s)')}</small></div>}
     {factory.reason&&(supplier||['SUBMITTED','COMPLETE'].includes(task.state))&&<p>{w('原填报说明','Previous explanation')} · {w(...(reasons.find(([r])=>r===factory.reason)||[factory.reason,factory.reason]))}
       {factory.note&&' · '+factory.note} {factory.proof_id&&<a href={filesUrl(factory.proof_id)} download>{w('下载佐证','Download evidence')}</a>}</p>}
     {['CMRT','EMRT'].map(kind=>{
@@ -197,28 +205,32 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
           const files=[...e.target.files];e.target.value='';if(files.length)upload(files,kind);
         }}/></label>}
       {slot===kind&&(working?<p role="status">{w('正在处理','Processing')} {progress}</p>:<Feedback value={feedback}/>)}
-      {reports.map(r=><article key={r.id} className={r.return_reason?'min-return-file':undefined}><div className="min-file-row">
-        <div className="min-document"><a href={filesUrl(r.id)} download>{supplier?'':'下载 · '}{r.filename}</a>
-          {supplier&&<small>{[r.version,r.created&&localMinute(r.created),fileSize(r.byte_size)].filter(Boolean).join(' · ')}</small>}</div>
-        {supplier&&<div className="min-report-actions">
-          {!r.return_reason&&<span className={'min-status-tag '+(r.draft?'min-draft':'min-sent')}>{r.draft?w('草稿','Draft'):w('已提交','Submitted')}</span>}
+      {reports.map(r=>{
+        const unlisted=unlistedCount(r),open=Boolean(expanded[r.id]);
+        return <article key={r.id} className={r.return_reason?'min-return-file':undefined}><div className="min-file-row">
+        <div className="min-document"><a href={filesUrl(r.id)} download>{r.filename}</a>
+          <small>{[!supplier&&r.version&&'上传版本 '+r.version,r.created&&localMinute(r.created),fileSize(r.byte_size)].filter(Boolean).join(' · ')}</small></div>
+        {unlisted>0&&<span className="min-report-unlisted">{w('未收录','Not listed')} <strong>{unlisted}</strong> {w('条','entries')}</span>}
+        <div className="min-report-actions">
+          {supplier&&r.draft&&!r.return_reason&&<span className="min-status-tag min-draft">{w('草稿','Draft')}</span>}
+          {editable&&unlisted>0&&(!trackingPlan(task)||!r.removal_plan)&&<button type="button" className="link" disabled={busy} onClick={()=>showPlan([r.id])}>
+            {!r.removal_plan?w('处理未收录项','Resolve unlisted entries'):w('修改移除计划','Edit removal plan')}</button>}
+          {supplier&&!task.plan_confirmed&&r.can_resume_plan&&<button type="button" disabled={busy} onClick={()=>resume(r)}>
+            {w('按移除计划更新报告','Update report for removal plan')}</button>}
           {editable&&(r.can_remove||r.can_detach)&&<button type="button" disabled={busy} className="link min-remove" onClick={()=>remove(r)}>{w('删除','Delete')}</button>}
-        </div>}</div>
+          {!supplier&&<button className="quiet" type="button" aria-expanded={open}
+            onClick={()=>expand(old=>({...old,[r.id]:!open}))}>{open?'收起明细':'查看明细'}</button>}
+        </div></div>
         {r.return_reason&&<div className="min-return-reason" role="alert"><strong>{w('退回原因：','Reason for return: ')}</strong>{r.return_reason}
           {editable&&task.needs_correction_note&&<div>{r.removal_plan?
             w('请修改本报告的移除计划，或删除本报告后重新上传。','Revise the removal plan for this report or delete it and upload a replacement.'):
             w('请删除本报告后重新上传。','Delete this report and upload a corrected file.')}</div>}</div>}
-        {(!!r.unlisted_cids?.length||!!r.rows?.some(s=>s.verdict==='unlisted'))&&<p className="min-warning">
-          {w('含未收录冶炼厂','Unlisted smelters found')}
-          {editable&&<> · <button type="button" className="link" disabled={busy} onClick={()=>showPlan([r.id])}>
-            {!r.removal_plan?w('处理未收录项','Resolve unlisted entries'):w('修改移除计划','Edit removal plan')}</button></>}</p>}
-        {r.removal_plan&&<div className="min-saved-plan"><strong>{w('冶炼厂移除计划','Smelter removal plan')}</strong>{r.plan_due&&<span className={r.plan_due<scope.today?'min-warning':''}>
+        {r.removal_plan&&!(task.state==='REMEDIATION'&&trackingPlan(task))&&<div className="min-saved-plan"><strong>{w('冶炼厂移除计划','Smelter removal plan')}</strong>{r.plan_due&&<span className={r.plan_due<scope.today?'min-warning':''}>
           {' · '}{w('整改完成时间','Planned completion date')} {r.plan_due}
           {r.plan_due<scope.today&&w(' · 已逾期',' · Overdue')}</span>}<p className="min-note">{r.removal_plan}</p>
-          {supplier&&!task.plan_confirmed&&r.can_resume_plan&&<button type="button" disabled={busy} onClick={()=>resume(r)}>
-            {w('按移除计划更新报告','Update report for removal plan')}</button>}</div>}
+          </div>}
         {!!r.rows?.some(s=>s.verdict==='noncompliant')&&<p className="min-warning">{w('含不合规冶炼厂，请查看明细。','Non-compliant smelters found. Review the details.')}</p>}
-        {!supplier&&<Smelters rows={r.rows||[]} kind={kind}/>}</article>)}
+        {!supplier&&open&&<Smelters rows={r.rows||[]} kind={kind}/>}</article>})}
       {editable&&failures.filter(f=>f.kind===kind).map(f=><article key={f.name} className="min-failed-upload">
         <div className="min-file-row"><strong>{f.name}</strong><div className="min-report-actions">
           <span className="min-status-tag min-warning">{w('解析失败','Parsing failed')}</span>
@@ -226,18 +238,36 @@ function Factory({factory,task,supplier,onChange,scope,showPlan}){
         </div></div><p role="alert">{f.reason}</p></article>)}
       </div>;
     })}
+    {editable&&<p className="hint min-upload-note">{task.state==='REMEDIATION'?
+      w('更换报告时，请删除本轮的旧文件再上传新版。历史提交记录会保留。每个原厂可上传多份报告。',
+        'To replace a report, delete the old file from this draft and upload the new version. Earlier submissions stay on record. Multiple reports are allowed.'):
+      w('请分别上传 CMRT 和 EMRT，可多选。文件自动保存为草稿，提交审核后审核人才能看到。','Upload CMRT and EMRT reports separately. You can select multiple files. Reviewers only see submitted reports.')}</p>}
   </section>;
 }
 
-function SurveyDates({task}){
+function SurveyHeading({task,supplier=false,remaining,count,children}){
   const w=useWords(),due=surveyDue(task);
+  const title=task.title?.match(/^([A-Za-z][\w-]*-\d{4,})\s+(.+)$/);
   const correcting=task.state==='REMEDIATION'&&(task.correction_due||task.plan_tracking||task.resume_required||task.plan_confirmed);
-  return <>
-    <span>{correcting?w('调查截止日期','Survey due date'):w('截止日期','Due date')} {dateText(task.due)}</span>
-    {correcting&&<span>{w('整改截止日期','Correction due date')} {dateText(due)}</span>}
-    {task.plan_due&&(!correcting||task.plan_due!==due)&&
-      <span>{w('整改完成时间','Planned completion date')} {dateText(task.plan_due)}</span>}
-  </>;
+  return <header className="min-task-heading">
+    <div className="min-report-toolbar">
+      <h2>{title?.[2]||task.title}</h2>
+      <span className={'min-state min-state-'+task.state}>{w(...(states[task.state]||[task.state,task.state]))}</span>
+      {children}
+    </div>
+    <div className={supplier?'min-response-meta':'min-task-info'}>
+      {title&&<span>{title[1]}</span>}
+      {!supplier&&<><SupplierIdentity code={task.supplier} name={task.supplier_name}/>
+        <span>原厂 · {task.factories?.map(f=>f.name).join(' / ')||'—'}</span></>}
+      {task.year&&<span>{w(task.year+' 年度',String(task.year))}</span>}
+      <span>{correcting?w('调查截止日期','Survey due date'):w('截止日期','Due date')} {task.due||'—'}</span>
+      {correcting&&<span>{w('整改截止日期','Correction due date')} {due||'—'}</span>}
+      {task.plan_due&&(!correcting||task.plan_due!==due)&&
+        <span>{w('整改完成时间','Planned completion date')} {task.plan_due}</span>}
+      {!supplier&&remaining!==null&&(remaining<0?<strong className="min-warning">已超期</strong>:<span>未超期</span>)}
+      {!supplier&&task.state==='SUBMITTED'&&<span>报告 {count} 份</span>}
+    </div>
+  </header>;
 }
 
 function TaskActions({task,supplier,manage,onChange,scope,pending,showPlan,submitted,correction}){
@@ -249,25 +279,20 @@ function TaskActions({task,supplier,manage,onChange,scope,pending,showPlan,submi
   const d=task.dispute;
 
   const latestCorrection=task.history?.find(h=>h.action==='整改资料复验后送审');
-  const awaitingRule=task.pending_review;
+  const guidance=task.remaining>0?w('还有 '+task.remaining+' 个原厂未传齐 CMRT 和 EMRT 报告。',task.remaining+' manufacturer(s) still need both CMRT and EMRT reports.'):
+    blocked?'':d?.state==='PENDING'?w('异议已送审，请等待复核。','Your dispute is under review.'):
+    task.pending_review?w('请联系合规工程师确认生效清单和状态规则。','Contact your compliance engineer to confirm the current list and status rules.'):
+    task.plan_tracking?'':w('请更新 CMRT 报告、提交异议或联系环保专员核对。','Review the findings, update the reports, or raise a dispute.');
   const decision=action=>run(()=>post(route+'/decision',supplier?{action}:{action,note,
     ...(action==='return'&&returnFile?{file_id:returnFile}:{})}),()=>{
     onChange();setNote('');setReturnFile('');
     return w('已保存。','Saved.');
   });
   return <section className="min-decision">
-    {supplier&&<>
-      <div className="min-report-toolbar">
-        <h2 className="panel-title">{w('按原厂填报','Manufacturer responses')}</h2>
-        <span className={'min-state min-state-'+task.state}>{w(...(states[task.state]||[task.state,task.state]))}</span>
-        {editable&&<button type="button" disabled={busy||blocked||!canSubmitSurvey(task)} onClick={()=>decision('submit')}>
-          {w('提交审核','Submit for review')}</button>}
-      </div>
-      <div className="min-response-meta">
-        <span>{task.title}</span><span>{task.year}</span>
-        <SurveyDates task={task}/>
-      </div>
-    </>}
+    {supplier&&<SurveyHeading task={task} supplier>
+      {editable&&<button type="button" disabled={busy||blocked||!canSubmitSurvey(task)} onClick={()=>decision('submit')}>
+        {w('提交审核','Submit for review')}</button>}
+    </SurveyHeading>}
     {correction}
     {task.state==='SUBMITTED'&&latestCorrection?.note&&<p className="min-note">{w('最近整改说明','Latest correction note')} · {latestCorrection.note}</p>}
     {d&&<p>{w('判定异议','Assessment dispute')} · {w(...(statusNames[d.state]||[d.state,d.state]))} · {d.note}
@@ -277,11 +302,7 @@ function TaskActions({task,supplier,manage,onChange,scope,pending,showPlan,submi
         <span>{w('有未收录冶炼厂。请重新上传报告或提供移除计划后再送审。','Unlisted smelters found. Replace each affected report or provide a removal plan before submitting.')}</span>
         {pending.length>0&&<button type="button" disabled={busy} onClick={()=>showPlan(pending)}>{w('查看并处理','Review and resolve')} ({pending.length})</button>}
       </div>}
-      {!task.can_submit&&!task.can_submit_with_note&&(!blocked||task.remaining>0)&&<small>{task.remaining>0?w('还有 '+task.remaining+' 个原厂未传齐 CMRT 和 EMRT 报告。',task.remaining+' manufacturer(s) still need both CMRT and EMRT reports.'):
-        d?.state==='PENDING'?w('异议已送审，请等待复核。','Your dispute is under review.'):
-        awaitingRule?w('请联系合规工程师确认生效清单和状态规则。','Contact your compliance engineer to confirm the current list and status rules.'):
-        task.plan_tracking?w('请更新对应原厂的 CMRT 报告或修改移除计划后再送审。','Update the CMRT for the affected manufacturer or revise the plan before resubmitting.'):
-        w('请更新 CMRT 报告、提交异议或联系环保专员核对。','Review the findings, update the reports, or raise a dispute.')}</small>}
+      {!task.can_submit&&!task.can_submit_with_note&&guidance&&<small>{guidance}</small>}
       {task.bad_count>0&&d?.state!=='PENDING'&&<details><summary>{w('提交判定异议','Raise an assessment dispute')}</summary>
         <form className="min-form" onSubmit={e=>{e.preventDefault();const body=new FormData(e.currentTarget);
           run(()=>post(route+'/dispute',body),()=>{onChange();return w('异议已提交审核。','Dispute submitted for review.');});}}>
@@ -333,35 +354,36 @@ export default function MineralTask({id,supplier,manage,today}){
   };
   const actions=<>
     <TaskActions task={task} supplier={supplier} manage={manage} onChange={refresh} scope={scope} pending={pending} showPlan={showPlan}
-      submitted={submitted} correction={task.state==='REMEDIATION'&&<Correction task={task} supplier={supplier} today={scope.today}/>}/>
+      submitted={submitted} correction={task.state==='REMEDIATION'&&<Correction task={task} supplier={supplier} scope={scope} showPlan={showPlan}/>}/>
     {selected.length>0&&<PlanDialog taskId={id} reports={selected} close={()=>showPlan([])} scope={scope}
       saved={fileId=>{showPlan(ids=>ids.filter(key=>key!==fileId));refresh(false);}}/>}
   </>;
   return <>
-    {!supplier&&<section className="panel min-review-panel" aria-label="调查详情">
-      {!review&&<h2 className="panel-title">{task.title} · {task.year} · {w(...(states[task.state]||[task.state,task.state]))}</h2>}
-      <div className="min-task-info"><SupplierIdentity code={task.supplier} name={task.supplier_name}/>
-        <span>原厂 · {task.factories?.map(f=>f.name).join(' / ')||'—'}</span>
-        <SurveyDates task={task}/>
-        {remaining!==null&&(remaining<0?<strong className="min-warning">已超期</strong>:<span>未超期</span>)}
-        <span>报告 {task.state==='OPEN'?0:submitted.length} 份</span></div>
-      {!review&&task.requirements&&<p className="min-note">{task.requirements}</p>}
+    {supplier?actions:<section className="min-review-panel" aria-label="调查详情">
+      <SurveyHeading task={task} remaining={remaining} count={submitted.length}>
+        {task.state!=='OPEN'&&submitted.length>0&&<a href={base+'/export.xlsx?mode=detail&task='+encodeURIComponent(id)} download>导出本次比对明细</a>}
+      </SurveyHeading>
       {task.state==='OPEN'&&(task.issuance_warning?
         <p className="min-warning">{task.issuance_warning}。请先在「供应商管理」核实账号和业务邮箱，再查看下方通知记录，避免重复下发。</p>:
         <p className="hint">等待供应商提交。提交后可在下方下载报告、查看冶炼厂明细。</p>)}
-      {task.state==='REMEDIATION'&&<p className="hint">下方仅展示已提交的报告。</p>}
       {actions}</section>}
     <section className="panel min-task-panel" aria-label={supplier?w('按原厂填报','Manufacturer responses'):'已提交报告与冶炼厂清单'}>
-      {supplier?actions:<div className="min-report-toolbar">
-        <h2 className="panel-title">已提交报告与冶炼厂清单</h2>
+      {!supplier&&<div className="min-report-toolbar">
+        <h2 className="panel-title">已提交报告</h2><small>{task.state==='OPEN'?0:submitted.length} 份</small>
         {!review&&<EmployeeResources key={id} id={id}/>}
-        {task.state!=='OPEN'&&submitted.length>0&&<a href={base+'/export.xlsx?mode=detail&task='+encodeURIComponent(id)} download>导出本次比对明细</a>}
       </div>}
       {task.factories?.map(f=><Factory key={f.name} factory={f} task={task}
       supplier={supplier} onChange={resume=>refresh(resume||task.dispute?.state==='PENDING')} showPlan={showPlan} scope={scope}/>)}
     </section>
-    {!supplier&&<NotificationLog items={task.notices||[]}/>}
-    <Panel title={w('办理记录','Survey history')} collapsible>{(task.history||[]).map((h,i)=><p key={i}>{localMinute(h.at)} · {h.actor} · {w(h.action,historyEnglish[h.action]||'Survey update')} {h.note&&' · '+w(h.note,englishNote(h))}</p>)}</Panel></>;
+    <section className="panel min-task-logs">
+      {!supplier&&<NotificationLog items={task.notices||[]}/>}
+      <details><summary><strong>{w('办理记录','Survey history')}</strong><small>{w((task.history?.length||0)+' 条',String(task.history?.length||0))}</small>
+        {task.history?.[0]?.at&&<small>{w('最近','Latest')} {localMinute(task.history[0].at)}</small>}</summary>
+        {(task.history||[]).map((h,i)=><p key={i}>{localMinute(h.at)} · {h.actor} · {w(h.action,historyEnglish[h.action]||'Survey update')} {h.note&&' · '+w(h.note,englishNote(h))}</p>)}
+        {!task.history?.length&&<p>{w('暂无办理记录。','No survey history yet.')}</p>}
+      </details>
+      {!supplier&&!review&&task.requirements&&<details><summary><strong>填报要求</strong></summary><p className="min-note">{task.requirements}</p></details>}
+    </section></>;
 }
 
 // History is newest first. Reassessment and disputes may add instructions
@@ -387,22 +409,58 @@ function correctionReasons(task){
   return {generated,rejected,returned:task.return_reason??returned};
 }
 
-function Correction({task,supplier,today}){
-  const w=useWords(),days=dueDays(surveyDue(task),today);
-  const reminder=planNotice(task,today,w);
+function PlanSummary({task,supplier,scope,showPlan,days}){
+  const w=useWords(),[open,setOpen]=useState(false);
+  const plans=(task.factories||[]).flatMap(factory=>(factory.reports||[])
+    .filter(r=>r.removal_plan&&(supplier||!r.draft)).map(report=>({factory:factory.name,report})));
+  const entries=plans.reduce((sum,{report})=>sum+(unlistedCount(report)||0),0);
+  const editable=supplier&&canEditSurvey(task);
+  const submitted=task.history?.find(h=>['供应商送审','整改资料复验后送审'].includes(h.action))?.at;
+  const late=!task.plan_confirmed&&days<0;
+  const due=task.plan_due;
+  return <>
+    <div className="min-plan-heading">
+      <strong>{supplier?(task.plan_overdue?w('待处理未收录冶炼厂','Unlisted smelters to address'):w('提醒','Reminder')):'冶炼厂移除计划'}</strong>
+      {!supplier&&<><span>供应商 · {task.supplier}</span>
+        <strong className="min-plan-state">{task.plan_confirmed?'已确认清零':late?'已超期':'执行中'}</strong></>}
+      {late&&<strong>{w('逾期 '+(-days)+' 天',(-days)+' days overdue')}</strong>}
+      {plans.length>0&&<button type="button" className="link" onClick={()=>setOpen(!open)} aria-expanded={open}>
+        {open?w('收起计划明细','Hide plan details'):editable?w('查看或修改计划','View or edit plan'):w('查看计划明细','View plan details')}</button>}
+    </div>
+    {!supplier&&<div className="min-plan-facts">
+      {due&&<span>整改完成时间 <strong>{due}</strong></span>}
+      <span>涉及报告 <strong>{plans.length} 份</strong></span>
+      {plans.length>0&&<span>未收录冶炼厂 <strong>{entries} 条</strong></span>}
+      {submitted&&<span>提交时间 <strong>{localMinute(submitted)}</strong></span>}
+    </div>}
+    {task.plan_confirmed?<p>{planNotice(task,scope.today,w)}</p>:supplier?<p>
+      <strong>{w('冶炼厂移除计划'+(due?'于 '+due+' 到期，':'。'),'Smelter removal plan'+(due?' due '+due+'. ':'. '))}</strong>
+      {w('确认'+(entries?' '+entries+' 条':'')+'未收录冶炼厂记录清零后，调查才会完成。',
+        'The survey closes only after the due date and confirmed clearance of all unlisted entries'+(entries?' ('+entries+')':'')+'.')}</p>:
+      <p>计划到期且审核确认未收录冶炼厂已清零后，调查才会完成。</p>}
+    {supplier&&task.resume_required&&!task.plan_confirmed&&<p>{w('请在对应报告旁点击「按移除计划更新报告」。','Select “Update report for removal plan” next to the affected report.')}</p>}
+    {editable&&!task.can_submit&&!task.remaining&&!task.needs_plan&&!task.pending_review&&task.dispute?.state!=='PENDING'&&
+      <p>{w('请更新 CMRT 报告或修改移除计划，再提交审核。','Update the CMRT or revise the removal plan before resubmitting.')}</p>}
+    {open&&plans.map(({factory,report})=><div className="min-plan-description" key={report.id}>
+      <strong>{factory} · {report.filename}</strong>{report.plan_due&&<span> · {report.plan_due}</span>}
+      {editable&&report.unlisted_cids?.length>0&&<button type="button" className="link" disabled={scope.locked}
+        onClick={()=>showPlan([report.id])}>{w('修改移除计划','Edit removal plan')}</button>}
+      <p>{report.removal_plan}</p>
+    </div>)}
+  </>;
+}
+
+function Correction({task,supplier,scope,showPlan}){
+  const w=useWords(),days=dueDays(surveyDue(task),scope.today);
   const fileReturned=task.factories?.some(f=>f.reports?.some(r=>r.return_reason));
-  const tracking=task.plan_tracking||task.resume_required||task.plan_confirmed;
+  const tracking=trackingPlan(task);
   const {generated,rejected,returned}=correctionReasons(task);
   if(!tracking&&!generated&&!rejected&&fileReturned)return null;
   return <aside role="status" className={'min-correction-card'+(tracking&&!task.plan_overdue?' min-plan-tracking':'')}>
-    <strong>{task.plan_overdue?w('待处理未收录冶炼厂','Unlisted smelters to address'):
-      tracking?w('冶炼厂移除计划','Smelter removal plan'):w('整改要求','Correction requested')}</strong>
-    {tracking&&task.plan_due&&<span> · {task.plan_due}</span>}
-    {!task.plan_confirmed&&days<0&&<strong> · <span>{w('逾期 '+(-days)+' 天',(-days)+' days overdue')}</span></strong>}
-    {reminder&&<p>{reminder}</p>}
-    {tracking&&!task.plan_confirmed&&<p>{w('计划到期且确认未收录冶炼厂已清零后，调查才会完成。','The survey closes only when the plan is due and no unlisted smelters remain after review.')}</p>}
-    {supplier&&task.resume_required&&!task.plan_confirmed&&<p>{w('请在对应报告旁点击「按移除计划更新报告」。','Select “Update report for removal plan” next to the affected report.')}</p>}
-    {supplier&&task.plan_tracking&&canEditSurvey(task)&&<p>{w('更换报告时，请删除本轮中对应的旧报告并上传新版。上次提交的记录会保留。','To replace a report, delete the affected file from this draft and upload the new one. Your previous submission stays on record.')}</p>}
+    {tracking?<PlanSummary task={task} supplier={supplier} days={days} scope={scope} showPlan={showPlan}/>:<>
+      <strong>{task.plan_overdue?w('待处理未收录冶炼厂','Unlisted smelters to address'):w('整改要求','Correction requested')}</strong>
+      {days<0&&<strong> · <span>{w('逾期 '+(-days)+' 天',(-days)+' days overdue')}</span></strong>}
+    </>}
     {generated&&<p>{w('系统整改原因：','Reason for correction: ')}{w(generated,englishNote({action:'生成整改要求',note:generated}))}</p>}
     {rejected&&<p>{w('异议驳回原因：','Reason for dispute rejection: ')}{rejected}</p>}
     {!fileReturned&&!task.return_filename&&returned&&<p>{w('整单退回原因：','Survey return reason: ')}{returned}</p>}
@@ -415,7 +473,10 @@ function Correction({task,supplier,today}){
 function NotificationLog({items}){
   const sent=items.filter(n=>n.status==='已投递');
   const count=new Set(sent.filter(n=>n.reminder).map(n=>n.round)).size;
-  return <Panel title="通知记录">
+  const waiting=items.filter(n=>n.status==='待投递').length,issues=items.filter(n=>n.error&&n.status!=='待投递').length;
+  return <details>
+    <summary><strong>通知记录</strong><small>{items.length} 条</small>
+      {!!(waiting||issues)&&<small className="min-warning">{[waiting&&waiting+' 条待投递',issues&&issues+' 条需核对'].filter(Boolean).join(' · ')}</small>}</summary>
     <p>已发送催办 {count} 次 · 最近发送 {sent[0]?.sent_at?localMinute(sent[0].sent_at):'暂无'}</p>
     {!items.length?<p className="hint">暂无通知记录。</p>:<div className="min-scroll">
       <FlexibleTable tableId="mineral-mail-log"><thead><tr>
@@ -425,7 +486,7 @@ function NotificationLog({items}){
         <td className={n.error?'min-warning':''}>{n.status}</td><td>{n.error||'—'}</td><td>{n.trigger}</td>
       </tr>)}</tbody></FlexibleTable>
     </div>}
-  </Panel>;
+  </details>;
 }
 
 const historyEnglish={'移除计划审核通过':'Removal plan approved','整改清零已确认，待到期':'Clearance confirmed, awaiting plan date',

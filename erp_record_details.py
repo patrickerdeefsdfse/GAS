@@ -24,7 +24,8 @@ DETAIL_TEXT_FIELDS = {
     "bom": COMMON_DETAILS | {"parent_item", "parent_item_id"},
 }
 DETAIL_FLAGS = {"sources": {"is_default"}}
-BOM_COMPONENT_TEXT = {"unit", "line_id", "item_id", "updated_at", "remark1", "remark2", "remark3"}
+BOM_COMPONENT_TEXT = {"unit", "line_id", "item_id", "updated_at", "remark1", "remark2", "remark3",
+                      "manufacturer_model"}
 BOM_COMPONENT_FLAGS = {"is_pro", "is_touch"}
 MAX_BOM_ITEMS = 3000
 QUANTITY = re.compile(r"[0-9]+(?:\.[0-9]+)?")

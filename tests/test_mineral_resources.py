@@ -241,16 +241,17 @@ class MineralResourcesTest(DatabaseCase):
             result=client.get(base,query_string={"q":q,"by":by})
             self.assertEqual(result.status_code,200,result.json)
             return {r["code"] for r in result.json["items"]}
-        for code in ("310001","900001","000009","C"):
-            self.assertEqual(search(code),set())
-        self.assertEqual(search("共同原厂","factory"),{"530014","902762"})
+        for code in ("310001","900001","000009"):
+            self.assertEqual(search(code),{code})
+        self.assertEqual(search("C"),set())
+        self.assertEqual(search("共同原厂","factory"),set(codes)-{"QA-SAMPLE"})
         self.assertEqual(search("QA-SAMPLE"),{"QA-SAMPLE"})
         self.assertEqual(search("qa-sample"),{"QA-SAMPLE"})
         self.assertNotIn("QA-SAMPLE",search(""))
         result=client.post(base+"/preview",json={"codes":"\n".join(codes)},headers=HEADERS)
         self.assertEqual(result.status_code,200,result.json)
-        self.assertEqual([r["code"] for r in result.json["items"]],["902762","530014"])
-        self.assertEqual([r["code"] for r in result.json["issues"]],["310001","900001","000009","QA-SAMPLE"])
+        self.assertEqual([r["code"] for r in result.json["items"]],list(codes)[:-1])
+        self.assertEqual([r["code"] for r in result.json["issues"]],["QA-SAMPLE"])
         qa=client.post(base+"/preview",json={"codes":"QA-SAMPLE"},headers=HEADERS)
         self.assertEqual([r["code"] for r in qa.json["items"]],["QA-SAMPLE"])
         workbook=Workbook()
@@ -263,13 +264,13 @@ class MineralResourcesTest(DatabaseCase):
         stream.seek(0)
         result=client.post(base+"/preview",headers=HEADERS,data={"file":(stream,"调查.xlsx")})
         self.assertEqual(result.status_code,200,result.json)
-        self.assertEqual([r["code"] for r in result.json["items"]],["902762","530014"])
-        self.assertEqual(result.json["invalid_count"],3)
+        self.assertEqual([r["code"] for r in result.json["items"]],list(codes)[:-1])
+        self.assertEqual(result.json["invalid_count"],0)
         # Re-evaluate all recipients at issuance. A changed supplier must not
         # create even a partial batch. Existing IQC observations are untouched.
         with self.db:
             self.db.execute("update supplier_master set active=0 where code='530014'")
-        for code in ("530014","310001","900001","000009","QA-SAMPLE"):
+        for code in ("530014","QA-SAMPLE"):
             result=client.post("/api/minerals/tasks",headers=HEADERS,json={"title":"调查",
                 "suppliers":[{"code":c,"factories":["共同原厂"]} for c in ("902762",code)]})
             self.assertEqual(result.status_code,400,result.json)

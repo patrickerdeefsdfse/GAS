@@ -19,6 +19,28 @@ def worksheet(archive,path):
 
 
 class WorkingDeliveryTests(WorkbenchCase):
+    def test_delivery_and_substance_export_keep_original_project_key_out_of_spreadsheets(self):
+        from erp_legacy_bom import PROJECT
+        from test_workflows import CAS
+        self.setup_material()
+        self.publish()
+        self.act("link",self.link(),"vendor")
+        self.act("bom",dict(project=PROJECT,bom="TEST-ROOT",item=ITEM),"erp")
+        self.act("template",dict(customer="公司",version="T1",surveys=[],mapping={"物料":"item","项目":"project"}))
+        payload=dict(project=PROJECT,bom="TEST-ROOT",customers=["公司"],preview=False,mode="working")
+        with self.post("/api/delivery",payload) as reply, zipfile.ZipFile(io.BytesIO(reply.data)) as z:
+            sheet=worksheet(z,"customer-1/资料清单（工作稿）.xlsx")
+            self.assertEqual(sheet[1][0],ITEM)
+            self.assertNotIn("旧 ERP",str(sheet))
+        with self.get("/api/cas",dict(q=CAS,export="1")) as reply:
+            book=load_workbook(io.BytesIO(reply.data),read_only=True)
+            try:
+                cells=str(list(book.active.values))
+                self.assertIn("TEST-ROOT",cells)
+                self.assertNotIn("旧 ERP",cells)
+            finally:
+                book.close()
+
     def test_partial_multi_customer_archive_writes_real_values_and_unlinked_bom_rows(self):
         self.setup_material()
         self.upload("TEST","ONLY-ROHS",{"Pb":0,"Cd":"ND"})

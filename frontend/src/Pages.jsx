@@ -1,3 +1,4 @@
+import {erpLabel} from './erpDisplay.js';
 import {ManualBatch} from './ErpReadiness';
 import {useCatalog,CatalogControls,CatalogTable} from './Catalog';
 import SupplierContactDirectory from './SupplierContactDirectory';
@@ -325,7 +326,7 @@ function BomSources({selected,onChange,disabled,onBusy}) {
     setResult(next);
     const previous=new Map((result?.items||[]).map(row=>[row.item,row.supplier||'']));
     setChoices(draft=>Object.fromEntries(next.items.map(row=>{
-      const edited=savedItem&&row.item!==savedItem&&Object.hasOwn(draft,row.item)&&draft[row.item]!==previous.get(row.item);
+      const edited=savedItem&&row.item!==savedItem&&Object.prototype.hasOwnProperty.call(draft,row.item)&&draft[row.item]!==previous.get(row.item);
       return [row.item,edited?draft[row.item]:row.supplier||''];
     })));
   }
@@ -496,8 +497,8 @@ function DeliveryPage() {
   const selectionKey=bomSelection||'';
   const keys=selectionKey?JSON.parse(selectionKey):null;
   const selected=keys?{project:keys[0],bom:keys[1]}:null;
-  const choices=catalog.rows.map(b=>[bomKey(b),b.project+' / '+b.bom]);
-  if(selected&&!choices.some(([key])=>key===selectionKey))choices.unshift([selectionKey,selected.project+' / '+selected.bom]);
+  const choices=catalog.rows.map(b=>[bomKey(b),erpLabel(b.project)+' / '+b.bom]);
+  if(selected&&!choices.some(([key])=>key===selectionKey))choices.unshift([selectionKey,erpLabel(selected.project)+' / '+selected.bom]);
   const sourcesRef=useRef(null);
   async function evidence(id) {
     const result = await api('/api/assessment/'+id);

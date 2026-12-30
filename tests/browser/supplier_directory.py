@@ -67,13 +67,13 @@ def main():
                 env[role.upper()]=client.get_cookie("session").value
             subprocess.run(["node",str(Path(__file__).with_suffix(".cjs"))],env=env,cwd=tmp,check=True)
             expected=json.loads((tmp/"expected.json").read_text("utf-8"))
-            for name,count in [("all",41),("filtered",5)]:
+            for name,count in [("all",45),("inactive",1),("filtered",5)]:
                 sheet=load_workbook(tmp/(name+".xlsx"))["供应商管理"]
                 actual=[list(row) for row in sheet.values]
                 assert len(actual)==count+1, (name,len(actual))
                 assert actual==expected[name], next(((a,e) for a,e in zip(actual,expected[name]) if a!=e),name)
                 assert all(cell.data_type=="s" for row in sheet for cell in row)
-            print("Verified 41 suppliers, 3 pages, all displayed values, combined filters and read-only staff access.")
+            print("Verified 45 suppliers, 3 pages, inactive scope, all displayed values, combined filters and read-only staff access.")
         finally:
             server.shutdown()
             thread.join()

@@ -16,6 +16,17 @@ CREATE TABLE IF NOT EXISTS product_change_notice(
  effective TEXT NOT NULL,reason TEXT NOT NULL,customer_plan TEXT NOT NULL,state TEXT NOT NULL,actor TEXT NOT NULL,
  updated TEXT NOT NULL,assessment TEXT NOT NULL DEFAULT '{}',notifications TEXT NOT NULL DEFAULT '{}',tasks TEXT NOT NULL DEFAULT '[]');
 CREATE INDEX IF NOT EXISTS pcn_supplier ON product_change_notice(supplier,updated);
+CREATE TABLE IF NOT EXISTS mes_vendor_sync_state(
+ supplier TEXT PRIMARY KEY,attempted_at TEXT NOT NULL,success_at TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL,row_count INTEGER NOT NULL DEFAULT 0,added INTEGER NOT NULL DEFAULT 0,
+ disabled INTEGER NOT NULL DEFAULT 0,resumed INTEGER NOT NULL DEFAULT 0,
+ pending INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS mes_vendor_link(
+ record_key TEXT PRIMARY KEY,supplier TEXT NOT NULL,source_stamp TEXT NOT NULL,
+ identity_stamp TEXT NOT NULL,active INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS mes_vendor_supplier ON mes_vendor_link(supplier);
+CREATE TABLE IF NOT EXISTS bom_item_basic(
+ code TEXT PRIMARY KEY,description TEXT NOT NULL,erp_id TEXT NOT NULL,bom_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mes_pcn_record(
  code TEXT NOT NULL,item TEXT NOT NULL,applied_at TEXT NOT NULL,supplier_name TEXT NOT NULL,
  model TEXT NOT NULL,category TEXT NOT NULL,impact TEXT NOT NULL,details TEXT NOT NULL,fingerprint TEXT NOT NULL,
@@ -553,3 +564,18 @@ CREATE TABLE IF NOT EXISTS task_flow_counter(
     business_day TEXT PRIMARY KEY, last_number INTEGER NOT NULL CHECK (last_number>0));
 CREATE TABLE IF NOT EXISTS task_flow_number(
     task_id INTEGER PRIMARY KEY REFERENCES task(id) ON DELETE CASCADE, flow_no TEXT NOT NULL UNIQUE);
+
+-- Supplier business mail snapshots. Keep the original even if source records are later retired.
+CREATE TABLE IF NOT EXISTS mail_ledger(
+    id INTEGER PRIMARY KEY, attempt_key TEXT NOT NULL,
+    supplier TEXT NOT NULL, supplier_name TEXT NOT NULL, recipient TEXT NOT NULL,
+    subject TEXT NOT NULL, body TEXT NOT NULL, attachments TEXT NOT NULL,
+    kind TEXT NOT NULL, notice_count INTEGER NOT NULL CHECK (notice_count>0),
+    created_at TEXT NOT NULL, sent_at TEXT, status TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS mail_ledger_once ON mail_ledger(attempt_key) WHERE status<>'未投递';
+CREATE INDEX IF NOT EXISTS mail_ledger_status ON mail_ledger(status,created_at);
+CREATE TABLE IF NOT EXISTS mail_ledger_notice(
+    delivery_id INTEGER NOT NULL REFERENCES mail_ledger(id) ON DELETE CASCADE,
+    notice_id INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, body TEXT NOT NULL,
+    PRIMARY KEY(delivery_id,notice_id));
+CREATE INDEX IF NOT EXISTS mail_ledger_notice_lookup ON mail_ledger_notice(notice_id,kind,ref);

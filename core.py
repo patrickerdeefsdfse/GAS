@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from itertools import groupby
 from pathlib import Path
+from display_labels import display_label
 from files import evidence_bytes, stored_file_bytes
 from reports import effective_expiry, rohs_not_detected, test_key
 from a18_policy import CONTROLLED_VERSIONS, applies_to as controlled_rule_applies
@@ -355,7 +356,7 @@ def pending_source_task(db, source):
     # A partial source in a legacy or item-level recertification may match
     # only if each known manufacturer field agrees with this order's source.
     return one(db,"""select id,state,issued,received,due from task
-                     where item=? and supplier=? and state in ('OPEN','REVIEW')
+                     where item=? and supplier=? and kind<>'环保调查' and state in ('OPEN','REVIEW')
                      and (nullif(trim(mpn),'') is null or trim(mpn)=?)
                      and (nullif(trim(brand),'') is null or trim(brand)=?)
                      order by id desc limit 1""",*source)
@@ -392,8 +393,11 @@ def change(db, d, actor="系统接口"):
     item = string(d, "item")
     before, after = d.get("before"), d.get("after")
     require(isinstance(before, dict) and isinstance(after, dict) and before != after, "请提供不同的变更前后数据")
-    suppliers = rows(db, """select supplier from relation where item=? and active=1
-                             union select m.supplier from link l join material m on m.id=l.material where l.item=?""", item, item)
+    suppliers = rows(db, """select q.supplier from (
+                             select supplier from relation where item=? and active=1
+                             union select m.supplier from link l join material m on m.id=l.material where l.item=?
+                             ) q where not exists (select 1 from supplier_master s
+                               where s.code=q.supplier and s.active=0)""", item, item)
     require(suppliers, "变更无适用供应商，请先维护料号来源")
     # Negative revision records the earliest material revision that must be superseded.
     previous = rows(db, "select * from link where item=?", item)
@@ -414,7 +418,7 @@ def update_bom_members(db, project, bom, current, target):
                    [(project,bom,item) for item in sorted(target-current)])
 
 
-def event(db, d, kind, actor="系统接口"):
+def event(db, d, kind, actor="系统接口", *, order_source=None):
     from history import record_event
     eid = string(d, "event_id")
     require(not eid.startswith("material-revision:"), "事件号不可使用材料修订保留前缀")
@@ -439,7 +443,9 @@ def event(db, d, kind, actor="系统接口"):
         update_bom_members(db,project,bom,current,target)
         result = dict(tasks=tasks,diff=[dict(field=code,before=code in current,after=code in target) for code in changed])
     else:
-        result = order(db,d) if kind == "order" else change(db,d,actor)
+        # Retain the ERP event verbatim for replay checks. A legacy source may
+        # use internal display keys which differ from the incoming order.
+        result = order(db,{**d,**(order_source or {})}) if kind == "order" else change(db,d,actor)
     db.execute("insert into event values(?,?,?,?)", (eid, digest, js(result), js(d)))
     record_event(db,eid)
     return result
@@ -473,7 +479,7 @@ def _source_options(db, *, item=None, supplier=None, project=None, bom=None):
                and r.active=1 and coalesce(m.active,1)=1) choices
              where position<=4 order by item,supplier,position""", tuple(params))
     def label(value):
-        value = value or "未登记"
+        value = display_label(value) or "未登记"
         return value if len(value)<=64 else value[:40] + "…" + value[-16:]
     for (code, vendor), examples in groupby(choices,key=lambda row:(row["item"],row["supplier"])):
         entries = list(examples)
@@ -492,13 +498,28 @@ def bom_sources(db, project, bom):
                        from bom b join item i on i.code=b.item left join bom_source s
                        on s.project=b.project and s.bom=b.bom and s.item=b.item
                        where b.project=? and b.bom=? order by b.item""",project,bom)
+    from erp_legacy_bom import PROJECT, WAIT_KIND, reference
+    if project==PROJECT and reference(db,WAIT_KIND,(project,bom)):
+        snapshot=reference(db,"bom",(project,bom))
+        components={c["item"]:c for c in snapshot["components"]}
+        for code,c in components.items():
+            if c.get("pending_master"):
+                items.append(dict(item=code,description="R31 子件待补主档，暂未判定合规",
+                                  supplier=None,actor=None,selected_at=None,pending_master=True,
+                                  quantity=c["quantity"],unit=c.get("unit")))
+        for item in items:
+            pending=components.get(item["item"],{}).get("pending_replacements")
+            if pending:
+                item["pending_replacements"]=pending
+        items.sort(key=lambda item:item["item"])
     require(items,"项目或 BOM 无物料")
     options = {}
     for option in _source_options(db,project=project,bom=bom):
         options.setdefault(option.pop("item"),[]).append(option)
     for item in items:
         item["options"] = options.get(item["item"],[])
-        item["valid"] = item["supplier"] is None or any(option["supplier"]==item["supplier"] for option in item["options"])
+        item["valid"] = not item.get("pending_master") and (item["supplier"] is None or
+                         any(option["supplier"]==item["supplier"] for option in item["options"]))
     return dict(project=project,bom=bom,items=items)
 
 

@@ -6,7 +6,7 @@ from flask import g, jsonify, request
 
 from core import COMPANY, audit, day, hide_internal_actors, js, one, require, rows, string, task_new
 from history import utc_now
-from mes_pcn_trigger import SUPPLIER_FIELDS, is_closed, mes_scope, workflow
+from mes_pcn_trigger import SUPPLIER_FIELDS, historical_approval, is_closed, mes_scope, workflow
 
 TYPES = ("人员变更", "设备变更", "原材料变更", "工艺变更", "其他变更")
 
@@ -66,6 +66,7 @@ def apply_pcn(db, user, data, operation):
                     "这条 MES 变更已更新，请刷新后重新核对")
             origin_flow=workflow(json.loads(source["details"]))
             require(not is_closed(origin_flow),"MES 流程已结束、已删除或结案状态待核实，不能转入评估")
+            require(not historical_approval(origin_flow),"历史单不纳入环保评估，仅供查阅")
             require(one(db,"select 1 from item where code=?",item),"该料号尚未由 ERP 同步入库，暂不能转入评估")
             require(data.get("supplier"),"请核对 MES 对应的单家供应商，不能按料号向全部供应商下发")
         kind, reason, date = string(data, "kind"), string(data, "reason"), day(string(data, "effective"))

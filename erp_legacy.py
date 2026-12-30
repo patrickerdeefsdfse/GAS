@@ -42,8 +42,8 @@ def payload_from(raw):
         # Escaped control characters and lone surrogates are not valid identifiers or text fields.
         normalized = js(data).encode("utf-8")
     except (ValueError, OverflowError, RecursionError):
-        raise Problem("旧接口请求需要有效的 UTF-8 JSON 对象") from None
-    require(isinstance(data, dict), "旧接口请求需要 JSON 对象")
+        raise Problem("接口请求需要有效的 UTF-8 JSON 对象") from None
+    require(isinstance(data, dict), "接口请求需要 JSON 对象")
     return text, data, hashlib.sha256(normalized).hexdigest()
 
 
@@ -123,10 +123,10 @@ def _result(db, kind, records, user, archive_id, previous=None):
 
 
 def receive(db, kind, raw, header, user):
-    require(kind in ACTIONS, "未支持的旧接口")
+    require(kind in ACTIONS, "未支持的接口")
     text, body, digest = payload_from(raw)
     records = body.get("REQUESTS")
-    require(isinstance(records, list), "请保留旧报文中的 REQUESTS 数组")
+    require(isinstance(records, list), "请保留报文中的 REQUESTS 数组")
     value = _header(body, header)
     generated = value is None or isinstance(value, str) and not value.strip()
     message_id = "GAS-" + digest if generated else message_key(value)
@@ -170,7 +170,7 @@ def _entry(row, *, detail=False):
 
 def receipt(db, body):
     kind = str(body.get("API_NAME") or "").lower()
-    require(kind in ACTIONS, "请提供旧同步接口的 API_NAME")
+    require(kind in ACTIONS, "请提供同步接口的 API_NAME")
     message_id = message_key(body.get("MESSAGE_ID"))
     found = one(db, """select kind,message_id,digest,received_at,row_count,result from erp_legacy_message
                         where kind=? and message_id=? order by id desc limit 1""", kind, message_id)
@@ -249,7 +249,7 @@ def console(db, query):
     if not query.get("kind"):
         return _inbox(db, query)
     kind = query["kind"].lower()
-    require(kind in ACTIONS, "未支持的旧接口")
+    require(kind in ACTIONS, "未支持的接口")
     mid = message_key(query.get("message_id"))
     digest = query.get("digest","")
     require(re.fullmatch(r"[0-9a-f]{64}", digest) is not None, "原报文摘要无效")
@@ -270,4 +270,8 @@ def console(db, query):
     if kind == "syncflow":
         from erp_flow_retry import annotate
         annotate(db, row, entry)
+    elif kind == "syncpartsupplierrel" and entry["pending"]:
+        from erp_pending_review import annotate_sources
+        payload=one(db,"select raw_payload from erp_legacy_message where id=?",row["id"])
+        annotate_sources(db,row["id"],payload["raw_payload"],entry["rows"])
     return {"message":entry}

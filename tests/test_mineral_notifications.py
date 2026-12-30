@@ -177,7 +177,7 @@ class MineralNotificationTests(DatabaseCase):
         second=self.task(title="调查乙")
         self.work()
         self.assertEqual(len(self.sent),1)
-        for value in ("2 项通知","调查甲","调查乙","逐个原厂完成","矿产调查到期提醒","7443/","resources.zip"):
+        for value in ("2 项通知","调查甲","调查乙","逐个原厂完成","矿产调查到期提醒","7442/","resources.zip"):
             self.assertIn(value,self.sent[0]["body"])
         self.work()
         self.assertEqual(len(self.sent),1)

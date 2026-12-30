@@ -27,13 +27,14 @@ LABELS={
     "item":("缺物料档案","请 ERP 核对本行列出的料号，并补推有效物料档案。"),
     "alternate":("替代料匹配不唯一","请 ERP 核对替代标识对应的物料编码和 ERP 源 ID。"),
     "supplier":("供应商尚未同步","请核对分销商编码 SUPPLIER，并按相同的 CODE 补推供应商档案。"),
-    "supplier_conflict":("旧回执供应商标识待核对","请按分销商编码 SUPPLIER 对应供应商档案 CODE 重新核对。"),
-    "supply":("缺精确供货关系","请核对料号、供应商、厂家及型号后同步有效供货关系。"),
+    "supplier_conflict":("原回执供应商标识待核对","请按分销商编码 SUPPLIER 对应供应商档案 CODE 重新核对。"),
+    "supply":("缺精确供货关系","请核对 SyncFlow 的料号、分销商代码、制造商和型号与对应主档是否一致。"),
     "inactive":("来源停用或免认证","请业务人员核对当前供货状态和认证范围。"),
     "ready":("资料已齐，可人工复核","请按消息号核对适用版本、重复行和下发范围。"),
     "existing":("已有供货关系或 BOM","请核对已有版本、启停状态和变更先后顺序。"),
+    "resolved":("后续已补齐","对应供货关系已由后续报文写入且当前启用，无需补传。"),
     "replaced":("同消息号已有新报文","请核对同接口该消息号的最新版本。"),
-    "other":("需人工核对","请在旧接口收件箱按消息号查看逐行回执及原始报文。"),
+    "other":("需人工核对","请在接口收件箱按消息号查看逐行回执及原始报文。"),
 }
 CSV_COLS=("接口","消息编号","原报文行号","料号或母件","供应商标识","厂家编码","型号标识",
           "归档回执原因","当前复核结果","首个需核对的标识","同一组原报文供货标识的行数","同一已匹配来源行数","处理建议")
@@ -89,7 +90,20 @@ def _lookup_parts(db,known,codes):
         known.update((item,item in found) for item in part)
 
 
-def _assess(db,kind,rec,keys,known,resolve=None):
+def _covered_source(db, native, rel, rec, archive_id):
+    """A matching pair alone cannot settle an old supplier/model error."""
+    if not archive_id or not rel["active"] or not source.binary(rec,"SUPPLIER_STATUS"):
+        return False
+    saved=(source._identity(db,native) or {}).get("record",{})
+    if (saved.get("archive_id") or 0)<=archive_id:
+        return False
+    for field,key in (("MPN","manufacturer_code"),("MPN_MODEL_ID","model_id"),("MPN_MODEL","model_name")):
+        if _typed(rec,field) and _typed(rec,field)!=saved.get(key):
+            return False
+    return True
+
+
+def _assess(db,kind,rec,keys,known,resolve=None,*,archive_id=None):
     item,supplier,_,_=keys
     if kind=="syncbom":
         if item and not known[item]: return "item",item,None
@@ -115,22 +129,26 @@ def _assess(db,kind,rec,keys,known,resolve=None):
     if numeric:
         rec={**rec,**numeric}
     try:
-        flow=kind=="syncflow"
-        native,rel,catalog=source.resolve_source(db,rec,flow=flow) if resolve is None else resolve(rec,flow=flow)
+        if kind=="syncflow":
+            native,rel,catalog=source.flow_supply(db,rec,resolve)
+        else:
+            native,rel,catalog=source.resolve_source(db,rec) if resolve is None else resolve(rec)
         identity=tuple(native[k] for k in ("item","supplier","mpn","brand"))
         if kind=="syncpartsupplierrel":
             active=source.binary(rec,"SUPPLIER_STATUS")
             flags={source.binary(rec,k) for k in ("Deault_STATUS","DEAULT_STATUS","DEFAULT_STATUS")
                    if rec.get(k) not in ("",None)}
             if len(flags)>1: return "other",item,None
-            if rel: return "existing",item,identity
+            if rel:
+                if catalog.get("active") is not False and _covered_source(db,native,rel,rec,archive_id):
+                    return "resolved","",identity
+                return "existing",item,identity
             if (not active or catalog.get("active") is False or not
                     one(db,"select 1 from supplier_master where code=? and active=1",native["supplier"])):
                 return "inactive",item,None
             return "ready",item,identity
-        if rel is None: return "supply",item,None
         enabled=one(db,"select active from supplier_master where code=?",native["supplier"])
-        if (catalog.get("active") is False or not rel["active"] or rel["exempt"] or not enabled or not enabled["active"]):
+        if (catalog.get("active") is False or (rel and (not rel["active"] or rel["exempt"])) or not enabled or not enabled["active"]):
             return "inactive",item,None
         source.binary(rec,"TYPE")
         if not source.text(rec,"ID"): return "other",item,None
@@ -138,6 +156,19 @@ def _assess(db,kind,rec,keys,known,resolve=None):
     except (Problem,source.MissingMapping) as exc:
         state=_describe(exc)
         return state,supplier if state in ("supplier","supplier_conflict") else item,None
+
+
+def annotate_sources(db, archive_id, payload, outcomes):
+    requests=json.loads(payload.lstrip("\ufeff"))["REQUESTS"]
+    pending=[(rec,out) for rec,out in zip(requests,outcomes)
+             if out.get("status")=="PENDING" and isinstance(rec,dict)]
+    known={}
+    _lookup_parts(db,known,{_typed(rec,"PART") for rec,_ in pending})
+    resolve=source.planning_resolver(db)
+    for rec,out in pending:
+        kind="syncpartsupplierrel"
+        state,_,_=_assess(db,kind,rec,_tokens(kind,rec),known,resolve,archive_id=archive_id)
+        out["current_review"]=LABELS[state][0]
 
 
 def _cell(value):
@@ -226,7 +257,8 @@ def _snapshot(db,start,end,*,include_gaps=False):
                 keys=_tokens(kind,rec)
                 previous=_describe(out.get("reason",""))
                 recorded_counts[previous]+=1
-                state,missing,identity=("replaced","",None) if msg["replaced"] else _assess(db,kind,rec,keys,known,resolve)
+                state,missing,identity=("replaced","",None) if msg["replaced"] else _assess(
+                    db,kind,rec,keys,known,resolve,archive_id=msg["id"])
                 gap=_gap_key(state,missing,rec)
                 if gap:
                     if gap not in gaps:
@@ -250,8 +282,12 @@ def _snapshot(db,start,end,*,include_gaps=False):
     digest=hashlib.sha256(content)
     digest.update(gap_content)
     labels=[{"key":k,"label":v[0],"help":v[1]} for k,v in LABELS.items()]
+    resolved=sum(v["resolved"] for v in summary.values())
+    replaced=sum(v["replaced"] for v in summary.values())
     info={"from":str(start),"to":str(end),"as_of":datetime.now(timezone.utc).isoformat(),
-          "snapshot":digest.hexdigest()[:24],"batch_count":weight["batches"],"pending_count":len(decisions),"gaps":gap_info,
+          "snapshot":digest.hexdigest()[:24],"batch_count":weight["batches"],"archived_count":len(decisions),
+          "resolved_count":resolved,"replaced_count":replaced,
+          "pending_count":len(decisions)-resolved-replaced,"gaps":gap_info,
           "recorded":recorded_counts,"current":[{"kind":ACTIONS.get(k,k),"counts":v} for k,v in sorted(summary.items())],
           "repeated_source_groups":sum(n>1 for n in duplicates.values()),
           "repeated_source_rows":sum(n for n in duplicates.values() if n>1),
@@ -275,7 +311,7 @@ def register_pending_review(app,employee):
             return jsonify(error="系统正在复核本次资料，请稍后重试。"),429,{"Retry-After":"4"}
         try:
             entry=cache.get(period)
-            if not entry or time.monotonic()-entry[0]>=TTL:
+            if not entry or time.monotonic()-entry[0]>=TTL or request.args.get("refresh")=="1":
                 info,content,gap_content=_snapshot(g.db,*period,include_gaps=True)
                 cache[period]=(time.monotonic(),info,content,gap_content)
                 cache.move_to_end(period)

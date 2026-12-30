@@ -1,3 +1,4 @@
+import {erpLabel} from './erpDisplay.js';
 import React, {useContext,useEffect,useState} from 'react';
 import {api,EMPTY_DISPLAY,isBlankValue,isSupplierPending,localMinute,reportLibraryStatus,staffPending,taskFlowNumber,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
@@ -68,7 +69,6 @@ function emptyReason(row,column) {
   if(column==='survey_title'&&row.flow_type!==survey)return '不适用';
   if(row.flow_type===survey && ['item','item_name','brand','mpn'].includes(column))return '不适用';
   if(row.flow_type===material && ['brand','mpn','due','overdue'].includes(column))return '不适用';
-  if(row.flow_type===certification && ['brand','mpn'].includes(column))return '待 ERP 回填';
   if(column==='submitted_at')return '尚无送审时间';
   if(column==='review_note')return '暂无驳回记录';
   return '未填写';
@@ -116,7 +116,9 @@ function asTask(task,today,reports,t,supplierView,english) {
   return {...task,flow_id:taskFlowNumber(task),flow_type:taskFlowType(task),
     review_channel:!supplierView&&task.state==='CLOSED'&&task.kind!=='环保调查'?approvalLabel(task):'',
     cert_origin:supplierView?'':certificationOrigin(task),
-    brand:task.kind==='环保调查'?'':task.brand,mpn:task.kind==='环保调查'?'':task.mpn,
+    // List, filters and CSV share this display value. Preserve the original task's supply key.
+    brand:task.kind==='环保调查'?'':erpLabel(task.brand),
+    mpn:task.kind==='环保调查'?'':erpLabel(task.mpn),
     report_status:task.kind==='环保调查'?t('不适用'):task.state==='CLOSED'?t('见结案报告记录'):
       reportLines?.map(report=>report.summary).join(english?', ':'、')||t('未关联均质材料'),
     reportLines,
@@ -342,7 +344,7 @@ export default function TaskCenter({history=false, renderTask}) {
           if(history&&row.flow_type===material&&['item','item_name'].includes(column))return EMPTY_DISPLAY;
           if(!isBlankValue(row[column]))return undefined;
           const why=emptyReason(row,column);
-          return why==='待 ERP 回填'?<span className="error-msg">{t(why)}</span>:<span title={t(why)}>{EMPTY_DISPLAY}</span>;
+          return <span title={t(why)}>{EMPTY_DISPLAY}</span>;
         }}
         searchLabel={searchLabel} searchPlaceholder={searchLabel} empty={history?'暂无流程记录。':'当前没有此类待办流程。'}
         toolbarActions={!materialList?results=>

@@ -40,7 +40,7 @@ class DeployEntryTests(unittest.TestCase):
 
     def test_optional_business_timers_require_explicit_enablement_and_are_backed_up(self):
         install,backup = source("install.sh"),source("backup.sh")
-        for job,flag in [("iqc","ENV_MES_IQC_ENABLED"),("certification","ENV_CERTIFICATION_AUTO_ENABLED")]:
+        for job,flag in [("iqc","ENV_MES_IQC_ENABLED"),("mes-vendor","ENV_MES_VENDOR_ENABLED"),("certification","ENV_CERTIFICATION_AUTO_ENABLED")]:
             for kind in ("service","timer"):
                 self.assertIn(f"deploy/env-workbench-{job}.{kind}",install)
             enable=f"systemctl enable --now env-workbench-{job}.timer"

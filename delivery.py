@@ -11,6 +11,7 @@ from itertools import chain
 from pathlib import Path
 from openpyxl import Workbook
 from core import assess, audit, bom_sources, catalog_links, js, latest, one, require, rows, standards_for
+from display_labels import display_label
 from files import attachment_root, evidence_bytes, retention_metadata
 from reports import add_library_status
 from substances import material_components, readable_labels
@@ -141,6 +142,9 @@ def impact(db, query, *, export=False, preview=False):
         results.append(record)
     results.sort(key=lambda record: (record["material"] or "",record["item"] or "",record["project"] or "",
                                      record["bom"] or "",record["cas"],record["line_no"] or 0))
+    if export:
+        for record in results:
+            record["project"] = display_label(record["project"])
     return {"records": results, "more": more, "export_limit": IMPACT_EXPORT_ROWS} if preview else results
 
 
@@ -247,9 +251,9 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
     working=mode=="working"
     require(isinstance(customers,list) and customers and all(isinstance(customer,str) and customer.strip()
             for customer in customers) and len(customers)==len(set(customers)),"请选择客户")
-    items=rows(db,"select i.* from item i join bom b on b.item=i.code where b.project=? and b.bom=? order by i.code",project,bom)
-    require(items,"项目或 BOM 无物料")
     sources = {item["item"]:item for item in bom_sources(db,project,bom)["items"]}
+    project_label = display_label(project)
+    items=[{"code":s["item"],"description":s["description"]} for s in sources.values()]
     plans=[]
     gaps=[]
     checked={}
@@ -278,10 +282,15 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
             item=i["code"]
             source = sources[item]
             supplier = source["supplier"]
-            base=dict(item=item,description=i["description"],project=project,bom=bom,customer=customer,
+            base=dict(item=item,description=i["description"],project=project_label,bom=bom,customer=customer,
                       version=tpl["version"],supplier=supplier)
             source_issue=""
-            if not source["valid"]:
+            if source.get("pending_replacements"):
+                gaps.append(dict(customer=customer,item=item,category="source",
+                                 issue="替代料待补主档，尚未判定合规："+"、".join(source["pending_replacements"])))
+            if source.get("pending_master"):
+                source_issue="R31 子件待补主档，尚未判定合规"
+            elif not source["valid"]:
                 source_issue="BOM 选定供应商已失效或交易关系已删除，请重新选源"
             elif working:
                 options=[o for o in source["options"] if supplier is None or o["supplier"]==supplier]
@@ -359,7 +368,7 @@ def package(db, project, bom, customers, preview, actor, record_audit=True, *, m
                     continue
                 if not working:
                     for claim in claims or [{}]:
-                        declarations.append([customer,project,bom,item,mid,rev,result["verdict"],js(result["versions"]),
+                        declarations.append([customer,project_label,bom,item,mid,rev,result["verdict"],js(result["versions"]),
                             report["number"],claim.get("substance"),claim.get("code","无已选条款"),claim.get("description"),
                             claim.get("rationale"),claim.get("expires"),claim.get("customer_acceptance"),
                             claim.get("basis_filename"),claim.get("basis_sha"),claim.get("approved_by")])

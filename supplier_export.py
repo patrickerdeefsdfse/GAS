@@ -45,7 +45,7 @@ def _values(row):
     account="未创建" if state=="missing" else "已停用" if state=="disabled" else "已启用"
     return (row["code"],row["name"],STATES[state],_time(row["login"]) or "从未登录",
             _time(row["action_at"]),row["address"],row["source"],_time(row["synced_at"]),
-            "有效" if row["active"] else "停用",row["contact_names"],account,
+            "有效" if row["active"] else "停用",row["contact_names"] or "未登记",account,
             _time(row["confirmed_on"]) or "待首次确认")
 
 
@@ -63,9 +63,9 @@ def export_supplier_directory(db, query):
             all(isinstance(v,str) and len(v)<=4096 and "\x00" not in v for v in query.values()),
             "供应商导出条件无效，请重新筛选")
     require(query.get("active","") in ("","1","0"),"供应商状态无效")
-    # The management export defaults to the business directory, even for clients
-    # omitting the selector. Explicit legacy ERP reconciliation retains its scope.
-    records=page(db,"suppliers",{"directory":"management",**query},manage=True,export=True)
+    # Older clients used directory=1. Preserve the full ERP roster but keep
+    # internal fixtures out of unfiltered downloads regardless of client version.
+    records=page(db,"suppliers",{**query,"directory":"management"},manage=True,export=True)
     book=Workbook(write_only=True)
     book.properties.creator="麦格米特"
     sheet=book.create_sheet("供应商管理")

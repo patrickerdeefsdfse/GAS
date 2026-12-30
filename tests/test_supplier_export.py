@@ -69,7 +69,7 @@ class SupplierExportTests(DatabaseCase):
                               values(?,?,?,?,?,?)""",(day,code,"送检企业"+code,"工厂","供应商无唯一匹配",day))
             db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('530020','停用','','ERP','',0)")
         response=self.client.get(route).get_json()
-        self.assertEqual([r["code"] for r in response["rows"]],["530014","902762"])
+        self.assertEqual([r["code"] for r in response["rows"]],["009999","319999","530014","902762","930011"])
         self.assertEqual(self.client.get(route,query_string={"q":"送检企业5300"}).get_json()["total"],1)
         with closing(connect(self.database)) as db,db:
             self.assertIsNone(db.execute("select code from supplier_master where code='530014'").fetchone())
@@ -142,21 +142,24 @@ class SupplierExportTests(DatabaseCase):
             return result.json
         selection={"directory":"management","activity":"all"}
         first=catalog(**selection,limit=2)
-        self.assertEqual(first["total"],3)
-        self.assertEqual(first["activity_summary"]["enabled"],2)
-        self.assertEqual(first["activity_summary"]["pending_activation"],2)
-        second=catalog(**selection,limit=2,page=2,activity_summary="0")
-        expected=["531111","902762","QA-TEST"]
-        self.assertEqual([r["code"] for r in first["rows"]+second["rows"]],expected)
-        self.assertEqual(first["rows"][0]["contact_names"],"示例联系人")
+        self.assertEqual(first["total"],12)
+        self.assertEqual(first["activity_summary"]["enabled"],9)
+        self.assertEqual(first["activity_summary"]["pending_activation"],8)
+        expected=["00000","00001","00002","00003","00004","319999","531111","531112",
+                  "900001","902762","9027620","QA-TEST"]
+        pages=[catalog(**selection,limit=2,page=page,activity_summary="0") for page in range(2,7)]
+        self.assertEqual([r["code"] for p in [first,*pages] for r in p["rows"]],expected)
+        self.assertEqual(first["rows"][0]["contact_names"],"@Alice")
+        self.assertEqual([r["code"] for r in catalog(**selection,active="0")["rows"]],["00004","531112"])
+        self.assertEqual([r[0] for r in list(self.download(**selection,active="0").values)[1:]],["00004","531112"])
         self.assertEqual([r[0] for r in list(self.download(**selection).values)[1:]],expected)
-        self.assertEqual(catalog(**selection,q="319999")["total"],0)
-        self.assertEqual(catalog(**selection,account="disabled")["rows"][0]["code"],"QA-TEST")
-        self.assertEqual(catalog(**selection,columns=json.dumps({"code":"902762"}))["total"],1)
-        self.assertEqual(catalog("directory-contacts",directory="management")["total"],3)
-        self.assertEqual(catalog("directory-contacts",directory="management",supplier="00000")["total"],0)
+        self.assertEqual(catalog(**selection,q="319999")["total"],1)
+        self.assertEqual([r["code"] for r in catalog(**selection,account="disabled")["rows"]],["00003","QA-TEST"])
+        self.assertEqual(catalog(**selection,columns=json.dumps({"code":"902762"}))["total"],2)
+        self.assertEqual(catalog("directory-contacts",directory="management")["total"],12)
+        self.assertEqual(catalog("directory-contacts",directory="management",supplier="00000")["total"],1)
         self.assertEqual(catalog("directory-contacts",supplier="00000")["total"],1)
-        self.assertEqual(catalog(target_q="319999",active=1)["total"],0)
+        self.assertEqual(catalog(target_q="319999",active=1)["total"],1)
         self.assertEqual(catalog(q="531112")["total"],1)
         self.assertEqual(catalog()["total"],12)
 
@@ -176,20 +179,21 @@ class SupplierExportTests(DatabaseCase):
                            (code,name,code+"@example.invalid"))
             db.execute("insert into supplier_directory_review values(?,?,?,?)",
                        ("530020","无送检资料","old","近两年无送检记录"))
-        want={"00124","00125","00126","902762","530014","530020"}
         codes={c for c,_ in fixtures}
+        want=codes-{"QA-INTERNAL"}
         def get(kind,**query):
             return self.client.get("/api/catalog/"+kind,query_string=query).get_json()
         for kind,field in (("suppliers","code"),("directory-contacts","supplier")):
             visible=get(kind,directory="management",limit=100)["rows"]
             self.assertEqual({v[field] for v in visible}&codes,want)
-        self.assertEqual(set(get("active-supplier-codes")["codes"])&codes,want)
+        self.assertEqual(set(get("active-supplier-codes")["codes"])&codes,want-{"530021"})
         self.assertEqual({r[0] for r in list(self.download().values)[1:]}&codes,want)
         self.assertEqual(get("active-supplier-codes",target_q="QA-IN")["total"],0)
         self.assertEqual(get("active-supplier-codes",target_q="qa-internal")["codes"],["QA-INTERNAL"])
         self.assertEqual(get("directory-contacts",directory="management",target_q="QA-INTERNAL")["total"],1)
         self.assertEqual(get("suppliers",directory="management",q="QA-INTERNAL")["total"],1)
-        for code in ("00121","319001","900002","530021","QA-INTERNAL"):
+        self.assertEqual({r[0] for r in list(self.download(directory="1").values)[1:]}&codes,want)
+        for code in ("530021","QA-INTERNAL"):
             result=self.client.post("/api/admin/survey",headers=HEADERS,json={
                 "title":"名录复核","prompt":"测试","due":"2099-01-01","suppliers":["530014",code]})
             self.assertEqual(result.status_code,400)
@@ -197,6 +201,20 @@ class SupplierExportTests(DatabaseCase):
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute("select count(*) from survey_batch").fetchone()[0],0)
             self.assertEqual(db.execute("select count(*) from supplier_master").fetchone()[0],len(fixtures)+5)
+
+    def test_inactive_listing_cannot_create_accounts_or_send_invitations(self):
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('912345','停用公司','','ERP','',0)")
+        for code in ("00004","912345"):
+            response=self.client.post("/api/admin/supplier_account",headers=HEADERS,json={
+                "supplier":code,"enabled":True,"recovery_email":"blocked@example.invalid","email_activation":True})
+            self.assertEqual(response.status_code,400)
+            self.assertIn("停用",response.json["error"])
+            self.assertEqual(self.client.post("/api/admin/supplier-invite",headers=HEADERS,
+                                             json={"supplier":code}).status_code,400)
+        with closing(connect(self.database)) as db:
+            self.assertIsNone(db.execute("select name from account where supplier='912345'").fetchone())
+            self.assertIsNone(db.execute("select supplier from supplier_recovery_mailbox where supplier in ('912345','00004')").fetchone())
 
     def test_role_validation_and_invalid_filter_fail_closed(self):
         for name in ("reader","machine","00000"):

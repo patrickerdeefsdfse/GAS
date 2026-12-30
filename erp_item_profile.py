@@ -4,7 +4,8 @@ import re
 import sqlite3
 
 from core import require, rows
-from erp_legacy_source import MANUFACTURER_LABEL, MODEL_LABEL
+from display_labels import display_label, display_model
+from erp_legacy_source import MANUFACTURER_LABEL
 from erp_record_details import reference_key
 
 
@@ -71,7 +72,8 @@ def _source_models(db, codes, relation_scope):
             maker = dict(manufacturer_code=d.get("manufacturer_code", ""),
                          manufacturer_name=d.get("manufacturer_name", ""),
                          brand="" if (brand or "").startswith(MANUFACTURER_LABEL) else brand or "",
-                         model_name=d.get("model_name") or ("" if MODEL_LABEL in (mpn or "") else mpn or ""),
+                         model_name=display_model(d.get("model_name") or mpn),
+                         model_id=d.get("model_id", ""),
                          model_code=d.get("model_code", ""))
             if any(maker.values()):
                 yield item, dict(maker, active=None, origin="sources")
@@ -92,7 +94,7 @@ def _maker_profiles(db, codes, relation_scope):
             ref = json.loads(row["payload"])
             code = ref["item"]
             maker = {k:ref.get(k, "") for k in
-                     ("manufacturer_code", "manufacturer_name", "brand", "model_name", "model_code")}
+                     ("manufacturer_code", "manufacturer_name", "brand", "model_name", "model_code", "model_id")}
             maker.update(active=ref.get("active"), origin="manufacturers")
             result[code].append(maker)
             identities[code, maker["manufacturer_code"], maker["model_code"]] = maker
@@ -160,15 +162,19 @@ def describe_relations(db, records):
     for key,entry in keys.items():
         d = refs.get(key,{}).get("details",{})
         entry.update(manufacturer_code=d.get("manufacturer_code",""),manufacturer_name=d.get("manufacturer_name",""),
-                     model_name=d.get("model_name") or entry["mpn"],is_default=d.get("is_default"))
+                     model_name=display_model(d.get("model_name") or entry["mpn"],
+                                              d.get("model_code"), d.get("model_id")),
+                     is_default=d.get("is_default"))
         if entry["manufacturer_code"]:
             ids[key] = (entry["item"],entry["manufacturer_code"],d.get("model_code") or d.get("model_id",""))
     makers = _references(db,"manufacturers",ids.values())
     for key,entry in keys.items():
         maker = makers.get(ids.get(key),{})
         entry["manufacturer_name"] = entry["manufacturer_name"] or maker.get("manufacturer_name","")
-        entry["source_brand"] = (maker.get("brand","") if (entry["brand"] or "").startswith(MANUFACTURER_LABEL)
-                                 else entry["brand"])
+        if not entry["model_name"]:
+            entry["model_name"] = display_model(maker.get("model_name"))
+        entry["source_brand"] = ((maker.get("brand") or entry["manufacturer_name"] or display_label(entry["brand"]))
+                                 if (entry["brand"] or "").startswith(MANUFACTURER_LABEL) else entry["brand"])
     # ERP explorer supplies one item per request. All four fields are matched
     # again in SQL to avoid retrieving unrelated tasks for a high-volume item.
     marks = ",".join("(?,?,?,?)" for _ in keys)

@@ -70,7 +70,17 @@ def _assessment(db, kind, record, known, resolve=None):
         if (one(db, "select 1 from erp_bom_snapshot where project=? and bom=?", *identity)
                 or one(db, "select 1 from bom where project=? and bom=?", *identity)
                 or bom.reference(db, "bom", identity) or bom.reference(db, bom.OWNER_KIND, identity)):
-            return "existing", None
+            # A newer numbered, complete snapshot may replace only a previous
+            # legacy-owned one. The projector checks ownership again on write.
+            meta=bom.reference(db,bom.OWNER_KIND,identity)
+            current=bom.job_number((meta or {}).get("job_id"))
+            newer=bom.job_number(bom.value(record,"ID"))
+            if current is None or newer is None or newer<=current:
+                return "existing", None
+            try:
+                bom._apply_bom(db,record,{},None,preview=True)
+            except (Problem,bom.NeedMaster):
+                return "dependency", None
         return "ready", identity
     status, _, identity = _assess(db, kind, record, keys, known, resolve)
     if status == "ready" and kind == SOURCE:
@@ -90,18 +100,68 @@ def _signature(kind, record):
     return bom.digest(record)
 
 
+def _bom_group(db, positions, known, read, report):
+    """Select one complete snapshot, never a union of children across jobs."""
+    versions=[]
+    parent_ids=set()
+    if len(positions)>MAX_GROUP:
+        report["conflicts"]+=len(positions)
+        return
+    for archive,index,digest,kind in positions:
+        record=read(archive)[index-1]
+        raw_key=_tokens(kind,record)
+        if any(_qa(c.get("PART")) for c in (record.get("ITEMS") or []) if isinstance(c,dict)):
+            return
+        pid=bom.value(record,"PARENT_PART_ID")
+        if pid:
+            parent_ids.add(pid)
+        job=bom.job_number(bom.value(record,"ID"))
+        versions.append((job,(archive,index,digest,raw_key)))
+    # Different job contents are orderable only by a reliable ERP job number.
+    # Never fall back to an earlier job when the latest still lacks parts.
+    numbered=all(job is not None for job,_ in versions)
+    newest=max(job for job,_ in versions) if numbered else None
+    selected=[m for job,m in versions if job==newest or not numbered]
+    if (len(parent_ids)>1 or (not numbered and len({
+            bom.value(read(a)[i-1],"ID") for a,i,_,_ in selected})>1)):
+        report["conflicts"]+=len(versions)
+        return
+    if len(selected)>1:
+        try:
+            signatures={bom._business_digest(*bom._prepare(db,read(a)[i-1])[1:]) for a,i,_,_ in selected}
+        except (Problem,bom.NeedMaster):
+            return
+        if len(signatures)!=1:
+            report["conflicts"]+=len(versions)
+            return
+    chosen=selected[-1]
+    state,identity=_assessment(db,BOM,read(chosen[0])[chosen[1]-1],known)
+    if state=="ready":
+        yield (BOM,*identity),[m for _,m in versions if m!=chosen]+[chosen]
+
+
 def _groups(db, positions, known, read, report, resolve):
     """Resolve all versions and aliases for one item before applying the limit."""
     groups = defaultdict(list)
     first = {}
     conflict = set()
     source_checks = {}
+    snapshots=[p for p in positions if p[3]==BOM]
+    if snapshots:
+        try:
+            yield from _bom_group(db,snapshots,known,read,report)
+        except (Problem,TypeError):
+            # An old row may have failed on a missing master before validation
+            # reached its job ID. Keep it pending without blocking other parents.
+            report["conflicts"]+=len(snapshots)
 
     def remember(key, signature):
         if first.setdefault(key, signature) != signature:
             conflict.add(key)
 
     for archive_id, index, digest, kind in positions:
+        if kind==BOM:
+            continue
         record = read(archive_id)[index-1]
         raw_key = _tokens(kind, record)
         signature = _signature(kind, record)
@@ -114,8 +174,7 @@ def _groups(db, positions, known, read, report, resolve):
             state, identity = source_checks[signature]
         else:
             state, identity = _assessment(db, kind, record, known)
-        # A second pending version or contradictory enable/default flag is
-        # a manual decision, even if only one of the versions is ready.
+        # Contradictory supplier enable/default flags still require review.
         remember(raw_key, signature)
         if identity:
             remember((kind, *identity), signature)
@@ -279,19 +338,21 @@ def _write(db, arrivals, key, members, actor):
         return "stale"
     user = {"name":actor, "role":"integration", "bulk_replay":True, "erp_legacy_archive_id":chosen}
     outcome = project_row(db, kind, record, user, sequence=chosen * (1 << 32) + index)
-    require(outcome["status"] == "APPLIED", "投影结果与预检不一致")
+    require(outcome["status"] == "APPLIED" or (kind==BOM and outcome["status"]=="SKIPPED"),
+            "投影结果与预检不一致")
     for archive_id, (_, result) in batches.items():
         for i in indexes[archive_id]:
             wrote = (archive_id, i) == (chosen, index)
-            result["rows"][i-1] = {"row":i, "status":"APPLIED" if wrote else "SKIPPED",
-                                   "reason":"已补齐主数据并同步" if wrote else "同一资料已同步，未重复写入"}
+            reason=("已由最新完整母件快照取代，未重复写入" if kind==BOM else "同一资料已同步，未重复写入")
+            result["rows"][i-1] = {"row":i, "status":outcome["status"] if wrote else "SKIPPED",
+                                   "reason":(outcome["reason"] if kind==BOM else "已补齐主数据并同步") if wrote else reason}
         result["pending"] -= len(indexes[archive_id])
         result["applied"] += len(indexes[archive_id])
         db.execute("update erp_legacy_message set result=? where id=?", (js(result), archive_id))
         audit(db, actor, "ERP 待处理行重试", {"kind":kind, "archive_id":archive_id,
             "rows":indexes[archive_id], "applied_archive":chosen, "applied_row":index,
             "pending_after":result["pending"], "mode":"auto"})
-    return "applied"
+    return outcome["status"].lower()
 
 
 def _attempt(db, arrivals, key, members, actor):
@@ -339,10 +400,20 @@ def run(db, *, apply=False, limit=400, actor="erp-auto-retry", sources_only=Fals
                 elif outcome == "applied":
                     report["applied"] += 1
                     report["skipped"] += len(members) - 1
+                elif outcome == "skipped":
+                    report["skipped"] += len(members)
             except Exception:
                 # Transaction rolled back. Do not disclose SQL or payloads.
                 report["errors"] += 1
     report["held"] = report["checked"] - report["applied"] - report["skipped"]
+    if not sources_only and not report["overrun"] and limit>len(groups):
+        # Revisit only snapshots with a newly available R31 master. This path
+        # shares the hourly write budget and never runs on the source timer.
+        from repair_bom_quantities import run as reconcile
+        refreshed=reconcile(db,apply=apply,limit=limit-len(groups),actor=actor,masters_only=True)
+        report["masters_ready"]=refreshed["ready"]
+        report["masters_applied"]=refreshed["applied"]
+        report["errors"]+=refreshed["errors"]
     return report
 
 

@@ -42,6 +42,11 @@ def workflow(detail):
                 approval_at=approval.isoformat() if approval else "", closure_status=detail.get("结案状态",""))
 
 
+def historical_approval(row):
+    """Only a verified entry timestamp can place an approval outside assessment scope."""
+    return bool(row.get("approval_at") and datetime.fromisoformat(row["approval_at"]) < START)
+
+
 def eligibility(row, now):
     """Do not infer a transition from a snapshot's creation time, or a vendor from a name."""
     if any(row[k].upper().startswith(("QA-", "TEST-")) for k in ("code","item","supplier_code")):
@@ -57,8 +62,8 @@ def eligibility(row, now):
     if not row["approval_at"]:
         return "缺少或无法核实进入流程审批中的时间"
     event=datetime.fromisoformat(row["approval_at"])
-    if event<START:
-        return "2026-12-01 前进入审批的历史单不自动转入"
+    if historical_approval(row):
+        return "2026-12-01 前进入审批的历史单不纳入环保评估，仅供查阅"
     if event>now or event<datetime.fromisoformat(row["applied_at"]):
         return "进入审批时间早于申请时间或晚于本次同步，请核实"
     if not row["supplier_code"]:
@@ -151,6 +156,8 @@ def mes_scope(db, pcn, auto):
         scope["mes_warning"]="MES 供应商与已转入的供应商不一致，请核实"
     elif is_closed(row):
         scope["mes_warning"]="MES 已结案或终止，请先核对变更状态"
+    elif historical_approval(row):
+        scope["mes_warning"]="历史单不纳入环保评估"
     elif auto and (warning:=eligibility(row,datetime.now(timezone.utc))):
         scope["mes_warning"]=warning
     else:

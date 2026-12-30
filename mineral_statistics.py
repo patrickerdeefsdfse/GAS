@@ -14,7 +14,8 @@ from erp_catalog import literal_search
 from bom_export_rows import member_counts
 from erp_item_profile import project_parents
 from erp_legacy_bom import PROJECT as LEGACY
-from mineral_bom import MISSING, product_members, product_rows
+from mineral_bom import MISSING, product_option
+from mineral_product_exports import register_product_exports
 from mineral_excel import export_rows
 from mineral_survey import KINDS, VERDICT_TEXT, _eval, _policy, _ref, _text, latest_submissions
 
@@ -24,8 +25,6 @@ DETAIL = [("kind","报告类型"),("cid","冶炼厂 CID"),("metal","金属分类
           ("status","RMAP 状态"),("verdict_text","合规判定")]
 CORRECTIONS = [("supplier","供应商编码"),("supplier_name","供应商名称"),("factory","原厂"),
                *DETAIL,("year","调查年度"),("list_version","清单版本")]
-PRODUCT = [("project","项目"),("bom","BOM"),("item","物料编码"),("supplier","供应商编码"),
-           ("supplier_name","供应商名称"),("brand","品牌"),("mpn","厂家型号"),("factory","原厂"),*DETAIL]
 
 
 def _filters():
@@ -35,33 +34,23 @@ def _filters():
     return int(year) if year else None, q.casefold()
 
 
-def _records(db, reference, year=None, term="", *, product=None):
+def _records(db, reference, year=None, term=""):
     query = latest_submissions(year) + """
         select l.year,l.supplier,s.name supplier_name,l.factory,f.kind,f.evaluated
         from latest l join supplier_master s on s.code=l.supplier
         join mineral_file f on f.task=l.id and f.factory=l.factory
         where f.submitted=1 and f.kind in ('CMRT','EMRT')"""
     args = [year] if year else []
-    if product is not None:
-        if not product:
-            return
-        if len(product)<=400:
-            query += " and l.supplier in (" + ",".join("?" for _ in product) + ")"
-            args.extend(sorted(product))
     query += " order by l.supplier,l.factory,f.kind,f.created,f.id"
     group = None
     seen = set()
     for report in db.execute(query,args):
-        if product is not None and report["supplier"] not in product:
-            continue
         base = dict(report)
         entries = json.loads(base.pop("evaluated"))
         key = base["supplier"],base["factory"],base["kind"]
         if key != group:
             group = key
             seen.clear()
-        # The ERP supplier master currently has no supplier classification column.
-        base["classification"] = MISSING
         matched = not term or any(term in base[k].casefold() for k in ("supplier","supplier_name","factory"))
         for row in _eval(entries,base["kind"],*reference):
             identity = row["cid"] or (row.get("name"),row.get("country")),row.get("metal")
@@ -100,7 +89,7 @@ def _statistics_book(records):
         sheet.freeze_panes = "D4"
         columns = [("seq","序号","No.",9),("supplier","供应商代码","Supplier Code",18),
                    ("supplier_name","供应商（代理）","Supplier (Agent)",34),("factory","原厂","Original Manufacturer",32),
-                   ("classification","供应商分类","Supplier Classification",22),("cid","冶炼厂 ID（CID）","Facility ID",18),
+                   ("cid","冶炼厂 ID（CID）","Facility ID",18),
                    ("metal","3TG 金属分类" if kind=="CMRT" else "扩展矿产分类",
                     "3TG Metals Classification" if kind=="CMRT" else "Extended Minerals",24),
                    ("name","冶炼厂","Smelter",38),("status","是否合规","Due Diligence Assessment Program Status",34),
@@ -206,24 +195,11 @@ def register_mineral_statistics(app,staff):
         roots=list(dict.fromkeys([*sorted(named),*sorted(options,key=lambda k:(k[1].lower()!=exact,k))]))[:50]
         counts = member_counts(g.db,roots,parents)
         items = [dict(project=p,bom=b,item_count=counts[p,b]) for p,b in roots]
+        if not named and not any(b.lower()==exact for _,b in options):
+            product = product_option(g.db,search)
+            if product:
+                items = [product,*items[:49]]
         known=not items and bool(one(g.db,"select code from item where code in (?,?) limit 1",search,search.upper()))
         return jsonify(items=items,item_only=known)
 
-    @app.get("/api/minerals/product.xlsx")
-    def mineral_product_excel():
-        staff()
-        project = _text(request.args.get("project",""),"项目",500)
-        bom = _text(request.args.get("bom",""),"BOM",500)
-        members = product_members(g.db,project,bom)
-        vendors = {r["supplier"] for r in members if r["choices"]==1}
-        records = _records(g.db,reference(),product=vendors)
-        result = product_rows(g.db,project,bom,records,members=members)
-        for row in result:
-            row["verdict_text"] = VERDICT_TEXT.get(row["verdict"],MISSING)
-        key = [("seq","展开序号"),("level","层级"),("parent","直接母件")]
-        columns = [*key,("bom","所属 BOM"),("item","物料编码"),("quantity","单层用量"),
-                   ("unit","单位"),("supplier","供应商编码"),("supplier_name","供应商名称"),
-                   ("brand","品牌"),("mpn","厂家型号"),("note","说明")]
-        detail = [*PRODUCT,*key,("member_bom","所属 BOM")]
-        return _download(export_rows("产品冶炼厂清单",detail,result,
-                                     extra=[("BOM 展开",columns,members)]),"产品冶炼厂清单")
+    register_product_exports(app, staff)

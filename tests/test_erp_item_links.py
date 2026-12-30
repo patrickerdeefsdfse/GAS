@@ -211,7 +211,10 @@ class ItemLinksTest(WorkbenchCase):
             self.assertEqual(len(calls), 4)
             self.assertEqual(calls[-2].args[1], ("A", "B"))
             sql, params = calls[-1].args
-            self.assertEqual(params, ("A", "B", PROJECT, "A", "B"))
+            # Reverse membership, materialized parents and snapshot-only parents
+            # must all be constrained to the two items on the current page.
+            self.assertIn("erp_bom_snapshot", sql)
+            self.assertEqual(params, ("A", "B", PROJECT, "A", "B", PROJECT, "A", "B"))
             if isinstance(db, sqlite3.Connection):
                 plan = " ".join(r["detail"] for r in db.execute("explain query plan "+sql, params))
                 self.assertIn("bom_item", plan)

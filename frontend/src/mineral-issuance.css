@@ -46,6 +46,7 @@
 .min-issue-choices label:has(input:checked){background:#f2faf6}
 .min-issue-choices label+label{border-top:1px solid var(--line)}
 .min-issue-choices small{margin-left:auto}
+.min-issue-choices h4{margin:0;padding:.35rem .8rem;font-size:var(--font-meta);color:var(--muted);background:var(--wash)}
 .min-manual-factories{border:1px dashed #b2d1c0;border-radius:.45rem;padding:.65rem}
 .min-manual-factories textarea{box-sizing:border-box;width:100%;margin-top:.55rem}
 .min-editor-actions{justify-content:flex-end;margin-top:.9rem;padding-top:.8rem;border-top:1px solid var(--line)}

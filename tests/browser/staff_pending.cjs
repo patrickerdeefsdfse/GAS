@@ -18,7 +18,12 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   const tasks=rows.flatMap((r,i)=>[
     {...r,id:101+i,kind:'首次认证',item:'PART'+i,flow_no:'PN-'+(101+i)},
     {...r,id:201+i,kind:'环保调查',survey_title:'SURVEY'+i}]);
-  tasks.push({...base,id:105,state:'CLOSED',kind:'首次认证',item:'CLOSED',flow_no:'PN-105'});
+  tasks[0].brand='旧 ERP 厂家编码 · 方向电子';
+  tasks[0].mpn='AC0805FR-0725K5L · 旧 ERP 型号 ID · 10226650';
+  tasks[2].brand='旧 ERP 厂家编码 · CAPXON';
+  tasks[2].mpn='旧 ERP 型号 ID · 162133';
+  tasks[4].mpn='0000719';
+  tasks.push({...base,id:105,state:'CLOSED',kind:'首次认证',item:'CLOSED',flow_no:'PN-105',brand:'ACME · Electronics'});
   const materials=rows.map((r,i)=>({...r,id:'MAT-'+i,name:'Material '+i,revision:1}));
   window.show=(page,name='iam:ME',initialTask=null)=>{
     const data={user:{role:'reviewer',name},tasks,materials,today:'2026-12-20',mineral_review_count:2};
@@ -82,6 +87,16 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.getByText('PN-102',{exact:true}).waitFor();
     const history=await exportList();
     for(const ref of ['PN-101','PN-102','PN-105','MAT-1','SURVEY1'])assert.ok(history.includes(ref));
+    for(const brand of ['方向电子','CAPXON','ACME · Electronics']){
+      await page.locator('.flow-list tbody').getByText(brand,{exact:true}).waitFor();
+      assert.ok(history.includes('"'+brand+'"'));
+    }
+    for(const model of ['AC0805FR-0725K5L','0000719']){
+      await page.locator('.flow-list tbody').getByText(model,{exact:true}).waitFor();
+      assert.ok(history.includes('"'+model+'"'));
+    }
+    for(const text of [history,await page.locator('.flow-list tbody').innerText()])
+      assert.doesNotMatch(text,/旧\s*ERP|10226650|162133/);
     await show('待办任务','iam:OTHER');
     await page.locator('.workbench-tabs').waitFor();
     assert.deepEqual(await rows(),['PN-102','PN-103','PN-104']);

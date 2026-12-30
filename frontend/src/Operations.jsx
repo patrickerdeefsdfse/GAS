@@ -29,10 +29,28 @@ function Bars({rows,number,onSelect}){
   })}</div>;
 }
 
-function Health({check:c}){
+function VendorSync({data:d}){
+  if(!d)return null;
+  const count=n=>n.toLocaleString('zh-CN');
+  return <Panel title="MES 分销商同步">
+    {d.queried===0?<p className="hint">尚无同步记录，首次查询结束后可查看结果。</p>:<>
+      <p className="ops-stamp">最近查询 {localMinute(d.last_attempt)} · 最近成功 {localMinute(d.last_success)||'暂无'}（北京时间）</p>
+      <div className="ops-mini">
+        <div><b>已查询 {count(d.queried)} 家</b>
+          <strong className={d.failed?'ops-warn':''}>查询失败 {count(d.failed)} 家</strong></div>
+        <div><b>读取 {count(d.row_count)} 行</b>
+          <strong className={d.pending?'ops-warn':''}>待复核 {count(d.pending)} 条</strong></div>
+        <div><b>供货关系变动</b><span>新增 {count(d.added)} · 停用 {count(d.disabled)} · 恢复 {count(d.resumed)}</span></div>
+      </div>
+      <p className="hint">每家供应商只统计最近一次查询。读取行数、待复核和变动数量只统计查询成功的供应商。</p>
+    </>}
+  </Panel>;
+}
+
+function Health({check:c,vendor}){
   const {navigate}=useApp();
-  if(!c)return <Panel title="尚无巡检结果"><p>请检查巡检定时任务是否已启用。实时请求与备份状态可在监控日志查看。</p>
-    <Btn quiet onClick={()=>navigate('监控日志')}>查看监控日志</Btn></Panel>;
+  if(!c)return <><Panel title="尚无巡检结果"><p>请检查巡检定时任务是否已启用。实时请求与备份状态可在监控日志查看。</p>
+    <Btn quiet onClick={()=>navigate('监控日志')}>查看监控日志</Btn></Panel><VendorSync data={vendor}/></>;
   return <>
     <div className="ops-stamp" role="status">巡检于 {localMinute(c.checked)}（北京时间） · 每 10 分钟更新
       {c.stale&&<strong className="ops-warn">巡检结果已过期，请检查定时任务</strong>}</div>
@@ -47,6 +65,7 @@ function Health({check:c}){
         <strong className={s.status==='成功'?'is-ok':s.status==='执行中'?'':'ops-warn'}>{s.status}</strong></li>)}</ul>
       <p className="hint">时间为上次结束时间。任务执行成功时，仍可能有业务资料待匹配。</p>
     </Panel></div>
+    <VendorSync data={vendor}/>
     <Panel title="接口与数据质量">
       <div className="ops-mini">{c.receipts.map(r=><div key={r.kind}><b>{interfaces[r.kind]||r.kind}</b>
         <strong className={r.outstanding?'ops-warn':''}>{r.outstanding.toLocaleString('zh-CN')} 行待核对</strong>
@@ -157,7 +176,7 @@ function Section({name}){
     </form>
     <ErrorText error={error}/>
     {name==='item'&&!query.term&&<p className="hint">按料号查看供应商、均质材料及报告缺口。</p>}
-    {d&&name==='health'&&<Health check={d.check}/>}
+    {d&&name==='health'&&<Health check={d.check} vendor={d.mes_vendor}/>}
     {d&&name==='reviews'&&<Reviews data={d}/>}
     {d&&name==='item'&&<Item data={d}/>}
     {d&&name==='suppliers'&&<>

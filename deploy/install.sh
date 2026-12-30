@@ -67,6 +67,7 @@ fi
 install -m 644 deploy/env-workbench.service deploy/env-workbench-notifications.service deploy/env-workbench-notifications.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-backup.service deploy/env-workbench-backup.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-mes-pcn.service deploy/env-workbench-mes-pcn.timer /etc/systemd/system/
+install -m 644 deploy/env-workbench-mes-vendor.service deploy/env-workbench-mes-vendor.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-iqc.service deploy/env-workbench-iqc.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-certification.service deploy/env-workbench-certification.timer /etc/systemd/system/
 site_config="${ENV_NGINX_CONFIG:-deploy/nginx.conf}"
@@ -97,6 +98,9 @@ systemctl enable --now env-workbench-notifications.timer
 systemctl enable --now env-workbench-backup.timer
 if grep -q '^ENV_MES_PCN_USER_CODE=.' /etc/env-workbench.env; then
     systemctl enable --now env-workbench-mes-pcn.timer
+fi
+if grep -qx 'ENV_MES_VENDOR_ENABLED=1' /etc/env-workbench.env; then
+    systemctl enable --now env-workbench-mes-vendor.timer
 fi
 if grep -qx 'ENV_MES_IQC_ENABLED=1' /etc/env-workbench.env; then
     systemctl enable --now env-workbench-iqc.timer

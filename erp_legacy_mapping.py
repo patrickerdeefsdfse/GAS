@@ -68,11 +68,13 @@ def _item(db, row, user):
     key = _text(row, "CODE", True)
     details = _fields(row, ITEM_DETAILS)
     existing = reference_record(db, "items", {"item": key})
-    if user.get("bulk_replay") and (existing or one(db, "select 1 from item where code=?", key)):
+    basic = not existing and one(db, """select 1 from bom_item_basic b join item i on i.code=b.code
+                           where b.code=? and i.description=b.description""", key)
+    if user.get("bulk_replay") and (existing or not basic and one(db, "select 1 from item where code=?", key)):
         return {"status":"PENDING","reason":"物料档案已存在，请核对变更顺序后单批重试。"}
     if "erp_replay_received_at" in user:
         current=one(db,"select description from item where code=?",key)
-        if (current or existing) and not (current and existing and predates_retry(user,existing["updated_at"])
+        if not basic and (current or existing) and not (current and existing and predates_retry(user,existing["updated_at"])
                                           and current["description"]==existing["record"].get("description")):
             return {"status":"PENDING","reason":"物料档案已有更新或变更顺序不明，未覆盖现有资料。"}
     previous_organization = existing["record"].get("details", {}).get("organization") if existing else None

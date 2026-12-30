@@ -16,7 +16,7 @@ from core import Problem, audit, js, one, production_source_sql, require, rows
 from database import connect, postgres
 from erp_catalog import business_supplier_filter
 from erp_legacy_mapping import project_row
-from erp_legacy_source import MissingMapping, binary, planning_resolver, resolve_source, text
+from erp_legacy_source import MissingMapping, binary, flow_supply, planning_resolver, text
 from erp_pending_review import _describe, _tokens
 from erp_record_details import reference_key
 from history import audit_timestamp, utc_now
@@ -99,24 +99,24 @@ def _assess(db, row, stamp, resolve=None):
             return "manual","申请缺少作业 ID。",None
         if any(_qa(x) for x in (*_tokens("syncflow",rec),rec.get("MPN_MODEL"))):
             return "manual","演练数据不自动补发。",None
-        native,rel,cat = resolve(rec,flow=True) if resolve else resolve_source(db,rec,flow=True)
+        native,rel,cat = flow_supply(db,rec,resolve)
     except (MissingMapping,Problem) as exc:
         return ("waiting" if _describe(exc) in ("item","supplier","supply") else "manual"),str(exc)[:220],None
-    if not rel:
-        return "waiting","尚未匹配到该料号、分销商、制造商及型号的供货关系。",None
-    if not rel["active"] or cat.get("active") is False or rel["exempt"]:
+    if cat.get("active") is False or (rel and (not rel["active"] or rel["exempt"])):
         return "manual","厂家型号或来源停用，或已设置免认证。",None
     identity = tuple(native[k] for k in ("item","supplier","mpn","brand"))
-    if any(_qa(x) for x in identity) or not one(db, f"""select 1 from relation r
+    if any(_qa(x) for x in identity) or (rel and not one(db, f"""select 1 from relation r
         join supplier_master s on s.code=r.supplier
         where r.item=? and r.supplier=? and r.mpn=? and r.brand=?
-          and {business_supplier_filter('s',db)} and {production_source_sql('r')}""", *identity):
+          and {business_supplier_filter('s',db)} and {production_source_sql('r')}""", *identity)):
         return "manual","供应商或供货来源不在正式业务范围内。",None
     later = later_task(db,native,stamp)
     if later and later["status"]=="PENDING":
         return "manual",later["reason"],None
     if later:
         return "ready",later["reason"],identity
+    if rel is None:
+        return "ready","已核对分销商和制造商型号，可按 SyncFlow 建立供货关系并复核认证。",identity
     return "ready","当前来源唯一，执行时将再次核对在办流程和有效认证。",identity
 
 

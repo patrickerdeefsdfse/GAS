@@ -599,6 +599,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
     result = {"saved":True}
     if action=="item":
         code = string(d,"item")
+        db.execute("delete from bom_item_basic where code=?", (code,))
         db.execute("""insert into item values(?,?) on conflict(code) do update set description=excluded.description
                       where item.description<>excluded.description""",(code,string(d,"description")))
     elif action=="bom":
@@ -620,6 +621,12 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
     elif action=="relation":
         active = d.get("active")
         require(isinstance(active,bool), "须明确交易关系是否有效")
+        # An explicit ERP or employee write takes ownership, even if its values
+        # are identical to the last MES snapshot.
+        if not user.get("mes_vendor_sync"):
+            from erp_record_details import reference_key
+            key = reference_key(tuple(string(d,k) for k in ("item","supplier","mpn","brand")))
+            db.execute("delete from mes_vendor_link where record_key=?", (key,))
         db.execute("""insert into relation values(?,?,?,?,?,?) on conflict(item,supplier,mpn,brand) do update
                       set active=excluded.active,exempt=excluded.exempt
                       where relation.active is distinct from excluded.active

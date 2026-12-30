@@ -5,6 +5,8 @@
   border-radius:.5rem;
 }
 .min-product-export .min-scroll {max-height:58vh}
+.min-export-status {overflow-wrap:anywhere;padding:.5rem .75rem;background:#fff;border-radius:.4rem}
+.min-export-status[role=alert] {color:#912c19}
 .min-stat-table {max-height:58vh}
 .min-stat-table td {white-space:nowrap}
 .min-stat-tabs,.min-stat-links {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem}

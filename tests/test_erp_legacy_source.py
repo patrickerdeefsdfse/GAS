@@ -48,6 +48,69 @@ class LegacyFlowSourceTests(DatabaseCase):
             where kind='syncflow' and message_id=? order by id desc limit 1""",str(message))
         return [r["status"] for r in json.loads(summary["result"])["rows"]]
 
+    def packaging_pair(self,part,short,full,model):
+        maker="浙江联和"
+        supplier="531511"
+        master={**MF,"PART_CODE":part,"MPN_CODE":maker,"MPN_MODEL_ID":model,"MPN_MODEL_NAME":short}
+        source={**SOURCE,"PART":part,"SUPPLIER":supplier,"MPN":maker,"MPN_MODEL_ID":model,"MPN_MODEL":short}
+        for kind,record in (("syncsupplier",{**SUP,"CODE":supplier}),("syncpart",{**ITEM,"CODE":part}),
+                            ("syncpartmpnrel",master),("syncpartsupplierrel",source)):
+            self.assertEqual(self.send(kind,part,record)["TOTAL_STATUS"],1)
+        return master,source,{**FLOW,**source,"MPN_MODEL":full,"MPN_MODEL_ID":"local"}
+
+    def test_confirmed_packaging_labels_keep_canonical_source_receipt_and_deduplication(self):
+        from erp_legacy_source import planning_resolver
+        for part,short,full,model in (
+            ("R300403G9","XHB-5A(2.4长针)红编","XHB-5A(2.4长针)红编带(反)","10120154"),
+            ("R300403GB","XHB-4A(2.4)黄编带(空)","XHB-4A(2.4)黄编带(空)(反)","10120419"),
+            ("R300403GC","XHB-4A(2.4)红编带(空)","XHB-4A(2.4)红编带(空)(反)","10120166")):
+            _,source,flow=self.packaging_pair(part,short,full,model)
+            native,rel,_=planning_resolver(self.db)(flow,flow=True)
+            self.assertEqual(rel["mpn"],short+" · "+MODEL_LABEL+model)
+            self.assertEqual(self.flow_statuses(part,flow,flow,dict(flow,MPN_MODEL=short,MPN_MODEL_ID=model)),
+                             ["APPLIED","SKIPPED","SKIPPED"])
+            msg=one(self.db,"select raw_payload,result from erp_legacy_message where kind='syncflow' and message_id=?",part)
+            self.assertEqual(json.loads(msg["raw_payload"])["REQUESTS"][0]["MPN_MODEL"],full)
+            self.assertIn(full+" → "+short,json.loads(msg["result"])["rows"][0]["reason"])
+            self.assertEqual(rows(self.db,"select item,supplier,mpn,brand from task where item=?",part),[native])
+
+    def test_order_against_existing_legacy_part_uses_registered_keys_even_on_replay(self):
+        from erp_v2 import submit
+        self.send("syncpartsupplierrel","s",SOURCE)
+        record=dict(item="P-1",supplier="S-1",mpn="M1",brand="MF-01",event_id="e",order_no="p",line="01")
+        def push(key,**changes):
+            return submit(self.db,"orders",dict(batch_id=key,records=[{**record,**changes}]),USER)["rows"][0]
+        self.assertEqual(push("conflict",details={"manufacturer_id":"wrong"})["status"],"ERROR")
+        self.assertEqual(push("unknown",mpn="M2")["status"],"ERROR")
+        self.assertEqual(one(self.db,"select count(*) n from task")["n"],0)
+        first=push("first")
+        self.assertEqual(first["status"],"OPEN",first)
+        self.assertEqual(one(self.db,"select mpn,brand from task"),one(self.db,"select mpn,brand from relation"))
+        self.assertEqual(push("next",order_no="p2",event_id="e2")["task"],first["task"])
+        self.assertEqual(project_flow(self.db,FLOW,USER)["task_id"],first["task"])
+        self.db.execute("update relation set active=0")
+        self.assertEqual(push("off",order_no="p3",event_id="e3")["status"],"SKIPPED")
+        self.db.execute("delete from erp_reference where kind='manufacturers'")
+        self.assertEqual(receive_batch(self.db,"orders",dict(batch_id="retry",records=[record]),USER)["rows"][0],first)
+        self.assertEqual(push("wrong",event_id="another",mpn="M2")["status"],"ERROR")
+        self.assertEqual(one(self.db,"select count(*) n from task")["n"],1)
+
+    def test_alias_needs_unique_cross_checked_identity_and_never_changes_supply(self):
+        master,source,flow=self.packaging_pair("R300403GC","XHB-4A(2.4)红编带(空)","XHB-4A(2.4)红编带(空)(反)","007")
+        for field,value in [("PART_ID",""),("MPN_ID","bad"),("MPN_ID",""),("SUPPLIER","S-1"),
+                            ("MPN_MODEL",flow["MPN_MODEL"]+"B"),("MPN","other")]:
+            self.assertEqual(project_flow(self.db,{**flow,field:value},USER)["status"],"PENDING",field)
+        self.db.execute("update relation set exempt='免认证'")
+        self.assertEqual(project_flow(self.db,flow,USER)["status"],"SKIPPED")
+        self.db.execute("update relation set exempt=''")
+        self.send("syncpartmpnrel","two",{**master,"MPN_MODEL_ID":"008","MPN_MODEL_NAME":"another"})
+        self.assertEqual(project_flow(self.db,{**flow,"ID":"new"},USER)["status"],"PENDING")
+        self.assertEqual(one(self.db,"select count(*) n from task")["n"],0)
+        self.send("syncpartmpnrel","exact",{**master,"MPN_MODEL_ID":"009","MPN_MODEL_NAME":flow["MPN_MODEL"]})
+        self.send("syncpartsupplierrel","exact",{**source,"MPN_MODEL_ID":"009","MPN_MODEL":flow["MPN_MODEL"]})
+        self.assertEqual(project_flow(self.db,{**flow,"ID":"new"},USER)["status"],"APPLIED")
+        self.assertEqual(one(self.db,"select mpn from task")["mpn"],flow["MPN_MODEL"]+" · "+MODEL_LABEL+"009")
+
     def test_item_id_as_job_scopes_distinct_applications_and_reuses_valid_or_pending(self):
         self.send("syncpartsupplierrel","s",SOURCE)
         row={**FLOW,"ID":ITEM["ID"],"MPN_ID":MF["MPN_ID"],"MPN_MODEL_ID":SUP["ID"]}
