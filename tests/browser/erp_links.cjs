@@ -55,6 +55,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const origin='http://127.0.0.1:'+server.address().port;
     const saved=[];
+    const exportJob='2'.repeat(32);
+    let backgroundTest='',progressChecks=0;
     page.on('download',download=>saved.push(download));
     async function verifyDownload(download,index){
       assert.equal(download.suggestedFilename(),attachments[index].name);
@@ -101,7 +103,21 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       }
       if(p==='/api/item'&&params.export==='dossier'){
         downloads.push(params);
+        if(backgroundTest){
+          assert.equal(req.headers().prefer,'respond-async');
+          return route.fulfill({status:202,json:{job:exportJob,state:'queued',stage:'等待导出'}});
+        }
         return send({files:params.bom||params.supplier?manifest:manifest.slice(0,1),warnings:1});
+      }
+      if(p==='/api/item-exports/'+exportJob){
+        progressChecks++;
+        if(backgroundTest==='failed')return route.fulfill({status:409,json:{error:'导出已中断，请重新导出。'}});
+        if(backgroundTest==='interrupted')return route.abort();
+        if(backgroundTest==='running'){
+          backgroundTest='ready';
+          return route.fulfill({status:202,json:{job:exportJob,state:'running',stage:'写入清单',count:256}});
+        }
+        return send({files:manifest,warnings:1});
       }
       if(manifest.some(file=>file.url===p)||p==='/api/catalog/item-clues.xlsx')return route.continue();
       if(p==='/api/erp-console/pending-review')return send({
@@ -470,6 +486,20 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       await products.getByRole('button',{name:'查看子件'}).click();
       await products.getByText('TEST-HISTORY-1',{exact:true}).waitFor();
     }
+    const startCount=downloads.length;
+    backgroundTest='failed';
+    await page.getByRole('table',{name:'关联 BOM'}).getByRole('button',{name:'导出该 BOM 明细及报告'}).click();
+    await page.getByText('导出已中断，请重新导出。',{exact:true}).waitFor();
+    backgroundTest='interrupted';
+    await page.getByRole('button',{name:'重试导出'}).click();
+    await page.getByRole('button',{name:'继续查看进度'}).waitFor();
+    backgroundTest='running';
+    await page.getByRole('button',{name:'继续查看进度'}).click();
+    await page.getByText('写入清单 · 已处理 256 条').waitFor();
+    await dialog.waitFor();
+    await closeDialog();
+    assert.equal(downloads.length,startCount+2);
+    assert.equal(progressChecks,4);
     assert.deepEqual(errors,[]);
     console.log('ERP item, supply and BOM navigation passed');
   }finally{server.close();await browser.close();}

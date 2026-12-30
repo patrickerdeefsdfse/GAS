@@ -5,7 +5,7 @@ import {prepareWeighingPhoto} from './prepareWeighingPhoto';
 import React, {useEffect, useRef, useState} from 'react';
 const MineralInvestigations = React.lazy(()=>import('./MineralInvestigations'));
 import {Rectification} from './FlowReview';
-import {api, associationUsage, decode, fmt, isSupplierPending, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, supplierPendingCount, taskFlowNumber, terms} from './domain';
+import {api, associationUsage, decode, fmt, formatGrams, isSupplierPending, localMinute as dateTime, reportLibraryStatus, reportLibraryStatuses, supplierPendingCount, taskFlowNumber, terms} from './domain';
 import {Actions, Btn, Chip, ErrorText, Panel, SearchTable, Table, useApp} from './ui';
 import {TaskMaterials} from './Archive';
 import TaskCenter, {expiryText, statusName, taskFlowType, TaskEvidence} from './TaskCenter';
@@ -137,7 +137,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   const pendingMaterials=linkedMaterials.filter(row=>!['REVIEW','PUBLISHED'].includes(row.state));
   if(pendingMaterials.length)certIssues.push({text:t('请先在均质库将以下材料提交审核')+' · '+[...new Set(pendingMaterials.map(r=>r.material))].join(' / '),page:terms.materialLibrary});
   if(detail?.training_required)certIssues.push({text:t('请先完成供应商填报员测验。'),page:'培训与知识库'});
-  const weight=Number.isFinite(detail?.item_weight_g)?fmt(detail.item_weight_g)+' g':
+  const weight=Number.isFinite(detail?.item_weight_g)?formatGrams(detail.item_weight_g):
     linkedMaterials.length?t('待核实'):'—';
 
   async function complete(action, apply, message, finish=false) {
@@ -210,7 +210,8 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         <div><dt>{t(terms.flowIssued)}</dt><dd>{record.account_hold?t('暂未下发'):fmt(dateTime(record.issued))}</dd></div>
         <div><dt>{t(terms.flowDue)}</dt><dd>{record.account_hold?t(terms.clockHeld):fmt(dateTime(record.due))}</dd></div>
         <div><dt>{t(terms.flowReceived)}</dt><dd>{fmt(dateTime(record.received))}</dd></div>
-        {!survey&&<div><dt>{t(terms.itemWeight)}</dt><dd>{weight}</dd></div>}
+        {!survey&&<div><dt>{t(terms.itemWeight)}</dt><dd><span>{weight}</span>
+          {detail?.weighing_photo&&<div className="hint">{t(terms.weightNote)}</div>}</dd></div>}
         {!survey&&detail&&(detail.weighing_photo_required!==undefined||detail.weighing_photo)&&
           <WeighingPhoto taskId={id} photo={detail.weighing_photo} required={detail.weighing_photo_required}
             editable={editable&&Boolean(record.received)} working={working||loading} error={photoError}
@@ -286,7 +287,7 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         </>}/>
     </Panel>}
     {!survey && editable && record.received && <section className="supplier-material-actions" id={associationId} tabIndex={-1}>
-      <TaskMaterials task={record} canLink={detail.can_unlink}/>
+      <TaskMaterials task={record} taskLinks={detail.links} canLink={detail.can_unlink}/>
     </section>}
     {!survey && editable && record.received && <Panel title={terms.itemSubmit}>
       <p className="hint">{t('请填写所有关联均质材料的使用重量，并将材料提交审核。')}</p>

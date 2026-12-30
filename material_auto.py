@@ -198,7 +198,7 @@ def _verification_hold(db,report,auth):
             status = lookup["status"]
     detail = {
         "QUEUED":"扫码验真已排队", "RUNNING":"扫码验真中", "RETRY":"等待自动重试",
-        "NOT_CHECKED":"尚无核验记录，请核对原件", "NO_CODE":"未识别到二维码，请通过机构官网核验",
+        "NOT_CHECKED":"尚无核验记录，请核对原件", "NO_CODE":"未识别到二维码，无法自动下载机构原档。无二维码，需人工核验",
         "UNSUPPORTED":"暂不支持该机构自动核验，请人工核对", "MULTIPLE":"发现多个查询码，请人工确认归属",
         "MANUAL":"需人工核对机构记录", "UNAVAILABLE":"暂未取得机构原件，请重试扫码或人工核验",
         "UNVERIFIABLE":"未取得可核对的机构原件", "DIFFERENT":"与机构记录存在差异，请人工复核",
@@ -207,11 +207,8 @@ def _verification_hold(db,report,auth):
     return base+"，"+detail if detail else base
 
 
-def _test(db,m,report,*,cache_only,release_preview=False):
-    result = review_report(db,report,date.today().isoformat())
-    auth = result["third_party"]
-    if auth["status"] not in ("IDENTICAL","STAMP_VERIFIED") or auth["pending"] or auth["blocking"]:
-        raise Problem(_verification_hold(db,report,auth))
+def _test(db,m,report,result,*,cache_only,release_preview=False):
+    # This branch checks the supplier's readings independently of the issuer lookup.
     original = _sources(db,[report["id"]])[report["id"]]
     require(not original["claimed"],"涉及豁免条款，须人工核实")
     require(result["has_reading"] and not result["differences"] and not result["missing_items"]
@@ -232,7 +229,7 @@ def _test(db,m,report,*,cache_only,release_preview=False):
             "RoHS 报告结论不完整或不一致")
     document = _document(db,report,cache_only=cache_only,release_preview=release_preview)
     require(summary["page_count"]==document["pages"],"RoHS 识别页数与原件不一致")
-    require(document["accredited"],"未能从已验真报告确认实验室认可标识")
+    require(document["accredited"],"未能从报告确认实验室认可标识")
     _identity(m,document["identity"],"RoHS 原件")
     require(all(0<f["page"]<=document["pages"] for f in fields.values()),"RoHS 原件字段页码需核实")
     values = json.loads(report["values_json"])
@@ -265,7 +262,7 @@ def category_reason(category):
     return "请人工核对材料类别、实际用途和适用条款"
 
 
-def _screen(db,m,*,cache_only,release_preview=False):
+def _screen(db,m,holds,*,cache_only,release_preview=False):
     mid,rev = m["id"],m["revision"]
     workflow.material_basics(m)
     require(not one(db,"select 1 from gate where supplier=? and frozen=1",m["supplier"])
@@ -277,7 +274,8 @@ def _screen(db,m,*,cache_only,release_preview=False):
     require(not gaps and versions=={COMPANY:"A18"} and [r[3] for r in rules]==a18_policy.company_standard()["rules"],
             "公司 A18 受控判据不完整")
     # Paper and wood still pass every A18 use, including the combined packaging limit.
-    require(supported_category(m["class"]),category_reason(m["class"]))
+    if not supported_category(m["class"]):
+        holds.append(category_reason(m["class"]))
     event = one(db,"""select * from flow_review_archive where subject='material' and ref=? and supplier=?
                       order by id desc limit 1""",mid,m["supplier"])
     require(event,"本轮没有供应商送审归档，请人工核对原件和填报内容")
@@ -287,15 +285,25 @@ def _screen(db,m,*,cache_only,release_preview=False):
     current = flow_review_archive._contents(db,m)["materials"][mid]
     for key in ("id","name","maker","model","class","revision","supplier","composition","attachments","surveys"):
         require(current[key]==submitted[key],"送审后的材料或附件已变化")
-    require(not current["surveys"] and set(current["reports"])==set(submitted["reports"])=={"TEST","MSDS"}
-            and all(f["slot"]=="primary" for f in current["attachments"]),
-            "补充报告、专项要求或报告缺件须人工核实")
+    require(set(current["reports"])==set(submitted["reports"]) and {"TEST","MSDS"}<=set(current["reports"]),
+            "本轮报告或申报内容已变更")
+    if current["surveys"] or len(current["reports"])!=2 or not all(f["slot"]=="primary" for f in current["attachments"]):
+        holds.append("补充报告、专项要求或报告缺件须人工核实")
     for kind,record in current["reports"].items():
         require(all(record.get(k)==submitted["reports"][kind].get(k)
                     for k in ("id","sha","number","issued","expires","values_json","issuer","conclusion","sample","exemptions")),
                 "本轮报告或申报内容已变更")
     reports,issues = checked_reports(db,mid,rev,{})
     require(not issues,"；".join(issues))
+    result = review_report(db,reports["TEST"],date.today().isoformat())
+    auth = result["third_party"]
+    if auth["status"] not in ("IDENTICAL","STAMP_VERIFIED") or auth["pending"] or auth["blocking"]:
+        holds.append(_verification_hold(db,reports["TEST"],auth))
+    for kind,record in current["reports"].items():
+        if kind in ("HALOGEN","REACH"):
+            from report_authenticity import verification_result
+            if verification_result(db,record).get("reason_code")=="NO_CODE":
+                holds.append(("卤素" if kind=="HALOGEN" else kind)+" 无二维码，需人工核验，无法自动下载机构原档")
     workflow.check_optional_reports(db,mid,rev)
     composition = {row["cas"]:row for row in rows(db,"""select c.cas,c.ppm,k.name,l.name_zh,l.name_en
                    from composition c join chemical k on k.cas=c.cas left join chemical_labels l on l.cas=c.cas
@@ -303,7 +311,23 @@ def _screen(db,m,*,cache_only,release_preview=False):
     require(composition and all(r["ppm"]>0 and workflow.cas_ok(cas) for cas,r in composition.items())
             and sum(Decimal(str(r["ppm"])) for r in composition.values())==1000000,
             "申报 CAS 或成分含量待核实，须合计 100%")
-    values = _test(db,m,reports["TEST"],cache_only=cache_only,release_preview=release_preview)
+    for check in (
+        lambda: _test(db,m,reports["TEST"],result,cache_only=cache_only,release_preview=release_preview),
+        lambda: _msds(db,m,reports["MSDS"],composition,cache_only=cache_only,release_preview=release_preview),
+        lambda: _limits(m,rules,reports,composition),
+    ):
+        try:
+            check()
+        except Problem as exc:
+            holds.append(str(exc))
+        except (ValueError,TypeError,KeyError,AttributeError,InvalidOperation,OSError,subprocess.TimeoutExpired):
+            holds.append("原件或识别数据无法完整核实")
+    return {k:v["id"] for k,v in reports.items()}
+
+
+def _limits(m,rules,reports,composition):
+    mid,rev = m["id"],m["revision"]
+    values = json.loads(reports["TEST"]["values_json"])
     # Even where A18 only requires four metals, never ignore a problematic voluntary result.
     for _,_,_,rule in rules:
         if rule["substances"][0] in ("PBB","PBDE","DEHP","DBP","BBP","DIBP"):
@@ -315,8 +339,6 @@ def _screen(db,m,*,cache_only,release_preview=False):
                                  {"test":reports["TEST"],"composition":reports["MSDS"]},mid,rev,a17_application=use)
         require(details and all(row["verdict"]=="PASS" and not row.get("required_scopes") for row in details),
                 "A18 检测或成分判据未全部符合，需核对"+use+"用途")
-    _msds(db,m,reports["MSDS"],composition,cache_only=cache_only,release_preview=release_preview)
-    return {k:v["id"] for k,v in reports.items()}
 
 
 def review_material(db, material_id, *, apply=False, release_preview=False):
@@ -327,14 +349,18 @@ def review_material(db, material_id, *, apply=False, release_preview=False):
     stage = flow_review.stage(db,m)
     if not stage or not stage["round_token"] or stage["started_at"] is not None:
         return dict(status="SKIPPED",reasons=["送审轮次不存在或已有员工开始审核"])
+    holds = []
     try:
-        evidence = _screen(db,m,cache_only=apply,release_preview=release_preview and not apply)
+        evidence = _screen(db,m,holds,cache_only=apply,release_preview=release_preview and not apply)
     except _NeedsPreview:
-        return dict(status="SKIPPED",reasons=["当前原件尚未完成预读，等待下轮复核"])
+        if not holds:
+            return dict(status="SKIPPED",reasons=["当前原件尚未完成预读，等待下轮复核"])
     except Problem as exc:
-        return dict(status="MANUAL",reasons=[str(exc)])
+        holds.append(str(exc))
     except (ValueError,TypeError,KeyError,AttributeError,InvalidOperation,OSError,subprocess.TimeoutExpired):
-        return dict(status="MANUAL",reasons=["原件或识别数据无法完整核实"])
+        holds.append("原件或识别数据无法完整核实")
+    if holds:
+        return dict(status="MANUAL",reasons=list(dict.fromkeys(holds)))
     if not apply:
         return dict(status="ELIGIBLE",reasons=[])
     db.execute("savepoint material_auto_publish")

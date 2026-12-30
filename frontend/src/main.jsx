@@ -320,7 +320,8 @@ function App() {
   const locale=!data||supplier?language:'zh';
   useEffect(()=>locale==='en'?enableEnglishValidation():undefined,[locale]);
   const t=value=>supplierText(locale,value);
-  const allowed=supplier?supplierNavigation:navigationPages(data?.user.role,data?.user.mcp_platform);
+  const allowed=supplier?supplierNavigation:navigationPages(data?.user.role,data?.user.mcp_platform)
+    .filter(p=>data?.user.can_manage_accounts!==false||!['系统管理','系统设置'].includes(p));
   const firstContacts=Boolean(supplier&&data.contact_confirmation?.first_required);
   const currentPage=firstContacts?'账户信息':allowed.includes(page)?page:allowed[0];
   const sections=supplier?supplierSections:employeeSections;
@@ -387,7 +388,7 @@ function App() {
     {!ready?<p role="status" className="signin">{t('正在进入工作台…')}</p>:!data?<Login refresh={refresh} initialError={error} access={access} notice={loginNotice} language={language} onToggle={changeLanguage} invitation={invitation} clearInvitation={()=>setInvitation(null)}/>:<div id="shell">
       <a href="#workspace-title" className="skip-link">{t('跳到页面内容')}</a>
       <aside><Brand/><Navigation sections={sections} allowed={allowed} current={currentPage} navigate={navigate} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
-        <footer><i className="identity-monogram" aria-hidden="true">{Array.from(accountLabel)[0]}</i><div><strong title={employeeName?data.user.name.replace(/^iam:/,''):undefined}>{accountLabel}</strong><span>{t(fmt(data.user.role))}</span></div></footer></aside>
+        <footer><i className="identity-monogram" aria-hidden="true">{Array.from(accountLabel)[0]}</i><div><strong title={employeeName?data.user.name.replace(/^iam:/,''):undefined}>{accountLabel}</strong><span>{data.user.role==='reviewer'&&data.user.can_manage_accounts===false?'普通员工':t(fmt(data.user.role))}</span></div></footer></aside>
       <main><header className="workspace-header">
         <div className="workspace-header-main">
           <MobileMenu sections={sections} allowed={allowed} current={currentPage} navigate={navigate} identity={employeeName?identity+' · '+employeeName:identity} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
@@ -417,6 +418,12 @@ function App() {
         onClose={closeHelp}/>}</div>}
   </Context.Provider></SupplierLanguage.Provider>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+const evidencePath=location.pathname.match(/^\/api\/evidence\/(\d+)$/);
+const preview=evidencePath&&new URLSearchParams(location.search).get('inline')==='1';
+const EvidencePreview=lazy(()=>import('./EvidencePreview'));
+createRoot(document.getElementById('root')).render(preview?
+  <PageContent language={savedSupplierLanguage()}>
+    <EvidencePreview id={evidencePath[1]} language={savedSupplierLanguage()}/>
+  </PageContent>:<App/>);
 import TemplateDesigner from './TemplateDesigner';
 import {enableEnglishValidation} from './supplierFormValidation';

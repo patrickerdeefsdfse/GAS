@@ -68,7 +68,7 @@ export function ColumnButton({label,active,open}){
     </svg></button>;
 }
 
-export function ColumnDialog({current,header,filters,apply,close}) {
+export function ColumnDialog({current,editors,header,filters,apply,close}) {
   const en=useContext(SupplierLanguage)==='en';
   const [key,setKey]=useState(current.key),[value,setValue]=useState(filters[key]||'');
   const popup=useRef(null);
@@ -82,7 +82,9 @@ export function ColumnDialog({current,header,filters,apply,close}) {
       el.style.left=Math.max(8,Math.min(innerWidth-el.offsetWidth-8,box.left-18))+'px';
     }
     place();window.addEventListener('resize',place);
-    return ()=>{window.removeEventListener('resize',place);el.close()};
+    const observer=new ResizeObserver(place);
+    observer.observe(el);
+    return ()=>{observer.disconnect();window.removeEventListener('resize',place);el.close()};
   },[current]);
   function set(term){
     const next={...filters};
@@ -98,11 +100,13 @@ export function ColumnDialog({current,header,filters,apply,close}) {
       {current.choices&&<select aria-label={en?'Column':'选择列'} value={key} onChange={e=>{
         setKey(e.target.value);setValue(filters[e.target.value]||'');
       }}>{current.choices.map(c=><option key={c} value={c}>{header(c)}</option>)}</select>}
+      {editors?.[key]?editors[key](close):<>
       <input type="search" autoFocus maxLength={100} aria-label={(en?'Keyword for ':'筛选关键词 · ')+header(key)}
         placeholder={en?'Type a keyword':'输入关键词，回车筛选'} value={value} onChange={e=>setValue(e.target.value)}
         onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();e.stopPropagation();set(value)}}}/>
       <div className="column-search-actions"><button type="button" className="quiet" onClick={()=>set('')}>{en?'Clear':'清除本列'}</button>
         <button type="button" onClick={()=>set(value)}>{en?'Apply':'筛选'}</button></div>
+      </>}
     </div>
   </dialog>;
 }

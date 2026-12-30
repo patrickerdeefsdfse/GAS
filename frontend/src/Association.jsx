@@ -3,7 +3,7 @@ import {api,decode,pathLabel,terms} from './domain';
 import {Btn,Field,RowEditor,SearchTable,ErrorText,useApp} from './ui';
 import {useSupplierText} from './SupplierLanguage';
 import {statusName} from './TaskCenter';
-import MaterialWeightField from './MaterialWeightField';
+import MaterialWeightField,{WeightPreview} from './MaterialWeightField';
 
 function selection(links,mode,item) {
   const row=links.find(r=>String(r.id)===mode);
@@ -53,7 +53,7 @@ export function AssociationEditor({links,item,optional=false,value,onChange,task
         <RowEditor specs={[[ 'name',terms.subpart,{}]]}
           rows={value.path} defaults={{name:'',qty:1}} change={v=>change('path',v)}/></details></>}</>;
 }
-export function LinkForm({detail,item,link_id,task}) {
+export function LinkForm({detail,item,link_id,task,taskLinks}) {
   const t=useSupplierText();
   const {refresh,open,close}=useApp(), links=detail.links;
   const createOnly=detail.material.state==='REVIEW';
@@ -72,7 +72,9 @@ export function LinkForm({detail,item,link_id,task}) {
       else open('material',{material:detail.material.id,notice:result.valid_revision===0?'关联变更已保存，待内部复核。':'使用位置已保存。'});
     }catch(err){showError(err.message)}finally{working(false)}
   }
-  return <form onSubmit={submit}><AssociationEditor {...{links,item,value,task,createOnly}} onChange={change}/><ErrorText error={error}/><button disabled={busy}>{t('保存使用位置')}</button></form>;
+  return <form onSubmit={submit}><AssociationEditor {...{links,item,value,task,createOnly}} onChange={change}/>
+    {task&&value.mode&&<WeightPreview taskLinks={taskLinks} entries={[{...value,material:detail.material.id}]}/>}
+    <ErrorText error={error}/><button disabled={busy}>{t('保存使用位置')}</button></form>;
 }
 export function PickLinkMaterial(props) {
   const {data,open}=useApp();return <SearchTable rows={data.materials.filter(r=>r.state!=='REVIEW').map(row=>({...row,flow_status:statusName(row)}))}

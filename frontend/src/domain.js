@@ -5,7 +5,7 @@ export const terms = {
   flowNumber:'流程编号',flowType:'流程类型',flowStatus:'流程状态',flowIssued:'下发日期',
   accountHold:'暂存（待开通或激活账号）',clockHeld:'暂未计时',
   flowDue:'办理截止日期',flowReceived:'签收日期',flowHistory:'需求办理记录',flowNode:'流程节点',
-  flowResult:'执行结果',flowNote:'处理意见',reportStatus:'报告状态',itemWeight:'物料重量',
+  flowResult:'执行结果',flowNote:'处理意见',reportStatus:'报告状态',itemWeight:'均质材料合计重量',weightNote:'实称重量请以称重照片为准。',
   materialCode:'均质材料编码',materialName:'均质名称',materialModel:'均质型号',materialCategory:'材料类别',
   materialSupplier:'均质供应商名称',reportingSupplier:'填报供应商',materialLibrary:'均质库',newMaterial:'创建均质材料',
   materialArchive:'均质材料档案',itemBreakdown:'物料拆分与重量',
@@ -171,6 +171,7 @@ export function navigationPages(role,mcpPlatform=false) {
 }
 export function can(data,action) {
   if(action==='chemical') return data.can_add_chemical===true;
+  if(data.user.can_manage_accounts===false&&['sla','survey_type','freeze','exception','remind','template'].includes(action))return false;
   return data.user.role==='reviewer' || (data.user.role==='supplier' && ['material','link','contact','remove_contact','receive','revise'].includes(action)) ||
     (data.user.role==='integration' && ['item','bom','bom_source','relation','order','change','gate_check','supplier_sync','bom_change'].includes(action));
 }
@@ -179,13 +180,18 @@ export function decode(value,fallback) {
   try{return JSON.parse(value)??fallback;}catch{return fallback;}
 }
 export function pathLabel(path) { return decode(path,[]).map(s=>s.name+' × '+s.qty).join(' / ') || '直接关联'; }
+// Match the precision used for the editable material weights, including sub-milligram values.
+export function formatGrams(grams) {
+  return Number.isFinite(grams)?Number(grams.toPrecision(15))+' g':'—';
+}
 export function associationUsage(row,directLabel='直接关联') {
   const gramsPerUnit={mg:0.001,g:1,kg:1000}[row.unit];
   const totalWeight=isBlankValue(row.grams)||!gramsPerUnit?null:Number((row.grams/gramsPerUnit).toPrecision(15));
   return {totalWeight,subpart:decode(row.path,[]).map(step=>step.name).join(' / ')||directLabel};
 }
-export async function api(url,body,signal,{downloadInfo=false}={}) {
+export async function api(url,body,signal,{downloadInfo=false,backgroundExport=false}={}) {
   const options={signal};
+  if(backgroundExport)options.headers={Prefer:'respond-async'};
   if(body!==undefined)url=await preparePost(url,body,options);
   let response;
   try {response=await fetch(url,options)}

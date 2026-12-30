@@ -45,8 +45,11 @@ def main():
                          values(?,'530014','模拟缺档厂商','原厂','供应商无唯一匹配','')""",(_today().isoformat(),))
             db.execute("""insert into supplier_directory_review(supplier,supplier_name,batch,reason)
                          values('010001','体验电子 010001','old','近两年无送检记录')""")
-            for role in ("reviewer","reader"):
-                account(db,"qa-"+role,secrets.token_urlsafe(24),role)
+            # IAM staff have review rights. Use a separate read-only service identity for reader checks.
+            users={"reviewer":"iam:qa-reviewer","reader":"qa-reader","admin":"iam:qa-admin"}
+            for role,user in users.items():
+                account(db,user,secrets.token_urlsafe(24),"reviewer" if role=="admin" else role)
+            db.execute("insert into employee_administrator(account_name) values('iam:qa-admin')")
             for i in range(42):
                 code=f"01{i:04}"
                 db.execute("insert into supplier_master(code,name,source,address,synced_at,active) values(?,?,'ERP',?,?,?)",
@@ -57,6 +60,7 @@ def main():
                 db.execute("insert into contact(supplier,name,email,job) values (?,?,?,'品质')",
                            (code,"小李" if i%2==0 else "小王","qa@example.invalid"))
             db.execute("insert into supplier_contact_check values ('010000','2026-12-12')")
+            db.execute("insert into supplier_login_device values('test','010041','2026-10-01T16:00:00+00:00','192.0.2.1','Test')")
             for code in ("001122","310001","900001"):
                 db.execute("insert into supplier_master(code,name,source,address,synced_at,active) values(?,'示例','ERP','','',1)",(code,))
         server = make_server("127.0.0.1", 0, app, threaded=True)
@@ -64,19 +68,19 @@ def main():
         thread.start()
         try:
             env=dict(os.environ,TEST_URL=f"http://127.0.0.1:{server.server_port}/")
-            for role in ("reviewer","reader"):
+            for role,user in users.items():
                 client=app.test_client()
-                sign_in_fixture(client,dbpath,"qa-"+role)
+                sign_in_fixture(client,dbpath,user)
                 env[role.upper()]=client.get_cookie("session").value
             subprocess.run(["node",str(Path(__file__).with_suffix(".cjs"))],env=env,cwd=tmp,check=True)
             expected=json.loads((tmp/"expected.json").read_text("utf-8"))
-            for name,count in [("all",45),("inactive",1),("filtered",5)]:
+            for name,count in [("all",45),("inactive",1),("logged",1),("filtered",5)]:
                 sheet=load_workbook(tmp/(name+".xlsx"))["供应商管理"]
                 actual=[list(row) for row in sheet.values]
                 assert len(actual)==count+1, (name,len(actual))
                 assert actual==expected[name], next(((a,e) for a,e in zip(actual,expected[name]) if a!=e),name)
                 assert all(cell.data_type=="s" for row in sheet for cell in row)
-            print("Verified 45 suppliers, 3 pages, inactive scope, all displayed values, combined filters and read-only staff access.")
+            print("Verified 45 suppliers, 3 pages, 4 matching exports, structured filters and reader/reviewer/admin access.")
         finally:
             server.shutdown()
             thread.join()

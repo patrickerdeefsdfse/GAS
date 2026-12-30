@@ -7,6 +7,7 @@ import ReviewActor from './ReviewActor';
 
 const actions={submit:'送审',withdraw:'撤回',reject:'驳回',approve:'通过'};
 const verification={MATCH:'核验一致',MISMATCH:'核验不一致',UNCONFIRMED:'待核实',
+  NO_CODE:'无二维码，需人工核验（无法自动下载机构原档）',
   STAMP_VERIFIED:'验真通过（仅加盖章）',AWAITING_COMPARISON:'已取得机构原件，待完成比对',
   IDENTICAL:'原件一致',DIFFERENT:'原件有差异',NOT_OBTAINED:'未取得机构原件'};
 

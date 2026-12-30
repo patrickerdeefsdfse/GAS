@@ -5,7 +5,7 @@ from threading import Barrier
 
 from app import account, app_for
 from core import connect, initialize, one, rows
-from flow_review import assign_pending_reviewers, set_submitted, stage, subject
+from flow_review import align_certification_reviews, assign_pending_reviewers, set_submitted, stage, subject
 from rd_config import eligible_owners, reviewers_for_items
 from test_workflows import DatabaseCase
 
@@ -83,6 +83,35 @@ class RotationTests(DatabaseCase):
             db.execute("update account set enabled=1 where name=?", (TEAM[0],))
             self.assertEqual(assign_pending_reviewers(db), 1)
             self.assertEqual(stage(db,task)["reviewer"], TEAM[0])
+
+    def test_shared_pending_revisions_follow_actual_parent_and_preserve_claim(self):
+        with closing(connect(self.database)) as db, db:
+            for n in (1,2,3):
+                db.execute("insert into item(code,description) values(?,?)",("X"+str(n),"料号"))
+                db.execute("insert into task(id,item,supplier,kind,state) values(?,?,'V','首次认证','REVIEW')",
+                           (n,"X"+str(n)))
+                db.execute("insert into flow_review_stage values('task',?,?,?,null)",(str(n),str(n),TEAM[n-1]))
+            for n in range(1,6):
+                db.execute("insert into material(id,state,revision,supplier) values(?,'REVIEW',1,?)",
+                           ("M"+str(n),"W" if n==4 else "V"))
+                db.execute("insert into flow_review_stage values('material',?,'original',?,null)",
+                           (subject(dict(id="M"+str(n),revision=1))[1],TEAM[2]))
+            for item,material in ((1,1),(1,2),(2,2),(2,3),(1,4),(1,5),(3,5)):
+                db.execute("insert into link(item,material,valid_revision) values(?,?,?)",
+                           ("X"+str(item),"M"+str(material),-1 if material==5 else 1))
+            self.assertEqual(align_certification_reviews(db,"W"),0)
+            self.assertEqual(align_certification_reviews(db,"V"),4)
+            self.assertEqual(align_certification_reviews(db),0)
+            for n in range(1,6):
+                current=stage(db,dict(id="M"+str(n),revision=1))
+                self.assertEqual(current["round_token"],"original")
+                self.assertEqual(current["reviewer"],TEAM[0] if n<=3 else TEAM[2])
+            self.assertEqual(stage(db,dict(id=2,kind="首次认证"))["reviewer"],TEAM[0])
+            self.assertEqual(stage(db,dict(id=3,kind="首次认证"))["reviewer"],TEAM[2])
+            db.execute("update flow_review_stage set started_at='claimed',reviewer=? where ref='2'",(TEAM[1],))
+            self.assertEqual(align_certification_reviews(db),4)
+            self.assertEqual(stage(db,dict(id="M1",revision=1))["reviewer"],TEAM[1])
+            self.assertEqual(stage(db,dict(id=2,kind="首次认证"))["started_at"],"claimed")
 
     def test_concurrent_submissions_rotate_once_per_transaction(self):
         barrier = Barrier(3)

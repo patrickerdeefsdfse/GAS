@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 from unittest.mock import patch
 
 from core import connect, initialize, one
-from notification_worker import digest_message, run_once
+from notification_worker import claim_notices, digest_message, run_once
 from test_workflows import DatabaseCase
 
 
@@ -26,6 +26,69 @@ class SupplierDigestTests(DatabaseCase):
 
     def work(self, sender):
         return run_once(self.db, sender, lambda: self.now, batch=1)
+
+    def test_midnight_shanghai_reminder_snapshot_and_current_task_guidance(self):
+        self.now=datetime(2026,12,28,16,0,4,tzinfo=timezone.utc)
+        with self.db:
+            self.db.executemany("""insert into task(id,item,supplier,kind,due,issued)
+                values(?,'P1','S1','首次认证','2026-12-28','2026-12-10')""",[(1,),(2,),(3,)])
+        sent=[]
+        self.assertEqual(self.work(sent.append),{"sent":1,"failed":0})
+        message,=sent
+        for part in (message["body"],message["html"]):
+            for text in ("统计时间（北京时间）2026-12-29 00:00:04","当前未处理 3 项，其中逾期 3 项",
+                         "当前待办为准","已提交、已撤销或已关闭","认证流程 → 流程查询","已撤销并移除的任务无需办理",
+                         "认证流程 → 待办任务","https://gpm.megmeet.com:7442/"):
+                self.assertIn(text,part)
+        with self.db:
+            self.db.execute("update task set state='CLOSED'")
+            self.assertEqual(one(self.db,"select body from mail_ledger")["body"],message["body"])
+        self.assertEqual(self.work(sent.append),{"sent":0,"failed":0})
+
+    def test_digest_rechecks_tasks_changed_after_claim_before_mail_ledger(self):
+        with self.db:
+            self.db.executemany("""insert into task(id,item,supplier,kind,due,issued)
+                values(?,'P1','S1','首次认证','2026-11-15','2026-11-10')""",[(1,),(2,),(3,),(4,),(5,)])
+        def change_after_claim(*args,**kwargs):
+            group=claim_notices(*args,**kwargs)
+            with self.db:
+                self.db.execute("update task set state='CLOSED' where id=1")
+                self.db.execute("update task set state='REVIEW' where id=2")
+                self.db.execute("update task set account_hold=1 where id=3")
+                self.db.execute("delete from task where id=4")
+            return group
+        sent=[]
+        with patch("notification_worker.claim_notices",side_effect=change_after_claim):
+            self.assertEqual(self.work(sent.append),{"sent":1,"failed":0})
+        message,=sent
+        self.assertIn("物料环保认证 | 1 | 1 | 1",message["body"])
+        self.assertIn("任务 #5。",message["body"])
+        for i in range(1,5):
+            self.assertNotIn(f"任务 #{i}。",message["body"])
+        with self.db:
+            self.assertEqual(one(self.db,"select count(*) n from notice where status='已失效'")["n"],4)
+            self.assertEqual(one(self.db,"select notice_count from mail_ledger")["notice_count"],1)
+            self.assertEqual(one(self.db,"select ref from mail_ledger_notice")["ref"],"5@2026-11-16")
+
+    def test_no_email_if_all_tasks_signed_or_notices_withdrawn_after_claim(self):
+        with self.db:
+            self.db.executemany("""insert into task(id,item,supplier,kind,due)
+                        values(?,'P1','S1','首次认证','2027-02-01')""",[(1,),(2,)])
+            self.db.executemany("""insert into notice(kind,ref,recipient,status)
+                        values('任务下发',?,?,'待投递')""",[("1",self.email),("2",self.email)])
+        def change_after_claim(*args,**kwargs):
+            group=claim_notices(*args,**kwargs)
+            with self.db:
+                self.db.execute("update task set received='2026-11-16' where id=1")
+                self.db.execute("update notice set status='已失效' where ref='2'")
+            return group
+        sent=[]
+        with patch("notification_worker.claim_notices",side_effect=change_after_claim):
+            self.assertEqual(self.work(sent.append),{"sent":0,"failed":0})
+        self.assertFalse(sent)
+        with self.db:
+            self.assertEqual(one(self.db,"select count(*) n from notice where status='已失效'")["n"],2)
+            self.assertEqual(one(self.db,"select count(*) n from mail_ledger")["n"],0)
 
     def test_thousand_tasks_one_bounded_delivery_with_complete_index(self):
         with self.db:

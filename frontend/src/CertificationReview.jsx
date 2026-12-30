@@ -87,10 +87,15 @@ function ModelSummary({review,outdated,markOutdated,reloadChanged,compact=false}
     <Btn link onClick={reloadChanged}>重新读取分析</Btn>
   </span>;
   const reasons=review.screen?.reasons||[];
+  const progress=review.material_progress;
+  const counts=progress&&('关联 '+progress.linked+' 种均质材料，'+progress.unapproved+' 种尚未审核通过'+
+    (progress.reviewing?'（其中 '+progress.reviewing+' 种待审核）':'')+
+    (progress.unconfirmed?'，另有 '+progress.unconfirmed+' 种关联版本待核对':''));
   if(hold){
     const blockers=Array.isArray(review.material_blockers)?review.material_blockers:[];
     return <span className="cert-analysis">
       <strong className="cert-blocker">{hold}</strong>
+      {counts&&<span>{counts}</span>}
       {(compact?blockers.slice(0,1):blockers).map((reason,i)=><span key={i}>{reason}</span>)}
       {compact&&blockers.length>1&&<small>共 {blockers.length} 项待处理，请查看资料。</small>}
       {!compact&&reasons.length>0&&<small>自动审核待核对项 · {reasons.join(' · ')}</small>}
@@ -101,6 +106,7 @@ function ModelSummary({review,outdated,markOutdated,reloadChanged,compact=false}
   const finding=review.blocking_reasons?.[0];
   const attention=!finding&&review.review_points?.[0];
   return <span className="cert-analysis" ref={element}>
+    {!compact&&counts&&<span>{counts}</span>}
     {review.screen&&<span className="cert-screen">
       <strong className={review.screen.status==='ELIGIBLE'?'good':'cert-blocker'}>
         {review.screen.status==='ELIGIBLE'?'符合自动审核条件':'需要人工复核'}

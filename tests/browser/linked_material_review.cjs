@@ -38,11 +38,13 @@ const errors=[],posts=[];
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/tasks/100')return reply({task,review_stage:{round_token:'parent-round'},evidence_source:source,links:[{...row,state}]});
       if(p==='/api/tasks/100/certification-review')return reply({task_id:100,materials:[],decision_token:'qa-'+state,
+        material_progress:{linked:1,reviewing:state==='REVIEW'?1:0,unapproved:state==='PUBLISHED'?0:1,unconfirmed:0},
         can_approve:state==='PUBLISHED',material_blockers:state==='PUBLISHED'?[]:[blocked],
         summary:'建议通过',screen:state==='PUBLISHED'?{status:'ELIGIBLE'}:
           {status:'MANUAL',reasons:['关联待核对','需核对豁免','请核对送审归档']}});
       if(p==='/api/reviews/ai-brief')return reply({status:'unavailable'});
       if(p==='/api/material'&&url.searchParams.get('material')===current.id)return reply({
+        automatic_review_hint:{revision:2,status:'MANUAL',issues:[{reason:'油漆油墨须核实涂层单独取样',next_step:'对照原件核对样品形态。'}]},
         material,review_stage,review_token:'material-snapshot',items:[{item:task.item}],reports:[{id:88,revision:2,kind:'TEST'}]});
       if(req.method()==='POST')posts.push([p,req.postDataJSON()]);
       if(p==='/api/reviews/start')return reply({...stage,reviewer:'QA-reviewer'});
@@ -73,6 +75,7 @@ const errors=[],posts=[];
     await load({},'certification_snapshot');assert.equal(await actions.getByRole('button').count(),1);
     await load();
     await parent.getByText(blocked).waitFor();
+    await parent.getByText(/关联 1 种均质材料.*1 种尚未审核通过/).waitFor();
     await parent.getByText(/自动审核待核对项.*请核对送审归档/).waitFor();
     assert.ok(await btn(parent,'通过').isDisabled());
     assert.ok(await btn(parent,'驳回').isEnabled());
@@ -86,7 +89,11 @@ const errors=[],posts=[];
     review_stage={...stage,reviewer:'QA-other'};
     await btn(actions,'通过').click();await dlg.getByText(/请联系当前审核人/).waitFor();await btn(dlg,'取消').click();
     review_stage=stage;
-    await btn(actions,'通过').click();await btn(dlg,'确认通过').waitFor();await page.keyboard.press('Escape');
+    await btn(actions,'通过').click();await btn(dlg,'确认通过').waitFor();
+    await dlg.getByText('A18 自动审核 · 需人工复核').waitFor();
+    await dlg.getByText('油漆油墨须核实涂层单独取样').waitFor();
+    await dlg.getByText(/对照原件核对样品形态/).waitFor();
+    await page.keyboard.press('Escape');
     assert.deepEqual(posts,[]);
     // An automatic assignment is not an explicit start. On retry reuse the first successful claim.
     review_stage={...stage,reviewer:'QA-reviewer',started_at:null};

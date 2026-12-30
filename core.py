@@ -535,7 +535,9 @@ def _link_usage(link):
         factors = [link["quantity"],link["weight"],*(step.get("qty") for step in path)]
         if any(type(value) not in (int,float) or not math.isfinite(value) or value<=0 for value in factors):
             return path, None
-        grams = math.prod(factors) * UNITS[link["unit"]]
+        # The inputs are decimal quantities. Multiply and convert units before
+        # returning a JSON number so binary rounding does not accumulate.
+        grams = float(math.prod(Decimal(str(v)) for v in (*factors, UNITS[link["unit"]])))
         return path, grams if math.isfinite(grams) and grams>0 else None
     except (TypeError, ValueError, KeyError, OverflowError):
         return None, None
@@ -545,8 +547,8 @@ def _weight_total(weights):
     if not weights or None in weights:
         return None
     try:
-        value = math.fsum(weights)
-    except OverflowError:
+        value = float(sum(Decimal(str(w)) for w in weights))
+    except (OverflowError, InvalidOperation):
         return None
     return value if math.isfinite(value) and value>0 else None
 

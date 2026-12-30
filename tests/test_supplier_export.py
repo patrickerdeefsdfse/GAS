@@ -117,6 +117,22 @@ class SupplierExportTests(DatabaseCase):
             if filters["q"]=="Factory":
                 self.assertEqual(catalog,["00001"])
 
+    def test_login_and_activity_filters_export_same_codes_as_directory(self):
+        with closing(connect(self.database)) as db, db:
+            db.execute("update supplier_login_device set at_time='2026-10-01T16:00:00+00:00' where name='00000'")
+        for filters,want in [
+                (dict(login="range",login_from="2026-10-02",login_to="2026-10-02",active="1"),["00000"]),
+                (dict(login="range",login_to="2026-10-01"),[]),
+                (dict(login="never",activity="disabled",active="1"),["00003"]),
+                (dict(login="never",activity="missing",active="1"),["00002"]),
+                (dict(login="never",activity="awaiting_activation",active="0"),["00004"]),
+                (dict(login="seen",activity="enabled"),["00000"])]:
+            with self.subTest(filters=filters):
+                query=dict(directory="management",**filters)
+                result=self.client.get("/api/catalog/suppliers",query_string=query).json
+                self.assertEqual([r["code"] for r in result["rows"]],want)
+                self.assertEqual([r[0] for r in list(self.download(**query).values)[1:]],want)
+
     def test_reference_filter_redacts_contact_from_export(self):
         with closing(connect(self.database)) as db,db:
             db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('0012','关联厂','','ERP','',1)")
@@ -223,5 +239,5 @@ class SupplierExportTests(DatabaseCase):
             self.assertEqual(client.post(self.route,json={},headers=HEADERS).status_code,403)
         self.assertEqual(self.client.post(self.route,json={}).status_code,403)
         for bad in ({"active":"garbage"},{"activity":"wrong"},{"columns":'{"password":"x"}'},
-                    {"extra":"1"},{"q":[]},{"columns":{}},{"account":"bad"}):
+                    {"extra":"1"},{"q":[]},{"columns":{}},{"account":"bad"},{"login":"never","login_to":"2026-10-01"}):
             self.assertEqual(self.client.post(self.route,json=bad,headers=HEADERS).status_code,400)

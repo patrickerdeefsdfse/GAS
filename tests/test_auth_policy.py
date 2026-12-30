@@ -174,7 +174,10 @@ class AuthPolicyTest(DatabaseCase):
         self.assertEqual(client.get("/api/overview").json["user"]["role"],"reviewer")
 
     def test_sla_rejects_fractional_days_under_internal_iam_session(self):
-        sign_in_fixture(self.client,self.database,"employee")
+        with closing(connect(self.database)) as db, db:
+            account(db,"iam:sla-admin",self.password,"reviewer")
+            db.execute("insert into employee_administrator(account_name) values(?)",("iam:sla-admin",))
+        sign_in_fixture(self.client,self.database,"iam:sla-admin")
         response = self.client.post("/api/action/sla",headers=HEADERS,
                                     json={"kind":"首次认证","days":3.9})
         self.assertEqual(response.status_code,400)
@@ -190,7 +193,7 @@ class AuthPolicyTest(DatabaseCase):
         sign_in_fixture(self.client,self.database,"iam:employee-reader")
         self.assertEqual(self.client.get("/api/overview").status_code,200)
 
-    def test_iam_employees_manage_accounts_without_designation_and_cannot_assign_reader(self):
+    def test_iam_business_reviewer_needs_explicit_account_administration(self):
         with closing(connect(self.database)) as db, db:
             account(db,"iam:designated",self.password,"reader")
             account(db,"iam:review-target",self.password,"reader")
@@ -198,10 +201,33 @@ class AuthPolicyTest(DatabaseCase):
         action=self.client.post
         with patch.dict(os.environ,{"ENV_IAM_ADMIN_NAMES":"another-operator"}):
             options=self.client.get("/api/admin/workspace").json
+            self.assertTrue(options["can_manage"])
+            self.assertFalse(options["can_manage_users"])
+            self.assertFalse(options["can_manage_accounts"])
+            self.assertEqual(options["users"],[])
+            self.assertEqual(options["supplier_accounts"],[])
+            for section in ("settings","notices"):
+                self.assertFalse(self.client.get("/api/admin/workspace?section="+section).json["can_manage"])
+            self.assertEqual(self.client.get("/api/admin/iam-directory").status_code,403)
+            self.assertEqual(self.client.get("/api/overview?slim=1").json["user"]["role"],"reviewer")
+            for action_name in ("sla","survey_type","freeze","exception","remind","template"):
+                denied=action("/api/action/"+action_name,json={},headers=HEADERS)
+                self.assertEqual(denied.status_code,403,action_name)
+            for operation in ("announcement","announcement_retention"):
+                denied=action("/api/admin/"+operation,json={},headers=HEADERS)
+                self.assertEqual(denied.status_code,403,operation)
+            self.assertEqual(self.client.get("/api/admin/announcement-archive").status_code,403)
+            self.assertEqual(self.client.get("/api/admin/mail-ledger").status_code,403)
+            response=action("/api/admin/user_role",json={"name":"iam:review-target","role":"reviewer","enabled":True},headers=HEADERS)
+            self.assertEqual(response.status_code,403)
+            with closing(connect(self.database)) as db:
+                self.assertEqual(one(db,"select role from account where name='iam:review-target'")["role"],"reader")
+        with patch.dict(os.environ,{"ENV_IAM_ADMIN_NAMES":"designated"}):
+            options=self.client.get("/api/admin/workspace?section=settings").json
             self.assertTrue(options["can_manage_users"])
+            self.assertTrue(options["can_manage_accounts"])
             self.assertTrue(options["can_manage"])
             self.assertEqual(self.client.get("/api/admin/iam-directory").status_code,200)
-            self.assertEqual(self.client.get("/api/overview?slim=1").json["user"]["role"],"reviewer")
             response=action("/api/admin/user_role",json={"name":"iam:review-target","role":"reader","enabled":True},headers=HEADERS)
             self.assertEqual(response.status_code,400)
             response=action("/api/admin/user_role",json={"name":"iam:review-target","role":"reviewer","enabled":True},headers=HEADERS)

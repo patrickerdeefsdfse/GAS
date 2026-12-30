@@ -1,6 +1,7 @@
 import React,{useEffect,useId,useRef,useState} from 'react';
 import {api,localMinute as dateTime} from './domain';
 import {ErrorText,Field,Table} from './ui';
+import {noCode} from './IssuerCheckResult';
 import './report-comparison.css';
 
 const statuses={
@@ -14,7 +15,7 @@ const differenceLabels={
 };
 const differenceColumns={page:'位置',kind:'差异类型',official:'机构原件',submitted:'供应商提交件'};
 const automaticLabels={OFFICIAL_PDF:'已取得机构原件',MANUAL:'需在官网核验',UNAVAILABLE:'暂未取得机构原件',
-  NO_CODE:'未识别到二维码',UNSUPPORTED:'暂不支持该机构自动核验',MULTIPLE:'识别到多个核验入口'};
+  NO_CODE:noCode.label,UNSUPPORTED:'暂不支持该机构自动核验',MULTIPLE:'识别到多个核验入口'};
 // A QR code may contain a private document key. Navigation always goes via
 // the authenticated GPM endpoint and never via raw text decoded by the UI.
 const safeMessage=text=>String(text||'').replace(/https?:\/\/[^\s]+/gi,'（机构链接已隐藏）');
@@ -22,6 +23,7 @@ const safeMessage=text=>String(text||'').replace(/https?:\/\/[^\s]+/gi,'（机�
 function ComparisonResult({comparison,history,path}) {
   const status=comparison?.status;
   const confirmed=comparison?.stamp_confirmed===true;
+  const automaticStamp=confirmed&&comparison.stamp_reviewer==='GPM自动审核';
   const differences=(comparison?.differences||[]).map(item=>({...item,
     page:item.page?('第 '+item.page+' 页'):'整份报告',
     kind:differenceLabels[item.kind]||item.kind
@@ -30,7 +32,8 @@ function ComparisonResult({comparison,history,path}) {
   return <>
     <p className={'pdf-comparison-result '+(status==='IDENTICAL'||confirmed?'good':status==='DIFFERENT'?'gap-note':'hint')} role="status">
       <strong>{confirmed?'已核实仅加盖章':statuses[status]||'尚无已完成的比对'}</strong>
-      {' '}{confirmed?'本次比对的盖章差异已由审核员确认。':comparison?.summary||(!comparison?'可上传从检测机构取得的 PDF 原件进行比对。':'')}
+      {' '}{automaticStamp?'系统已自动确认本次差异仅为加盖红章。':
+        confirmed?'本次比对的盖章差异已由审核员确认。':comparison?.summary||(!comparison?'可上传从检测机构取得的 PDF 原件进行比对。':'')}
     </p>
     {comparison?.has_original&&<p><a href={path+'/original?version='+encodeURIComponent(comparison.version)}
       target="_blank" rel="noreferrer noopener">打开本次比对的机构原件</a></p>}
@@ -68,6 +71,8 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
   const [stampChecked,setStampChecked]=useState(false);
   const [conflict,setConflict]=useState(false);
   const {automatic,comparison}=data;
+  const noQr=automatic?.status==='NO_CODE';
+  const compared=comparison?.status==='IDENTICAL'||comparison?.status==='DIFFERENT';
   const stampCandidate=comparison?.stamp_candidate===true&&!comparison.stamp_confirmed&&
     comparison.status==='DIFFERENT'&&comparison.detail_complete!==false;
   const canStamp=stampCandidate&&comparison.has_original&&!!comparison.official_sha&&
@@ -155,9 +160,11 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
       </div>
       <p className="hint">仅向已支持的检测机构查询二维码信息，不向外部发送供应商 PDF。扫码结果不代表报告内容已核实。</p>
       {automatic&&<div role="status">
-        <strong>最近一次扫码　{automatic.issuer&&automatic.issuer+' · '}{automaticLabels[automatic.status]||'待核对'}</strong>
+        <strong>最近一次扫码　{automatic.issuer&&automatic.issuer+' · '}{noQr&&compared?'未识别到可用二维码':automaticLabels[automatic.status]||'待核对'}</strong>
         {automatic.checked_at&&<span>　{dateTime(automatic.checked_at)}</span>}
-        <p>{safeMessage(automatic.message)}</p>
+        {noQr?<p>{compared?'请以下方已有的机构原件比对结果为准。':
+          noCode.note+'请通过检测机构官网或书面回执核实报告编号和样品信息。'}</p>:
+          <p>{safeMessage(automatic.message)}</p>}
       </div>}
       <ErrorText error={error}/>
       {conflict&&<button type="button" className="quiet" disabled={disabled||!!operation} onClick={()=>{

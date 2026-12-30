@@ -215,7 +215,7 @@ def _only_red_stamps(old, new):
 
 
 def _stamp_only(fitz, submitted, official, changed):
-    """Fail closed. This suggests a manual review and never authenticates a report."""
+    """Check original content streams, links and visible additions on every page."""
     from PIL import Image, ImageChops
 
     def render(page):
@@ -252,6 +252,27 @@ def _stamp_only(fitz, submitted, official, changed):
     return True
 
 
+def _stamp_fields(official):
+    """Additional evidence for an automatic seal decision, never a fuzzy match.
+
+    Called only after full text equality (including readings and qualifiers),
+    matching page geometry and a check for unobscured red seals on white space.
+    Image-only or poorly decoded reports stay with the reviewer.
+    """
+    texts = [page.get_text("text",sort=True) for page in official]
+    if any(not t.strip() or "\ufffd" in t or len(t)>MAX_TEXT_CHARS for t in texts):
+        return None
+    text = "\n".join(texts)
+    number = re.search(r"(?:报告编?号|Report\s*(?:No\.?|Number))[\s:：#]*([A-Z0-9][A-Z0-9./_-]{4,64})",texts[0],re.I)
+    if (not number or not re.search(r"样品名称|样品描述|Sample\s*(?:Name|Description)|Product\s*Name",text,re.I)
+            or not re.search(r"结论|Conclusion|测试结果|Test\s*Results?",text,re.I)
+            or not re.search(r"\b(?:Pb|Cd|Lead|Cadmium)\b|铅|镉",text,re.I)
+            or not re.search(r"mg\s*/\s*kg|\bppm\b",text,re.I)):
+        return None
+    dates = re.findall(r"(?<!\d)(20\d{2})[\s./年-]+(\d{1,2})[\s./月-]+(\d{1,2})(?!\d)",text)
+    return dict(number=number[1],dates=sorted({f"{y}-{int(m):02}-{int(d):02}" for y,m,d in dates})[:32]) if dates else None
+
+
 def _compare(fitz, submitted_pdf, official_pdf):
     submitted_sha = hashlib.sha256(submitted_pdf).hexdigest()
     official_sha = hashlib.sha256(official_pdf).hexdigest()
@@ -283,11 +304,13 @@ def _compare(fitz, submitted_pdf, official_pdf):
                     differences.append(row)
                     incomplete |= row["kind"] == "UNREADABLE"
             stamp_pages = []
+            fields = None
             if not incomplete and 0 < len(differences) <= 6 and all(row["kind"] == "VISUAL" for row in differences):
                 changed = [row["page"] for row in differences]
                 try:
                     if _stamp_only(fitz, submitted, official, changed):
                         stamp_pages = changed
+                        fields = _stamp_fields(official)
                 except (ImportError, RuntimeError, ValueError, OSError, TypeError, OverflowError, MemoryError):
                     # The underlying mismatch remains valid when shape analysis fails.
                     pass
@@ -303,7 +326,8 @@ def _compare(fitz, submitted_pdf, official_pdf):
                    "请对照机构原件核实印章及报告内容后再确认。")
     return dict(status="DIFFERENT", summary=summary, submitted_sha=submitted_sha, official_sha=official_sha,
                 page_count=page_count, differences=differences, detail_complete=not incomplete, checked_pages=checked,
-                **({"stamp_candidate":True, "stamp_pages":stamp_pages} if stamp_pages else {}))
+                **({"stamp_candidate":True, "stamp_pages":stamp_pages} if stamp_pages else {}),
+                **({"stamp_fields":fields} if fields else {}))
 
 
 def _qr_link(value):
@@ -342,7 +366,8 @@ def _qr(fitz, zxing, pdf, *, issuer_only=False):
                     # Only the internal lookup worker receives query parameters.
                     # The public /qr API continues to return host metadata alone.
                     from issuer_transport import approved_url
-                    has_web_code = has_web_code or any(_qr_link(qr.text) for qr in decoded)
+                    # A decoded non-URL QR is unsupported, not an absent QR.
+                    has_web_code = has_web_code or bool(decoded)
                     page_links.update(qr.text for qr in decoded if approved_url(qr.text))
                     if not page_links and decoded:
                         continue

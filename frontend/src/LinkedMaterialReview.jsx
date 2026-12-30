@@ -2,6 +2,7 @@ import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {api,taskFlowNumber} from './domain';
 import {Btn,ErrorText,useApp} from './ui';
 import {ReviewOwner,useReviewClaim} from './FlowReview';
+import AutomaticReviewHint from './AutomaticReviewHint';
 import IssuerCheckResult from './IssuerCheckResult';
 
 function heldByOther(stage,user) {
@@ -78,6 +79,7 @@ export function LinkedMaterialDecision({intent,task,close,done}) {
       <p>本次只审核该版均质材料，其他引用此版本的物料也会显示该结果。关联均质材料全部通过后，物料单 {taskFlowNumber(task,'#')} 才能通过审核。</p>
       {!loaded&&!error&&<p role="status">正在核对材料版本和审核人…</p>}
       <ReviewOwner stage={stage}/>
+      <AutomaticReviewHint hint={loaded?.automatic_review_hint} revision={revision} stage={stage}/>
       {loaded&&available&&<div className="actions">
         {['TEST','MSDS'].map(kind=>{
           const report=loaded.reports?.find(r=>r.revision===revision&&r.kind===kind);

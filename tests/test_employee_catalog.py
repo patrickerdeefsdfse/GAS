@@ -189,6 +189,9 @@ class EmployeeCatalogTest(DatabaseCase):
     def test_notice_deliveries_load_on_demand_and_iam_defaults_to_slim(self):
         endpoint="/api/admin/notice-deliveries"
         with closing(connect(self.database)) as db, db:
+            for name in ("iam:catalog-admin","iam:catalog-staff"):
+                account(db,name,secrets.token_urlsafe(22),"reviewer")
+            db.execute("insert into employee_administrator(account_name) values(?)",("iam:catalog-admin",))
             db.executemany("insert into notice(kind,ref,recipient,status) values(?,?,?,?)",
                            [("新公告",str(i)+"@QA-S","qa@example.invalid","待重试") for i in range(1,203)])
             db.execute("""insert into notice_delivery(notice_id,attempts,last_error)
@@ -199,16 +202,22 @@ class EmployeeCatalogTest(DatabaseCase):
         self.assertEqual(full["notices"][0]["supplier"],"QA-S")
         self.assertEqual(full["notices"][0]["attempts"],2)
         self.assertEqual(self.client.get(endpoint).json["notices"],full["notices"])
+        admin,staff=self.app.test_client(),self.app.test_client()
+        sign_in_fixture(admin,self.database,"iam:catalog-admin")
+        sign_in_fixture(staff,self.database,"iam:catalog-staff")
         with patch("notification_worker.notice_owners",side_effect=AssertionError("overview loaded delivery records")):
             self.assertEqual(self.client.get("/api/overview?slim=1").json["notices"],[])
+            self.assertEqual(staff.get("/api/overview?slim=0").json["notices"],[])
             self.app.config["AUTH_MODE"]="iam_supplier"
-            default=self.client.get("/api/overview").json
+            default=admin.get("/api/overview").json
             for field in ("items","relations","suppliers","boms","notices"):
                 self.assertEqual(default[field],[])
             self.assertTrue(default["catalog_available"]["relations"])
-        self.assertEqual(self.client.get(endpoint).json["notices"],full["notices"])
+        self.assertEqual(staff.get(endpoint).status_code,403)
+        self.assertEqual(staff.get("/api/overview?slim=0").json["notices"],[])
+        self.assertEqual(admin.get(endpoint).json["notices"],full["notices"])
         for query in ("slim=0", "slim=false", "slim=0&slim=1"):
-            minimal = self.client.get("/api/overview?" + query).json
+            minimal = admin.get("/api/overview?" + query).json
             for field in ("items","relations","suppliers","boms","notices"):
                 self.assertEqual(minimal[field],[])
         self.app.config["AUTH_MODE"]="local"

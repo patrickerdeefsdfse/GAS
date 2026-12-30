@@ -1,5 +1,6 @@
 """Export an item's published homogeneous material records and their report originals."""
 from contextlib import nullcontext
+from itertools import chain
 import json
 import re
 import shutil
@@ -9,6 +10,7 @@ import zipfile
 from core import _weight_total, catalog_links, one, rows
 from display_labels import display_label, display_model
 from dossier_evidence import dossier_reports
+from dossier_rows import Rows, Warnings, quiet_progress
 from files import evidence_bytes, report_pdf_signature, stored_file_bytes
 from substances import material_components
 
@@ -167,16 +169,22 @@ def _supplier_status(source):
     return {1:"启用",0:"停用"}.get(source.get("active"),"")
 
 
-def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier=False, project="", bom="", files=None):
-    from bom_export_rows import export_rows
+def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier=False, project="", bom="", files=None,
+                    progress=quiet_progress, release_snapshot=None):
+    from bom_export_rows import iter_export_rows
     from item_workbook import item_workbook
     from erp_item_profile import describe_items
     from erp_catalog import _scope_filter
 
     if not single_supplier:
-        structure = export_rows(db, item["code"], project=project, bom=bom, scope=scope)
-        if structure[0]["bom"]:
-            return _bom_package(db, structure, scope, issues, files)
+        progress("展开 BOM")
+        structure = iter_export_rows(db, item["code"], project=project, bom=bom, scope=scope)
+        first = next(structure)
+        if first["bom"]:
+            warnings = Warnings()
+            result = _bom_package(db, chain((first,), structure), scope, warnings, files, progress, release_snapshot)
+            issues.extend(warnings)
+            return result
     stem = filename_part(item["code"], "物料")
     describe_items(db,[item],_scope_filter("relations",scope,"r"))
     summary=files is not None and not single_supplier
@@ -190,6 +198,7 @@ def dossier_package(db, item, suppliers, issues, scope="all", *, single_supplier
                 if len(suppliers)>1:
                     # Ordinal prevents collisions between identifiers after filename cleanup.
                     folder=f"{index:03d}-"+filename_part(supplier,"供应商")+("-" if files is not None else "/")
+                progress("核对供应商资料",index)
                 notes=[]
                 materials=published_materials(db,item["code"],supplier,notes) if supplier else []
                 if materials:
@@ -250,60 +259,95 @@ def _bom_profiles(db, codes, scope):
     return items, sources
 
 
-def _bom_package(db, structure, scope, issues, files):
+def _bom_package(db, structure, scope, issues, files, progress=quiet_progress, release_snapshot=None):
+    # The same subassembly can occur on thousands of paths. Keep one metadata
+    # record per part/source, and replay the actual occurrences in their original
+    # order from an automatically removed file. No Cartesian product in memory.
+    with Rows() as lines:
+        codes = {}
+        index = 0
+        for row in structure:
+            if row["level"]:
+                index += 1
+            if row["item"]:
+                codes[row["item"]] = None
+            if row["note"]:
+                issues.append(f"{row['bom']} {row['item']} {row['note']}")
+            lines.append(dict(row, index=index if row["level"] else None))
+            if lines.count % 512 == 0:
+                progress("展开 BOM", lines.count)
+        return _bom_files(db, lines, list(codes), scope, issues, files, progress, release_snapshot)
+
+
+def _bom_files(db, lines, codes, scope, issues, files, progress, release_snapshot):
     from item_workbook import item_workbook
-    codes = list(dict.fromkeys(row["item"] for row in structure if row["item"]))
+
+    progress("核对供货关系")
     profiles, sources = _bom_profiles(db, codes, scope)
     variants = _source_variants(db,codes,scope)
-    seen, entries, unique = {}, [], {}
-    index=0
-    for row in structure:
-        if row["level"]:
-            index+=1
+    seen, unique = {}, {}
+
+    def candidates():
+        for line in lines:
+            chosen = line["selected_supplier"]
+            pool = sources.get(line["item"], {})
+            options = [chosen] if chosen else (() if line["selection_out_of_scope"] else pool)
+            for pos, supplier in enumerate(options or ("",)):
+                yield line, pos, supplier, pool.get(supplier, {})
+
+    progress("核对均质材料")
+    for row, _, supplier, source in candidates():
         code = row["item"]
-        chosen = row["selected_supplier"]
-        pool = sources.get(code, {})
-        options = [chosen] if chosen else ([] if row["selection_out_of_scope"] else list(pool))
-        if row["note"]:
-            issues.append(f"{row['bom']} {code} {row['note']}")
-        for pos, supplier in enumerate(options or [""]):
-            source = pool.get(supplier, {})
+        key = (code, supplier)
+        if key in seen:
+            continue
+        if len(seen) % 128 == 0:
+            progress("核对均质材料", len(seen))
+        notes = []
+        materials = published_materials(db, code, supplier, notes) if source.get("linked") else []
+        if not supplier and code and not row["selection_out_of_scope"]:
+            notes.append("未找到供货关系或材料关联。")
+        elif supplier and not source.get("enabled"):
+            notes.append("未找到有效供货关系，请核对来源。")
+        if supplier and not materials:
+            notes.append("暂无已发布的均质材料，检测值留空。")
+        issues.extend(f"{code} {supplier} {note}" for note in notes)
+        seen[key] = materials
+        for material in materials:
+            unique[(material["id"],material["revision"])] = material
+
+    def entries():
+        for row, pos, supplier, source in candidates():
+            code = row["item"]
             key = (code, supplier)
-            if key not in seen:
-                notes = []
-                materials = published_materials(db, code, supplier, notes) if source.get("linked") else []
-                if not supplier and code and not row["selection_out_of_scope"]:
-                    notes.append("未找到供货关系或材料关联。")
-                elif supplier and not source.get("enabled"):
-                    notes.append("未找到有效供货关系，请核对来源。")
-                if supplier and not materials:
-                    notes.append("暂无已发布的均质材料，检测值留空。")
-                issues.extend(f"{code} {supplier} {note}" for note in notes)
-                seen[key] = materials
-                for material in materials:
-                    unique[(material["id"],material["revision"])] = material
-            label = ("BOM 已指定" if chosen else "候选（未指定）" if supplier else "未获取")
+            label = ("BOM 已指定" if row["selected_supplier"] else "候选（未指定）" if supplier else "未获取")
             if supplier and not source.get("enabled"):
                 label += " · 供货待核对"
             entry = {**profiles.get(code, {"code":code, "description":row.get("fallback_description","")}), **row,
-                     "index":index if row["level"] else None, "first":not pos, "source_status":label,
-                     "variants":variants.get(key,[]),
+                     "first":not pos, "source_status":label, "variants":variants.get(key,[]),
                      "supplier_code":supplier, "supplier_name":source.get("name") or "",
                      "supplier_status":_supplier_status(source)}
-            entries.append((entry, seen[key]))
-    first = entries[0][0]
+            yield entry, seen[key]
+
+    first = next(entries())[0]
     stem = filename_part(first["code"] or first["bom"], "产品")
     package = tempfile.TemporaryFile() if files is None else None
     try:
         with nullcontext(files) if files is not None else zipfile.ZipFile(package, "w") as archive:
             if unique:
                 for kind in KINDS:
+                    progress(f"核对 {KINDS[kind]} 原件")
                     write_report_group(db, archive, unique.values(), kind, issues,
                                        direct_prefix=stem+"-" if files is not None else "")
                 for materials in seen.values():
                     for m in materials:
                         m["attachment_names"] = unique[(m["id"],m["revision"])]["attachment_names"]
-            archive.writestr(stem+"-物料明细.xlsx", item_workbook(first, [], issues, entries=entries))
+            if release_snapshot:
+                release_snapshot()  # The following Excel work needs no open DB transaction.
+            progress("写入清单")
+            name = stem + "-物料明细.xlsx"
+            with (files.workbook(name) if files is not None else archive.open(name, "w")) as output:
+                item_workbook(first, [], issues, entries=entries, output=output, progress=progress)
         if files is not None:
             return files, ""
         package.seek(0)

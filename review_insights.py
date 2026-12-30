@@ -148,6 +148,111 @@ def _hint(row):
     return "需查看流程核实其余审核条件"
 
 
+def material_conditions(db, material, reports, attachments, stage, case, surveys, composition):
+    """Live hints for one employee detail, never an audit result or a request to review.
+
+    The detail already has versioned readings and issuer badges. Only fetch the
+    submission header and account/standard flags; never open a PDF or call a model.
+    """
+    from a17_policy import _key
+    from core import COMPANY
+    mid, rev = material["id"], material["revision"]
+    meta = one(db, """select a.action, a.revision,
+                exists(select 1 from gate where supplier=? and frozen=1) as frozen,
+                exists(select 1 from supplier_master where code=? and active=0) as disabled,
+                exists(select 1 from standard where customer=? and version='A18' and active=1) as active
+             from material m left join flow_review_archive a on a.id=(
+               select h.id from flow_review_archive h where h.subject='material'
+               and h.ref=m.id and h.supplier=m.supplier order by h.id desc limit 1)
+             where m.id=?""", material["supplier"], material["supplier"], COMPANY, mid)
+    issues = []
+
+    def add(reason, next_step):
+        issues.append(dict(reason=reason, next_step=next_step))
+
+    category = material.get("class") or ""
+    key = _key(category)
+    if not supported_category(category):
+        if key in ("油漆油墨","塑胶/油墨等"):
+            step = "查看 RoHS 原件中的样品描述，确认是否单独取涂层送检，以及干燥或固化后的形态是否与实际使用一致。"
+        elif key in ("胶粘剂","胶水"):
+            step = "对照 MSDS 和 RoHS 原件，确认送检的是原胶还是固化后的胶层，再与实际使用状态核对。"
+        elif key=="表面金属镀层":
+            step = "查看报告中的镀层取样方式、六价铬检测方法和面积单位，按镀层要求核对。"
+        else:
+            step = "对照 MSDS 的成分和物料使用位置，确定具体材料类别、实际用途和适用条款。类别填错时请退回更正。"
+        add(f"类别「{category or '未填写'}」 · {category_reason(category)}", step)
+    if case:
+        add("本轮涉及整改", "对照上次驳回原因和本次修改记录逐项核实。")
+    if not stage or not stage.get("round_token") or meta["action"]!="submit" or meta["revision"]!=rev:
+        add("本版送审轮次或送审归档待核对", "核对本次送审记录与原件。缺少本版送审资料时请联系供应商补充。")
+    if meta["disabled"] or meta["frozen"]:
+        add("供应商已停用或冻结", "请联系供应商管理员核对账号和供货状态。")
+    if not meta["active"]:
+        add("公司 A18 标准未启用", "请联系标准维护人员核对当前生效版本。")
+
+    latest, extra = {}, {}
+    # Use the latest issued version and skip deleted supplemental attachments.
+    for report in reports:
+        if report["revision"]==rev:
+            latest.setdefault(report["kind"],report)
+    for row in attachments:
+        if row["revision"]==rev and row["slot"]!="primary":
+            extra.setdefault((row["kind"],row["slot"]),row["sha"])
+    missing = [title for kind,title in (("TEST","RoHS"),("MSDS","MSDS")) if kind not in latest]
+    if missing:
+        add("本版缺少 "+"、".join(missing)+" 报告", "请核对本版报告，确实缺件时退回供应商补传。")
+    no_code = []
+    for kind, title in (("TEST","RoHS"),("REACH","REACH"),("HALOGEN","卤素")):
+        badge = latest.get(kind,{}).get("issuer_check") or {}
+        if badge.get("reason_code")=="NO_CODE" and badge.get("status")=="UNVERIFIABLE":
+            no_code.append(title)
+    if no_code:
+        add("、".join(no_code)+" 无二维码，需人工核验",
+            "请通过检测机构官网或书面回执核对报告编号、日期和样品。无法自动下载机构原档，其余检查继续。")
+    if (set(latest)-{"TEST","MSDS"} or any(extra.values()) or any(r["revision"]==rev for r in surveys)):
+        add("涉及专项要求或补充资料", "核对专项要求、补充报告和对应材料是否一致。")
+    if not any(r["revision"]==rev for r in composition):
+        add("本版未找到成分明细", "请对照 MSDS 核对成分、CAS 号与质量占比。")
+
+    test = latest.get("TEST")
+    waiting = False
+    if test:
+        badge = test.get("issuer_check") or {}
+        status = badge.get("status")
+        waiting = status in ("QUEUED","RUNNING","RETRY")
+        if not waiting and "RoHS" not in no_code and status not in ("IDENTICAL","STAMP_VERIFIED"):
+            reason = {"DIFFERENT":"RoHS 与机构记录存在差异", "ISSUER_MATCH":"机构回执一致，仍缺原件比对",
+                      "AWAITING_COMPARISON":"已取得机构原件，尚未完成比对"}.get(status,"RoHS 尚未与机构原件核验一致")
+            add(reason,"查看下方二维码核验结果，对照机构原件核对报告编号、签发日期、样品及检测结果。")
+        if test.get("exemptions"):
+            add("RoHS 涉及豁免条款", "核实豁免条款的适用范围、证明材料及有效期。")
+        reading = test.get("supplier_reading") or {}
+        if reading.get("additional_readings") or len(reading.get("available_samples") or [])>1:
+            add("RoHS 有多个样品或附加检测项", "确认本材料对应的样品编号，逐项核对该样品检测结果。")
+        elif (not reading.get("whole_report") or reading.get("unread_pages")
+              or reading.get("source_sha")!=test.get("sha")):
+            add("RoHS 原件缺少完整的本版识别记录", "请对照原件逐页核对样品、十项读数和单位。")
+    if stage and stage.get("started_at") is not None:
+        status="IN_REVIEW"
+    elif issues:
+        status="MANUAL"
+    else:
+        status="VERIFYING" if waiting else "PENDING"
+    return dict(status=status, revision=rev, issues=issues)
+
+
+def material_progress(links):
+    """Count materials, not placements or messages. No approval state is changed."""
+    linked = {r["material"] for r in links}
+    unpublished = {r["material"] for r in links if r["state"]!="PUBLISHED"}
+    waiting = {r["material"] for r in links if r["state"]=="REVIEW"}
+    unconfirmed = {r["material"] for r in links if r["state"]=="PUBLISHED"
+                   and (r["revision"]<=0 or r["valid_revision"]!=r["revision"])}
+    return dict(linked=len(linked), unapproved=len(unpublished), reviewing=len(waiting),
+                unconfirmed=len(unconfirmed))
+
+
 def check_pending(db, subject, ref, revision):
     """On-demand only. Recheck one pending case without taking ownership or applying a decision."""
     require(subject in ("material","task") and 0 < len(ref) <= 160 and "\0" not in ref,"请指定待审核流程")

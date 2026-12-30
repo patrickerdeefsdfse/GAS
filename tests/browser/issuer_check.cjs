@@ -9,8 +9,9 @@ const contents=`
   import {Context} from './ui';
   import MaterialPacket from './MaterialPacket';
   import {Archive} from './Archive';
+  import {SupplierLanguage} from './SupplierLanguage';
   const root=createRoot(document.getElementById('root'));
-  window.show=role=>{
+  window.show=(role,lang='zh',pending=false)=>{
     const data={user:{role,name:'offline',supplier:role==='supplier'?'TEST-01':''},today:'2026-12-17',
       tasks:[],materials:[],chemicals:[]};
     const test={kind:'TEST',issuer:'Example Lab',values_json:'{}'};
@@ -20,9 +21,16 @@ const contents=`
       reports:[{...test,id:2,revision:2,sha:'c'.repeat(64),filename:'new.pdf',number:'R2',
         issuer_check:{status:'COMPLETE',label:'与机构原件完全一致',note:'已核对机构记录'}},
         {...test,id:1,revision:1,sha:'b'.repeat(64),filename:'old.pdf',number:'R1'}]};
-    root.render(<Context.Provider key={role} value={{data,open:()=>{},refresh:async()=>{}}}>
+    if(pending){
+      detail.material.state='REVIEW';
+      detail.automatic_review_hint={status:'MANUAL',revision:2,issues:[
+        {reason:'胶粘剂须核实固化状态',next_step:'查看原胶使用形态。'},
+        {reason:'多样品检查',next_step:'核对样品序号。'}]};
+      detail.reports[0].issuer_check={status:'UNVERIFIABLE',reason_code:'NO_CODE',label:'尚未取得机构原件'};
+    }
+    root.render(<SupplierLanguage.Provider value={lang}><Context.Provider key={role+lang+pending} value={{data,open:()=>{},refresh:async()=>{}}}>
       {role==='supplier'?<MaterialPacket detail={{draft_fields:{}}}/>:<Archive detail={detail}/>}
-    </Context.Provider>);
+    </Context.Provider></SupplierLanguage.Provider>);
   };
   const timers=new Map(),schedule=window.setTimeout.bind(window),cancel=window.clearTimeout.bind(window);
   let next=-1;
@@ -41,7 +49,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   try{
     const page=await browser.newPage();
     page.setDefaultTimeout(5000);
-    const errors=[],posts=[],gets=[],staged=[],reads=[];
+    const errors=[],posts=[],gets=[],staged=[],reads=[],comparisons=[];
+    let manual=false;
     const sha=name=>name[0].repeat(64);
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',route=>{
@@ -49,6 +58,10 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
       if(url.origin!=='https://offline.invalid'){errors.push(url.origin);return route.abort();}
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/material-policy')return route.fulfill({json:{clauses:[]}});
+      if(p==='/api/report-review/2'){
+        comparisons.push(p);
+        return route.fulfill({status:503,json:{error:'offline'}});
+      }
       if(p==='/api/supplier/report-draft'){
         const read=req.postDataJSON();
         reads.push(read);
@@ -62,6 +75,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         if(req.method()==='POST'){
           posts.push(req.postDataJSON());
           if(posts.at(-1).sha===sha('c'))return route.fulfill({status:503,json:{error:'offline'}});
+          if(manual)return route.fulfill({json:{status:'COMPLETE',reason_code:'MANUAL',label:'需人工核验',note:'机构要求登录或人工验证，请在官网继续。'}});
+          if(posts.at(-1).sha===sha('f'))return route.fulfill({json:{status:'COMPLETE',reason_code:'NO_CODE',label:'需人工核验'}});
           return route.fulfill({json:{status:'QUEUED',label:'核验排队中'}});
         }
         gets.push(url.searchParams.get('sha'));
@@ -113,6 +128,25 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.match(await row('old.pdf').innerText(),/未核验/);
     assert.match(await row('new.pdf').innerText(),/已核对机构记录/);
     assert.match(await row('new.pdf').innerText(),/真伪核验/);
+    await page.evaluate(()=>window.show('reviewer','zh',true));
+    await page.getByText('A18 自动审核 · 需人工复核').waitFor();
+    await page.getByText(/自动核对未完成，请对照 RoHS 原件查看读数/).waitFor();
+    await page.getByText('胶粘剂须核实固化状态').waitFor();
+    await page.getByText('另有 1 项待核对').click();
+    await page.getByText('多样品检查').waitFor();
+    await page.getByText('无二维码，需人工核验').first().waitFor();
+    await page.evaluate(()=>window.show('supplier'));
+    await upload('f.pdf');
+    await page.getByText(/无二维码，需人工核验.*无法自动下载机构原档，其余检查继续/).waitFor();
+    await page.evaluate(()=>window.show('supplier','en'));
+    await upload('f.pdf');
+    await page.getByText(/No QR code detected.*Other checks will continue/).waitFor();
+    manual=true;
+    await upload('a2.pdf');
+    const note=page.getByText(/Manual verification required.*verify it with the issuer/);
+    await note.waitFor();
+    assert.doesNotMatch(await note.innerText(),/No QR code|[\u3400-\u9fff]/u);
+    assert.deepEqual(comparisons,['/api/report-review/2'],'Hints must not cause an extra PDF review');
     assert.deepEqual(errors,[]);
     console.log('PASS: automatic supplier QR checks, polling cap, replacement, failure, employee archive');
   }finally{await browser.close();}

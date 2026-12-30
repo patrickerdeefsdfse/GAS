@@ -27,6 +27,7 @@ class IAMLoginTest(DatabaseCase):
         self.secret_file.write_text("synthetic-application-secret\n", encoding="utf-8")
         environment = patch.dict(os.environ, {
             "ENV_AUTH_MODE": "iam_supplier", "ENV_PASSWORDLESS_WEB": "1",
+            "ENV_IAM_ADMIN_NAMES": "",
             "ENV_IAM_BASE_URL": IAM_ORIGIN,
             "ENV_IAM_PUBLIC_ORIGIN": ORIGIN,
             "ENV_IAM_EXTERNAL_ORIGIN": "",
@@ -262,7 +263,10 @@ class IAMLoginTest(DatabaseCase):
         identity=self.client.get("/api/overview?slim=1",base_url=ORIGIN).json["user"]
         self.assertEqual((identity["name"],identity["display_name"],identity["role"]),(name,"试点工程师","reviewer"))
         settings=self.client.get("/api/admin/workspace?section=settings",base_url=ORIGIN).json
-        self.assertTrue(settings["can_manage_users"] and settings["can_manage"])
+        self.assertFalse(settings["can_manage_users"])
+        self.assertFalse(settings["can_manage_accounts"])
+        self.assertFalse(settings["can_manage"])
+        self.assertEqual(settings["users"],[])
         with closing(connect(self.database)) as db, db:
             self.assertEqual(active_employees(db),{name:"试点工程师"})
             self.assertEqual(active_employee(db,name),{"name":name,"display_name":"试点工程师"})

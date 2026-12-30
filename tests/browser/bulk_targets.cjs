@@ -15,9 +15,11 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
   import TaskMaterials from './TaskMaterials';
   import {LinkForm} from './Association';
   const root=createRoot(document.getElementById('root'));
-  window.singleWeight=lang=>root.render(<Context.Provider key={'link'+lang} value={{data:{user:{role:'supplier'}}}}>
-    <SupplierLanguage.Provider value={lang}><LinkForm item="P-1" task={{id:101}}
-      detail={{material:{id:'MAT1',state:'REVIEW'},links:[]}}/></SupplierLanguage.Provider>
+  const taskLinks=[9.29,.42,.21].map((grams,i)=>({id:i+1,material:'OLD'+i,path:'[]',grams}));
+  const existing={id:4,item:'P-1',material:'MAT1',path:'[]',grams:.88,quantity:1,weight:.88,unit:'g'};
+  window.singleWeight=(lang,edit=false)=>root.render(<Context.Provider key={'link'+lang+edit} value={{data:{user:{role:'supplier'}}}}>
+    <SupplierLanguage.Provider value={lang}><LinkForm item="P-1" task={{id:101}} taskLinks={edit?[...taskLinks,existing]:taskLinks}
+      detail={{material:{id:'MAT1',state:edit?'PUBLISHED':'REVIEW'},links:edit?[existing]:[]}}/></SupplierLanguage.Provider>
   </Context.Provider>);
   const tasks=Array.from({length:5},(_,i)=>({id:101+i,supplier:'S1',received:true,state:'OPEN',
     mpn:'M'+i,item:'P-'+(i+1),item_name:'Part '+(i+1),kind:'物料认证'}));
@@ -27,7 +29,7 @@ const assets=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
         report_status:'有效',rohs_expires:'2027-12-31',msds_expires:'2027-12-31'}]};
     const value={data,refresh:async()=>{},alert:e=>{throw e;}};
     root.render(<Context.Provider value={value} key={lang+staff}><SupplierLanguage.Provider value={lang}>
-      {staff?<AdminPortal page="环保调查"/>:<TaskMaterials task={tasks[0]}/>}
+      {staff?<AdminPortal page="环保调查"/>:<TaskMaterials task={tasks[0]} taskLinks={taskLinks}/>}
     </SupplierLanguage.Provider></Context.Provider>);
   };
 `},bundle:true,write:false,outfile:'test.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
@@ -134,14 +136,23 @@ async function run(){
       await page.setViewportSize({width:lang==='en'?390:1280,height:860});
       await page.evaluate(lang=>window.singleWeight(lang),lang);
       await verifyWeight(page,lang);
-      await page.locator('.material-weight-field input').fill('0.125');
-      await page.locator('.material-weight-field input').fill('2');
+      await page.locator('.material-weight-field input').fill('0.89');
+      const total=page.locator('p[role=status] strong');
+      await total.getByText('10.81 g',{exact:true}).waitFor();
+      await page.locator('.grid select').selectOption('mg');
+      await page.locator('.material-weight-field input').fill('890');
+      await total.getByText('10.81 g',{exact:true}).waitFor();
+      await page.evaluate(lang=>window.singleWeight(lang,true),lang);
+      await total.getByText('10.8 g',{exact:true}).waitFor();
+      await page.locator('.material-weight-field input').fill('0.89');
+      await total.getByText('10.81 g',{exact:true}).waitFor();
       await page.evaluate(lang=>window.show(lang),lang);
       await page.locator('summary').filter({hasText:/批量关联|Link multiple/}).click();
       await page.getByRole('checkbox',{name:/MAT1/}).check();
       await verifyWeight(page,lang);
       await page.locator('.grid input').first().fill('Shell');
       await page.locator('.grid input[type=number]').fill('1');
+      await total.getByText('10.92 g',{exact:true}).waitFor();
       await page.locator('summary').filter({hasText:/按物料描述|Create in bulk/}).click();
       await page.getByRole('checkbox',{name:/P-2/}).check();
       await page.locator('[aria-label="筛选其他物料"],[aria-label="Filter other items"]').fill('P-3');

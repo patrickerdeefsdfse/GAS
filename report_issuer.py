@@ -6,7 +6,7 @@ from core import audit, one, require
 from database import Postgres
 from files import evidence_bytes
 from issuer_transport import approved_url, retrieve
-from report_authenticity import last_lookup, latest_comparison, report_state, rohs_report, save_comparison
+from report_authenticity import NO_CODE_NOTE, last_lookup, latest_comparison, report_state, rohs_report, save_comparison
 from report_comparison import _run_worker, compare_pdfs, ComparisonUnavailable
 
 
@@ -50,7 +50,7 @@ def _lookup(submitted):
     if len(urls)>1:
         return "MULTIPLE","发现多个机构查询码，请手动确认报告归属。","","",None
     if not urls:
-        return "NO_CODE","未识别到可用的机构二维码，请通过机构官方入口核验。","","",None
+        return "NO_CODE",NO_CODE_NOTE,"","",None
     url=urls[0]
     status,message,pdf=retrieve(url)
     return status,message,approved_url(url),_digest(url),pdf

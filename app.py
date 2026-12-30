@@ -150,7 +150,7 @@ def app_for(path, ticket=None):
     register_communications(app, lambda: role_admin())
     from supplier_access import protect, register_supplier_access, record_device, verification_mail_configured
     from supplier_learning import register_learning
-    register_supplier_access(app,password_hash,lambda:employee() and g.user["role"]=="reviewer")
+    register_supplier_access(app,password_hash,lambda:role_admin())
     register_learning(app,lambda: employee())
     register_mcp(app,path)
     from help_center import guide_role, register_help
@@ -537,7 +537,7 @@ def app_for(path, ticket=None):
         if kind=="active-supplier-codes" and g.user["role"]=="reviewer":
             from erp_catalog import active_supplier_codes
             return jsonify(active_supplier_codes(g.db,request.args))
-        if "activity" in request.args and g.user["role"]!="reviewer":
+        if any(k in request.args for k in ("activity","login","login_from","login_to")) and g.user["role"]!="reviewer":
             return jsonify(error="需要供应商账号管理权限"),403
         from erp_catalog import page
         return jsonify(page(g.db,kind,request.args,manage=g.user["role"]=="reviewer"))
@@ -568,8 +568,8 @@ def app_for(path, ticket=None):
 
     @app.get("/api/admin/notice-deliveries")
     def read_notice_deliveries():
-        if not employee() or g.erp_scope:
-            return jsonify(error="仅公司员工可查看通知投递记录"),403
+        if not role_admin() or g.erp_scope:
+            return jsonify(error="仅管理员可查看通知投递记录"),403
         return jsonify(notices=delivery_notices(g.db))
 
     @app.get("/api/overview")
@@ -621,6 +621,7 @@ def app_for(path, ticket=None):
         from communications import company_directory, contacts_with_preferences
         contact_scope=g.user["supplier"] if scoped else None
         out=dict(user={**g.user,"mcp_platform":iam_employee(g.user),"help_enabled":help_enabled,
+                       "can_manage_accounts":role_admin(),
                        "help_history_scope":help_scope},
              tasks=tasks,materials=material,contacts=[] if slim else contacts_with_preferences(db,contact_scope),
              surveys=[r["name"] for r in rows(db,"select name from survey_type order by name")],
@@ -650,7 +651,7 @@ def app_for(path, ticket=None):
                 order_events=recent_events(db,("order",)),change_events=recent_events(db,("change","revision")),
                 rules=rows(db,"select customer,version,anchor,active,rules from standard order by active desc,customer,version"),sla=rows(db,"select * from sla"),
                 templates=published_templates(db),
-                notices=[] if slim else delivery_notices(db),
+                notices=[] if slim or not role_admin() else delivery_notices(db),
                 audits=rows(db,"select id,created,actor,action from audit order by id desc limit 80"),
                 assessments=rows(db,"select id,item,customer,created,verdict from assessment order by id desc limit 200"))
         return jsonify(out)
@@ -665,6 +666,8 @@ def app_for(path, ticket=None):
 
     @app.post("/api/action/<action>")
     def action(action):
+        if action in {"sla","survey_type","freeze","exception","remind","template"} and employee() and not role_admin():
+            return jsonify(error="仅管理员可维护系统设置"),403
         data=upload_payload()
         original=None
         if action=="template" and ("preset" in data or "blank_original" in data or app.config["AUTH_MODE"]=="iam_supplier"):
@@ -676,6 +679,8 @@ def app_for(path, ticket=None):
                 g.db.commit()
                 original=checked_original(data.pop("blank_original"),string(data,"customer"))
                 g.db.execute("begin immediate")
+                if authorize_account() is not None or not role_admin():
+                    return jsonify(error="系统设置权限已变化，请重新登录"),403
                 data["blank_original_sha"]=original[1]
             check_trial(g.db,g.user["name"],data)
         if action=="chemical":
@@ -721,8 +726,15 @@ def app_for(path, ticket=None):
         return (g.user["role"] in ("reader","reviewer") and
                 (app.config["AUTH_MODE"]=="local" or session.get("auth_method")=="iam"))
 
-    def role_admin():
+    def business_reviewer():
         return employee() and g.user["role"]=="reviewer" and not g.user["supplier"]
+
+    def role_admin():
+        if not business_reviewer():
+            return False
+        if not g.user["name"].startswith("iam:"):
+            return app.config["AUTH_MODE"]=="local"
+        return portal.employee_administrator(g.db,g.user["name"])
 
     from mail_ledger import register as register_mail_ledger
     register_mail_ledger(app,role_admin)
@@ -730,6 +742,8 @@ def app_for(path, ticket=None):
     register_operations(app,employee,role_admin)
     from employee_downloads import file_set, register as register_employee_downloads
     register_employee_downloads(app,employee)
+    from item_export_jobs import register as register_item_exports
+    register_item_exports(app,employee)
     from weighing_photo import register as register_weighing_photo
     register_weighing_photo(app,employee)
     from supplier_issuer import register as register_supplier_issuer
@@ -737,9 +751,9 @@ def app_for(path, ticket=None):
     from iam_directory import register_iam_directory
     register_iam_directory(app,role_admin)
     from supplier_suggestions import register_suggestions
-    register_suggestions(app,role_admin,authorize_account)
+    register_suggestions(app,business_reviewer,authorize_account)
     from rd_config import register_rd_config
-    register_rd_config(app,role_admin,authorize_account)
+    register_rd_config(app,business_reviewer,authorize_account)
     from erp_pending_review import register_pending_review
     register_pending_review(app, employee)
     from erp_manual_batch import register as register_manual_batch
@@ -772,7 +786,7 @@ def app_for(path, ticket=None):
     @app.post("/api/reviews/archive")
     def review_archive():
         from flow_review_archive import history
-        require(role_admin(),"仅内部审核员可查看审核归档")
+        require(business_reviewer(),"仅内部审核员可查看审核归档")
         data=request.get_json()
         return jsonify(history(g.db,review_record(data),g.user,archive_id=data.get("archive_id")))
 
@@ -861,10 +875,10 @@ def app_for(path, ticket=None):
 
     @app.post("/api/admin/<operation>")
     def update_admin(operation):
-        if operation=="user_display" and not role_admin():
-            return jsonify(error="需要员工权限管理员补录姓名"),403
-        if not employee() or g.user["role"]!="reviewer" and not (operation in ("user_role","user_display") and role_admin()):
+        if not business_reviewer():
             return jsonify(error="需要内部审核权限"),403
+        if operation not in {"manual_issue","survey","survey_review","task_return","chemical_import"} and not role_admin():
+            return jsonify(error="仅管理员可维护系统设置、公告和账号"),403
         from chemical_upload import chemical_import_data
         data=chemical_import_data(request) if operation=="chemical_import" else upload_payload()
         if operation=="mail-check":
@@ -1631,6 +1645,8 @@ def app_for(path, ticket=None):
             require(scope in ("formal","demo","all") and all(len(request.args.getlist(k))<=1 for k in
                     ("scope","item","supplier","export","project","bom","download")),"物料导出参数无效。")
             require(request.args.get("download") in (None,"files"),"物料下载方式无效。")
+            background=(request.method=="GET" and request.args.get("download")=="files"
+                        and "supplier" not in request.args and request.headers.get("Prefer")=="respond-async")
             project=bom=""
             if "project" in request.args or "bom" in request.args:
                 require("item" not in request.args and "supplier" not in request.args,"请选择项目和 BOM 或单个料号导出。")
@@ -1645,7 +1661,7 @@ def app_for(path, ticket=None):
                 if not item:
                     return jsonify(error="料号不存在"),404
                 require(scope=="all" or code.startswith("QA-")== (scope=="demo"),"此料号不在当前数据范围内。")
-                suppliers=dossier_sources(g.db,code,scope)
+                suppliers=[] if background else dossier_sources(g.db,code,scope)
             if "supplier" in request.args:
                 selected=string(request.args,"supplier")
                 suppliers=[s for s in suppliers if s["code"]==selected]
@@ -1653,6 +1669,9 @@ def app_for(path, ticket=None):
                     return jsonify(error="此料号未关联所选供应商，请刷新供货关系后重新选择。"),409
             issues=[]
             options=dict(single_supplier="supplier" in request.args,project=project,bom=bom)
+            if background:
+                from item_export_jobs import start
+                return start(path,item["code"],scope,options)
             if request.args.get("download")=="files":
                 with file_set(g.db,g.user) as files:
                     dossier_package(g.db,item,suppliers,issues,scope,files=files,**options)
@@ -1772,13 +1791,21 @@ def app_for(path, ticket=None):
             m["supplier_name"]=owner["name"] if owner else None
         from core import legacy_a17_reviews
         import flow_review
+        stage=flow_review.stage(g.db,m,internal=g.user["role"]!="supplier")
+        rectification=flow_review.case_info(g.db,m,internal=employee())
+        surveys=retained(rows(g.db,"select revision,name from survey where material=? order by revision,name",mid))
+        composition=retained(material_components(g.db,mid))
+        if employee() and m["state"]=="REVIEW":
+            from review_insights import material_conditions
+            archived["automatic_review_hint"]=material_conditions(
+                g.db,m,files,attachments,stage,rectification,surveys,composition)
         return jsonify(material=m,items=items,reports=files,additional_files=retained(attachments),retention=retention_metadata(),
-                       review_token=review_token,review_stage=flow_review.stage(g.db,m,internal=g.user["role"]!="supplier"),rectification=flow_review.case_info(g.db,m,internal=employee()),
+                       review_token=review_token,review_stage=stage,rectification=rectification,
                        draft_fields=draft,draft_files=draft_files if g.user["role"]=="supplier" else {},
                        draft_token=draft_token(g.db,m) if m["state"]=="DRAFT" and g.user["role"] in ("supplier","reviewer") else None,
-                       surveys=retained(rows(g.db,"select revision,name from survey where material=? order by revision,name",mid)),
+                       surveys=surveys,
                        links=rows(g.db,"select * from link where material=? order by id",mid),
-                       composition=retained(material_components(g.db,mid)),review_events=review_events,
+                       composition=composition,review_events=review_events,
                        **({"legacy_a17_reviews":retained(legacy_a17_reviews(g.db,m))} if employee() else {}),
                        **archived,**material_records)
 
@@ -1791,9 +1818,19 @@ def app_for(path, ticket=None):
 
     @app.get("/api/evidence/<int:id>")
     def fetch_file(id):
-        r=one(g.db,"select material,filename from evidence where id=?",id)
+        require(g.user["role"] in ("reviewer","reader","supplier"),"材料不存在或无权限")
+        r=one(g.db,"select material,filename,kind,sha from evidence where id=?",id)
         require(r,"附件不存在")
         get_material(g.db,r["material"],g.user)
+        if "sha" in request.args:
+            require(request.args["sha"]==r["sha"],"附件已变更，请重新打开档案核对")
+        # Browser navigation gets a local page viewer. API clients and the explicit
+        # native viewer still receive the original PDF, including its permissions.
+        if (request.args.get("inline")=="1" and request.args.get("native")!="1"
+                and "preview" not in request.args and
+                (request.headers.get("Sec-Fetch-Dest")=="document" or
+                 any(mime=="text/html" and q>0 for mime,q in request.accept_mimetypes))):
+            return app.send_static_file("index.html")
         filename=(r["filename"] or "").replace("\\","/").rsplit("/",1)[-1]
         if not filename.isprintable() or not filename.lower().endswith(".pdf"):
             filename=f"evidence-{id}.pdf"
@@ -1801,6 +1838,10 @@ def app_for(path, ticket=None):
             raw=evidence_bytes(g.db,id)
         except ValueError as exc:
             raise Problem(str(exc)) from None
+        if "preview" in request.args:
+            from evidence_preview import preview_response
+            g.db.commit()
+            return preview_response(raw,r["kind"],r["sha"],filename)
         return send_file(io.BytesIO(raw),mimetype="application/pdf",download_name=filename,
                          as_attachment=request.args.get("inline")!="1",etag=False,max_age=0)
 

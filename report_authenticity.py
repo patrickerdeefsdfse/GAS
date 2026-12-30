@@ -56,16 +56,24 @@ def latest_comparison(db, report):
                      where evidence_id=? and sha=? order by version desc limit 1""",report["id"],report["sha"])
 
 
+NO_CODE_LABEL = "无二维码，需人工核验"
+NO_CODE_NOTE = "未识别到可用的机构二维码，无法自动下载机构原档。其余审核项继续检查，请人工核验报告。"
+AUTO_STAMP_REVIEWER = "GPM自动审核"
+
+
 def last_lookup(db,report):
-    return one(db,"""select status,message,issuer,checked_at,link_digest,attempt from evidence_issuer_lookup
+    lookup=one(db,"""select status,message,issuer,checked_at,link_digest,attempt from evidence_issuer_lookup
         where evidence_id=? and sha=? order by attempt desc limit 1""",report["id"],report["sha"])
+    if lookup and lookup["status"]=="NO_CODE":
+        lookup["message"]=NO_CODE_NOTE
+    return lookup
 
 
 def verification_result(db, report):
     """Use issuer evidence for this exact original only. A failed retrieval cannot undo a known difference."""
     key=(report["id"],report["sha"])
     comparison=one(db,"""select p.version,p.status,p.official_sha,p.reference,p.details,
-        s.confirmed_at from evidence_pdf_comparison p left join evidence_stamp_confirmation s
+        s.confirmed_at,s.actor as stamp_actor from evidence_pdf_comparison p left join evidence_stamp_confirmation s
         on s.evidence_id=p.evidence_id and s.sha=p.sha and s.version=p.version and s.official_sha=p.official_sha
         where p.evidence_id=? and p.sha=? order by case
             when p.status='DIFFERENT' and s.confirmed_at is null then 1
@@ -78,6 +86,7 @@ def verification_result(db, report):
     details=json.loads(comparison.get("details") or "{}")
     c,m=comparison.get("status"),manual.get("status")
     reference=""
+    reason_code=""
     differing=c=="DIFFERENT" and not comparison.get("confirmed_at")
     if differing or m=="MISMATCH":
         status="DIFFERENT"
@@ -89,6 +98,8 @@ def verification_result(db, report):
         reference="；".join(dict.fromkeys(row["reference"] for row in pending if row["reference"]))
     elif comparison.get("confirmed_at"):
         status,label,reason="STAMP_VERIFIED","验真通过（仅加盖章）","员工已核对机构原件，确认仅加盖章且未遮挡、改动报告内容。"
+        if comparison.get("stamp_actor")==AUTO_STAMP_REVIEWER:
+            reason="已自动比对机构原档。逐页文字与检测数据一致，仅空白处增加红章，未遮挡原文。"
         reference=comparison.get("reference")
     elif c=="IDENTICAL":
         status,label,reason="IDENTICAL","与机构原件完全一致",details.get("summary")
@@ -104,9 +115,13 @@ def verification_result(db, report):
         lookup=last_lookup(db,report)
         if lookup:
             status,label,reason="UNVERIFIABLE","尚未取得机构原件",lookup["message"]
+            reason_code=lookup["status"]
+            if reason_code=="NO_CODE":
+                label=NO_CODE_LABEL
         else:
             status,label,reason="NOT_CHECKED","尚无机构核验记录","尚未登记机构原件或官方回执。"
-    return dict(status=status,label=label,note=reason or "",blocking=status in ("DIFFERENT","AWAITING_COMPARISON"),
+    return dict(status=status,label=label,note=reason or "",reason_code=reason_code,
+                blocking=status in ("DIFFERENT","AWAITING_COMPARISON"),
                 reference=reference or "",
                 manual_reference=manual.get("reference") or "", manual_note=manual.get("note") or "",
                 comparison_version=comparison.get("version",0), manual_version=manual.get("version",0),pending=pending)
@@ -172,6 +187,15 @@ def save_comparison(db, report_id, sha, version, details, official_sha, referenc
         db.execute("delete from evidence_official_pending where evidence_id=? and sha=? and official_sha=?",
                    (report_id,sha,official_sha))
     audit(db,actor,"机构原件比对",{"evidence_id":report_id,"status":result,"version":version+1})
+    fields=details.get("stamp_fields")
+    if fields and details.get("stamp_candidate") and details.get("detail_complete") and report["kind"] in ("TEST","ROHS"):
+        identity=one(db,"select number,issued from evidence where id=? and sha=?",report_id,sha)
+        if (identity and fields["number"].casefold()==(identity["number"] or "").strip().casefold()
+                and identity["issued"] in fields["dates"]):
+            # Keep the raw DIFFERENT result. The separate confirmation binds both
+            # digests and does not supersede a different unresolved comparison.
+            return confirm_stamp(db,report_id,dict(confirmed=True,sha=sha,version=version+1,
+                                                  official_sha=official_sha),AUTO_STAMP_REVIEWER)
     return report_state(db,report_id),200
 
 

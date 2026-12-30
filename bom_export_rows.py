@@ -77,7 +77,12 @@ def _read_level(db, keys, scope, *, include_sources=True):
             yield key, lines
 
 
-def export_rows(db, item="", *, project="", bom="", scope="formal", include_sources=True):
+def export_rows(db, item="", **options):
+    """List interface for callers which need indexed access to the tree."""
+    return list(iter_export_rows(db, item, **options))
+
+
+def iter_export_rows(db, item="", *, project="", bom="", scope="formal", include_sources=True):
     """Return a level-zero header per product BOM followed by its full subtree.
 
     Quantities refer to the immediate parent. Alternatives remain annotations
@@ -113,13 +118,15 @@ def export_rows(db, item="", *, project="", bom="", scope="formal", include_sour
     else:
         roots = [(LEGACY, item), *sorted(named[item])]
 
-    output = []
+    count = 0
     for row in _walk(db, roots, scope, named, dict.fromkeys(roots,item), include_sources=include_sources,
                      merge_products=not project or project==LEGACY):
-        output.append(row)
-        require(len(output)<1048576, "展开后超过 Excel 工作表行数上限，请按子件分别导出")
-    require(output or not project, "当前数据范围内没有该项目的 BOM 成员")
-    return output or [dict(_row(item, ("", "")), parent="", level=0)]
+        count += 1
+        require(count<1048576, "展开后超过 Excel 工作表行数上限，请按子件分别导出")
+        yield row
+    require(count or not project, "当前数据范围内没有该项目的 BOM 成员")
+    if not count:
+        yield dict(_row(item, ("", "")), parent="", level=0)
 
 
 def member_counts(db, roots, parents):

@@ -192,6 +192,8 @@ def screen(db, task, assessment, checks, review):
                     reasons.append("检测报告与机构记录存在差异")
                 elif auth.get("pending") or auth.get("status") == "AWAITING_COMPARISON":
                     reasons.append("机构原件待比对")
+                elif auth.get("reason_code")=="NO_CODE":
+                    reasons.append("无二维码，需人工核验。无法自动下载机构原档")
                 else:
                     reasons.append("尚未验真，需人工核实")
             if report.get("differences"):

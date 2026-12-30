@@ -10,7 +10,7 @@ import secrets
 import shutil
 import time
 
-from flask import g, jsonify, send_file, url_for
+from flask import g, jsonify, send_file, url_for, session
 
 from core import require
 from files import MAX_REPORT_BYTES, attachment_root, evidence_bytes
@@ -135,6 +135,19 @@ class EmployeeFiles:
         self.items.append(dict(name=filename, size=len(data), position=position))
         return filename
 
+    @contextmanager
+    def workbook(self, name):
+        """Write an XLSX directly to its reserved position. No in-memory copy."""
+        filename = self._name(name)
+        position = len(self.items)
+        path = self.path / str(position)
+        with path.open("xb") as output:
+            yield output
+        size = path.stat().st_size
+        self.staged_bytes += size
+        require(self.staged_bytes <= MAX_BATCH_BYTES, "单次导出的清单过大，请缩小范围后分批导出。")
+        self.items.append(dict(name=filename, size=size, position=position))
+
     def original(self, name, sha, size, evidence_id=None):
         """Reference only an original already verified for this export's scope."""
         require(re.fullmatch("[0-9a-f]{64}", sha or "") and name.lower().endswith(".pdf")
@@ -143,21 +156,29 @@ class EmployeeFiles:
         self.items.append(dict(name=filename, size=size, position=len(self.items), sha=sha, evidence_id=evidence_id))
         return filename
 
-    def response(self, warnings=0):
+    def publish(self, warnings=0, credential_version=None):
         require(self.items, "暂无可下载的资料。")
         expires = int(time.time()) + LIFETIME
         record = dict(owner=self.owner, role=self.role, expires=expires, items=self.items,
                       limit=expires + (SECONDS_PER_FILE * len(self.items) if len(self.items)>1 else 0))
+        record.update(warnings=warnings, credential_version=credential_version)
         # A directory is not accessible as an export before every file is ready.
         self._stage("index.tmp", json.dumps(record, ensure_ascii=False).encode("utf-8"))
         with _allocation_lock(self.path.parent):
             (self.path / "index.tmp").replace(self.path / "index.json")
-        files = [dict(name=r["name"], size=r["size"], url=url_for("employee_download",
-                      batch=self.key, position=r["position"], filename=r["name"]))
-                 for r in sorted(self.items, key=lambda x:not x["name"].lower().endswith((".xlsx",".xls")))]
-        reply = jsonify(files=files, warnings=warnings, expires=expires, lease=_lease(self.key, record))
-        reply.headers["Cache-Control"] = "private, no-store"
-        return reply
+        return record
+
+    def response(self, warnings=0):
+        return manifest_response(self.key, self.publish(warnings))
+
+
+def manifest_response(batch, record):
+    files = [dict(name=r["name"], size=r["size"], url=url_for("employee_download",
+                  batch=batch, position=r["position"], filename=r["name"]))
+             for r in sorted(record["items"], key=lambda x:not x["name"].lower().endswith((".xlsx",".xls")))]
+    reply = jsonify(files=files, warnings=record.get("warnings",0), expires=record["expires"], lease=_lease(batch, record))
+    reply.headers["Cache-Control"] = "private, no-store"
+    return reply
 
 
 @contextmanager
@@ -213,24 +234,26 @@ def _original(db, entry):
         raise
 
 
+def owned_batch(batch):
+    if not _ID.fullmatch(batch):
+        return None, None
+    folder = _root(g.db) / batch
+    try:
+        record = json.loads((folder / "index.json").read_text(encoding="utf-8"))
+        if record["owner"] != g.user["name"] or record["role"] != g.user["role"]:
+            return None, None
+        if record.get("credential_version") not in (None,session.get("credential_version",1)):
+            return None, None
+        if record["expires"] <= time.time():
+            shutil.rmtree(folder, ignore_errors=True)
+            return None, None
+        return folder, record
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+
 def register(app, employee):
     def unavailable():
         return jsonify(error="下载链接已失效或资料不可用，请重新导出。"), 404
-
-    def owned_batch(batch):
-        if not _ID.fullmatch(batch):
-            return None, None
-        folder = _root(g.db) / batch
-        try:
-            record = json.loads((folder / "index.json").read_text(encoding="utf-8"))
-            if record["owner"] != g.user["name"] or record["role"] != g.user["role"]:
-                return None, None
-            if record["expires"] <= time.time():
-                shutil.rmtree(folder, ignore_errors=True)
-                return None, None
-            return folder, record
-        except (OSError, ValueError, KeyError, TypeError):
-            return None, None
 
     @app.post("/api/employee-downloads/<batch>/renew")
     def renew_employee_download(batch):

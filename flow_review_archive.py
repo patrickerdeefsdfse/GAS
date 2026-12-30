@@ -27,6 +27,8 @@ def _capture_verification(db, reports, marks, ids):
     # A seal confirmation is valid only for that particular pair of originals and version.
     for row in rows(db, f"""select f.id,p.status as comparison,p.version as comparison_version,
               s.actor as stamp_reviewer,s.confirmed_at as stamp_confirmed_at,s.official_sha,
+              (select status from evidence_issuer_lookup u where u.evidence_id=f.id and u.sha=f.sha
+               order by u.attempt desc limit 1) as lookup_result,
               (select status from evidence_verification v where v.evidence_id=f.id and v.sha=f.sha
                order by case when v.status='UNCONFIRMED' then 1 else 0 end,v.version desc limit 1) as verification,
               exists(select 1 from evidence_official_pending q where q.evidence_id=f.id and q.sha=f.sha) as pending
@@ -53,7 +55,8 @@ def _capture_verification(db, reports, marks, ids):
         elif raw == "IDENTICAL":
             status = raw
         else:
-            status = manual or raw
+            status = manual or raw or ("NO_CODE" if row["lookup_result"]=="NO_CODE" else None)
+        row.pop("lookup_result")
         # Preserve the raw outcome as well as the effective decision at capture time.
         report.update(row, verification_status=status)
 

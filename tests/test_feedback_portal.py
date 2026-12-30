@@ -366,12 +366,14 @@ class FeedbackPortalTest(DatabaseCase):
         for role in ("环保负责人","业务负责人","公司负责人"):
             self.post(self.v1,"/api/supplier/role-contact",{"role":role,"name":"Contact","email":"qa@example.invalid","phone":"555-1001"})
         self.assertFalse(self.post(self.v1,"/api/supplier/contact-confirmation",{})["due"])
-        self.post(self.reviewer,"/api/admin/user_role",{"name":"iam:qa-admin","role":"reviewer","enabled":False},400)
-        self.post(self.reviewer,"/api/admin/user_role",{"name":"iam:qa-reviewer","role":"reviewer","enabled":False},400)
-        self.post(self.reviewer,"/api/admin/user_role",{"name":"iam:qa-reader","role":"reviewer","enabled":False})
+        for target in ("iam:qa-admin","iam:qa-reviewer","iam:qa-reader"):
+            self.post(self.reviewer,"/api/admin/user_role",{"name":target,"role":"reviewer","enabled":False},403)
+        self.post(self.admin,"/api/admin/user_role",{"name":"iam:qa-admin","role":"reviewer","enabled":False},400)
+        self.post(self.admin,"/api/admin/user_role",{"name":"iam:qa-reader","role":"reviewer","enabled":False})
         self.post(self.admin,"/api/admin/user_role",{"name":"iam:qa-reader","role":"reviewer","enabled":True})
         policy={"kind":"task","lead_days":3,"interval_days":2,"enabled":True}
-        self.post(self.reviewer,"/api/admin/reminder_policy",policy)
+        self.post(self.reviewer,"/api/admin/reminder_policy",policy,403)
+        self.post(self.admin,"/api/admin/reminder_policy",policy)
         due=date.today()+timedelta(days=15)
         with closing(connect(self.database)) as db, db:
             for offset in (4,3,2,1):

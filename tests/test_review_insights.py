@@ -1,7 +1,7 @@
 """Read-only statistics never load an attachment or start a review."""
 from contextlib import closing
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from core import connect, initialize, js
 from review_insights import summary
@@ -38,6 +38,56 @@ class ReviewInsightsTests(DatabaseCase):
             self.assertEqual(older['approved_by'],'automatic')
             self.assertFalse(any('approved_by' in r for r in materials))
             self.assertEqual(len(summary(db,"2026-12-21")['recent_automatic']),4)
+
+    def test_review_hints_are_revision_bound_metadata_only(self):
+        from core import COMPANY
+        from review_insights import material_conditions
+        material=dict(id="M",revision=1,supplier="S")
+        stage=dict(round_token="round")
+        test=dict(kind="TEST",revision=1,sha="ABC",issuer_check=dict(status="IDENTICAL"),
+                  supplier_reading=dict(whole_report=True,source_sha="ABC"))
+        reports=[dict(test,revision=2,issuer_check=dict(status="DIFFERENT")),test,dict(kind="MSDS",revision=1)]
+        attachments=[dict(revision=1,slot="2",kind="TEST",sha=None),dict(revision=1,slot="2",kind="TEST",sha="deleted")]
+        with closing(connect(self.database)) as db,db,patch("material_auto.review_material",side_effect=AssertionError):
+            db.execute("insert into material(id,class,supplier,state) values('M','金属','S','REVIEW')")
+            db.execute("update standard set active=0 where customer=?",(COMPANY,))
+            db.execute("""insert into standard(customer,version,active) values(?,'A18',1)
+                        on conflict(customer,version) do update set active=1""",(COMPANY,))
+            archive(db,"M","submit","2026-12-20T08:00:00+00:00")
+            def read(category="金属"):
+                # Both PostgreSQL and SQLite should run one metadata SELECT only.
+                reader=Mock(wraps=db)
+                result=material_conditions(reader,{**material,"class":category},reports,attachments,
+                                           stage,None,[dict(revision=2)],[dict(revision=1)])
+                reader.execute.assert_called_once()
+                self.assertTrue(reader.execute.call_args.args[0].lstrip().lower().startswith("select "))
+                return result
+            self.assertEqual(read(),dict(revision=1,status="PENDING",issues=[]))
+            for category,step in (("其他","类别"),("油漆油墨","涂层"),("胶粘剂","原胶")):
+                issue=read(category)["issues"][0]
+                self.assertIn(category,issue["reason"])
+                self.assertIn(step,issue["next_step"])
+            test["issuer_check"]=dict(status="QUEUED")
+            self.assertEqual(read()["status"],"VERIFYING")
+            test["issuer_check"]=dict(status="UNVERIFIABLE",reason_code="NO_CODE")
+            self.assertIn("无二维码",read()["issues"][0]["reason"])
+            reports.append(dict(test,kind="REACH"))
+            self.assertIn("RoHS、REACH 无二维码",read()["issues"][0]["reason"])
+            reports.pop()
+            test["issuer_check"]=dict(status="DIFFERENT",reason_code="NO_CODE")
+            self.assertIn("差异",read()["issues"][0]["reason"])
+            test["supplier_reading"]["available_samples"]=["A","B"]
+            self.assertIn("多个样品",read()["issues"][-1]["reason"])
+            stage["started_at"]="now"
+            self.assertEqual(read()["status"],"IN_REVIEW")
+
+    def test_material_progress_is_per_material_not_placement(self):
+        from review_insights import material_progress
+        pending=dict(material="A",state="REVIEW",revision=2,valid_revision=1)
+        approved=dict(material="B",state="PUBLISHED",revision=2,valid_revision=2)
+        self.assertEqual(material_progress([pending,pending,approved,dict(approved,valid_revision=1),
+                                           dict(pending,material="C",state="DRAFT")]),
+                         dict(linked=3,unapproved=2,reviewing=1,unconfirmed=1))
 
     def test_beijing_window_and_immediately_preceding_round_only(self):
         with closing(connect(self.database)) as db, db:

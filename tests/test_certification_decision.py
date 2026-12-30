@@ -1,5 +1,6 @@
 import json
 import secrets
+from unittest.mock import patch
 from contextlib import closing
 
 import a18_policy
@@ -42,6 +43,7 @@ class CertificationDecisionTests(WorkbenchCase):
         self.assertEqual(review["screen"]["status"], "MANUAL")
         listing = self.get("/api/tasks/certification-reviews", {"ids":str(self.task)}).json["reviews"][str(self.task)]
         self.assertEqual(listing["material_blockers"], review["material_blockers"])
+        self.assertEqual(listing["material_progress"],review["material_progress"])
         self.assertFalse(listing["can_approve"])
         data = {**self.payload(listing,"approve"),"override":True,"note":"尝试人工通过"}
         self.assertIn(text, self.act("certification_decision",data,status=400)["error"])
@@ -52,10 +54,18 @@ class CertificationDecisionTests(WorkbenchCase):
     def test_pending_material_cannot_be_overridden_and_approval_requires_fresh_basis(self):
         self.submit(pending=True)
         before = self.blocked("待审核")
+        self.assertEqual(before["material_progress"],dict(linked=1,unapproved=1,reviewing=1,unconfirmed=0))
+        with patch('material_auto.review_material',side_effect=AssertionError('No review on read')):
+            info=self.get("/api/material",{"material":MATERIAL}).json["automatic_review_hint"]
+        self.assertEqual((info["status"],info["revision"]),("MANUAL",1))
+        self.assertTrue(any("识别记录" in entry["reason"] for entry in info["issues"]),info)
+        self.assertNotIn("automatic_review_hint",self.get("/api/material",{"material":MATERIAL},"vendor").json)
         for token in (ITEM, MATERIAL, "第 1 版"):
             self.assertIn(token, before["material_blockers"][0])
         self.act("approve",{"material":MATERIAL})
         after = self.read()
+        self.assertEqual(after["material_progress"],dict(linked=1,unapproved=0,reviewing=0,unconfirmed=0))
+        self.assertNotIn("automatic_review_hint",self.get("/api/material",{"material":MATERIAL}).json)
         self.assertEqual(after["material_blockers"],[])
         self.assertTrue(after["can_approve"])
         self.act("certification_decision",self.payload(before,"approve"),status=400)

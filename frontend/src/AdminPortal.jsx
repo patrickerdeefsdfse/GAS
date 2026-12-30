@@ -1,4 +1,4 @@
-import {sourceModel,erpLabel} from './erpDisplay.js';
+import {erpLabel} from './erpDisplay.js';
 import ItemLinks from './ItemLinks';
 import Pager from './Pager';
 import WeighingPhoto from './WeighingPhoto';
@@ -6,7 +6,7 @@ import {useCatalog,CatalogControls} from './Catalog';
 import {certificationOrigin,statusName,taskFlowType,TaskEvidence} from './TaskCenter';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import React, {useCallback, useEffect, useId, useRef, useState} from 'react';
-import {api, associationUsage, decode, fmt, isStaffPending, localMinute as dayTime, staffPending, taskFlowNumber, terms} from './domain';
+import {api, associationUsage, decode, fmt, formatGrams, isStaffPending, localMinute as dayTime, staffPending, taskFlowNumber, terms} from './domain';
 import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import './admin-portal.css';
 import SupplierContactDirectory from './SupplierContactDirectory';
@@ -22,7 +22,7 @@ import PriorityTasks from './PriorityTasks';
 import CertificationReview from './CertificationReview';
 import ReviewArchive from './ReviewArchive';
 import {LinkedMaterialActions,LinkedMaterialDecision} from './LinkedMaterialReview';
-import {activityNames,activityFilters,invitationFeedback,SupplierActivityDetail} from './SupplierActivity';
+import {activityNames,activityFilters,activityOptions,supplierOptions,supplierTableFilters,invitationFeedback,SupplierActivityDetail} from './SupplierActivity';
 
 const tables = {
   account: {name:'账号', role:'权限', account_status:'账号状态',display_name:'员工姓名',display_source:'姓名来源'},
@@ -237,16 +237,20 @@ function PolicyEditor({policy,save,editable}) {
 
 function RoleEditor({user,save,onCancel}) {
   const [enabled,setEnabled]=useState(Boolean(user.enabled));
+  const [admin,setAdmin]=useState(Boolean(user.is_admin));
   const form=useSubmit();
   return <form className="admin-form" onSubmit={e=>form.submit(e,async()=>{
-    await save('user_role',{name:user.name,role:'reviewer',enabled});
+    await save('user_role',{name:user.name,role:'reviewer',enabled,is_admin:admin,expected_admin:Boolean(user.is_admin)});
     onCancel();
-    return enabled?'员工账号已启用。':'员工账号已停用，原登录已失效。';
+    return enabled?'员工权限已保存，请该员工重新登录。':'员工账号已停用，原登录已失效。';
   })}>
     <Field label="员工账号" value={user.name} readOnly/>
     <Field label="员工姓名" value={user.display_name||'—'} readOnly/>
+    <label>员工权限<select value={admin?'admin':'staff'} onChange={e=>setAdmin(e.target.value==='admin')}>
+      <option value="staff">普通员工</option><option value="admin">管理员</option>
+    </select></label>
     <label className="check"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>允许访问系统</label>
-    <div className="actions"><button disabled={form.busy||enabled===Boolean(user.enabled)}>保存账号状态</button><Btn quiet disabled={form.busy} onClick={onCancel}>关闭编辑</Btn></div>
+    <div className="actions"><button disabled={form.busy||(enabled===Boolean(user.enabled)&&admin===Boolean(user.is_admin))||(!enabled&&admin&&!user.is_admin)}>保存权限和状态</button><Btn quiet disabled={form.busy} onClick={onCancel}>关闭编辑</Btn></div>
     {form.feedback}
   </form>;
 }
@@ -287,7 +291,7 @@ function Settings({workspace,loading,error,save,children}) {
   const [nameEditor,setNameEditor]=useState(null);
   const actors=(workspace?.users||[]).map(u=>{
     const usable=u.display_name&&![u.name,u.name.slice(4)].some(s=>s.toLowerCase()===u.display_name.toLowerCase());
-    return {...u,role:'管理员',display_source:usable?(u.name_source==='iam'?'IAM 同步':'管理员补录'):'待补录',account_status:u.enabled?'已启用':'已停用'};
+    return {...u,role:u.is_admin?'管理员':'普通员工',display_source:usable?(u.name_source==='iam'?'IAM 同步':'管理员补录'):'待补录',account_status:u.enabled?'已启用':'已停用'};
   });
   return <div className="admin-workspace">
     <WorkspaceState loading={loading} error={error}/>
@@ -300,13 +304,13 @@ function Settings({workspace,loading,error,save,children}) {
     {workspace&&<AnnouncementRetention months={workspace.announcement_retention_months||6} save={save} editable={workspace.can_manage}/>}
     {workspace&&<CompanyContact editable={workspace.can_manage}/>}
     {workspace?.can_manage_users&&<Panel title="员工权限" collapsible={actors.length>10}>
-      <p className="hint">已获 IAM 授权并启用的员工统一拥有管理员权限。停用账号将立即结束该员工的登录。</p>
+      <p className="hint">新员工默认可查询、审核、导出和补发。管理员另可维护账号、公告和系统设置。权限或状态变更后，该员工须重新登录。</p>
       {selected&&<RoleEditor key={selected.name} user={selected} save={save} onCancel={()=>setSelected(null)}/>}
       {nameEditor&&<EmployeeNameEditor key={nameEditor.name} user={nameEditor} save={save} close={()=>setNameEditor(null)}/>}
       <SearchTable rows={actors} cols={['name','display_name','display_source','role','account_status']} columnLabels={tables.account}
-        filters={{account_status:['已启用','已停用']}}
+        filters={{account_status:['已启用','已停用'],role:['管理员','普通员工']}}
         actions={r=><>{r.display_source!=='IAM 同步'&&<Btn link onClick={()=>{setSelected(null);setNameEditor(r)}}>{r.display_source==='待补录'?'补录姓名':'更新姓名'}</Btn>}
-          {r.name!==data.user.name&&r.can_edit!==false&&<Btn link onClick={()=>{setNameEditor(null);setSelected(r)}}>调整账号状态</Btn>}</>}/>
+          {r.name!==data.user.name&&r.can_edit!==false&&<Btn link onClick={()=>{setNameEditor(null);setSelected(r)}}>调整权限和状态</Btn>}</>}/>
     </Panel>}
     {workspace?.can_manage_users&&<IamDirectory/>}
     {children}
@@ -414,9 +418,12 @@ function Suppliers({workspace,loading,error,save}) {
   const [supplierState,setSupplierState]=useState('');
   const [accountState,setAccountState]=useState('');
   const [activity,setActivity]=useState('all'),[detailCode,setDetailCode]=useState('');
+  const [login,setLogin]=useState({});
   const manages=Boolean(workspace?.can_manage);
+  const canManageAccounts=Boolean(workspace?.can_manage_accounts??workspace?.can_manage);
   const catalog=useCatalog('suppliers',{q:supplierQuery,active:supplierState,contact:contactQuery,account:accountState,directory:'management',
-    ...(manages?{activity,contact_state:contactState}: {})});
+    ...(manages?{activity,contact_state:contactState,...login}: {})});
+  const tableFilters=supplierTableFilters(catalog.tableFilters,manages,supplierState,setSupplierState,activity,setActivity,login,setLogin);
   const suppliers=catalog.rows.map(s=>{
     return {...s,supplier_code:s.code,synced_at:dayTime(s.synced_at),
       activity_label:activityNames[s.activity_status],display_login:s.last_login_at?dayTime(s.last_login_at):'从未登录',display_action:dayTime(s.last_action_at),
@@ -432,31 +439,30 @@ function Suppliers({workspace,loading,error,save}) {
       {manages&&catalog.activitySummary&&<div className="admin-metrics activity-counts">{activityFilters.map(([code,title])=>
         <button type="button" className="admin-metric" aria-pressed={activity===code} key={code}
           onClick={()=>setActivity(code===activity?'all':code)}><span>{title}</span><strong>{catalog.activitySummary[code]??0}</strong></button>)}</div>}
-      {manages&&current&&!!current.active&&<SupplierAccountEditor key={current.supplier_code} current={current} save={save} onSaved={catalog.retry} onCancel={()=>setSelected('')}/>}
+      {canManageAccounts&&current&&!!current.active&&<SupplierAccountEditor key={current.supplier_code} current={current} save={save} onSaved={catalog.retry} onCancel={()=>setSelected('')}/>}
       <Field label="按联系人筛选供应商" placeholder="姓名、邮箱、电话或职务" value={contactQuery} onChange={setContactQuery}/>
       <div className="toolbar">
         <Field label="搜索厂商代码、账号或名称" type="search" value={supplierQuery} onChange={setSupplierQuery}/>
-        <Field label="供应商状态" value={supplierState} onChange={setSupplierState}
-          options={[['','全部'],['1','有效'],['0','停用']]}/>
+        <Field label="供应商状态" value={supplierState} onChange={setSupplierState} options={supplierOptions}/>
         {manages&&<Field label="联系人情况" value={contactState} onChange={setContactState}
           options={[['','全部'],['registered','已登记'],['reference','待核实（含补充资料）'],['missing','未登记']]}/>}
         {workspace?.can_manage&&<Field label="账号状态" value={accountState} onChange={setAccountState}
           options={[['','全部'],['missing','未创建'],['enabled','已启用'],['disabled','已停用']]}/>}
-        {manages&&<Field label="账号活跃度" value={activity} onChange={setActivity} options={[['all','全部'],...activityFilters]}/>}
+        {manages&&<Field label="账号活跃度" value={activity} onChange={setActivity} options={activityOptions}/>}
       </div>
       {manages&&<SupplierExport catalog={catalog}/>}
       {manages&&<MissingSupplierMasters query={supplierQuery}/>}
-      <Table {...catalog.tableFilters} rows={suppliers} cols={['supplier_code','name',...(manages?['activity_label','display_login','display_action']:[]),'address','source','synced_at','supplier_status','contact_names',...(manages?['account_status','contact_confirmed']:[])]}
+      <Table {...tableFilters} rows={suppliers} cols={['supplier_code','name',...(manages?['activity_label','display_login','display_action']:[]),'address','source','synced_at','supplier_status','contact_names',...(manages?['account_status','contact_confirmed']:[])]}
         columnLabels={{...tables.supplier,contact_names:'联系人',activity_label:'活跃状态',display_login:'最近登录',display_action:'最近业务操作'}} actions={s=><div className="supplier-list-actions">
           {manages&&<Btn link onClick={()=>setDetailCode(s.supplier_code)}>活跃明细</Btn>}
-          {workspace?.can_manage&&!!s.active&&<Btn link onClick={()=>setSelected(s.supplier_code)}>{s.account_name?'编辑账号':'开通账号'}</Btn>}
+          {canManageAccounts&&!!s.active&&<Btn link onClick={()=>setSelected(s.supplier_code)}>{s.account_name?'编辑账号':'开通账号'}</Btn>}
           <Btn link onClick={()=>{setContactSupplier(prev=>({key:prev.key+1,code:s.supplier_code,name:s.name}));locate(contactSection)}}>查看联系人</Btn>
           <Btn link onClick={()=>{setTrainingSupplier(s.supplier_code);locate(trainingSection)}}>查看培训档案</Btn>
         </div>}/>
       <CatalogControls catalog={catalog}/>
     </Panel>
     {manages&&detailCode&&<SupplierActivityDetail key={detailCode} supplier={detailCode} onClose={()=>setDetailCode('')}
-      onChange={catalog.retry} save={save}/>}
+      canManageAccounts={canManageAccounts} onChange={catalog.retry} save={save}/>}
     <div ref={trainingSection}><SupplierLearningFile supplier={trainingSupplier}/></div>
     <div ref={contactSection}><Panel title="环保联系人">
       {manages&&<SupplierOnboarding/>}
@@ -589,7 +595,8 @@ export function AdminTaskDetail({task,history=false,readOnly=false,onDecided}) {
             <div><dt>厂家型号 / 品牌</dt><dd className={!record.mpn||!record.brand?'error-msg':undefined}>{erpLabel(record.mpn)||'—'} / {erpLabel(record.brand)||'—'}</dd></div>
             <div><dt>{terms.flowIssued}</dt><dd>{record.account_hold?'暂未下发':fmt(dayTime(record.issued))}</dd></div>
             <div><dt>{terms.flowReceived}</dt><dd>{fmt(dayTime(record.received))}</dd></div>
-            <div><dt>{terms.itemWeight}</dt><dd>{Number.isFinite(detail.item_weight_g)?fmt(detail.item_weight_g)+' g':linked.length?'待核实':'—'}</dd></div>
+            <div><dt>{terms.itemWeight}</dt><dd><span>{Number.isFinite(detail.item_weight_g)?formatGrams(detail.item_weight_g):linked.length?'待核实':'—'}</span>
+              {detail.weighing_photo&&<div className="hint">{terms.weightNote}</div>}</dd></div>
             <WeighingPhoto taskId={record.id} photo={detail.weighing_photo}/>
           </dl>
         </Panel>
@@ -789,129 +796,10 @@ export function ProductLookup({selectedBom,selectBom,disabled}) {
   </Panel>;
 }
 
-const sourceKey=r=>JSON.stringify([r.supplier,r.mpn,r.brand]);
-const pendingIssue=r=>r.task_id&&['OPEN','REVIEW'].includes(r.task_status);
-const completeSource=r=>[r.supplier,r.mpn,r.brand].every(v=>typeof v==='string'&&v.trim()&&v.length<=1000);
-function issueLabel(r){
-  const state=pendingIssue(r)?'已有流程 '+(r.flow_no||'#'+r.task_id):r.exempt?'免认证':!completeSource(r)?'资料不全':'';
-  return [r.supplier,r.supplier_name,erpLabel(r.source_brand||r.manufacturer_name||r.brand),sourceModel(r),state].filter(Boolean).join(' · ');
-}
-
-function ErpCheckMessage({text}){
-  const [notice,setNotice]=useState('');
-  async function copy(){
-    try{await navigator.clipboard.writeText(text);setNotice('已复制，可发给 ERP 同事。');}
-    catch{setNotice('浏览器未允许复制，请手动复制上方文字。');}
-  }
-  return <div className="hint">
-    <span>{text}</span> <Btn link onClick={copy}>复制 ERP 核对说明</Btn> <span role="status">{notice}</span>
-  </div>;
-}
-
 export function ManualIssue() {
-  const {data,refresh,navigate}=useApp();
-  const [vendorMode,setVendorMode]=useState(false);
-  const [item,setItem]=useState('');
-  const [source,setSource]=useState('');
-  const [reason,setReason]=useState('');
-  const [receipt,setReceipt]=useState(null);
-  const [showFeedback,setShowFeedback]=useState(false);
-  const itemId=useId(),hintId=useId();
+  const {data}=useApp();
   const form=useSubmit();
-  const reviewer=data.user.role==='reviewer';
-  const code=item.trim(),enabled=reviewer&&!!code;
-  // The overview flag can be absent or stale. Check this exact item in the live catalog.
-  const itemOptions=useCatalog('items',{q:code},enabled);
-  const sourceOptions=useCatalog('relations',{item:code,eligible:'1',profile:'1'},enabled&&!vendorMode,100);
-  const missing=enabled&&!vendorMode&&!sourceOptions.loading&&!sourceOptions.error&&!sourceOptions.total;
-  const allSources=useCatalog('relations',{item:code},missing);
-  if(!reviewer)return null;
-  const sources=sourceOptions.rows;
-  const available=sources.filter(r=>completeSource(r)&&!pendingIssue(r)&&!r.exempt);
-  const only=available.length===1&&sourceOptions.total===sources.length?available[0]:null;
-  const selected=source?sources.find(r=>sourceKey(r)===source):only;
-  const focus=selected||(sources.length===1?sources[0]:null);
-  const pending=focus&&pendingIssue(focus);
-  const itemMatch=itemOptions.rows.find(i=>i.code===code);
-  const flowId=receipt?.task_id||(pending&&focus.task_id);
-  const flowNo=receipt?.number||focus?.flow_no||'#'+flowId;
-  const incomplete=focus&&!completeSource(focus);
-  const reading=sourceOptions.loading||missing&&(allSources.loading||itemOptions.loading);
-  const failed=sourceOptions.error||missing&&allSources.error;
-  let check='';
-  if(missing&&!reading&&!failed){
-    const reason=allSources.total
-      ?allSources.rows.some(r=>r.active)?'存在供货关系，但供应商已停用':'供货关系或对应供应商已停用'
-      :itemMatch?'尚未匹配到供货关系':'未查到有效供货来源';
-    check='GPM 物料 '+code+' '+reason+'。请核对 ERP 和 MES 的分销商代码、启用状态及制造商型号，已停用的关系需另行核实。';
-  }else if(incomplete&&!pending){
-    check='GPM 物料 '+code+' 的供货资料不全。请 ERP 核对并补齐供应商代码、品牌和厂家型号后重新同步。';
-  }
-  const hint=!code?'请输入完整物料编码，或从候选中选择。':
-    reading?'正在核对物料和供货关系…':failed?'供货关系读取失败，请重新读取。':
-    flowId?'该来源已有认证任务，不能重复下发。':
-    missing&&!itemMatch&&!allSources.total&&!itemOptions.error?
-      (itemOptions.total?'请从候选中选择完整物料编码。':'未找到该物料，请核对完整料号。'):
-    focus?.exempt?'该供货来源免认证，不能补发。':
-    check?'缺少供货关系时，可按厂商号码查找。':
-    !selected?'请选择供货来源，核对供应商、品牌和厂家型号。':
-    !reason.trim()?'请填写补发原因。':'';
-  function reset(){
-    setReason('');setReceipt(null);setShowFeedback(false);
-  }
-  function changeItem(value){
-    setItem(value);
-    if(value.trim()!==code){
-      setSource('');reset();itemOptions.setPage(1);sourceOptions.setPage(1);
-    }
-  }
-  async function issue(){
-    const result=await api('/api/admin/manual_issue',{item:code,supplier:selected.supplier,mpn:selected.mpn,brand:selected.brand,reason:reason.trim()});
-    setReason('');
-    let updated,warning='';
-    try{updated=await refresh();}catch{warning=' 列表刷新失败，请稍后刷新查看。';}
-    const number=result.flow_no||taskFlowNumber(updated?.tasks?.find(task=>task.id===result.task_id))||result.task_id;
-    setReceipt({...result,number});
-    return (result.existing?'已有待办任务 '+number+'。':'任务 '+number+' 已下发。')+warning;
-  }
-  const itemInput=<>
-    <Field label="物料编码" value={item} disabled={form.busy} onChange={changeItem} list={itemId} required/>
-    <datalist id={itemId}>{itemOptions.rows.map(i=><option key={i.code} value={i.code}>{i.description}</option>)}</datalist>
-  </>;
-  return <Panel title="补发物料环保认证">
-    <div className="actions">{['按供货关系选择','按厂商号码查找'].map((label,i)=>
-      <Btn key={label} disabled={form.busy} quiet={vendorMode!==!!i} aria-pressed={vendorMode===!!i}
-        onClick={()=>{setVendorMode(!!i);setSource('');reset();}}>{label}</Btn>)}</div>
-    {vendorMode?<ManualVendorIssue itemInput={itemInput} code={code} form={form}/>:<>
-    <p className="hint">只有一条可用来源时自动选中。未找到目标供应商时，可按厂商号码从全库查找。</p>
-    <form className="admin-inline-fields" onSubmit={e=>{
-      if(hint||form.busy)return e.preventDefault();
-      setShowFeedback(true);form.submit(e,issue);
-    }}>
-      {itemInput}
-      <Field label="供货来源" required disabled={form.busy||!sources.length} value={selected?sourceKey(selected):''}
-        onChange={value=>{setSource(value);reset();}} options={[[ '',sources.length?'请选择':reading?'正在读取…':!code?'请先输入物料编码':'暂无可选来源'],
-          ...sources.map(r=>[sourceKey(r),issueLabel(r)])]}/>
-      <Field label="补发原因" value={reason} required maxLength={1000} disabled={form.busy||!selected||!!flowId||incomplete}
-        onChange={value=>{setReason(value);setShowFeedback(false);}}/>
-      <button disabled={form.busy||!!hint} aria-describedby={hintId}>{form.busy?'正在下发…':'下发任务'}</button>
-    </form>
-    <p id={hintId} className="hint" role="status">
-      {itemMatch&&<span>{itemMatch.description}　</span>}
-      {pending&&!receipt&&<span>{statusName({state:focus.task_status,returned:focus.returned})}　</span>}
-      {hint}
-      {flowId&&<Btn link onClick={()=>navigate(terms.history,{task:flowId})}>查看流程 {flowNo}</Btn>}
-      {code&&!reading&&!failed&&<Btn quiet disabled={form.busy} onClick={()=>{
-        reset();setSource('');sourceOptions.retry();itemOptions.retry();if(missing)allSources.retry();
-      }}>刷新供货关系</Btn>}
-    </p>
-    {check&&<ErpCheckMessage key={check} text={check}/>}
-    {(itemOptions.error||itemOptions.total>itemOptions.limit)&&<div aria-label="候选物料"><CatalogControls catalog={itemOptions}/></div>}
-    {code&&!sourceOptions.loading&&<CatalogControls catalog={sourceOptions}/>}
-    {missing&&allSources.error&&<CatalogControls catalog={allSources}/>}
-    {showFeedback&&form.feedback}
-    </>}
-  </Panel>;
+  return data.user.role==='reviewer'?<ManualVendorIssue form={form}/>:null;
 }
 
 import ExemptionAdmin from './ExemptionAdmin';

@@ -154,7 +154,7 @@ def _table(data):
     return "".join(output) + "</table>"
 
 
-def render_digest(db, owner, notices, today, platform):
+def render_digest(db, owner, notices, today, platform, *, snapshot=None):
     recipient = notices[0]["recipient"].strip().casefold()
     items = {}
     for notice in notices:
@@ -171,7 +171,8 @@ def render_digest(db, owner, notices, today, platform):
     scope = "贵司" if registered else "本次通知范围内"
     summary = f"{platform}本次共有 {len(items)} 项通知。"
     if db is not None:
-        summary += (f"截至 {today.isoformat()}，{scope}当前未处理 {sum(pending.values())} 项，"
+        when = snapshot.strftime("%Y-%m-%d %H:%M:%S") if snapshot else today.isoformat()
+        summary += (f"统计时间（北京时间）{when}。{scope}当前未处理 {sum(pending.values())} 项，"
                     f"其中逾期 {sum(overdue.values())} 项。")
     categories = [k for k in PATHS if batch[k] or pending[k]]
     data = [("待办事项", "未处理总数", "逾期未处理", "本次通知", "系统模块")]
@@ -186,6 +187,10 @@ def render_digest(db, owner, notices, today, platform):
         note += "报告待更新按均质材料计数，同一材料多份报告只算一项，已过期计入逾期。"
     if NEWS in batch:
         note += "公告仅计入本次通知。"
+    if any(k != NEWS for k in categories):
+        note += "请以登录平台时的当前待办为准。"
+    if any(k in (CERT,SURVEY,MATERIAL) for k in categories):
+        note += "已提交、已撤销或已关闭的流程，请到「认证流程 → 流程查询」查看。已撤销并移除的任务无需办理。"
     details = _instructions(owner, items)
     paths = list(dict.fromkeys(PATHS[k] for k in categories))
     entry = mineral_mail.SUPPLIER_ENTRY

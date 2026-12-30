@@ -32,8 +32,8 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     const errors=[],uploads=[];
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.message);});
     const task={id:49,kind:'首次认证',state:'OPEN',supplier:'S1',received:'2026-12-21',item:'QA-TEST-03',brand:'QA',mpn:'QA-03'};
-    const detail={task,weighing_photo_required:true,weighing_photo:null,item_weight_g:2,
-      links:[{material:'MAT-1',name:'test',state:'PUBLISHED',unit:'g',grams:2,path:'[]'}]};
+    const detail={task,weighing_photo_required:true,weighing_photo:null,item_weight_g:10.809999999999999,
+      links:[9.29,.42,.21,.89].map((grams,i)=>({material:'MAT-'+i,name:'test',state:'PUBLISHED',unit:'g',grams,path:'[]'}))};
     const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
     const file={name:'物料 3.png',mimeType:'image/png',buffer:bytes};
     const url='/api/tasks/49/weighing-photo';
@@ -65,6 +65,8 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     const link=page.locator('.weighing-photo a[download]');
     await show();
     await input.waitFor();
+    await page.getByText('均质材料合计重量',{exact:true}).waitFor();
+    await page.getByText('10.81 g',{exact:true}).waitFor();
     assert.equal(await submit.isDisabled(),true);
     await form.locator('a[href="#weighing-photo-49"]').click();
     assert.equal(await input.evaluate(el=>el===document.activeElement),true);
@@ -177,9 +179,13 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     assert.deepEqual(submitted,{task_id:49,response:'已提供物料重量',correction_note:'',weighing_photo_sha:detail.weighing_photo.sha});
     await show({history:true,language:'en'});
     await link.filter({hasText:'Download Weighing Photo'}).waitFor();
+    await page.getByText('Total homogeneous material weight',{exact:true}).waitFor();
     assert.equal(await input.count(),0);
     await show({role:'reviewer'});
     await page.locator('.admin-task-detail .weighing-photo a').waitFor();
+    await page.getByText('均质材料合计重量',{exact:true}).waitFor();
+    await page.getByText('10.81 g',{exact:true}).waitFor();
+    await page.getByText('实称重量请以称重照片为准。',{exact:true}).waitFor();
     assert.equal(await link.getAttribute('href'),href);
     assert.equal(await input.count(),0);
     await Promise.all([page.waitForEvent('download'),link.click()]);

@@ -34,6 +34,29 @@ class StampReviewFlowTests(WorkbenchCase):
             "official_pdf": base64.b64encode(pdf).decode("ascii"),
         }).get_json()
 
+    def test_verified_report_identity_and_blank_margin_seal_allow_automatic_confirmation(self):
+        import pymupdf as fitz
+        from datetime import date
+        with fitz.open() as doc:
+            page=doc.new_page()
+            page.insert_text((30,40),"Test Report No. QA-67890    "+date.today().isoformat())
+            page.insert_text((30,60),"Sample Name: Synthetic. Test Results: Pb 125 mg/kg. Conclusion: PASS")
+            original=doc.tobytes()
+            page.draw_oval(fitz.Rect(80,98,212,186),color=(1,0,0),width=2)
+            for x in (120,138,156,174):
+                page.draw_rect(fitz.Rect(x-5,132,x+5,150),color=(1,0,0),width=1.5)
+            supplied=doc.tobytes()
+        with patch("test_workflows.pdf_fixture", return_value=supplied):
+            eid=self.upload("TEST","QA-67890",{"Pb":125})
+        self.path=f"/api/evidence/{eid}/authenticity"
+        self.sha=hashlib.sha256(supplied).hexdigest()
+        with patch("report_issuer._lookup",return_value=("OFFICIAL_PDF","取得原档","SGS","b"*64,original)):
+            reply=self.post(self.path+"/automatic",dict(sha=self.sha,version=0)).json
+        self.assertEqual(reply["verification_result"]["status"],"STAMP_VERIFIED")
+        self.assertEqual(reply["comparison"]["stamp_reviewer"],"GPM自动审核")
+        self.assertEqual(self.get(self.path+"/original",{"version":1}).data,original)
+        self.assertEqual(self.compare(self.other,1)["verification_result"]["status"],"DIFFERENT")
+
     def confirm(self, state, *, user="review", status=200, **changes):
         body = dict(sha=self.sha, version=state["comparison_version"],
                     official_sha=state["comparison"]["official_sha"], confirmed=True)

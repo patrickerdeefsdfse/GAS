@@ -237,6 +237,34 @@ class MaterialAutoTests(WorkbenchCase):
         self.prepare(verified=False)
         self.assert_manual()
 
+    def test_no_qr_finishes_other_checks_without_publishing_or_exposing_private_data(self):
+        import material_auto
+        from supplier_issuer import badge
+        self.prepare(verified=False,content="90% - 100%")
+        with closing(connect(self.database)) as db, db:
+            db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,
+                          issuer,checked_at,actor,link_digest) select id,sha,1,'NO_CODE','private','',
+                          '2026-12-20','fixture','' from evidence where id=?""",(self.report,))
+            check = badge(db,self.report)
+            from flow_review_archive import _capture_verification
+            archived={self.report:{}}
+            _capture_verification(db,archived,"?",[self.report])
+            self.assertEqual(archived[self.report]["verification_status"],"NO_CODE")
+            self.assertEqual((check["status"],check["reason_code"]),("UNVERIFIABLE","NO_CODE"))
+            self.assertEqual(check["label"],"无二维码，需人工核验")
+            self.assertIn("无法自动下载机构原档",check["note"])
+            with patch.object(material_auto,"_limits",wraps=material_auto._limits) as limits, \
+                    patch.object(material_auto,"_test",wraps=material_auto._test) as test:
+                result=review_material(db,MATERIAL)
+                limits.assert_called_once()
+                test.assert_called_once()
+            self.assertEqual(result["status"],"MANUAL")
+            self.assertIn("无二维码，需人工核验",str(result))
+            self.assertIn("MSDS",str(result))
+            self.assertNotIn("private",str(result))
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"MANUAL")
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+
     def test_issuer_hold_gives_specific_safe_reason_without_changing_decision(self):
         self.prepare(verified=False)
         with closing(connect(self.database)) as db,db:

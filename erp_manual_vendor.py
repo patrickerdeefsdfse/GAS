@@ -9,6 +9,7 @@ from core import (Problem, audit, business_mail_contacts, js, one, pending_sourc
 from display_labels import display_label, display_model
 from erp_account_dispatch import READY
 from erp_catalog import business_supplier_filter, survey_targets
+from erp_manual_batch import LIMIT
 from erp_item_profile import describe_relations
 from erp_legacy_source import (MANUFACTURER_LABEL, MODEL_LABEL, _pending_stops,
                                catalog_rows, labeled)
@@ -27,7 +28,7 @@ def search(db, query):
     return dict(rows=vendors[:30], total=len(vendors))
 
 
-def _choices(db, item, supplier):
+def _choices(db, item, supplier, shared):
     # Never offer another item's manufacturer, or the other suppliers' task records.
     sources = rows(db, """select item,supplier,mpn,brand,active,exempt from relation
         where item=? and supplier=? order by brand,mpn""", item, supplier)
@@ -46,9 +47,14 @@ def _choices(db, item, supplier):
 
     require(not one(db, """select 1 from task where item=? and supplier=? and state in ('OPEN','REVIEW')
         and kind<>'环保调查'""", item, supplier), "该料号和厂商已有在办流程，请到流程查询核对。")
-    require(not any(key[:2] == (item, supplier) for key in _pending_stops(db)),
+    # Unlinked recipients in the same confirmation share the item and transaction.
+    if "stops" not in shared:
+        shared["stops"] = {key[:2] for key in _pending_stops(db)}
+    require((item, supplier) not in shared["stops"],
             "该料号与厂商有待核对的停用记录，不能补发。")
-    models = catalog_rows(db, "manufacturers", [("item", item)])
+    if "models" not in shared:
+        shared["models"] = catalog_rows(db, "manufacturers", [("item", item)])
+    models = shared["models"]
     choices = []
     for model in models:
         if model.get("active") is not True:
@@ -72,7 +78,7 @@ def _choices(db, item, supplier):
     return False, sorted(choices, key=lambda row: (row["label"], row["brand"], row["mpn"]))
 
 
-def _snapshot(db, item, supplier):
+def _snapshot(db, item, supplier, shared=None):
     supplier_row = one(db, f"""select s.name, case when {READY.replace('t.supplier','s.code')}
         then 1 else 0 end ready from supplier_master s
         where s.code=? and {business_supplier_filter('s',db)}""", supplier)
@@ -83,7 +89,7 @@ def _snapshot(db, item, supplier):
     master = one(db, "select description from item where code=?", item)
     description = master["description"] if master else product_bom.bom_description(db, item)
     require(master or description, "没有找到该料号或有效产品 BOM，请先核对完整编码。")
-    linked, choices = _choices(db, item, supplier)
+    linked, choices = _choices(db, item, supplier, shared if shared is not None else {})
     disabled = ""
     emails = sorted(r["email"] for r in business_mail_contacts(db, supplier) if r["enabled"])
     if one(db, "select 1 from gate where supplier=? and frozen=1", supplier):
@@ -99,10 +105,9 @@ def _snapshot(db, item, supplier):
     return state, digest
 
 
-def _issue(db, actor, state, data):
+def _record(state, data, reason, *, exact=False):
     item, supplier = state["item"], state["supplier"]
     require(not state["disabled"], state["disabled"])
-    reason = string(data, "reason")
     options = state["choices"]
     if options:
         index = data.get("index")
@@ -110,11 +115,19 @@ def _issue(db, actor, state, data):
         selected = options[index]
         require(not selected["blocked"], selected["blocked"])
         brand, mpn = selected["brand"], selected["mpn"]
+        if exact:
+            require((data.get("brand"),data.get("mpn")) == (brand,mpn),
+                    "厂家及型号与所选来源不符，请重新核对。")
     else:
+        require("index" not in data, "当前料号没有该厂家型号。")
         brand, mpn = (string(data, k) if data.get(k) else "" for k in ("brand","mpn"))
         require(all(display_label(v)==v and v.isprintable() for v in (brand,mpn)) and (brand or not mpn),
                 "请核对厂家名称及型号，请勿填写系统内部编号。")
-    record = dict(item=item, supplier=supplier, brand=brand, mpn=mpn, reason=reason)
+    return dict(item=item, supplier=supplier, brand=brand, mpn=mpn, reason=reason)
+
+
+def _issue(db, actor, state, record):
+    item, supplier = state["item"], state["supplier"]
     if state["linked"]:
         result = manual_issue(db,record,actor)
         require(not result["existing"], "该来源已有在办流程，请刷新。")
@@ -122,7 +135,7 @@ def _issue(db, actor, state, data):
     else:
         if state["bom_only"]:
             require(product_bom.ensure_bom_item(db,item), "产品 BOM 已发生变化，请重新核对。")
-        task = task_new(db,item,supplier,"首次认证",reason,record)
+        task = task_new(db,item,supplier,"首次认证",record["reason"],record)
         db.execute("update task set issue_source='manual' where id=?", (task,))
     audit(db,actor,"按厂商代码确认补发",dict(record,task_id=task,company=state["name"],
           existing_relation=state["linked"],bom_only=state["bom_only"]))
@@ -130,11 +143,54 @@ def _issue(db, actor, state, data):
     return dict(task_id=task,flow_no=number["flow_no"],existing=False)
 
 
+def _verify(db, signer, actor, item, data, shared):
+    token = data.get("token")
+    require(isinstance(token,str) and token, "请重新核实所选厂商。")
+    try:
+        owner,code,supplier,digest = signer.loads(token,max_age=900)
+    except BadData as exc:
+        raise Problem("确认已过期，请重新选择厂商。") from exc
+    require(owner==actor and (code,supplier)==(item,data.get("supplier")),
+            "料号、厂商或操作人已改变，请重新查询。")
+    state, current = _snapshot(db,item,supplier,shared)
+    require(current==digest,"收件人、供货来源或流程已变化，请重新查询后再下发。")
+    return state
+
+
+def _selection(db, signer, actor, data):
+    item, reason = string(data,"item"), string(data,"reason")
+    recipients = data.get("recipients")
+    require(isinstance(recipients,list) and 1<=len(recipients)<=LIMIT,
+            f"请为同一料号选择 1 至 {LIMIT} 家厂商。")
+    shared, seen, checked = {}, set(), []
+    # Resolve every signed preview before creating the first task. In particular,
+    # creating a BOM-only item must not invalidate the next recipient's preview.
+    for row in recipients:
+        require(isinstance(row,dict), "请核对接收厂商。")
+        supplier = string(row,"supplier")
+        require(supplier not in seen,"厂商 "+supplier+" 重复，请为每家厂商选择一个来源。")
+        seen.add(supplier)
+        try:
+            state = _verify(db,signer,actor,item,row,shared)
+            require(row.get("linked") is state["linked"],"供货关系与已核对的来源不符。")
+            require(state["linked"] or row.get("verified_supplier") is True,
+                    "请确认未登记供货关系的厂商确实供应此物料。")
+            checked.append((state,_record(state,row,reason,exact=True)))
+        except Problem as exc:
+            raise Problem(f"厂商 {supplier} · {exc} 本次未下发。") from exc
+    # app.py holds a single write transaction for this request. A late failure
+    # rolls back the tasks, notices, BOM item and audit entries together.
+    results = [dict(supplier=record["supplier"],**_issue(db,actor,state,record))
+               for state,record in checked]
+    return dict(created=len(results),tasks=results)
+
+
 def register(app,employee):
     signer = URLSafeTimedSerializer(app.secret_key, salt="manual-vendor-certification-v1")
 
+    @app.post("/api/certifications/vendor/selection", defaults={"selection": True})
     @app.route("/api/certifications/vendor", methods=["GET","POST"])
-    def vendor_certification():
+    def vendor_certification(selection=False):
         if not employee() or g.user["role"]!="reviewer" or g.user["supplier"]:
             return jsonify(error="仅限内部审核人员补发"),403
         actor = g.user["name"]
@@ -146,14 +202,8 @@ def register(app,employee):
             token = signer.dumps([actor,item,supplier,digest]) if not state["disabled"] else ""
             return jsonify(**state,token=token)
         data = request.get_json()
-        token = data.get("token")
-        require(isinstance(token,str) and token and data.get("confirm") is True, "请核对并确认实际接收厂商。")
-        try:
-            owner,item,supplier,digest = signer.loads(token,max_age=900)
-        except BadData as exc:
-            raise Problem("确认已过期，请重新选择厂商。") from exc
-        require(owner==actor and (item,supplier)==(data.get("item"),data.get("supplier")),
-                "料号、厂商或操作人已改变，请重新查询。")
-        state, current = _snapshot(g.db,item,supplier)
-        require(current==digest,"收件人、供货来源或流程已变化，请重新查询后再下发。")
-        return jsonify(_issue(g.db,actor,state,data))
+        require(isinstance(data,dict) and data.get("confirm") is True,"请核对并确认实际接收厂商。")
+        if selection:
+            return jsonify(_selection(g.db,signer,actor,data))
+        state = _verify(g.db,signer,actor,string(data,"item"),data,{})
+        return jsonify(_issue(g.db,actor,state,_record(state,data,string(data,"reason"))))

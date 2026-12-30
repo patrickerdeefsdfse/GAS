@@ -1,10 +1,11 @@
 import {testItems,displayLimit,overLimit} from './RohsForm';
+import AutomaticReviewHint from './AutomaticReviewHint';
 import {Rectification,ReviewOwner,useReviewClaim} from './FlowReview';
 import SupplementalResults from './SupplementalResults';
 import ReviewArchive from './ReviewArchive';
 import ReviewActor from './ReviewActor';
 import React,{useEffect,useRef,useState} from 'react';
-import {api,associationUsage,can,decode,fmt,linkState,localMinute,percentFromPpm,terms} from './domain';
+import {api,associationUsage,can,decode,fmt,formatGrams,linkState,localMinute,percentFromPpm,terms} from './domain';
 import {SupplierIdentity,Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
 import {EvidenceAuthenticity,useEvidenceCheck} from './EvidenceAuthenticity';
 import IssuerCheckResult,{issuerLabel} from './IssuerCheckResult';
@@ -365,6 +366,8 @@ function RelatedMaterial({detail,revision}) {
   const supplemental=['HALOGEN','REACH'].map(kind=>reports.find(report=>report.kind===kind)).filter(Boolean);
   return <>
     <p className="document-summary"><strong>{detail.material.id}</strong>{t('第 '+revision+' 版')}</p>
+    {data.user.role!=='supplier'&&detail.material.state==='REVIEW'&&detail.material.revision===revision&&
+      <AutomaticReviewHint hint={detail.automatic_review_hint} revision={revision} stage={detail.review_stage}/>}
     <RohsResults report={test} compact/>
     <Panel title="RoHS 测试报告">
       {test&&data.user.role!=='supplier'&&<p>二维码核验　<IssuerCheckResult result={test.issuer_check}/></p>}
@@ -502,6 +505,7 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
     <ErrorText error={actionError}/>
     {compact&&<section className="review-brief" aria-label={t('本次均质材料审核')}>
       <h3>{m.name||mid} {t('· 均质材料审核')}</h3>
+      <AutomaticReviewHint hint={detail.automatic_review_hint} revision={m.revision} stage={stage}/>
       <p><SupplierIdentity code={m.supplier} name={m.supplier_name}/> · {m.model} · {t('第 '+m.revision+' 版')}</p>
       {currentTest&&<p>RoHS 二维码核验　<IssuerCheckResult result={currentTest.issuer_check}/></p>}
       <p>{t('对照 MSDS 核对成分和含量，对照 RoHS 报告核对样品与十项读数。')}{!readOnly&&available&&role==='reviewer'&&t('资料一致可点「同意」，需要供应商修改可点「驳回」并写明要改的项目。')}</p>
@@ -622,7 +626,7 @@ export function ItemDetail({detail:r}) {
   if(missing) gaps.push(missing+' 处使用位置待补填均质材料使用总重量');
   if(unpublished.size) gaps.push(unpublished.size+' 项材料待发布，可打开档案补报告并送审');
   if(!data.rules.some(s=>s.customer==='公司'&&s.active)) gaps.push('请内部人员在「麦米环保标准」发布正式公司标准');
-  return <><p>{terms.itemWeight} {r.weight_gap|| (r.total_g==null?'待补重量':r.total_g+' g')}</p>{gaps.length>0&&<p className="gap-note">下一步：{gaps.map(t).join(t('；'))}{t('。')}</p>}
+  return <><p>{t(terms.itemWeight)} {r.weight_gap|| (r.total_g==null?t('待补重量'):formatGrams(r.total_g))}</p>{gaps.length>0&&<p className="gap-note">下一步：{gaps.map(t).join(t('；'))}{t('。')}</p>}
     <Table rows={linked} label={terms.linkSection} cols={['material','name','supplier','path','weight','unit','grams','percent','flow_status']}
       columnLabels={{...materialColumns,...usageColumns}} renderCell={(key,row)=>key==='path'&&row.path!=null?t(associationUsage(row).subpart):undefined}
       actions={l=><Btn link onClick={()=>open('material',{material:l.material})}>查看</Btn>}/>

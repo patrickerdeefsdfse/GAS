@@ -121,6 +121,21 @@ def declared_readings(report):
     return {test_key(key):value for key,value in values.items()}
 
 
+def _report_category(db,evidence_id):
+    # latest() returns the evidence id, not a material id. Do not use today's
+    # classification to relax limits for a report from a different revision.
+    from a18_policy import VERSION, applies_to, company_standard
+    row=one(db,"""select m.class from evidence e join material m
+                  on m.id=e.material and m.revision=e.revision where e.id=?""",evidence_id)
+    category=(row or {}).get("class")
+    # Generic packaging/battery rules apply to every category. Only an explicit
+    # material match permits a narrower screen; unknowns retain all limits.
+    if category and any(rule["materials"] and applies_to(VERSION,rule,category,"普通")
+                        for rule in company_standard()["rules"]):
+        return category
+    return None
+
+
 def review_report(db,report,today):
     from supplemental_results import CATALOG
     from supplier_interpretation import detection_issues, read_saved
@@ -154,7 +169,7 @@ def review_report(db,report,today):
                 findings.append(dict(field="报告自身结论",reported=label,entered=str(value),
                                      page=source_conclusion.get("page"),reason="结论须人工确认",unconfirmed=True))
     if any(r.get("mdl_raw") for r in reading.get("readings",[])):
-        category=(one(db,"select class from material where id=?",report.get("material")) or {}).get("class")
+        category=_report_category(db,report["id"]) if kind=="TEST" else None
         for warning in detection_issues(kind,reading["readings"],category):
             reasons.append(warning)
             findings.append(dict(field="检出限",reported=warning,entered="待核实",page=None,

@@ -37,7 +37,8 @@ export function useErpRead(url,version) {
 
 function ItemDossierDownload({item,scope,supplier,project,bom}) {
   const [busy,setBusy]=useState(false),[error,setError]=useState(null),[result,setResult]=useState(null);
-  const request=useRef(null);
+  const request=useRef(null),resume=useRef(null);
+  const [progress,setProgress]=useState('');
   const byBom=Boolean(project&&bom);
   useEffect(()=>()=>request.current?.abort(),[]);
 
@@ -45,21 +46,37 @@ function ItemDossierDownload({item,scope,supplier,project,bom}) {
     if(request.current)return;
     const controller=new AbortController();
     request.current=controller;
-    setBusy(true);setError(null);
+    setBusy(true);setError(null);setProgress('');
     try {
       const params=new URLSearchParams({scope,export:'dossier',download:'files',...(byBom?{project,bom}:{item})});
       if(!byBom&&supplier)params.set('supplier',supplier);
-      const payload=await api('/api/item?'+params,undefined,controller.signal);
+      const signal=controller.signal;
+      let payload=resume.current||await api('/api/item?'+params,undefined,signal,{backgroundExport:!supplier});
+      let delay=400;
+      while(payload?.job&&!signal.aborted){
+        if(!/^[a-f0-9]{32}$/.test(payload.job))throw Error('导出任务无效，请重新导出。');
+        resume.current=payload;
+        setProgress((payload.stage||'准备资料')+(payload.count>0?' · 已处理 '+payload.count.toLocaleString()+' 条':''));
+        await new Promise(resolve=>setTimeout(resolve,delay));
+        if(signal.aborted)return;
+        payload=await api('/api/item-exports/'+payload.job,undefined,signal);
+        delay=Math.min(delay+400,2500);
+      }
+      resume.current=null;
       if(!controller.signal.aborted)setResult(payload);
     } catch (e) {
       if(controller.signal.aborted)return;
+      // Keep the job ID after a network interruption. A finished or invalid
+      // job can only be retried by starting a fresh export.
+      if(e.status&&e.status<500)resume.current=null;
       setError(e);
     } finally {
       if(!controller.signal.aborted){request.current=null;setBusy(false);}
     }
   }
   return <>
-    <Btn link disabled={busy} onClick={download}>{busy?'正在准备…':byBom?'导出该 BOM 明细及报告':supplier?'导出该供应商资料':'导出明细及报告'}</Btn>
+    <Btn link disabled={busy} onClick={download}>{busy?'正在准备…':error?(resume.current?'继续查看进度':'重试导出'):byBom?'导出该 BOM 明细及报告':supplier?'导出该供应商资料':'导出明细及报告'}</Btn>
+    {busy&&progress&&<small className="hint" role="status"> {progress}</small>}
     {result&&<EmployeeDownloads files={result.files} lease={result.lease} warnings={result.warnings} onClose={()=>setResult(null)}
       title={[byBom?bom:item,supplier,'环保资料'].filter(Boolean).join(' · ')}/>}
     <ErrorText error={error}/>

@@ -34,6 +34,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const state={report,comparison_version:0,comparison:null,version:0,history:[],comparison_history:[],
       verification_result:{status:'NOT_CHECKED',label:'尚无机构核验记录'}};
     const automatic={issuer:'SGS',status:'MANUAL',can_open:true,message:'请在官网核验',checked_at:'2026-12-17T02:00:00Z'};
+    state.automatic={status:'NO_CODE',message:'旧版提示'};
     let reads=0,scans=0,opened=0,release,actor='GPM自动审核';
     const pause=new Promise(resolve=>{release=resolve;});
     await page.route('**/*',async route=>{
@@ -98,6 +99,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await open.click();
     await scan.waitFor();
     assert.equal(opened,1);
+    await page.getByText(/最近一次扫码.*无二维码，需人工核验/).waitFor();
+    await page.getByText(/无法自动下载机构原档，其余检查继续/).waitFor();
     assert.equal(writes.length,0);
     assert.equal(await page.locator('.cert-decisions button').first().isDisabled(),true);
     await button('读取供应商报告二维码').click();
@@ -113,6 +116,8 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     assert.equal(await official.getAttribute('href'),base+'/official');
     assert.equal(await official.getAttribute('target'),'_blank');
     assert.match(await official.getAttribute('rel'),/noreferrer/);
+    assert.equal(await page.getByText(/无二维码，需人工核验/).count(),0);
+    await page.getByText(/最近一次扫码.*SGS.*需在官网核验/).waitFor();
     assert.equal(await button('确认仅加盖章').count(),0);
     await scan.click();
     await button('重新读取比对状态').waitFor();
@@ -127,6 +132,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await confirm.click();
     await page.getByText('已核实仅加盖章',{exact:true}).waitFor();
     await page.getByText('QA-seal-reviewer',{exact:true}).waitFor();
+    await page.getByText(/本次比对的盖章差异已由审核员确认/).waitFor();
     await page.getByText('26-12-18 10:07',{exact:true}).waitFor();
     assert.equal(await confirm.count(),0);
     assert.deepEqual(writes,[{sha,version:0},{sha,version:0},{sha,version:0},{sha,version:1,official_sha,confirmed:true}]);
@@ -141,8 +147,11 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await scan.waitFor();
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({state:'hidden'});
+    state.comparison.stamp_reviewer='GPM自动审核';
     await show('reviewer','archive');
     await scan.waitFor();
+    await page.getByText(/系统已自动确认本次差异仅为加盖红章/).waitFor();
+    assert.equal(await page.getByText(/由审核员确认/).count(),0);
     await button('保存核验记录').waitFor();
     await button('比对并保存结果').waitFor();
     await show('supplier','archive');

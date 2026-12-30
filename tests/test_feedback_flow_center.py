@@ -90,6 +90,36 @@ class FlowCenterTest(WorkbenchCase):
         self.act("link",new,"vendor")
         self.assertEqual(self.get(f"/api/tasks/{second}").get_json()["item_weight_g"],10)
 
+    def test_material_amounts_are_decimal_sums_in_live_and_certified_views(self):
+        task=self.setup_material()
+        self.publish()
+        self.standard()
+        for n,weight in enumerate((9.29,.42,.21,.89)):
+            self.act("link",{**self.link([{"name":str(n),"qty":1}],weight=weight,unit="g"),"task":task},"vendor")
+        def check_total(user):
+            record=self.get(f"/api/tasks/{task}",user=user).get_json()
+            self.assertEqual(record["item_weight_g"],10.81)
+            self.assertEqual([r["grams"] for r in record["links"]],[9.29,.42,.21,.89])
+        check_total("vendor")
+        check_total("review")
+        self.upload_test_weight(task)
+        self.act("task_submit",{"task_id":task},"vendor")
+        self.confirm_task_materials(task)
+        self.act("close",{"task":task},"review")
+        check_total("review")
+        check_total("vendor")
+
+    def test_weight_conversions_keep_small_amounts_and_missing_values(self):
+        from core import _link_usage, _weight_total
+        def grams(weight,unit,quantity=1):
+            return _link_usage(dict(weight=weight,unit=unit,quantity=quantity,
+                                    path=json.dumps([dict(name="螺钉",qty=3)])))[1]
+        self.assertEqual(grams(0.1,"g"),0.3)
+        self.assertEqual(grams(.001,"mg"),.000003)
+        self.assertEqual(_weight_total([grams(.004,"kg"),grams(.21,"g",2),grams(.001,"mg")]),13.260003)
+        self.assertIsNone(_weight_total([.3,None]))
+        self.assertIsNone(_weight_total([1e308,1e308]))
+
     def test_completed_use_weight_does_not_mask_an_unsubmitted_linked_material(self):
         task = self.setup_material()
         self.act("link", self.link(weight=3000, unit="mg"), "vendor")

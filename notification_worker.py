@@ -208,6 +208,7 @@ OPEN_TASK_SQL = """select t.*,n.flow_no,b.title as survey_title from task t left
                    left join task_flow_number n on n.task_id=t.id
                    left join survey_batch b on b.id=s.batch_id where t.state='OPEN' and t.account_hold=0
                    and not exists(select 1 from supplier_master m where m.code=t.supplier and m.active=0)"""
+TASK_NOTICES = ("任务下发", "任务退回", "认证催办", "调查催办")
 
 
 def notice_ref_id(ref):
@@ -246,7 +247,7 @@ def source(db, notice, today, *, tasks=None, reports=None, task_policy=None, min
     if key is None or (kind not in ("任务下发","任务退回") and dated != today.isoformat()
                                and notice["status"]!="待重试"):
         return None
-    if kind in ("任务下发", "任务退回", "认证催办", "调查催办"):
+    if kind in TASK_NOTICES:
         task = tasks.get(key) if tasks is not None else one(db, OPEN_TASK_SQL+" and t.id=?", key)
         if not task:
             return None
@@ -412,9 +413,11 @@ def delivery_groups(db, cutoff, batch):
     return groups
 
 
-def digest_message(owner, notices, *, db=None, today=None):
-    today = today or datetime.now(SHANGHAI).date()
-    count, body, html = render_digest(db, owner, notices, today, PLATFORM_NAME)
+def digest_message(owner, notices, *, db=None, today=None, snapshot=None):
+    if snapshot is not None or today is None:
+        snapshot = snapshot.astimezone(SHANGHAI) if snapshot else datetime.now(SHANGHAI)
+        today = snapshot.date()
+    count, body, html = render_digest(db, owner, notices, today, PLATFORM_NAME, snapshot=snapshot)
     if len(notices) == 1:
         message = dict(notices[0])
     else:
@@ -424,6 +427,39 @@ def digest_message(owner, notices, *, db=None, today=None):
                    "attachments":[a for n in notices for a in n.get("attachments",())]}
     message.update(body=body, html=html, subject=message.get("subject") or f"【{PLATFORM_NAME}】{message['kind']}")
     return message
+
+
+def current_task_notices(db, owner, claimed, today):
+    """Recheck tasks between queue claim and digest snapshot, without re-enqueuing."""
+    if not any(n["kind"] in TASK_NOTICES for n in claimed):
+        return claimed
+    policy = reminder_policy(db,"task")
+    current = []
+    for start in range(0,len(claimed),400):
+        batch = claimed[start:start+400]
+        task_notices = [n for n in batch if n["kind"] in TASK_NOTICES]
+        if not task_notices:
+            current.extend(batch)
+            continue
+        marks = ",".join("?" for _ in task_notices)
+        queued = {n["id"] for n in rows(db,f"select id from notice where status='投递中' and id in ({marks})",
+                                       *(n["id"] for n in task_notices))}
+        ids = {notice_ref_id(n["ref"].partition("@")[0]) for n in task_notices}
+        marks = ",".join("?" for _ in ids)
+        tasks = {r["id"]:r for r in rows(db,OPEN_TASK_SQL+f" and t.id in ({marks})",*ids)}
+        for notice in batch:
+            if notice["kind"] not in TASK_NOTICES:
+                current.append(notice)
+                continue
+            if notice["id"] not in queued:
+                continue
+            # Reuse the delivery rules for signatures, replaced returns, deadlines and holds.
+            result = source(db,notice,today,tasks=tasks,task_policy=policy)
+            if result and result[0]==owner:
+                current.append({**notice,"body":result[1]})
+            else:
+                db.execute("update notice set status='已失效' where id=? and status='投递中'",(notice["id"],))
+    return current
 
 
 def restore_unsent(db, claimed, delivery_id, completed):
@@ -547,8 +583,13 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
             try:
                 with db:
                     db.execute("begin immediate")
-                    message = digest_message(owner, claimed, db=db, today=clock().astimezone(SHANGHAI).date())
-                    delivery_id = begin_delivery(db, owner, claimed, message, stamp(clock()))
+                    snapshot = clock().astimezone(SHANGHAI)
+                    current = current_task_notices(db,owner,claimed,snapshot.date())
+                    if not current:
+                        continue
+                    message = digest_message(owner,current,db=db,snapshot=snapshot)
+                    delivery_id = begin_delivery(db,owner,current,message,stamp(snapshot))
+                claimed = current
                 submitting = True
                 sender(message)
             except SendFailure as error:

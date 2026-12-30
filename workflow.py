@@ -914,6 +914,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                         record_rohs_submission(db,mid,rev,reports["TEST"])
                 db.execute("update material set state=? where id=?",("REVIEW" if action=="submit" else "PUBLISHED",mid))
                 if action=="submit":
+                    flow_review.align_certification_reviews(db,m["supplier"])
                     flow_review.capture(db,m,"submit",actor,note=d.get("correction_note"))
                 if action=="approve":
                     flow_review.check_round(db,m,d,actor)

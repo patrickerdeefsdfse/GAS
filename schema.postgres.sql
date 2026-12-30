@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS mes_pcn_sync_run(
  started_at TEXT PRIMARY KEY,finished_at TEXT,status TEXT NOT NULL,from_date TEXT NOT NULL,
  source_count INTEGER NOT NULL DEFAULT 0,record_count INTEGER NOT NULL DEFAULT 0,
  changed_count INTEGER NOT NULL DEFAULT 0,message TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS employee_administrator(
+    account_name TEXT PRIMARY KEY REFERENCES account(name) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS employee_display(account_name TEXT PRIMARY KEY REFERENCES account(name),display_name TEXT NOT NULL,
     name_source TEXT NOT NULL DEFAULT 'iam');
 CREATE TABLE IF NOT EXISTS template_trial(actor TEXT NOT NULL,customer TEXT NOT NULL,version TEXT NOT NULL,preset TEXT NOT NULL,

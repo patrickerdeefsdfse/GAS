@@ -23,13 +23,16 @@ def _now():
 
 
 def _public(job):
+    from report_authenticity import NO_CODE_LABEL, NO_CODE_NOTE
     state=job["state"]
     if state!="COMPLETE":
         return dict(status=state,label="等待自动重试" if job["outcome"] else "自动验真中",
                     note=job["message"] or "已收到原件，核验结果会随报告显示。")
     kind=json.loads(job["comparison"] or "{}").get("status")
     label={"IDENTICAL":"与机构原件完全一致","DIFFERENT":"原件存在差异，需人工核对"}.get(kind,"需人工核验")
-    return dict(status=state,label=label,note=job["message"],checked_at=job["checked_at"])
+    code=job["outcome"]
+    return dict(status=state,label=NO_CODE_LABEL if code=="NO_CODE" else label,reason_code=code,
+                note=NO_CODE_NOTE if code=="NO_CODE" else job["message"],checked_at=job["checked_at"])
 
 
 def _preview_full(db, supplier):
@@ -117,7 +120,7 @@ def badge(db,ident,sha=None):
                     on j.supplier=t.supplier and j.sha=t.sha where t.evidence_id=? and t.sha=?""",ident,sha)
         if job and job["state"]!="COMPLETE":
             return _public(job)
-    return {k:result[k] for k in ("status","label","note")}
+    return {k:result[k] for k in ("status","label","note","reason_code")}
 
 
 def _inspect(db,sha):

@@ -1,0 +1,31 @@
+.evidence-preview {
+  margin: 0 auto;
+  padding: 12px;
+  width: 100%;
+  max-width: 1120px;
+  box-sizing: border-box;
+}
+.evidence-preview header, .evidence-preview form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  background: white;
+  padding: 10px;
+}
+.evidence-preview h1 {
+  flex: 1 1 260px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.evidence-preview form {
+  position: sticky;
+  top: 0;
+  justify-content: center;
+  border-block: 1px solid #d3ded7;
+}
+.evidence-preview input {width: 80px;}
+.evidence-preview .evidence-sheet {overflow-x: auto;}
+.evidence-preview .evidence-sheet img {display: block; width: 100%; max-width: none;}
+.evidence-preview .evidence-sheet .enlarged {width: 160%;}

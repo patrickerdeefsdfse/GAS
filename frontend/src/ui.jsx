@@ -70,7 +70,7 @@ function useLanguageChange(english,clear) {
   },[english,clear]);
 }
 
-export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFiltersChange,filterColumns,headerFilters=true,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty='暂无数据',label,renderCell,rowDetail,onScopeChange}) {
+export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFiltersChange,filterColumns,columnEditors,headerFilters=true,columnLabels={},mobileColumns,compactColumns,defaultColumns,empty='暂无数据',label,renderCell,rowDetail,onScopeChange}) {
   const t=useSupplierText();
   const title=useContext(PanelContext),surface=useRef(null),body=useRef(null);
   const user=useContext(Context)?.data?.user,account=user?.name||'guest';
@@ -140,7 +140,7 @@ export function Table({rows:inputRows=[],cols,actions,columnFilters,onColumnFilt
   if(!hasRows)return <>{applied}<div className="empty" role="status">{t(Object.keys(criteria).length?'没有符合搜索条件的记录。':empty)}</div></>;
   return <>
     {applied}
-    {editing&&<ColumnDialog current={editing} header={header} filters={criteria} apply={setCriteria} close={closeFilter}/>}
+    {editing&&<ColumnDialog current={editing} editors={columnEditors} header={header} filters={criteria} apply={setCriteria} close={closeFilter}/>}
     {narrow&&filterable.length>0&&<button type="button" className="quiet mobile-column-filter"
       onClick={e=>edit({button:e.currentTarget,key:filterable[0],choices:filterable})}>{english?'Filter by column':'按列筛选'}</button>}
     {cols.length>2&&(adapt||narrow||typeof title==='string'&&title.includes('均质材料'))&&<details className="column-options" open><summary>{t('列设置')}</summary>

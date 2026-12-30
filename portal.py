@@ -48,6 +48,11 @@ def iam_admins():
                      if (name := part.strip()))
 
 
+def employee_administrator(db, name):
+    """An IAM application grant permits business work. Administration is opt-in."""
+    return name in iam_admins() or bool(one(db, "select 1 from employee_administrator where account_name=?", name))
+
+
 def text_field(data, key, limit):
     value = data.get(key)
     require(isinstance(value, str) and 0 < len(value.strip()) <= limit,
@@ -533,6 +538,8 @@ def task_material_checks(db, task, customer, assessment=None, *, report_analysis
         if result["material_blockers"] and result["verdict"]=="PASS":
             result["verdict"]="PENDING"
     if report_analysis:
+        from review_insights import material_progress
+        result["material_progress"]=material_progress(links)
         result["structure_basis"]=hashlib.sha256(js(links).encode()).hexdigest()
     return result
 
@@ -785,6 +792,7 @@ def submit_certification(db, data, user):
                   on conflict(task_id) do update set feedback=excluded.feedback,submitted_at=excluded.submitted_at""",
                (task["id"], feedback, utc_now()))
     db.execute("update task set state='REVIEW' where id=?", (task["id"],))
+    flow_review.align_certification_reviews(db,task["supplier"])
     flow_review.capture(db,task,"submit",user["name"],note=data.get("correction_note"))
     record_activity(db, task, "提交认证审核", user)
     audit(db, user["name"], "提交认证审核", {"task_id": task["id"], "submission_note": data.get("correction_note") or feedback})
@@ -842,8 +850,9 @@ def workspace(db, manage, manage_users, section=None, *, paged=False):
     from communications import announcement_months
     require(section in (None,"home","settings","notices","suppliers","surveys"), "管理栏目无效")
     result = dict(
-        can_manage=manage, can_manage_users=manage_users,
-        announcements=active_announcements(db, all_status=manage and section!="home") if section in (None,"home","notices") else [],
+        can_manage=manage_users if section in ("settings","notices") else manage,
+        can_manage_users=manage_users, can_manage_accounts=manage_users,
+        announcements=active_announcements(db, all_status=manage_users and section!="home") if section in (None,"home","notices") else [],
         announcement_retention_months=announcement_months(db) if section in (None,"settings") else None,
         reminder_policies=rows(db, "select * from reminder_policy order by kind") if section in (None,"settings") else [],
         survey_batches=rows(db, """select b.id,b.title,b.prompt,b.due,b.created_at,
@@ -855,18 +864,20 @@ def workspace(db, manage, manage_users, section=None, *, paged=False):
                   left join task t on t.id=s.task_id
                   group by b.id,b.title,b.prompt,b.due,b.created_at order by b.id desc""") if section in (None,"surveys") else [],
         users=rows(db, """select a.name,a.role,a.enabled,n.display_name,n.name_source,
+                                 exists(select 1 from employee_administrator g where g.account_name=a.name) as granted,
                                  d.display_name directory_name from account a
                           left join employee_display n on n.account_name=a.name
                           left join iam_directory_account d on d.account_no=substr(a.name,5)
                           where a.name like 'iam:%' and a.role in ('reader','reviewer') and a.supplier='' order by a.name""") if manage_users and section in (None,"settings") else [],
         supplier_accounts=rows(db, """select a.name,a.supplier,a.enabled,r.email as recovery_email from account a
                                      left join supplier_recovery_mailbox r on r.supplier=a.supplier
-                                     where a.role='supplier' and a.name=a.supplier order by a.name""") if manage and not paged and section in (None,"suppliers") else [],
+                                     where a.role='supplier' and a.name=a.supplier order by a.name""") if manage_users and not paged and section in (None,"suppliers") else [],
         supplier_confirmations=rows(db, "select supplier,confirmed_on from supplier_contact_check") if manage and not paged and section in (None,"suppliers") else [],
     )
     protected_accounts=iam_admins() if result["users"] else ()
     for user in result["users"]:
         user["can_edit"]=user["name"] not in protected_accounts
+        user["is_admin"]=bool(user.pop("granted") or not user["can_edit"])
         directory_name=(user.pop("directory_name") or "").strip()
         if directory_name and directory_name.casefold() not in (user["name"].casefold(),user["name"][4:].casefold()):
             user.update(display_name=directory_name,name_source="iam")
@@ -1047,15 +1058,27 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         require(manage_users, "需要管理员权限")
         name, role, enabled = (data.get(key) for key in ("name", "role", "enabled"))
         require(isinstance(name, str) and name.startswith("iam:") and name != actor and name not in protected_users
-                and role=="reviewer" and type(enabled) is bool, "请选择其他可管理的员工账号，员工端统一使用管理员权限")
+                and role=="reviewer" and type(enabled) is bool, "请选择其他可管理的员工账号")
+        was_admin=employee_administrator(db,name)
+        # Older clients only change enabled. A stale editor must not undo a newer grant.
+        grant=data.get("is_admin",was_admin)
+        require(type(grant) is bool, "请选择员工权限")
+        if "is_admin" in data:
+            require(data.get("expected_admin") is was_admin, "员工权限已更新，请刷新后再操作")
         changed = db.execute("""update account set role=?,enabled=?,credential_version=credential_version+1
                                where name=? and supplier='' and role in ('reviewer','reader')""", (role, int(enabled), name)).rowcount
         require(changed == 1, "员工账号尚未登记")
         if enabled:
             from iam_auth import active_employee
             require(active_employee(db,name),"该员工尚未获 IAM 应用授权或已停用")
+        if grant and not was_admin:
+            require(enabled, "请先启用员工账号再授予管理员权限")
+            db.execute("insert into employee_administrator(account_name) values(?)",(name,))
+        elif was_admin and not grant:
+            db.execute("delete from employee_administrator where account_name=?",(name,))
         db.execute("delete from auth_session where name=?",(name,))
-        audit(db, actor, "管理员工权限", {"name": name, "role": role, "enabled": enabled})
+        audit(db, actor, "管理员工权限", {"name": name, "role": role, "enabled": enabled,
+                                     "previous_admin":was_admin, "is_admin":grant})
         return {"saved": True}
     if action == "survey_review":
         task = task_for(db, int(data["task_id"]), user)

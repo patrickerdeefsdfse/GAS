@@ -83,6 +83,70 @@ def _route_audit(db, record, reviewer, previous=None, *, rotated=False):
     audit(db, "系统自动下发", "研发配置自动分派", dict(detail, reviewer=reviewer, previous_reviewer=previous))
 
 
+def align_certification_reviews(db, supplier=None):
+    """Keep one owner for a group of live tasks sharing the same pending revisions.
+
+    Run in the submission/claim transaction. A claimed round takes precedence,
+    otherwise inherit the first submitted parent, including its rotation result.
+    A shared revision is one review, never a copy per parent.
+    """
+    from collections import defaultdict
+    scope = " and t.supplier=?" if supplier else ""
+    links = rows(db, """select distinct t.id,t.item,t.kind,t.supplier,m.id as mid,m.revision
+        from task t join link l on l.item=t.item
+        join material m on m.id=l.material and m.supplier=t.supplier and m.revision=l.valid_revision
+        where t.state='REVIEW' and t.kind<>'环保调查' and m.state='REVIEW'""" + scope,
+        *((supplier,) if supplier else ()))
+    if not links:
+        return 0
+    graph,records = defaultdict(set),{}
+    for row in links:
+        material = dict(id=row["mid"],revision=row["revision"])
+        parent,child = subject(row),subject(material)
+        graph[parent].add(child)
+        graph[child].add(parent)
+        records[parent],records[child] = row,material
+    stages = {}
+    for kind in ("task","material"):
+        refs = [ref for k,ref in graph if k==kind]
+        for i in range(0,len(refs),400):
+            batch = refs[i:i+400]
+            marks = ",".join("?" for _ in batch)
+            for entry in rows(db,f"""select ref,round_token,reviewer,started_at from flow_review_stage
+                                 where subject=? and ref in ({marks})""",kind,*batch):
+                stages[kind,entry["ref"]] = entry
+    active = active_employees(db,local=_local())
+    visited = set()
+    changed = 0
+    for root in graph:
+        if root in visited:
+            continue
+        group,stack = set(),[root]
+        while stack:
+            node = stack.pop()
+            if node not in group:
+                group.add(node)
+                stack.extend(graph[node]-group)
+        visited.update(group)
+        candidates = [key for key in group if key in stages and stages[key]["reviewer"] in active
+                      and (key[0]=="task" or stages[key]["started_at"])]
+        if not candidates:
+            continue
+        source = min(candidates,key=lambda k:(not stages[k]["started_at"],k[0]!="task",
+                                              stages[k]["started_at"] or stages[k]["round_token"],k))
+        owner = stages[source]["reviewer"]
+        for key in sorted(group):
+            entry = stages.get(key)
+            if not entry or entry["started_at"] or entry["reviewer"]==owner:
+                continue
+            moved = db.execute("""update flow_review_stage set reviewer=? where subject=? and ref=?
+                                  and round_token=? and started_at is null""",(owner,*key,entry["round_token"]))
+            if moved.rowcount:
+                _route_audit(db,records[key],owner,entry["reviewer"])
+                changed += 1
+    return changed
+
+
 def _assignments(db, records, *, team=None, existing=None):
     """Prefer a single category owner. Never rotate a pending review on a repeated link edit."""
     from rd_config import eligible_owners, reviewers_for_items, rotate_reviewers
@@ -109,7 +173,7 @@ def assign_pending_reviewers(db):
     from rd_config import eligible_owners
     team = eligible_owners(db)
     if not team:
-        return 0
+        return align_certification_reviews(db)
     reserved = {(r["subject"],r["ref"]) for r in db.execute("""select subject,ref from flow_review_stage
                 where coalesce(reviewer,'')<>'' or started_at is not null""")}
     tasks = rows(db,"""select id,item,kind from task where state='REVIEW' and kind<>'环保调查' order by id""")
@@ -124,7 +188,7 @@ def assign_pending_reviewers(db):
         if result.rowcount:
             count += 1
             _route_audit(db,record,reviewer,rotated=rotated)
-    return count
+    return count + align_certification_reviews(db)
 
 
 def sync_linked_reviewers(db, materials):
@@ -147,6 +211,8 @@ def sync_linked_reviewers(db, materials):
                             (reviewer,active["ref"],active["round_token"]))
         if result.rowcount:
             _route_audit(db, material, reviewer, active["reviewer"],rotated=rotated)
+    for supplier in {m.get("supplier") for m in waiting.values() if m.get("supplier")}:
+        align_certification_reviews(db,supplier)
 
 
 def set_submitted(db, record, *, route=False):
@@ -188,6 +254,8 @@ def start_review(db, record, data, user):
         if reviewer and reviewer != user["name"]:
             detail["previous_reviewer"] = reviewer
         audit(db,user["name"],"开始审核",detail)
+        if record.get("supplier") and record.get("kind")!="环保调查":
+            align_certification_reviews(db,record["supplier"])
     return stage(db, record)
 
 

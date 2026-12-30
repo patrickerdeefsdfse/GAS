@@ -209,12 +209,14 @@ def _item_counts(db, records, scope, parents=()):
 def page(db, kind, query, *, manage=False, export=False):
     require(kind in CATALOGS, "目录类型无效")
     require(not export or (kind=="suppliers" and manage), "需要供应商账号管理权限")
-    require("activity" not in query or (kind=="suppliers" and manage),"需要供应商账号管理权限")
+    activity_fields=("activity","login","login_from","login_to")
+    require(not any(k in query for k in activity_fields) or (kind=="suppliers" and manage),"需要供应商活跃度查看权限")
     require("contact_state" not in query or (kind=="suppliers" and manage),"需要供应商账号管理权限")
     source, columns, fields, order, _ = CATALOGS[kind]
     scope = query.get("scope", "all")
     require(scope in ("all", "demo", "formal"), "数据范围无效")
     if hasattr(query, "getlist"):
+        require(all(len(query.getlist(k))<=1 for k in activity_fields),"供应商活跃度筛选参数重复")
         require(all(len(query.getlist(k)) <= 1 for k in ("links", "lookup", "linked_item","profile")), "关联查询参数重复")
     require("links" not in query or (kind == "items" and query["links"] in ("0", "1")), "物料关联参数无效")
     links = query.get("links") == "1"
@@ -393,6 +395,7 @@ def page(db, kind, query, *, manage=False, export=False):
     if kind=="suppliers" and manage:
         from supplier_activity import catalog_page
         result=catalog_page(db,where,params,order,number,limit,query.get("activity","all"),
+                            login=query.get("login",""),login_from=query.get("login_from",""),login_to=query.get("login_to",""),
                             export=export,
                             include_summary=query.get("activity_summary","1" if "activity" in query else "0")!="0")
         if export:

@@ -90,6 +90,8 @@ class SupplierAccountTest(DatabaseCase):
             app=app_for(self.database)
         with closing(connect(self.database)) as db,db:
             account(db,"iam:qa",super_secret,"reviewer")
+            db.execute("insert into employee_administrator(account_name) values(?)",("iam:qa",))
+            account(db,"iam:qa-reviewer",super_secret,"reviewer")
             db.execute("""insert into supplier_master(code,name,address,source,synced_at,active)
                           values('QA-V7','QA Vendor','','test','2026-01-01',1)""")
         admin,vendor=app.test_client(),app.test_client()
@@ -100,11 +102,18 @@ class SupplierAccountTest(DatabaseCase):
             return result.json
         code="QA-V7"
         profile={"supplier":code,"enabled":True,"recovery_email":"test@example.invalid","email_activation":True}
+        reviewer=app.test_client()
+        sign_in_fixture(reviewer,self.database,"iam:qa-reviewer")
+        send(reviewer,"/api/admin/supplier_account",profile,403)
         send(admin,"/api/admin/supplier_account",{**profile,"password":super_secret},400)
         send(admin,"/api/admin/supplier_account",profile)
         mail=[]
         with patch.dict(os.environ,{"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}),patch(
                 "supplier_access.SmtpSender",return_value=mail.append),patch("notification_worker.SmtpSender.check") as check:
+            send(reviewer,"/api/admin/mail-check",{},403)
+            send(reviewer,"/api/admin/supplier-invite",{"supplier":code},403)
+            check.assert_not_called()
+            self.assertEqual(mail,[])
             self.assertEqual(send(admin,"/api/admin/mail-check",{}),{"ok":True})
             check.assert_called_once()
             self.assertEqual(send(admin,"/api/admin/supplier-invite",{"supplier":code}),

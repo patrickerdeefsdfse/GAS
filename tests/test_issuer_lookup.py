@@ -15,6 +15,23 @@ URL="https://rohs.sgsonline.com.cn/CheckReport.aspx?key="+"a"*64
 
 
 class TransportTests(unittest.TestCase):
+    def test_only_single_bound_same_site_pdf_can_follow_the_public_report_page(self):
+        from issuer_transport import _OfficialLinks
+        key="a"*64
+        def scan(html):
+            links=_OfficialLinks(URL)
+            result=Mock(status=200,length=None)
+            result.getheader.side_effect=lambda key,default:default
+            result.read1=io.BytesIO(html.encode()).read1
+            self.assertEqual(_response(result,Mock(),time.monotonic()+3,links=links)[0],"MANUAL")
+            return None if links.invalid or len(links.paths)!=1 else links.paths.pop()
+        link=f'<a download href="/reports/{key}.pdf">下载机构原档</a>'
+        self.assertEqual(scan(link),f"/reports/{key}.pdf")
+        for html in ("验证码"+link, "<form>"+link+"</form>",link.replace(key,"other"),
+                     link.replace("/reports/","https://example.org/"),link+link.replace("/reports/","/other/"),
+                     "<!--"+link+"-->",'<iframe src="viewer.html"></iframe>'):
+            self.assertIsNone(scan(html))
+
     def test_limited_issuer_endpoints_and_pin(self):
         self.assertEqual(approved_url(URL),"SGS")
         self.assertEqual(approved_url("https://eecloud.sgs.com/QRreport.aspx?c=CN&g=01234567-abcd-abcd-abcd-0123456789ab"),"SGS")

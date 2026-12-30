@@ -2,7 +2,7 @@
 import ipaddress
 import re
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from core import one, require, rows
 from database import Postgres
@@ -24,6 +24,10 @@ ACTIVATED = ("供应商邮箱激活","供应商找回密码")
 FILTERS = {"all":"1=1","enabled":"status not in ('missing','disabled')",
            "pending_activation":"status in ('pending_activation','activated_no_login')",
            **{k:"status='"+k+"'" for k in ("active_30d","inactive_30d","zombie")}}
+# Keep the five overview counters distinct from exact labels in the column menu.
+SUMMARY_KEYS = tuple(k for k in FILTERS if k!="all")
+FILTERS.update(missing="status='missing'",disabled="status='disabled'",
+               awaiting_activation="status='pending_activation'",activated_no_login="status='activated_no_login'")
 
 
 def literals(labels):
@@ -41,8 +45,32 @@ def iso(second):
     return datetime.fromtimestamp(second,timezone.utc).isoformat(timespec="seconds") if second is not None else None
 
 
-def catalog_page(db,where,params,order,number,limit,activity,now=None,*,include_summary=True,export=False):
+def login_window(login,start,end):
+    """Filter the most recent successful login across aliases by China calendar day."""
+    require(login in ("","seen","never","range"),"最近登录筛选无效")
+    require((login=="range")==bool(start or end),"请为最近登录日期区间选择起止日期中的至少一项")
+    if login!="range":
+        return {"":"","seen":"where login is not null","never":"where login is null"}[login],()
+    clauses,params=[],[]
+    for stamp,is_end in ((start,False),(end,True)):
+        if not stamp:
+            continue
+        try:
+            day=date.fromisoformat(stamp)
+        except (ValueError,TypeError):
+            day=None
+        require(day and day.isoformat()==stamp,"最近登录日期无效")
+        # Use an exclusive next-midnight upper bound, also for a single day.
+        params.append(((day-date(1970,1,1)).days+int(is_end))*86400-8*3600)
+        clauses.append("login<?" if is_end else "login>=?")
+    require(not start or not end or start<=end,"最近登录开始日期不能晚于结束日期")
+    return "where "+" and ".join(clauses),params
+
+
+def catalog_page(db,where,params,order,number,limit,activity,now=None,*,include_summary=True,export=False,
+                 login="",login_from="",login_to=""):
     require(activity in FILTERS,"供应商活跃度筛选无效")
+    login_sql,login_params=login_window(login,login_from,login_to)
     now=int(time.time() if now is None else now)
     business=literals(BUSINESS)
     invite_owner=("case when pg_input_is_valid(detail,'jsonb') then detail::jsonb->>'supplier' end"
@@ -72,9 +100,9 @@ def catalog_page(db,where,params,order,number,limit,activity,now=None,*,include_
       states as (select f.*,case when enabled is null then 'missing' when enabled=0 then 'disabled'
         when recent is not null then case when recent<? then 'zombie' when recent<? then 'inactive_30d' else 'active_30d' end
         when activated=1 then 'activated_no_login' when invite<? then 'zombie' else 'pending_activation' end as status
-        from recency f)"""
+        from recency f {login_sql})"""
     order_cols=",".join("x."+k for k in order)
-    boundaries=(now-90*86400,now-30*86400,now-14*86400)
+    boundaries=(now-90*86400,now-30*86400,now-14*86400,*login_params)
     if export:
         # Classify the whole filtered population once, at a single instant. Do not page
         # the activity CTE repeatedly or fetch any mailbox, IP, audit detail or credential.
@@ -88,7 +116,7 @@ def catalog_page(db,where,params,order,number,limit,activity,now=None,*,include_
     pager=(limit,(number-1)*limit)
     select_rows="""select x.*,s.status as activity_status,s.login,s.invite,s.action_at,s.action
         from states s join supplier_master x on x.code=s.code"""
-    if not include_summary and activity in ("all","enabled"):
+    if not include_summary and not login_sql and activity in ("all","enabled"):
         base=" from supplier_master x "+where
         if activity=="enabled":
             base+=(" and " if where else " where ")+"""exists(select 1 from account a where a.name=x.code
@@ -119,7 +147,7 @@ def catalog_page(db,where,params,order,number,limit,activity,now=None,*,include_
         result.append(r)
     output={"rows":result,"total":total}
     if include_summary:
-        output["activity_summary"]={k:v for k,v in counts.items() if k!="all"}
+        output["activity_summary"]={k:counts[k] for k in SUMMARY_KEYS}
     return output
 
 

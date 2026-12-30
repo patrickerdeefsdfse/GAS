@@ -5,9 +5,9 @@ import {Btn,Panel,SearchTable,useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import {statusName} from './TaskCenter';
 import './bulk-targets.css';
-import MaterialWeightField from './MaterialWeightField';
+import MaterialWeightField,{WeightPreview} from './MaterialWeightField';
 
-function BulkAssociations({task,materials}) {
+function BulkAssociations({task,materials,taskLinks}) {
   const {data,refresh}=useApp(),t=useSupplierText();
   const english=useContext(SupplierLanguage)==='en';
   const w=(zh,en)=>english?en:zh;
@@ -31,10 +31,11 @@ function BulkAssociations({task,materials}) {
     choose(prev=>{const next={...prev};if(next[row.id])delete next[row.id];
       else next[row.id]={weight:'',part:''};return next;});
   }
+  const entries=Object.entries(chosen).map(([material,{part,weight}])=>({
+    material,path:[{name:part.trim(),qty:1}],weight:Number(weight),unit:'g'}));
   async function submit(){
     if(busy||sending.current||stale)return;
-    const tasks=recipients.map(r=>r.id),entries=Object.entries(chosen).map(([material,{part,weight}])=>({
-      material,path:[{name:part.trim(),qty:1}],weight:Number(weight),unit:'g'}));
+    const tasks=recipients.map(r=>r.id);
     if(mode!=='select'?!source:!entries.length||entries.some(e=>!(e.weight>0)||!e.path[0].name)){
       setMessage(t('请选择来源，或为所选材料填写子部件名称和正数重量。'));return;
     }
@@ -64,6 +65,7 @@ function BulkAssociations({task,materials}) {
         <label key={row.id}><input type="checkbox" checked={Boolean(chosen[row.id])} onChange={()=>toggle(row)}/>{row.name} · {row.model} · {row.id}</label>)}</div>
       {Object.entries(chosen).map(([id,row])=><div className="grid" key={id}><label>{id} · {t('子部件名称')}<input value={row.part} onChange={e=>update(id,'part',e.target.value)}/></label>
         <MaterialWeightField grams value={row.weight} onChange={v=>update(id,'weight',v)}/></div>)}
+      <WeightPreview taskLinks={taskLinks} entries={entries}/>
     </>}
     {targets.length>0&&<details><summary>{t('按物料描述批量生成')} · {extra.length}</summary>
       <input aria-label={t('筛选其他物料')} placeholder={t('物料编码或描述')} value={itemQuery} onChange={e=>searchItems(e.target.value)}/>
@@ -83,7 +85,7 @@ function BulkAssociations({task,materials}) {
     <Btn disabled={busy||stale} onClick={submit}>{t('确认批量关联')}</Btn><p role="status">{message}</p>
   </fieldset></details>;
 }
-export default function TaskMaterials({task,canLink}) {
+export default function TaskMaterials({task,canLink,taskLinks}) {
   const {data,open}=useApp(),t=useSupplierText();
   const supplier=data.user.role==='supplier';
   const current=data.tasks.find(row=>row.id===task.id);
@@ -95,11 +97,11 @@ export default function TaskMaterials({task,canLink}) {
   const materials=data.materials.filter(row=>row.supplier===task.supplier&&!row.link_blocked_expired&&reportLibraryStatus(row,data.today)!=='已过期').map(row=>({...row,flow_status:statusName(row)}));
   return <Panel title={terms.materialPicker}>
     <p className="hint">{t('物料编码')} {task.item} · {t('选择均质材料，再填写子部件名称和该位置的材料使用总重量。')}</p>
-    {current?.state==='OPEN'&&current.received&&<BulkAssociations key={task.id} task={task} materials={materials}/>}
+    {current?.state==='OPEN'&&current.received&&<BulkAssociations key={task.id} task={task} materials={materials} taskLinks={taskLinks}/>}
     <SearchTable rows={materials} cols={['id','name','class','model','flow_status']}
       columnLabels={{id:terms.materialCode,name:terms.materialName,class:terms.materialCategory,model:terms.materialModel,flow_status:terms.flowStatus}}
       actions={r=><>
-        <Btn onClick={()=>open('link',{material:r.id,item:task.item,task})}>关联</Btn>
+        <Btn onClick={()=>open('link',{material:r.id,item:task.item,task,taskLinks})}>关联</Btn>
         <Btn link onClick={()=>open('material',{material:r.id,readOnly:true,compactRelated:supplier})}>查看</Btn></>}
       empty="本厂均质库暂无材料，请从「创建均质材料」建档。"/>
   </Panel>;

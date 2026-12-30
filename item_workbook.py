@@ -8,10 +8,13 @@ from decimal import Decimal, InvalidOperation
 from io import BytesIO
 
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.worksheet import Worksheet
 
-from customer_layouts import write_cell
+from dossier_rows import Rows, quiet_progress
 from core import require
 from display_labels import display_label, display_model
 from material_policy import required_results
@@ -35,25 +38,38 @@ def _column_widths(sheet, widths):
         sheet.column_dimensions[get_column_letter(column)].width = width
 
 
-def _header(sheet, row, column, text):
-    cell = sheet.cell(row, column, text)
-    cell.font = _HEADER_FONT
-    cell.border = _HEADER_BORDER
-    cell.alignment = _CENTER
-    cell.fill = PatternFill("solid", fgColor="DBEEE8")
+def _cell(sheet, value):
+    cell = WriteOnlyCell(sheet)
+    if isinstance(value, str):
+        cell.value = ILLEGAL_CHARACTERS_RE.sub("", value)
+        cell.data_type = "s"  # Even a leading "=" is a literal in ERP data.
+    elif value is not None:
+        cell.value = value
+    return cell
+
+
+def _header(sheet, labels):
+    result = []
+    for text in labels:
+        if text is None:
+            result.append(None)
+            continue
+        cell = _cell(sheet, text)
+        cell.font = _HEADER_FONT
+        cell.border = _HEADER_BORDER
+        cell.alignment = _CENTER
+        cell.fill = PatternFill("solid", fgColor="DBEEE8")
+        result.append(cell)
+    sheet.append(result)
 
 
 def _main_header(sheet):
     first_test = len(_LEADING_HEADERS) + 1
     last_test = first_test + len(_TEST_COLUMNS) - 1
-    for start, labels in ((1, _LEADING_HEADERS), (last_test + 1, _TRAILING_HEADERS)):
-        for column, label in enumerate(labels, start):
-            _header(sheet, 1, column, label)
-            sheet.merge_cells(start_row=1, start_column=column, end_row=2, end_column=column)
-    _header(sheet, 1, first_test, "测试结果Test Result（PPM）")
-    sheet.merge_cells(start_row=1, start_column=first_test, end_row=1, end_column=last_test)
-    for column, analyte in enumerate(_TEST_COLUMNS, first_test):
-        _header(sheet, 2, column, analyte)
+    for column in (*range(1, first_test), *range(last_test+1, last_test+1+len(_TRAILING_HEADERS))):
+        letter = get_column_letter(column)
+        sheet.merged_cells.add(f"{letter}1:{letter}2")
+    sheet.merged_cells.add(f"{get_column_letter(first_test)}1:{get_column_letter(last_test)}1")
     _column_widths(sheet, (23, 32, 17, 24, 24, 16, 19, 11, 11, 11, 20, 11, 11, 11, 11, 11, 11, 28, 21, 38, 17, 17,
                           16, 36, 48, 28, 22, 28, 22, 12, 20, 17, 22, 26))
     sheet.row_dimensions[1].height = 23
@@ -62,16 +78,30 @@ def _main_header(sheet):
     sheet.print_title_rows = "1:2"
     sheet.sheet_properties.pageSetUpPr.fitToPage = True
     sheet.page_setup.orientation = "landscape"
-    sheet.page_setup.paperSize = sheet.PAPERSIZE_A3
+    sheet.page_setup.paperSize = Worksheet.PAPERSIZE_A3
     sheet.page_setup.fitToWidth = 1
     sheet.page_setup.fitToHeight = 0
 
+    _header(sheet, [*_LEADING_HEADERS, "测试结果Test Result（PPM）",
+                    *([None] * (len(_TEST_COLUMNS)-1)), *_TRAILING_HEADERS])
+    _header(sheet, [*([None] * len(_LEADING_HEADERS)), *_TEST_COLUMNS])
 
-def _add_row(sheet, row, values):
+
+def _add_row(sheet, row, values, *, detail=False):
+    require(row <= 1048576, f"{sheet.title}超过 Excel 工作表行数上限，请按子件分别导出。")
+    cells = []
     for column, value in enumerate(values, 1):
-        # Retain workbook data types and store user-supplied strings literally.
-        write_cell(sheet, row, column, value)
-        sheet.cell(row, column).alignment = _BODY
+        if (value is None or value == "") and column < len(values):
+            cells.append(None)
+            continue
+        cell = _cell(sheet, value)
+        cell.alignment = _BODY
+        if detail and column in (19, 27, 29):
+            cell.number_format = "yyyy-mm-dd"
+        if detail and column == 22:
+            cell.number_format = "0.00####%"
+        cells.append(cell)
+    sheet.append(cells)
 
 
 def _report_values(report, category, issues):
@@ -149,10 +179,7 @@ def _detail_rows(sheet, row, item, materials, issues, index_rows):
             ppm = component.get("ppm")
             substance = component.get("other_name") or component.get("name_zh") or component.get("name_en") or component.get("name")
             _add_row(sheet, row, [*common, substance, component.get("cas"), ppm / 1_000_000 if ppm is not None else None,
-                                  *_extra(item, material["reports"])])
-            for col in (19, 27, 29):
-                sheet.cell(row, col).number_format = "yyyy-mm-dd"
-            sheet.cell(row, 22).number_format = "0.00####%"
+                                  *_extra(item, material["reports"])], detail=True)
             row += 1
         attachments = material.get("attachment_names", {})
         index_rows.append([str(first_row) if row == first_row + 1 else f"{first_row}–{row-1}",
@@ -167,14 +194,14 @@ def _detail_rows(sheet, row, item, materials, issues, index_rows):
 def _listing(book, title, labels, widths, records, freeze="B2"):
     sheet = book.create_sheet(title)
     _column_widths(sheet, widths)
-    for col, label in enumerate(labels, 1):
-        _header(sheet, 1, col, label)
-    for i, record in enumerate(records, 2):
-        _add_row(sheet, i, record)
     sheet.freeze_panes = freeze
-    sheet.auto_filter.ref = sheet.dimensions
     sheet.row_dimensions[1].height = 26
     sheet.print_title_rows = "1:1"
+    _header(sheet, labels)
+    i = 1
+    for i, record in enumerate(records, 2):
+        _add_row(sheet, i, record)
+    sheet.auto_filter.ref = f"A1:{get_column_letter(len(labels))}{i}"
     return sheet
 
 
@@ -257,11 +284,9 @@ def _lines(value,width):
                for line in value.split("\n"))
 
 
-def _product_sheet(book,entries,title):
+def _product_sheet(book,entries,title,progress):
     sheet=book.create_sheet(title)
     _column_widths(sheet,_PRODUCT_WIDTHS)
-    for col,label in enumerate(_PRODUCT_HEADERS,1):
-        _header(sheet,1,col,label)
     sheet.row_dimensions[1].height=35
     sheet.freeze_panes="E2"
     sheet.sheet_properties.outlinePr.summaryBelow=False
@@ -270,27 +295,36 @@ def _product_sheet(book,entries,title):
     sheet.print_title_rows="1:1"
     sheet.sheet_properties.pageSetUpPr.fitToPage=True
     sheet.page_setup.orientation="landscape"
-    sheet.page_setup.paperSize=sheet.PAPERSIZE_A3
+    sheet.page_setup.paperSize=Worksheet.PAPERSIZE_A3
     sheet.page_setup.fitToWidth=2
     sheet.page_setup.fitToHeight=0
     product_fill=PatternFill("solid",fgColor="C7E5DB")
     band=PatternFill("solid",fgColor="F2F7F5")
     bold=Font(name="Microsoft YaHei",size=10,bold=True,color="124D41")
     normal=Font(name="Microsoft YaHei",size=10,color="203933")
+    _header(sheet, _PRODUCT_HEADERS)
+    row = 1
     for row,values in enumerate(_structure(entries),2):
+        if row % 256 == 0:
+            progress("写入清单", row-1)
         require(row<=1048576,"展开供货来源后超过 Excel 行数上限，请按子件分别导出")
         serial,level=values[0],values[15]
         fill=product_fill if not level else band if serial%2==0 else None
         dim=sheet.row_dimensions[row]
         dim.outlineLevel=min(level,7)
         lines=1
+        cells=[]
         for col,(value,width) in enumerate(zip(values,_PRODUCT_WIDTHS,strict=True),1):
             if value is None or value=="":
                 if fill:
-                    sheet.cell(row,col).fill=fill
+                    empty=WriteOnlyCell(sheet)
+                    empty.fill=fill
+                    cells.append(empty)
+                else:
+                    cells.append(None)
                 continue
-            write_cell(sheet,row,col,value)
-            cell=sheet.cell(row,col)
+            cell=_cell(sheet,value)
+            cells.append(cell)
             cell.font=bold if not level or col==4 else normal
             cell.alignment=_CENTER if col in (1,3,11,16,18,22,24,26) else _BODY
             if fill:
@@ -300,43 +334,74 @@ def _product_sheet(book,entries,title):
             elif isinstance(value,str):
                 lines=max(lines,_lines(value,width))
         dim.height=min(405,max(31 if not level else 24,lines*17+6))
-    sheet.auto_filter.ref=sheet.dimensions
+        sheet.append(cells)
+        # openpyxl keeps one RowDimension per line even with write_only=True.
+        del sheet.row_dimensions[row]
+    sheet.auto_filter.ref=f"A1:{get_column_letter(len(_PRODUCT_HEADERS))}{row}"
 
 
-def item_workbook(item, materials, issues, *, entries=None, summary=False):
-    """Keep structure, evidence rows and manufacturer alternatives on independent sheets."""
-    workbook = Workbook()
+def item_workbook(item, materials, issues, *, entries=None, summary=False, output=None, progress=quiet_progress):
+    """Stream each sheet. The optional replayable entries retain no per-occurrence cells."""
+    workbook = Workbook(write_only=True)
+    try:
+        _sheets(workbook, item, materials, issues, entries, summary, progress)
+        progress("生成下载文件")
+        if output is None:
+            output = BytesIO()
+            workbook.save(output)
+            return output.getvalue()
+        workbook.save(output)
+    except BaseException:
+        # A failed write-only book isn't saved, so openpyxl cannot do its usual
+        # worksheet XML cleanup. Release those private scratch files immediately.
+        from contextlib import suppress
+        for sheet in workbook.worksheets:
+            if not sheet.closed:
+                with suppress(Exception):
+                    sheet.close()
+            with suppress(Exception):
+                sheet._writer.cleanup()
+        raise
+
+
+def _sheets(workbook, item, materials, issues, entries, summary, progress):
     workbook.properties.creator = "麦格米特"
     workbook.properties.title = f"{item['code']} 物料明细"
-    workbook.remove(workbook.active)
     if entries is not None:
-        _product_sheet(workbook,entries,"BOM清单")
+        if not callable(entries):
+            original = entries
+            entries = lambda: iter(original)
+        _product_sheet(workbook,entries(),"BOM清单",progress)
     else:
-        entries = [(item, materials)]
+        def entries():
+            return iter([(item, materials)])
         if summary:
-            _product_sheet(workbook,entries,"料号清单")
+            _product_sheet(workbook,entries(),"料号清单",progress)
     sheet = workbook.create_sheet("物料明细")
     _main_header(sheet)
-    index_rows = []
+    has_makers = False
     row = 3
-    for profile, group in entries:
-        row = _detail_rows(sheet, row, profile, group, issues, index_rows)
-    if any(profile.get("makers") for profile, _ in entries):
-        _listing(workbook, "制造商明细", ("物料编码","物料名称","制造商编码","制造商名称","品牌","厂家型号","型号编码","型号状态"),
-                 (23,42,22,32,25,38,25,15),_makers(entries))
-    if len(index_rows) > 1 or any("\n" in (path or "") or ".zip / " in (path or "") for entry in index_rows for path in entry[-4:]) or any(r[8] or r[9] for r in index_rows):
-        index = workbook.create_sheet("报告索引")
-        _column_widths(index, (18, 30, 25, 24, 26, 10, 58, 58, 58, 58))
-        for col, label in enumerate(("物料明细行号", "均质材料编码", "均质材料名称", "均质材料型号",
-                                     "供应商", "版本", "RoHS 测试报告原件", "MSDS 原件", "REACH 原件", "无卤原件"), 1):
-            _header(index, 1, col, label)
-        for i, record in enumerate(index_rows, 2):
-            _add_row(index, i, record)
-        index.freeze_panes = "A2"
+    with Rows() as index_rows:
+        for pos, (profile, group) in enumerate(entries(),1):
+            if pos % 256 == 0:
+                progress("写入物料明细",row-3)
+            row = _detail_rows(sheet, row, profile, group, issues, index_rows)
+            has_makers |= bool(profile.get("makers"))
+        if has_makers:
+            _listing(workbook, "制造商明细", ("物料编码","物料名称","制造商编码","制造商名称","品牌","厂家型号","型号编码","型号状态"),
+                     (23,42,22,32,25,38,25,15),_makers(entries()))
+        if index_rows.count>1 or any(r[8] or r[9] or any("\n" in (path or "") or ".zip / " in (path or "")
+                                    for path in r[-4:]) for r in index_rows):
+            progress("写入报告索引")
+            _listing(workbook,"报告索引",("物料明细行号", "均质材料编码", "均质材料名称", "均质材料型号",
+                     "供应商", "版本", "RoHS 测试报告原件", "MSDS 原件", "REACH 原件", "无卤原件"),
+                     (18, 30, 25, 24, 26, 10, 58, 58, 58, 58),index_rows,"A2")
     profile=workbook.create_sheet("基础信息")
     _column_widths(profile,(22,75))
-    _header(profile,1,1,"项目")
-    _header(profile,1,2,"物料与供货信息")
+    profile.row_dimensions[15].height = 48 if "BOM清单" in workbook.sheetnames else 38
+    for i in range(16,20):
+        profile.row_dimensions[i].height=36
+    _header(profile, ["项目", "物料与供货信息"])
     for i,(field,label) in enumerate((
         ("code","物料编码"), ("description","物料名称"), ("supplier_code","供应商编码"), ("supplier_name","供应商名称"),
         ("english_name","英文名称"), ("category_code","物料分类编码"), ("category_name","物料分类"),
@@ -349,22 +414,16 @@ def item_workbook(item, materials, issues, *, entries=None, summary=False):
     if "BOM清单" in workbook.sheetnames:
         _add_row(profile, 15, ("数量", "以 BOM 清单为准，表示相对于直接母件的单级用量。同序号的供应商和型号共用一次数量。物料明细按成分重复列示，不可累加。"))
         _add_row(profile, 16, ("来源", "未指定供应商的行仅列候选资料，须确认实际供货来源。替代料未计入装配数量。"))
-        profile.row_dimensions[15].height = 48
     elif item.get("bom_note"):
         _add_row(profile, 15, ("BOM", item["bom_note"]))
-        profile.row_dimensions[15].height = 38
+        profile.append([])  # Line 16 is reserved for BOM-specific instructions.
     if summary or "BOM清单" in workbook.sheetnames:
         _add_row(profile,17,("规格描述","按 ERP 中文名称中第一个斜杠后的内容展示。完整品名、厂家型号和修订版另列。"))
         _add_row(profile,18,("零件重量","按该供应商的物料拆分总重换算为毫克，未乘 BOM 数量。重量资料不全时留空。"))
         _add_row(profile,19,("报告范围","按物料与供应商列示已发布的均质材料报告，同供应商多种型号共用该组资料。"))
-        for i in range(16,20):
-            profile.row_dimensions[i].height=36
     if issues:
         notes = workbook.create_sheet("资料提示")
         _column_widths(notes, (96,))
-        _header(notes, 1, 1, "待核对的导出资料")
+        _header(notes, ["待核对的导出资料"])
         for i, message in enumerate(dict.fromkeys(issues), 2):
             _add_row(notes, i, (message,))
-    output = BytesIO()
-    workbook.save(output)
-    return output.getvalue()

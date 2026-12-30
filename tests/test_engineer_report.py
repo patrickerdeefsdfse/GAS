@@ -87,6 +87,36 @@ class EngineerReadingsTest(unittest.TestCase):
         self.assertEqual(_discrepancies({},{},"A",reading,{})[0]["field"],"样品")
 
 
+class EngineerDetectionLimitsTest(WorkbenchCase):
+    def test_latest_report_uses_verified_class_and_keeps_independent_limits(self):
+        from datetime import date
+        from core import latest
+        from engineer_report import review_report
+        self.setup_material()
+        evidence=self.upload("TEST","SYNTHETIC-BOUND",dict.fromkeys(ROHS_KEYS,"ND"))
+        with closing(connect(self.database)) as db, db:
+            report=latest(db,MATERIAL,1)["TEST"]
+            def warnings(category,mdl="3",limit="1000"):
+                reading={"readings":[dict(key="Cr6+",value="ND",raw="ND",unit="ppm",page=1,
+                                          mdl_raw=mdl,limit_raw=limit)]}
+                db.execute("update material set class=? where id=?",(category,MATERIAL))
+                db.execute("""insert into supplier_report_reading(evidence_id,summary_json,supplier_note)
+                              values(?,?,'') on conflict(evidence_id) do update set summary_json=excluded.summary_json""",
+                           (evidence,json.dumps(reading)))
+                result=review_report(db,report,date.today().isoformat())
+                return [r["reason"] for r in result["differences"] if r["field"]=="检出限"]
+            for category in ("塑胶","plastic","金属","不锈钢","PCB"):
+                self.assertEqual(warnings(category),[],category)
+            for category in ("皮革","leather","","未分类"):
+                self.assertTrue(any("皮革" in r for r in warnings(category)),category)
+            self.assertFalse(warnings("皮革","2.99"))
+            self.assertTrue(any("包装" in r for r in warnings("塑胶","50")))
+            self.assertTrue(any("其他材料" in r for r in warnings("金属","500")))
+            self.assertTrue(any("报告限值" in r for r in warnings("塑胶","3","3")))
+            db.execute("update material set revision=2 where id=?",(MATERIAL,))
+            self.assertTrue(any("皮革" in r for r in warnings("金属")))
+
+
 @unittest.skipUnless(a18_policy.reference_path().is_file(),"需要受控 A18 原件")
 class EngineerReportFlowTests(WorkbenchCase):
     def begin(self, supplemental_kind=None):

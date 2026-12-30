@@ -97,6 +97,43 @@ class SupplierActivityTests(DatabaseCase):
         self.assertEqual(data["actions"][0]["label"],"填写均质材料")
         self.assertEqual(data["actions"][0]["summary"],"均质材料档案")
 
+    def test_exact_status_options_and_latest_login_per_supplier_before_paging(self):
+        for key,want in {"missing":["MISSING"],"disabled":["OFF"],"awaiting_activation":["PENDING","UNKNOWN"],
+                         "activated_no_login":["ACTIVATED"]}.items():
+            self.assertEqual([r["code"] for r in self.query(key)["rows"]],want)
+        with patch("supplier_activity.time.time",return_value=self.now):
+            rows=page(self.db,"suppliers",{"activity":"all","login":"never"},manage=True)
+            # A previously used alias counts as a login, a recent business action alone does not.
+            self.assertEqual(rows["total"],6)
+            self.assertEqual(rows["activity_summary"]["enabled"],4)
+            self.assertIn("OFF",[r["code"] for r in rows["rows"]])
+            query={"activity":"enabled","login":"seen","limit":"2"}
+            result=page(self.db,"suppliers",query,manage=True)
+            self.assertEqual((result["total"],result["activity_summary"]["enabled"]),(3,3))
+            self.assertEqual([r["code"] for r in result["rows"]],["OLD","RECENT"])
+            second=page(self.db,"suppliers",dict(query,page="2",activity_summary="0"),manage=True)
+            self.assertEqual((second["total"],[r["code"] for r in second["rows"]]),(3,["ZOMBIE"]))
+            self.assertNotIn("activity_summary",second)
+
+    def test_latest_login_day_uses_beijing_midnight_and_ignores_previous_logins(self):
+        with self.db:
+            for name,stamp in (("RECENT","2026-10-01T16:00:00+00:00"),("alias","2026-10-01T15:59:59+00:00"),
+                               ("OLD","2026-10-02T15:59:59+00:00"),("ZOMBIE","2026-10-02T16:00:00+00:00")):
+                self.db.execute("insert into supplier_login_device values(?,?,?,?,?)",
+                                (secrets.token_hex(4),name,stamp,"192.0.2.1","Synthetic"))
+        def codes(**filters):
+            data=page(self.db,"suppliers",dict(activity="all",login="range",**filters),manage=True)
+            return [r["code"] for r in data["rows"]]
+        self.assertEqual(codes(login_from="2026-10-02",login_to="2026-10-02"),["OLD","RECENT"])
+        self.assertEqual(codes(login_to="2026-10-01"),[])
+        self.assertEqual(codes(login_from="2026-10-03"),["ZOMBIE"])
+        client=self.app.test_client()
+        sign_in_fixture(client,self.database,"review")
+        for query in ("login=other","login=range","login=never&login_from=2026-10-02",
+                      "login=range&login_from=2026-10-03&login_to=2026-10-01",
+                      "login=range&login_to=2026-02-29","login=never&login=seen"):
+            self.assertEqual(client.get("/api/catalog/suppliers?"+query).status_code,400,query)
+
     def test_page_and_scoped_summary_use_each_suppliers_own_invites(self):
         with self.db:
             self.event("review","发送供应商密码设置链接",1,{"supplier":"PENDING"})
@@ -138,7 +175,8 @@ class SupplierActivityTests(DatabaseCase):
         for name in ("reader","erp","alias"):
             client=self.app.test_client()
             sign_in_fixture(client,self.database,name)
-            for url in ("/api/catalog/suppliers?activity=active_30d","/api/admin/supplier-activity?supplier=RECENT"):
+            for url in ("/api/catalog/suppliers?activity=active_30d","/api/catalog/suppliers?login=never",
+                        "/api/admin/supplier-activity?supplier=RECENT"):
                 self.assertEqual(client.get(url).status_code,403,(name,url))
         manager=self.app.test_client()
         sign_in_fixture(manager,self.database,"review")
