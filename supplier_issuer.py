@@ -1,4 +1,4 @@
-"""Queue issuer checks on supplier uploads and attach results to the same supplier's exact bytes."""
+"""Historical issuer results. Supplier uploads no longer create lookup jobs."""
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -8,7 +8,6 @@ from flask import g, jsonify, request
 
 from core import audit, js, one, require, rows
 from files import stored_file_bytes
-from material_intake import staged_pdf
 from report_authenticity import save_comparison, verification_result
 from report_comparison import compare_pdfs, ComparisonUnavailable
 
@@ -69,11 +68,8 @@ def register(app):
         if not supplier or g.user["role"]!="supplier":
             return jsonify(error="仅供应商可以核验本厂上传的原件。"),403
         if request.method=="POST":
-            upload=staged_pdf(g.db,g.user["name"],request.get_json())
-            job=_queue(g.db,supplier,upload["sha"],preview=True)
-            if job is None:
-                return jsonify(error="预览核验繁忙，请稍后重试。可继续填报，提交后仍会自动核验。"),429,{"Retry-After":"60"}
-            return jsonify(_public(job))
+            # A browser left open across the release must not requeue a report.
+            return jsonify(error="报告自动验真已停用，可直接继续填报。"),410
         sha=request.args.get("sha","")
         job=one(g.db,_JOB,supplier,sha) if re.fullmatch("[0-9a-f]{64}",sha) else None
         if not job:

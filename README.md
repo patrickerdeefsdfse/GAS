@@ -28,9 +28,7 @@
 
 报告预览沿用原件访问权限，按页在本机生成，支持跳页、放大和下载原件。超过预览上限或渲染失败时可下载 PDF 核对。MSDS 核对会在质量基准明确时将同一 CAS 的申报含量与原件区间比较。
 
-RoHS 上传后自动识别二维码，仅访问受支持的机构入口，不外发供应商 PDF。自动验真必须取得机构 PDF 原档并完成比对。遇到验证码、登录要求或仅有在线阅览页，须人工核验。无可用二维码时提示「无二维码，需人工核验」，其他检查继续。完整比对且报告编号、签发日和红章差异均满足条件时可自动确认仅加盖章，保留原始差异及单独的确认记录。其余差异由员工核对。结果绑定对应版本与文件指纹。依赖 PyMuPDF、zxing-cpp 和 Pillow。
-
-启用 `deploy/env-workbench-issuer.timer` 前，在同名 service 的本机 drop-in 中将 `ENV_ISSUER_AFTER_ID` 设为启用前的最大 evidence.id。仅处理新送审的非测试 RoHS 报告，每次最多 3 份。用 `report_issuer_worker.py --after-id 编号 --preview` 检查范围，保留首次配置的编号。
+自动审核只核对供应商提交的报告、填报信息和适用要求。无需报告二维码、检测机构网站或机构原档。历史人工核验资料保留在审核归档。升级时使用 `systemctl disable --now env-workbench-issuer.timer` 停用旧的后台验真任务，保留 `env-workbench-certification.timer` 用于正常自动审核。
 
 冲突矿产中的 IQC 候选独立于 ERP 和 BOM。启用 `ENV_MES_IQC_ENABLED=1` 后，使用已授权的 GPM MES 查询身份及相同查询标识调用 `query_iqc`，按送检日完整分页。只在 ERP 供应商编码与名称均匹配时记录厂家。通过 `env-workbench-iqc.timer` 每轮最多补 3 个完整日，回补进度保存在服务状态目录。未启用该直连方式时可使用 MCP。将只读凭据保存为 `/etc/env-workbench-secrets/iqc-mcp-key`，仅允许管理员和服务账号读取。使用服务环境执行 `mineral_iqc.py --date YYYY-MM-DD --inspect` 核实返回字段，再用 `--preview` 核对计数，确认后用 `--apply` 导入单日候选。来料检验只提供候选原厂。员工勾选后才用于调查。
 
@@ -218,7 +216,7 @@ sudo journalctl -u env-workbench-notifications.service -n 30 --no-pager
 - 同一供应商的待审物料与本轮关联的待审均质版本尽量由同一人办理。多单共用同一版均质时只审核一次。已开始的审核优先，未开始的关联审核随物料负责人分派，已开始或已结案的记录不改派。
 - 「均质材料合计重量」按位置用量、层级倍数和单位换算后用十进制汇总。供应商新增、编辑或批量关联时可预览当前物料合计。实称读数以该轮称重照片为准，偏差要求仍为不超过 5%。
 - A18 按报告所属的同版均质分类核对检出限。分类缺失、无法识别或版本不一致时保留严格复核。AI 提示列出待核对项与处理建议，最终审批以审核记录为准。
-- `env-workbench-certification.timer` 每轮先查最多 12 项待审均质，再查最多 25 项物料。验真、成分和 A18 等任一证据不足就留给人工。使用服务环境运行 `certification_auto.py` 可只读预览，加 `--apply` 由独立服务在写锁下复核，保留审核身份和归档。停用计时器可暂停自动审核。
+- `env-workbench-certification.timer` 每轮先查最多 12 项待审均质，再查最多 25 项物料。成分、报告读数或 A18 等证据不足时留给人工。使用服务环境运行 `certification_auto.py` 可只读预览，加 `--apply` 由独立服务在写锁下复核，保留审核身份和归档。停用计时器可暂停自动审核。
 - 物料流程使用 PN-加北京时间日期和每日流水号。保留原 task.id 和 ERP 回执字段。备份要包含 task_flow_number、task_flow_counter、rd_review_rotation、supplier_suggestion 及 evidence_reach_use。
 - 员工用 7443 和现有 IAM 回调。供应商专用入口需将 HTTPS 7442 转到 62 的 7442 监听，并在各代理位置覆盖 X-GPM-Entry-Port 为实际监听端口。应用只绑定回环地址。供应商入口使用独立签名和 Cookie，禁止 IAM、ERP 及非供应商账号。
 - 外网映射验收前保持兼容，旧入口与邮件继续可用。外网验收完成后将服务环境 ENV_GPM_SPLIT_PORTS 设为 1 并重新加载服务环境，通知和激活邮件切换 7442，旧入口仅留员工及既有集成接口。已发出的旧激活邮件如已过期，供应商可到 7442 自助申请新验证码。重新打开兼容模式可恢复原入口。

@@ -248,7 +248,7 @@ def other_component_lines(db, material, revision):
                       where material=? and revision=? order by line_no""",material,revision)
 
 
-def certification_basis(db, source, customer):
+def certification_basis(db, source, customer, *, legacy=False):
     item, supplier, mpn, brand = source
     links = rows(db,"""select l.*,m.name,m.class,m.model,m.maker,m.supplier,m.state,m.revision
                        from link l join material m on m.id=l.material
@@ -273,7 +273,9 @@ def certification_basis(db, source, customer):
     if standards[0] and standards[0]["version"]=="A18":
         from engineer_report import verify_fingerprint
         from a18_policy import documented_exemptions
-        basis["report_review_fingerprint"]=verify_fingerprint(db,links)
+        if not legacy:
+            basis["report_review_version"]=2
+        basis["report_review_fingerprint"]=verify_fingerprint(db,links,legacy=legacy)
         for link in links:
             approved=documented_exemptions(db,link["reports"].get("TEST",{}),link["class"],customer)
             if approved:
@@ -324,9 +326,13 @@ def current_certificates(db, source, customer_filter=None, checked=None):
         customer = snapshot["basis"]["customer"]
         if customer_filter is not None and customer != customer_filter:
             continue
-        if customer not in bases:
-            bases[customer] = certification_basis(db,source,customer)
-        basis = bases[customer]
+        # Closed A18 certificates keep the basis they were originally signed on.
+        saved = snapshot["basis"]
+        legacy = "report_review_fingerprint" in saved and "report_review_version" not in saved
+        key = customer, legacy
+        if key not in bases:
+            bases[key] = certification_basis(db,source,customer,legacy=legacy)
+        basis = bases[key]
         if basis is None or hashlib.sha256(js(basis).encode()).hexdigest()!=certificate["fingerprint"]:
             continue
         if snapshot["assessment"].get("verdict")!="PASS" or not valid_certification_reports(db,basis,checked):

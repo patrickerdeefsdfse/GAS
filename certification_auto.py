@@ -37,7 +37,7 @@ def review_one(db, task_id, *, apply=False):
     if not apply:
         return dict(status="ELIGIBLE")
     note = (f"系统自动通过。关联的 {review['material_count']} 种均质材料均已通过，"
-            f"{screen['report_count']} 份检测报告验真及原件识别核对通过，A18 判定符合，无需豁免。")
+            f"{screen['report_count']} 份检测报告与填报内容核对通过，A18 判定符合，无需豁免。")
     _finish(db, task, assessment, checks, review, ACTOR, note, automatic=True)
     return dict(status="CLOSED")
 

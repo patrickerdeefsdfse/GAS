@@ -5,7 +5,7 @@ from pathlib import Path
 
 PROMPTS = Path(__file__).with_name("prompts")
 SUPPLIER_VERSION = "V1.5"
-ENGINEER_VERSION = "V1.4"
+ENGINEER_VERSION = "V1.4-content"
 
 
 @lru_cache(maxsize=2)
@@ -54,14 +54,14 @@ def supplier_report_guidance(kind):
 
 def engineer_report_guidance(kind=None):
     section = _system_section("engineer-report-v1.4.md")
-    checks = re.findall(r"^第[一二三四五六]关｜(.+)$", section, re.MULTILINE)
-    if len(checks) != 6:
-        raise ValueError("Engineer report template must specify the six review checks")
+    checks = re.findall(r"^第[一二三四五]关｜(.+)$", section, re.MULTILINE)
+    if len(checks) != 5:
+        raise ValueError("Engineer report template must specify the five content checks")
     return "\n".join((
         f"麦格米特环保工程师审核供应商报告提示词模板 {ENGINEER_VERSION}",
         "审核项目：" + "、".join(checks),
-        _hard_rules(section, [1, 2, 6, 8, 9, 10, 13, 16, 19, 22, 30, 37, 41]),
+        _hard_rules(section, [1, 2, 6, 8, 9, 10, 13, 16, 19, 30, 37, 41]),
         _READINGS,
-        "仅使用本次请求所给事实；未提供的检测值、报告内容或机构核验结果不能推断。"
+        "仅使用本次请求所给事实；不得推断未提供的检测值或报告内容。"
         "按当前请求规定的字段给出辅助意见，保留系统判定和工程师签核。",
     ))

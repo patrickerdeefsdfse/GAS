@@ -34,15 +34,6 @@ const contents=`
       {role==='supplier'?<MaterialPacket detail={{draft_fields:{}}}/>:<Archive detail={detail}/>}
     </Context.Provider></SupplierLanguage.Provider>);
   };
-  const timers=new Map(),schedule=window.setTimeout.bind(window),cancel=window.clearTimeout.bind(window);
-  let next=-1;
-  window.setTimeout=(callback,ms,...args)=>{
-    if(ms!==15000)return schedule(callback,ms,...args);
-    const id=next--;timers.set(id,callback);return id;
-  };
-  window.clearTimeout=id=>{timers.delete(id);cancel(id);};
-  window.waiting=()=>timers.size;
-  window.tick=()=>{const [id,callback]=timers.entries().next().value;timers.delete(id);return callback();};
 `;
 const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'../../frontend/src'),contents},
   bundle:true,write:false,outfile:'test.js',define:{'process.env.NODE_ENV':'"production"'}}).outputFiles;
@@ -51,8 +42,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
   try{
     const page=await browser.newPage();
     page.setDefaultTimeout(5000);
-    const errors=[],posts=[],gets=[],staged=[],reads=[],comparisons=[];
-    let manual=false;
+    const errors=[],staged=[],reads=[],comparisons=[];
     const sha=name=>name[0].repeat(64);
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',route=>{
@@ -73,19 +63,6 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
         staged.push({name,type:req.headers()['content-type'],size:url.searchParams.get('size')});
         return route.fulfill({json:{filename:name,sha:sha(name)}});
       }
-      if(p==='/api/supplier/issuer-check'){
-        if(req.method()==='POST'){
-          posts.push(req.postDataJSON());
-          if(posts.at(-1).sha===sha('c'))return route.fulfill({status:503,json:{error:'offline'}});
-          if(manual)return route.fulfill({json:{status:'COMPLETE',reason_code:'MANUAL',label:'需人工核验',note:'机构要求登录或人工验证，请在官网继续。'}});
-          if(posts.at(-1).sha===sha('f'))return route.fulfill({json:{status:'COMPLETE',reason_code:'NO_CODE',label:'需人工核验'}});
-          return route.fulfill({json:{status:'QUEUED',label:'核验排队中'}});
-        }
-        gets.push(url.searchParams.get('sha'));
-        const complete=gets.at(-1)===sha('b')&&gets.length===2;
-        return route.fulfill({json:complete?{status:'COMPLETE',label:'核验完成',note:'已比对本次原件'}:
-          {status:'RUNNING',label:'正在核验'}});
-      }
       errors.push(p);return route.abort();
     });
     await page.goto('https://offline.invalid/');
@@ -93,73 +70,46 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.evaluate(()=>window.show('supplier'));
     const buffer=Buffer.from('%PDF-1.4\n');
     const upload=name=>page.locator('[data-entry="TEST-file"]').setInputFiles({name,mimeType:'application/pdf',buffer});
-    const tick=async()=>{
-      await page.waitForFunction(()=>window.waiting()===1);
-      await page.evaluate(()=>window.tick());
+    const readUpload=async name=>{
+      const done=page.waitForResponse('**/api/supplier/report-draft');
+      await upload(name);
+      await done;
     };
-    await page.getByText(/不向机构发送 PDF/).waitFor();
-    await upload('a.pdf');
-    await page.getByText(/核验排队中/).waitFor();
-    await upload('b.pdf');
-    await page.getByText(/核验排队中/).waitFor();
-    await tick();
-    await page.getByText(/正在核验/).waitFor();
-    await tick();
-    await page.getByText(/已比对本次原件/).waitFor();
-    assert.deepEqual(gets,[sha('b'),sha('b')]);
-    assert.equal(await page.evaluate(()=>window.waiting()),0);
-    await upload('c.pdf');
-    await page.getByText(/暂时无法核验，可继续填报/).waitFor();
+    const noCheck=async()=>assert.doesNotMatch(await page.locator('body').innerText(),
+      /二维码|真伪核验|人工核验|未核验|机构原件|扫码页|机构记录|在线预览待核验|QR check|No QR code|verify it with the issuer/i);
+    await noCheck();
+    for(const filename of ['a.pdf','b.pdf'])await readUpload(filename);
     await page.locator('[data-entry="TEST-number"]').fill('CAN-EDIT');
-    assert.equal(await page.getByText(/已比对本次原件/).count(),0);
-    await upload('d.pdf');
-    for(let i=0;i<10;i++)await tick();
-    await page.getByText(/仍在等待核验结果/).waitFor();
-    assert.equal(await page.evaluate(()=>window.waiting()),0);
-    assert.equal(gets.filter(value=>value===sha('d')).length,10);
-    await upload('e.pdf');
-    await page.getByText(/核验排队中/).waitFor();
-    await page.evaluate(()=>window.show('reviewer'));
-    await page.getByText('与机构原件完全一致').first().waitFor();
-    assert.equal(await page.evaluate(()=>window.waiting()),0);
-    assert.deepEqual(posts,['a.pdf','b.pdf','c.pdf','d.pdf','e.pdf'].map(filename=>({sha:sha(filename),filename})));
-    assert.equal(staged.length,5);
-    assert.deepEqual(reads,posts.map(staged_pdf=>({kind:'TEST',mode:'full',staged_pdf})));
+    await noCheck();
+    assert.equal(staged.length,2);
+    assert.deepEqual(reads,['a.pdf','b.pdf'].map(filename=>({kind:'TEST',mode:'full',staged_pdf:{sha:sha(filename),filename}})));
     assert.ok(staged.every(r=>r.type.startsWith('multipart/form-data; boundary=')&&r.size===String(buffer.length)));
+    await page.evaluate(()=>window.show('reviewer'));
     const row=filename=>page.locator('tr').filter({hasText:filename}).first();
-    assert.match(await row('old.pdf').innerText(),/未核验/);
-    assert.match(await row('new.pdf').innerText(),/已核对机构记录/);
-    assert.match(await row('new.pdf').innerText(),/真伪核验/);
+    await row('old.pdf').waitFor();
+    await row('new.pdf').waitFor();
+    await noCheck();
     await page.evaluate(()=>window.show('reviewer','zh',true));
     await page.getByText('A18 自动审核 · 需人工复核').waitFor();
     await page.getByText(/自动核对未完成，请对照 RoHS 原件查看读数/).waitFor();
     await page.getByText('胶粘剂须核实固化状态').waitFor();
     await page.getByText('另有 1 项待核对').click();
     await page.getByText('多样品检查').waitFor();
-    await page.getByText('无二维码，需人工核验').first().waitFor();
+    await noCheck();
     assert.deepEqual(comparisons,['/api/report-review/2'],'Hints must not cause an extra PDF review');
-    const view=page.getByRole('link',{name:'打开报告扫码页'});
-    assert.equal(await view.count(),0);
-    await page.evaluate(()=>window.show('reviewer','zh','qr'));
-    await view.waitFor();
-    assert.equal(await view.getAttribute('href'),'/api/evidence/2/authenticity/official');
-    assert.equal(await view.getAttribute('target'),'_blank');
-    assert.match(await view.getAttribute('rel'),/noreferrer/);
-    await page.evaluate(()=>window.show('reader','zh','qr'));
-    await view.waitFor({state:'detached'});
-    await page.evaluate(()=>window.show('supplier'));
-    await upload('f.pdf');
-    await page.getByText(/无二维码，需人工核验.*无法自动下载机构原档，其余检查继续/).waitFor();
+    const original=page.getByRole('link',{name:'打开 RoHS 原件'});
+    assert.equal(await original.getAttribute('href'),'/api/evidence/2?inline=1');
+    assert.equal(await original.getAttribute('target'),'_blank');
+    for(const role of ['reviewer','reader']){
+      await page.evaluate(role=>window.show(role,'zh','qr'),role);
+      await page.getByText('A18 自动审核 · 需人工复核').waitFor();
+      await noCheck();
+    }
     await page.evaluate(()=>window.show('supplier','en'));
-    await upload('f.pdf');
-    await page.getByText(/No QR code detected.*Other checks will continue/).waitFor();
-    manual=true;
-    await upload('a2.pdf');
-    const note=page.getByText(/Manual verification required.*verify it with the issuer/);
-    await note.waitFor();
-    assert.doesNotMatch(await note.innerText(),/No QR code|[\u3400-\u9fff]/u);
+    await readUpload('f.pdf');
+    await noCheck();
     assert.ok(comparisons.every(path=>path==='/api/report-review/2'));
     assert.deepEqual(errors,[]);
-    console.log('PASS: automatic supplier QR checks, polling cap, replacement, failure, employee archive');
+    console.log('PASS: supplier draft and employee archive work without QR checks or issuer requests');
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

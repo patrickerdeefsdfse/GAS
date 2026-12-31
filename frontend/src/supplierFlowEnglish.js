@@ -577,6 +577,8 @@ export function translateFlowMessage(value, t) {
     return (match[1]?t(match[1])+' ':'')+'No readable text on '+(match[2].includes('、')?'pages ':'page ')+match[2].replaceAll('、',', ')+'. Check the original.'+(match[3]?' '+t(match[3]):'');
   if ((match=/^退出登录未完成。([\s\S]+)$/.exec(value)))return t('退出登录未完成。')+' '+t(match[1]);
   if ((match=/^(SVHC-\d+) 用途备注$/.exec(value)))return match[1]+' use notes';
+  if ((match=/^系统自动通过。关联的 (\d+) 种均质材料均已通过，(\d+) 份检测报告与填报内容核对通过，A18 判定符合，无需豁免。$/.exec(value)))
+    return 'Approved automatically. All linked homogeneous materials passed ('+match[1]+'). The test reports matched the submitted data ('+match[2]+'). A18 requirements were met without exemptions.';
   if ((match=/^系统自动通过。关联的 (\d+) 种均质材料均已通过，(\d+) 份检测报告验真及原件识别核对通过，A18 判定符合，无需豁免。$/.exec(value)))
     return 'Approved automatically. All linked homogeneous materials passed ('+match[1]+'). The test reports passed authenticity and source document checks ('+match[2]+'). A18 requirements were met without exemptions.';
   if ((match=/^(SVHC-\d+) 超过 0.1%，请说明具体用途及超出原因$/.exec(value)))

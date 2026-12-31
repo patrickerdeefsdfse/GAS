@@ -31,6 +31,17 @@ class HelpCenterTests(WorkbenchCase):
             self.assertNotIn("MCP 插件平台",str(data))
             self.assertNotIn("关键词：",str(data))
 
+    def test_review_guides_cover_uploaded_reports_only(self):
+        for role,lang in (("employee","zh"),("supplier","zh"),("supplier","en")):
+            with self.subTest(role=role,lang=lang):
+                guide=manual_path(role,lang).read_text(encoding="utf-8")
+                self.assertNotRegex(guide,r"(?i)真伪核验|验真|二维码|机构原件|机构原档|QR (?:check|code)|official original")
+                self.assertIn("RoHS",guide)
+                self.assertIn("MSDS",guide)
+                if role=="employee":
+                    self.assertIn("打开 RoHS 原件",guide)
+                    self.assertIn("报告与历史版本",guide)
+
     def test_manual_and_section_are_bound_to_the_current_session(self):
         for user,role,lang in (("review","employee","en"),("vendor","supplier","zh"),("vendor","supplier","en")):
             with self.subTest(user=user,lang=lang):

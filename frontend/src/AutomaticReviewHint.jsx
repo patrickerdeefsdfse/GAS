@@ -1,7 +1,7 @@
 import React from 'react';
 
 const titles={
-  MANUAL:'需人工复核',IN_REVIEW:'员工已开始审核',VERIFYING:'等待机构验真',PENDING:'待后台复核'
+  MANUAL:'需人工复核',IN_REVIEW:'员工已开始审核',PENDING:'待后台复核'
 };
 
 function Issue({item}){
@@ -15,8 +15,7 @@ export default function AutomaticReviewHint({hint,revision,stage}){
   return <div className={issues.length?'gap-note':'hint'} aria-label="A18 自动审核条件">
     <strong>A18 自动审核 · {titles[status]||titles.PENDING}</strong>
     {issues.length>0?<Issue item={issues[0]}/>:
-      <p>{status==='VERIFYING'?'机构原件还在核验，稍后刷新查看结果。':
-          status==='IN_REVIEW'?'请对照原件完成本轮人工审核。':'请核对本版原件与填报信息，等待完整审核结果。'}</p>}
+      <p>{status==='IN_REVIEW'?'请对照原件完成本轮人工审核。':'请核对本版原件与填报信息，等待完整审核结果。'}</p>}
     {issues.length>1&&<details>
       <summary>另有 {issues.length-1} 项待核对</summary>
       {issues.slice(1).map((item,i)=><Issue item={item} key={i}/>)}

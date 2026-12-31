@@ -152,7 +152,7 @@ class MaterialAutoTests(WorkbenchCase):
         with closing(connect(self.database)) as db,db:
             self.assertIsNone(one(db,"select 1 from flow_review_archive where subject='material'"))
 
-    def test_reconfirmation_never_waives_required_composition_or_issuer_evidence(self):
+    def test_reconfirmation_still_requires_composition_but_not_issuer_lookup(self):
         payload = self.legacy_submission(verified=False)
         with closing(connect(self.database)) as db,db:
             db.execute("update composition set ppm=100 where material=?",(MATERIAL,))
@@ -162,7 +162,8 @@ class MaterialAutoTests(WorkbenchCase):
             self.assertIsNone(one(db,"select 1 from flow_review_archive where subject='material'"))
             db.execute("update composition set ppm=1000000 where material=?",(MATERIAL,))
         self.act("reconfirm_material",payload,"vendor")
-        self.assert_manual()
+        with closing(connect(self.database)) as db:
+            self.assertEqual(review_material(db,MATERIAL)["status"],"ELIGIBLE")
 
     def test_verified_pair_preview_publish_and_repeat(self):
         self.prepare()
@@ -234,62 +235,43 @@ class MaterialAutoTests(WorkbenchCase):
             self.assertTrue(result["reasons"])
             self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
 
-    def test_unverified_requires_human(self):
+    def test_material_auto_approves_without_issuer_history_or_network(self):
         self.prepare(verified=False)
-        self.assert_manual()
+        with closing(connect(self.database)) as db, db, \
+                patch("report_authenticity.verification_result",side_effect=AssertionError), \
+                patch("report_issuer._lookup",side_effect=AssertionError):
+            db.execute("begin immediate")
+            self.assertEqual(review_material(db,MATERIAL),dict(status="ELIGIBLE",reasons=[]))
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"PUBLISHED")
+            self.assertIsNone(one(db,"select 1 from evidence_pdf_comparison where evidence_id=?",self.report))
 
     def test_no_qr_finishes_other_checks_without_publishing_or_exposing_private_data(self):
         import material_auto
-        from supplier_issuer import badge
         self.prepare(verified=False,content="90% - 99%")
         with closing(connect(self.database)) as db, db:
             db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,
                           issuer,checked_at,actor,link_digest) select id,sha,1,'NO_CODE','private','',
                           '2026-12-20','fixture','' from evidence where id=?""",(self.report,))
-            check = badge(db,self.report)
-            from flow_review_archive import _capture_verification
-            archived={self.report:{}}
-            _capture_verification(db,archived,"?",[self.report])
-            self.assertEqual(archived[self.report]["verification_status"],"NO_CODE")
-            self.assertEqual((check["status"],check["reason_code"]),("UNVERIFIABLE","NO_CODE"))
-            self.assertEqual(check["label"],"无二维码，需人工核验")
-            self.assertIn("无法自动下载机构原档",check["note"])
             with patch.object(material_auto,"_limits",wraps=material_auto._limits) as limits, \
                     patch.object(material_auto,"_test",wraps=material_auto._test) as test:
                 result=review_material(db,MATERIAL)
                 limits.assert_called_once()
                 test.assert_called_once()
             self.assertEqual(result["status"],"MANUAL")
-            self.assertIn("无二维码，需人工核验",str(result))
+            self.assertNotIn("二维码",str(result))
             self.assertIn("MSDS",str(result))
             self.assertNotIn("private",str(result))
             self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"MANUAL")
             self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
 
-    def test_issuer_hold_gives_specific_safe_reason_without_changing_decision(self):
+    def test_old_issuer_states_never_suppress_or_change_content_checks(self):
         self.prepare(verified=False)
         with closing(connect(self.database)) as db,db:
-            def check(detail):
-                result=review_material(db,MATERIAL)
-                self.assertEqual(result["status"],"MANUAL")
-                self.assertIn("RoHS 尚未与机构原件核验一致",result["reasons"][0])
-                self.assertIn(detail,result["reasons"][0])
-                self.assertNotIn("private",str(result))
-            for state,outcome,detail in (("QUEUED",None,"已排队"),("RUNNING",None,"验真中"),
-                                         ("QUEUED","UNAVAILABLE","自动重试")):
-                db.execute("update supplier_issuer_job set state=?,outcome=?,message='private'",(state,outcome))
-                check(detail)
-            db.execute("update supplier_issuer_job set state='COMPLETE'")
-            for attempt,(status,detail) in enumerate((("NO_CODE","未识别到二维码"),("MANUAL","人工核对"),
-                                                      ("UNAVAILABLE","重试扫码")),1):
-                db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,
+            for attempt,status in enumerate(("NO_CODE","MANUAL","UNAVAILABLE"),1):
+                db.execute('''insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,
                           issuer,checked_at,actor,link_digest) select id,sha,?,?,'private','test','2026-12-20',
-                          'fixture','' from evidence where id=?""",(attempt,status,self.report))
-                check(detail)
-            db.execute("""insert into evidence_pdf_comparison(evidence_id,sha,version,status,official_sha,
-                       reference,details,actor,created_at) select id,sha,1,'DIFFERENT',sha,'private',
-                       '{"summary":"private"}','review','2026-12-20' from evidence where id=?""",(self.report,))
-            check("存在差异")
+                          'fixture','' from evidence where id=?''',(attempt,status,self.report))
+                self.assertEqual(review_material(db,MATERIAL),dict(status="ELIGIBLE",reasons=[]))
             self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
 
     def test_reading_holds_show_safe_actionable_fields_and_series_suffix(self):

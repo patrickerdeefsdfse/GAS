@@ -250,38 +250,6 @@ def _msds(db,m,report,composition,*,cache_only,release_preview=False,rohs_model=
 
 
 
-def _verification_hold(db,report,auth):
-    """Only display vetted status text, never issuer messages, URLs or reviewer notes."""
-    base = "RoHS 尚未与机构原件核验一致"
-    status = auth["status"]
-    if status=="NOT_CHECKED":
-        job = one(db, """select j.state,j.outcome from supplier_issuer_target t
-                      join supplier_issuer_job j on j.supplier=t.supplier and j.sha=t.sha
-                      where t.evidence_id=? and t.sha=?""", report["id"],report["sha"])
-        if job and job["state"] in ("QUEUED","RUNNING"):
-            status = "RETRY" if job["state"]=="QUEUED" and job["outcome"] else job["state"]
-    elif status=="UNVERIFIABLE" and not auth.get("manual_version") and not auth.get("comparison_version"):
-        lookup = one(db, """select status from evidence_issuer_lookup where evidence_id=? and sha=?
-                         order by attempt desc limit 1""",report["id"],report["sha"])
-        if lookup:
-            status = lookup["status"]
-    if status=="MANUAL":
-        from issuer_preview import MANUAL
-        from report_authenticity import _PREVIEW_NOTES
-        note=auth.get("note")
-        if note in MANUAL.values() or note in _PREVIEW_NOTES.values():
-            return base+"。"+note
-    detail = {
-        "QUEUED":"扫码验真已排队", "RUNNING":"扫码验真中", "RETRY":"等待自动重试",
-        "NOT_CHECKED":"尚无核验记录，请核对原件", "NO_CODE":"未识别到二维码，无法自动下载机构原档。无二维码，需人工核验",
-        "UNSUPPORTED":"暂不支持该机构自动核验，请人工核对", "MULTIPLE":"发现多个查询码，请人工确认归属",
-        "MANUAL":"需人工核对机构记录", "UNAVAILABLE":"暂未取得机构原件，请重试扫码或人工核验",
-        "UNVERIFIABLE":"未取得可核对的机构原件", "DIFFERENT":"与机构记录存在差异，请人工复核",
-        "ISSUER_MATCH":"回执一致，仍需比对机构原件", "AWAITING_COMPARISON":"已取得机构原件，待完成比对",
-    }.get(status)
-    return base+"，"+detail if detail else base
-
-
 def _reading_hold(result):
     # Show only known field names. Remarks and OCR text may be sensitive.
     if not result.get("has_reading"):
@@ -289,7 +257,7 @@ def _reading_hold(result):
     if result.get("negative_conclusion"):
         return "RoHS 报告有不符合结论，请核对原件"
     if result.get("blockers"):
-        return "RoHS 报告有效期、读数或机构核验有待处理项，请查看报告审核详情"
+        return "RoHS 报告有效期或读数有待处理项，请查看报告审核详情"
     missing=[key for key in ROHS_KEYS if key in result.get("missing_items",())]
     if missing:
         return "RoHS 缺少填报结果，请补齐 "+"、".join(missing)
@@ -313,7 +281,6 @@ def _reading_hold(result):
 
 def _test(db,m,report,result,*,cache_only,release_preview=False):
     from rohs_qualifiers import effective_rows, metal_area_negative, paired_dash
-    # This branch checks the supplier's readings independently of the issuer lookup.
     original = _sources(db,[report["id"]])[report["id"]]
     require(not original["claimed"],"涉及豁免条款，须人工核实")
     hold = _reading_hold(result)
@@ -403,14 +370,6 @@ def _screen(db,m,holds,*,cache_only,release_preview=False):
     reports,issues = checked_reports(db,mid,rev,{})
     require(not issues,"；".join(issues))
     result = review_report(db,reports["TEST"],date.today().isoformat())
-    auth = result["third_party"]
-    if auth["status"] not in ("IDENTICAL","STAMP_VERIFIED","PREVIEW_MATCH") or auth["pending"] or auth["blocking"]:
-        holds.append(_verification_hold(db,reports["TEST"],auth))
-    for kind,record in current["reports"].items():
-        if kind in ("HALOGEN","REACH"):
-            from report_authenticity import verification_result
-            if verification_result(db,record).get("reason_code")=="NO_CODE":
-                holds.append(("卤素" if kind=="HALOGEN" else kind)+" 无二维码，需人工核验，无法自动下载机构原档")
     workflow.check_optional_reports(db,mid,rev)
     composition = {row["cas"]:row for row in rows(db,"""select c.cas,c.ppm,k.name,l.name_zh,l.name_en
                    from composition c join chemical k on k.cas=c.cas left join chemical_labels l on l.cas=c.cas

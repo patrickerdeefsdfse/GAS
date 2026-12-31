@@ -7,8 +7,6 @@ import ReviewActor,{actorRow} from './ReviewActor';
 import React,{useEffect,useRef,useState} from 'react';
 import {api,associationUsage,can,decode,fmt,formatGrams,linkState,localMinute,percentFromPpm,terms} from './domain';
 import {SupplierIdentity,Actions,Btn,Chip,ErrorText,Field,Panel,SearchTable,Table,useApp} from './ui';
-import {EvidenceAuthenticity,useEvidenceCheck} from './EvidenceAuthenticity';
-import IssuerCheckResult,{issuerLabel} from './IssuerCheckResult';
 import {compareMsdsContent} from './msdsConcentration';
 import {statusName} from './TaskCenter';
 import {useSupplierText} from './SupplierLanguage';
@@ -18,7 +16,7 @@ const materialColumns={id:terms.materialCode,material:terms.materialCode,name:te
   color:"均质材料颜色",model:terms.materialModel,maker:terms.materialSupplier,supplier:terms.reportingSupplier,flow_status:terms.flowStatus};
 const usageColumns={id:terms.usageId,link_id:terms.usageId,item:'物料编码',path:terms.subpart,
   weight:terms.unitWeight,unit:terms.weightUnit,quantity:terms.materialCount,valid_revision:'关联版本'};
-const reportColumns={report_version:'版本',revision:'版本',kind:'报告类型',issuer:'检测机构',qr_result:'二维码核验',issued:'生效日期',expires:'失效日期',conclusion:'报告结论（按原件）'};
+const reportColumns={report_version:'版本',revision:'版本',kind:'报告类型',issuer:'检测机构',issued:'生效日期',expires:'失效日期',conclusion:'报告结论（按原件）'};
 
 function LinkedItemTable({links,flowQuery=false,showStatus=false,actions}) {
   const rows=(links||[]).map(link=>({...link,subpart:associationUsage(link).subpart}));
@@ -31,10 +29,7 @@ function reportNumber(report) {
   const sha=report.sha||report.source_sha;
   return report.kind==='MSDS'&&sha&&report.number==='MSDS-'+sha.slice(0,24).toUpperCase()?null:report.number;
 }
-const qrReport=kind=>['TEST','ROHS','REACH','HALOGEN'].includes(kind);
-const reportRow=report=>({...report,number:reportNumber(report),expires:report.effective_expires||report.expires,
-  qr_result:qrReport(report.kind)?issuerLabel(report.issuer_check):'—'});
-const qrCell=(column,row)=>column==='qr_result'&&qrReport(row.kind)?<IssuerCheckResult result={row.issuer_check}/>:undefined;
+const reportRow=report=>({...report,number:reportNumber(report),expires:report.effective_expires||report.expires});
 
 function CompositionDiff({rows,a,b}) {
   const t=useSupplierText();
@@ -179,7 +174,6 @@ function ReviewEvents({events,compact=false}) {
 function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
   const {open,data}=useApp();
   const t=useSupplierText();
-  const check=useEvidenceCheck();
   const recorded=detail.revisions?.find(r=>r.revision===revision);
   const snapshot=recorded?.snapshot,material=snapshot?.material;
   if(!material) return <p className="gap-note">{t('找不到第')} {revision} {t('版发布快照，请联系员工核查。')}</p>;
@@ -197,11 +191,9 @@ function HistoricalArchive({detail,revision,readOnly=false,flowQuery=false}) {
     {reports.filter(r=>['REACH','HALOGEN'].includes(r.kind)).map(r=><Panel key={r.id} title={fmt(r.kind)+' · '+r.number}><SupplementalResults kind={r.kind} values={decode(r.values_json,{})} notes={r.use_notes}/></Panel>)}
     <ReviewEvents events={events}/>
     <Panel title="本版报告原件"><Table rows={reports.map(reportRow)}
-      cols={['kind','number','issuer',...(data.user.role==='supplier'?[]:['qr_result']),'issued','expires',...(reports.some(r=>r.conclusion)?['conclusion']:[]),'filename']}
-      columnLabels={reportColumns} renderCell={qrCell}
-      actions={r=><><a href={'/api/evidence/'+r.id} download>{t(terms.originalDownload)}</a>
-        {data.user.role==='reviewer'&&<Btn link onClick={()=>check.openCheck(r)}>真伪核验</Btn>}</>} empty="该版没有保存报告原件。"/>
-      {data.user.role==='reviewer'&&check.id&&reports.some(r=>r.id===check.id)&&<EvidenceAuthenticity key={check.id} id={check.id} close={check.closeCheck}/>}</Panel>
+      cols={['kind','number','issuer','issued','expires',...(reports.some(r=>r.conclusion)?['conclusion']:[]),'filename']}
+      columnLabels={reportColumns}
+      actions={r=><a href={'/api/evidence/'+r.id} download>{t(terms.originalDownload)}</a>} empty="该版没有保存报告原件。"/></Panel>
     <Btn quiet onClick={()=>open('material',{material:material.id,readOnly})}>查看当前均质材料档案</Btn>
   </>;
 }
@@ -370,7 +362,6 @@ function RelatedMaterial({detail,revision}) {
       <AutomaticReviewHint hint={detail.automatic_review_hint} revision={revision} stage={detail.review_stage}/>}
     <RohsResults report={test} compact/>
     <Panel title="RoHS 测试报告">
-      {test&&data.user.role!=='supplier'&&<p>二维码核验　<IssuerCheckResult result={test.issuer_check}/></p>}
       <SummaryReport report={test}/></Panel>
     {supplemental.map(report=><Panel key={report.kind} title={fmt(report.kind)}><SummaryReport report={report}/><SupplementalResults kind={report.kind} values={decode(report.values_json,{})} notes={report.use_notes}/></Panel>)}
     <MaterialComposition components={detail.composition.filter(row=>row.revision===revision)}/>
@@ -390,7 +381,6 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
   const compact=m.state==='REVIEW'&&['reviewer','reader'].includes(role);
   const gaps=gapsFor(detail,data.today,role!=='supplier'&&!compact);
   const t=useSupplierText();
-  const check=useEvidenceCheck();
   const archiveRequest=useRef(null),[actionBusy,setActionBusy]=useState(false),[actionError,setActionError]=useState('');
   const [exemptionFeedback,setExemptionFeedback]=useState(null);
   const [reading,setReading]=useState(null),[comparison,setComparison]=useState(null),[reportError,setReportError]=useState(null);
@@ -507,7 +497,6 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
       <h3>{m.name||mid} {t('· 均质材料审核')}</h3>
       <AutomaticReviewHint hint={detail.automatic_review_hint} revision={m.revision} stage={stage}/>
       <p><SupplierIdentity code={m.supplier} name={m.supplier_name}/> · {m.model} · {t('第 '+m.revision+' 版')}</p>
-      {currentTest&&<p>RoHS 二维码核验　<IssuerCheckResult result={currentTest.issuer_check}/></p>}
       <p>{t('对照 MSDS 核对成分和含量，对照 RoHS 报告核对样品与十项读数。')}{!readOnly&&available&&role==='reviewer'&&t('资料一致可点「同意」，需要供应商修改可点「驳回」并写明要改的项目。')}</p>
       {gaps.length>0&&<p className="gap-note">{t('资料待补：')}{gaps.map(t).join(t('；'))}{t('。')}</p>}
       {reading?.kind==='TEST'&&<p role="status">{t('正在对照 RoHS 原件…')}</p>}
@@ -516,8 +505,7 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
       {reportError?.kind==='TEST'&&<p className="gap-note">{t('自动核对未完成，请对照 RoHS 原件查看读数。')}</p>}
       <div className="actions">{currentMsds&&<a href={'/api/evidence/'+currentMsds.id+'?inline=1'} target="_blank" rel="noreferrer">{t('打开 MSDS 原件')}</a>}
         {currentTest&&<a href={'/api/evidence/'+currentTest.id+'?inline=1'} target="_blank" rel="noreferrer">{t('打开 RoHS 原件')}</a>}
-        {role==='reviewer'&&currentTest?.id&&currentTest.issuer_check?.can_open&&
-          <a href={'/api/evidence/'+currentTest.id+'/authenticity/official'} target="_blank" rel="noreferrer noopener">打开报告扫码页</a>}</div>
+      </div>
     </section>}
     {m.state==='REVIEW'&&role==='reader'&&<p className="hint">{t('当前账号仅可查看。办理审核需要“内部审核”权限。')}</p>}
     {m.state==='REVIEW'&&role==='reviewer'&&<div className="review-decision-bar">
@@ -598,16 +586,14 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
         <Btn quiet disabled={actionBusy} onClick={()=>renew('HALOGEN')}>更新 / 补充卤素报告</Btn>
         <Btn quiet disabled={actionBusy} onClick={()=>renew('REACH')}>更新 / 补充 REACH 报告</Btn></div>}
       <Table rows={history.map(reportRow)}
-      cols={['report_version','kind','number','issuer',...(role==='supplier'?[]:['qr_result']),'issued','expires',...(detail.reports.some(r=>r.conclusion)?['conclusion']:[]),'filename']}
-      columnLabels={reportColumns} renderCell={qrCell}
+      cols={['report_version','kind','number','issuer','issued','expires',...(detail.reports.some(r=>r.conclusion)?['conclusion']:[]),'filename']}
+      columnLabels={reportColumns}
       actions={r=><><a href={'/api/evidence/'+r.id}>{t(terms.originalDownload)}</a>
-        {role==='reviewer'&&<Btn link onClick={()=>check.openCheck(r)}>真伪核验</Btn>}
         {role==='reviewer'&&['TEST','MSDS'].includes(r.kind)&&<Btn link disabled={reading!==null} onClick={()=>compare(r)}>
           {reading?.id===r.id?'读取中…':r.kind==='MSDS'?'识别 MSDS 成分':'识别并核对'}</Btn>}</>}/>
       {extras.length>0&&<details><summary>{t('补充件')}</summary>
         <Table rows={extras} cols={['kind','filename']} columnLabels={reportColumns}
           actions={r=><a href={'/api/material-attachment?'+new URLSearchParams({material:mid,sha:r.sha})}>{t('下载此版')}</a>}/></details>}
-      {role==='reviewer'&&check.id&&detail.reports.some(r=>r.id===check.id)&&<EvidenceAuthenticity key={check.id} id={check.id} close={check.closeCheck}/>}
       {(reading?.kind==='MSDS'||comparison?.kind==='MSDS'||reportError?.kind==='MSDS')&&<section className="report-review-result" ref={msdsResult} tabIndex={-1}>
         {reading?.kind==='MSDS'&&<p className="hint" role="status">{t('正在读取 MSDS 成分资料…')}</p>}
         <ErrorText error={reportError?.kind==='MSDS'?reportError.message:null}/>

@@ -67,15 +67,13 @@ class ReviewInsightsTests(DatabaseCase):
                 issue=read(category)["issues"][0]
                 self.assertIn(category,issue["reason"])
                 self.assertIn(step,issue["next_step"])
-            test["issuer_check"]=dict(status="QUEUED")
-            self.assertEqual(read()["status"],"VERIFYING")
-            test["issuer_check"]=dict(status="UNVERIFIABLE",reason_code="NO_CODE")
-            self.assertIn("无二维码",read()["issues"][0]["reason"])
+            for status in ("QUEUED","UNVERIFIABLE","DIFFERENT"):
+                test["issuer_check"]=dict(status=status,reason_code="NO_CODE")
+                self.assertEqual(read(),dict(revision=1,status="PENDING",issues=[]))
             reports.append(dict(test,kind="REACH"))
-            self.assertIn("RoHS、REACH 无二维码",read()["issues"][0]["reason"])
+            self.assertIn("专项要求",read()["issues"][0]["reason"])
+            self.assertNotIn("二维码",str(read()))
             reports.pop()
-            test["issuer_check"]=dict(status="DIFFERENT",reason_code="NO_CODE")
-            self.assertIn("差异",read()["issues"][0]["reason"])
             test["supplier_reading"]["available_samples"]=["A","B"]
             self.assertIn("多个样品",read()["issues"][-1]["reason"])
             stage["started_at"]="now"

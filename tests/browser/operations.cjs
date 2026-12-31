@@ -63,7 +63,7 @@ const item={found:true,code,description:'示例零件',sources:2,incomplete:1,mi
       const {section,q}=args;
       if(section==='health')return send(health);
       if(section==='reviews')return send(reviews);
-      if(section==='review-check')return send({status:'MANUAL',reasons:['尚无机构原件比对记录']});
+      if(section==='review-check')return send({status:'MANUAL',reasons:['RoHS 报告读数有待核对']});
       if(section==='item')return send(args.code===code?item:{found:false,code:args.code});
       const page=Number(args.page);
       const list=(rows,totals)=>{
@@ -104,7 +104,7 @@ const item={found:true,code,description:'示例零件',sources:2,incomplete:1,mi
     await page.locator('.ops-bars').getByText('缺少原件').waitFor();
     await cell('PN-AUTO-01');
     await button('查看自动审核条件').click();
-    await page.getByText('尚无机构原件比对记录',{exact:true}).waitFor();
+    await page.getByText('RoHS 报告读数有待核对',{exact:true}).waitFor();
     await button('办理待审任务').click();
     assert.equal(await page.title(),'待办任务');
     await button('供应商履约').click();

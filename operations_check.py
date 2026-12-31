@@ -15,7 +15,7 @@ STATUS = Path("/var/lib/env-workbench-operations/checks.json")
 # Permit the configured schedule and its retry window. Keep failed results visible.
 SERVICES = {
     "backup": ("数据备份",36), "certification": ("自动审核",0.25),
-    "issuer": ("报告验真",0.5), "notifications": ("通知投递",1),
+    "notifications": ("通知投递",1),
     "iqc": ("MES 来料",2), "mes-pcn": ("MES 变更",36),
     "erp-retry": ("ERP 重试",3), "iam-directory": ("IAM 同步",3),
 }

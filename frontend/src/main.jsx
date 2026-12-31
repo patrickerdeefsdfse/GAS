@@ -4,7 +4,6 @@ import './contacts.css';
 import './supplier-file-picker.css';
 import './supplier-draft.css';
 import './material-form.css';
-import './report-comparison.css';
 import './a17-review.css';
 import './mcp-platform.css';
 import './admin-portal.css';

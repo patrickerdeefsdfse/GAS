@@ -315,7 +315,8 @@ def register(app,employee):
                 # Only signed and freshly rechecked spreadsheet entries get
                 # this path. The task must not rewrite the ERP/MES catalogue
                 # or inherit the certification of the different model.
-                tid=task_new(g.db,item["item"],item["supplier"],"首次认证",item["reason"],item)
+                tid=task_new(g.db,item["item"],item["supplier"],"首次认证",item["reason"],
+                             dict(mpn=item["mpn"],brand=item["brand"]))
                 g.db.execute("update task set issue_source='manual' where id=?", (tid,))
                 audit(g.db,actor,"按原表型号补发认证",dict(task_id=tid,line=item["line"],
                       item=item["item"],supplier=item["supplier"],entered=item["entered"],

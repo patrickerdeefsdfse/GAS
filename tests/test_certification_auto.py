@@ -43,7 +43,7 @@ class AutomaticCertificationTests(WorkbenchCase):
         self.assertEqual(self.snapshot(db), before)
 
     def test_read_only_preview_then_automatic_closure_of_assigned_but_unstarted_task(self):
-        self.prepare()
+        self.prepare(verified=False)
         with closing(connect(self.database)) as db, db:
             db.execute("update flow_review_stage set reviewer='review' where subject='task' and ref=?",
                        (str(self.task),))
@@ -70,6 +70,8 @@ class AutomaticCertificationTests(WorkbenchCase):
             self.assertIsNotNone(after["certification"])
             resolution = json.loads(after["certification"]["snapshot"])["assessment"]["employee_decision"]
             self.assertTrue(resolution["automatic"])
+            self.assertNotIn("验真",str(resolution))
+            self.assertNotIn("unverified_count",resolution["screen"])
             self.assertFalse(resolution["override"])
             self.assertEqual(resolution["actor"], "GPM自动审核")
             from portal import task_flow_events
@@ -88,15 +90,13 @@ class AutomaticCertificationTests(WorkbenchCase):
         with closing(connect(self.database)) as db:
             self.assertEqual(self.snapshot(db), after)
 
-    def test_missing_verification_or_changed_report_reading_needs_a_person(self):
+    def test_no_issuer_check_needed_but_changed_report_reading_needs_a_person(self):
         summary = self.prepare(verified=False)
         check=self.get('/api/operations',dict(section='review-check',subject='task',ref=str(self.task))).json
-        self.assertEqual(check['status'],'MANUAL')
-        self.assertTrue(check['reasons'])
+        self.assertEqual(check['status'],'ELIGIBLE')
+        self.assertFalse(check['reasons'])
         with closing(connect(self.database)) as db, db:
             db.execute("begin immediate")
-            self.assert_preserved(db, "MANUAL")
-            self.bind_issuer(db)
             self.assertEqual(review_one(db, self.task)["status"], "ELIGIBLE")
             db.execute("update relation set active=0")
             self.assert_preserved(db, "MANUAL")

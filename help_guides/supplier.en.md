@@ -170,11 +170,6 @@ Keywords: RoHS, ten results, PDF, report number, sample, laboratory, date, ND, N
 3. Select the sample you are declaring. Open the source pages and verify the report number, effective date, laboratory and results.
 4. For halogen and REACH, check the original conclusion. Search the list by substance or CAS number.
 
-### Check the RoHS report QR code
-
-- After you upload or replace the primary RoHS PDF, look for **QR check**. GPM contacts supported issuers automatically without sending them your PDF. You can keep filling in the form while you wait.
-- GPM verifies the report automatically only when it matches the official original obtained from the issuer. If the issuer requires a login or CAPTCHA, or GPM cannot get the original, a reviewer checks the report. You still need to submit the material for review.
-
 ### Check the results
 
 - The ten RoHS readings, halogen and SVHC fields start blank. Fill gaps from the original. Leave individual values blank if a supplemental report gives only an overall conclusion.

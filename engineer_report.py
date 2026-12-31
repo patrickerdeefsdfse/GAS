@@ -6,7 +6,6 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 
 from core import js, one
-from report_authenticity import verification_result
 from reports import ROHS_KEYS, rohs_not_detected, test_key
 from supplier_interpretation import report_conclusion_status
 
@@ -158,10 +157,7 @@ def review_report(db,report,today):
     required=ROHS_KEYS if kind=="TEST" else [row["key"] for row in CATALOG[kind]]
     missing=[key for key in required if (values or {}).get(key) in (None,"")]
     findings=_discrepancies(report,metadata,selected.get("sample"),reading,values or {},category)
-    verified=verification_result(db,report)
     blockers=["已保存的报告读数无法读取，请核对后重新提交"] if values is None else []
-    if verified["blocking"]:
-        blockers.append(verified["label"])
     if not report.get("issued") or not report.get("expires"):
         blockers.append("签发日或有效期缺失")
     elif report["issued"]>today or report["expires"]<today:
@@ -215,24 +211,27 @@ def review_report(db,report,today):
         notes=read_use_notes(db,report["id"])
     return dict(id=report["id"],kind=kind,number=report.get("number"),sample=selected.get("sample") or reading.get("sample"),
                 conclusion=metadata.get("conclusion"),interpretation_note=reading.get("remark_text") or "",
-                supplier_note=reading.get("supplier_note") or "",remarks=reasons,third_party=verified,differences=findings,
+                supplier_note=reading.get("supplier_note") or "",remarks=reasons,differences=findings,
                 missing_items=missing,coverage_total=len(required),preliminary=reading.get("preliminary"),
                 standard_alerts=spec.get("hits") or [],has_reading=has_reading,blockers=blockers,needs_note=actionable,
                 **({"negative_conclusion":negative} if negative else {}),
                 **({"use_notes":notes,"values":{k:(values or {}).get(k) for k in notes}} if notes else {}),
-                suggestion="补交有效报告" if blockers and verified["status"]!="AWAITING_COMPARISON" else
-                           "完成机构原件比对" if blockers else "人工核对" if actionable or missing or not has_reading else "核对后可接收")
+                suggestion="补交有效报告" if blockers else "人工核对" if actionable or missing or not has_reading else "核对后可接收")
 
 
-def verify_fingerprint(db,links):
-    """Bind the approval and future reuse to declarations and third-party records reviewed by employees."""
+def verify_fingerprint(db,links,*,legacy=False):
+    """Bind approval to the submitted report, interpretation and declarations."""
     from supplier_interpretation import read_saved
     stamp=[]
     reports={r["id"]:r for link in links for k,r in link["reports"].items() if k in TITLES}
     for eid,r in sorted(reports.items()):
         metadata=one(db,"select issuer,conclusion from report_metadata where evidence_id=?",eid)
         sample=one(db,"select sample from evidence_sample where evidence_id=?",eid)
-        stamp.append([eid,metadata,sample,read_saved(db,eid),verification_result(db,r)])
+        stamp.append([eid,metadata,sample,read_saved(db,eid)])
+        if legacy:
+            # Only replay the original basis of a previously closed certificate.
+            from report_authenticity import verification_result
+            stamp[-1].append(verification_result(db,r))
         if r["kind"]=="REACH":
             from supplemental_results import read_use_notes
             if notes:=read_use_notes(db,eid):
@@ -264,14 +263,12 @@ def model_review_guide(report):
         options["coverage"]="核对未填项目（"+"、".join(report["missing_items"][:10])+"）是否在报告检测范围内，缺少依据时请供应商补件。"
     if report["standard_alerts"]:
         options["standard"]="依规范 4.1 核实成分对应的管控范围、限值、计量单位及适用豁免；记录实际适用条款。"
-    if report["third_party"]["status"]=="NOT_CHECKED":
-        options["issuer"]="可按报告核验入口向出具机构核查。未能取得机构件时，登记原因后继续其他核对。"
-    facts={"报告类型":TITLES[report["kind"]],"核验状态":report["third_party"]["status"],
+    facts={"报告类型":TITLES[report["kind"]],
            "申报差异数":len(differences),"未读清项目数":len(unconfirmed),"未填项目数":len(report["missing_items"]),
            "规范提示数":len(report["standard_alerts"]),"可选操作":list(options)}
     prompt=(engineer_report_guidance(report["kind"])+"\n\n"
             "本次仅为员工排列已核实事实对应的跟进动作。可选操作由系统生成，仅使用本次提供的事实。"
-            "已证实差异优先处理；未取得机构件不构成退回理由。模型不批准、不退回、不解释为造假。"
+            "已证实差异优先处理。模型不批准、不退回、不解释为造假。"
             "本次接口只返回 JSON 对象 {\"checks\":[\"键\"]}，从可选操作中按重要程度选 1 到 4 个不同的键。\n"
             +js(facts))
     def validated(data):

@@ -30,7 +30,6 @@ const source=String.raw`
       const url=new URL(route.request().url());
       if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(url.pathname==='/api/material-policy')return route.fulfill({json:{clauses:[]}});
-      if(url.pathname==='/api/supplier/issuer-check')return route.fulfill({json:{status:'COMPLETE'}});
       if(url.pathname==='/api/supplier/report-draft'){
         reads++;
         return route.fulfill({json:{records:[],source_sha:sha,fields:{}}});

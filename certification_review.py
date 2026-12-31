@@ -89,10 +89,7 @@ def _supplier_return_reason(materials):
         name=material["name"]
         for report in material.get("engineer_reports",[]):
             title=f"{name}的{TITLES[report['kind']]}报告 {report['number'] or ''}".rstrip()
-            # Issuer verification results and employee-only notes remain on the employee side.
-            if report["third_party"]["blocking"]:
-                instructions.append(f"请补充{title}的出具机构原件和版本说明")
-            elif any(s in report["blockers"] for s in ("报告已过期","尚未生效","签发日或有效期缺失")):
+            if any(s in report["blockers"] for s in ("报告已过期","尚未生效","签发日或有效期缺失")):
                 instructions.append(f"请补充当前有效的{title}并核对日期")
             fields="、".join(_unique(d["field"] for d in report["differences"] if not d.get("unconfirmed")))
             if fields:

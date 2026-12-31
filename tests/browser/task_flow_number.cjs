@@ -154,9 +154,9 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.evaluate(()=>window.englishEvidence([
       {node:'下发任务',result:'发起',note:'ERP 自动发起物料认证'},
       {node:'下发任务',result:'发起',note:'ERP 手工发起物料认证'},
-      {node:'审核通过',result:'通过',note:'系统自动通过。关联的 2 种均质材料均已通过，3 份检测报告验真及原件识别核对通过，A18 判定符合，无需豁免。'},
+      {node:'审核通过',result:'通过',note:'系统自动通过。关联的 2 种均质材料均已通过，3 份检测报告与填报内容核对通过，A18 判定符合，无需豁免。'},
     ]));
-    await page.getByText(/Approved automatically\. All linked homogeneous materials passed \(2\)/).waitFor();
+    await page.getByText(/Approved automatically\. All linked homogeneous materials passed \(2\).*reports matched the submitted data \(3\)/).waitFor();
     for(const word of ['automatically','manually'])await page.getByText('Material certification initiated '+word+' by ERP').or(
       page.getByText('Material certification initiated '+word+' in ERP')).waitFor();
     for(const message of ['退出登录未完成。请从供应商入口登录；问题编号：fake-ref1','供应商入口不提供此服务',

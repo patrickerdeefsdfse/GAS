@@ -7,7 +7,6 @@ import {Btn,ErrorText,Field,Group,useApp} from './ui';
 import {classes,testItems as rohsItems} from './RohsForm';
 import SupplementalResults,{svhcNoteIssues} from './SupplementalResults';
 import SupplierReportDraft from './SupplierReportDraft';
-import SupplierIssuerCheck from './SupplierIssuerCheck';
 import {changeMsdsSource,exactPercent,mergeMsdsComponents,restoreMsdsComponent} from './msdsComponents';
 import {AdditionalFiles,IngredientImport,currentSupplements,pdfIssue,stagePdf,useAutoDraft} from './MaterialIntake';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
@@ -833,7 +832,6 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
       </div>
       <div hidden={reportKind!=='TEST'} id={formId+'-report-TEST'}>
       <ReportInputs extra={extras("TEST")} kind="TEST" current={testReport} previous={previous('TEST',m.rohs_expiry_revision)} value={proof.TEST} change={value=>changeProof('TEST',value)}>
-        {supplierForm&&<SupplierIssuerCheck file={proof.TEST.file}/>}
         {reportAssistance&&<SupplierReportDraft kind="TEST" file={proof.TEST.file} staged={!proof.TEST.file&&proof.TEST.pending} current={testReport} savedSample={proof.TEST.sample} onCandidates={applyRohs}
           filled={Object.values(autoTests.current).filter(value=>value!=='').length} metadataFilled={metadataFilled('TEST')}
           queueModel={queueModel} canSaveWhileReading={data.user.role==='supplier'} onWorking={active=>reportWorking('TEST',active)}

@@ -36,6 +36,14 @@ class IssuerWorkerTests(DatabaseCase):
         flow_review.capture(db,mat,"submit",vendor)
         return ident,sha
 
+    def test_retired_timer_cannot_run_issuer_or_upload_checks(self):
+        with patch.object(worker,"connect") as connect, patch.object(worker,"run_check") as lookup, \
+                patch("supplier_issuer.process") as process:
+            self.assertEqual(worker.main(["--after-id","15"]),0)
+            connect.assert_not_called()
+            process.assert_not_called()
+            lookup.assert_not_called()
+
     def test_preview_then_only_three_each_run_no_replay(self):
         with self.db as db:
             ids=[self.report(f"M{i}",kind="ROHS" if i==1 else "TEST")[0] for i in range(4)]

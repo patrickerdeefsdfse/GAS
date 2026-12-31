@@ -40,7 +40,7 @@ class CertificationScreenTests(WorkbenchCase):
             reference,details,actor,created_at) select id,sha,1,'IDENTICAL',sha,'测试回执','{}','review',
             '2026-12-17' from evidence where id=?""", (self.report,))
 
-    def test_current_review_only_verified_complete_nd_and_zero_is_eligible(self):
+    def test_current_review_complete_nd_and_zero_is_eligible_without_issuer(self):
         self.submit_review()
         with closing(connect(self.database)) as db, db:
             task = one(db, "select * from task where id=?", self.task)
@@ -48,21 +48,19 @@ class CertificationScreenTests(WorkbenchCase):
             self.assertEqual(missing["status"], "MANUAL")
             self.assertIn("缺少原件识别结果", missing["reasons"])
             self.bind_readings(db)
-            unverified = screen(db, task, *review_data(db, task))
-            self.assertEqual(unverified["unverified_count"], 1)
-            self.assertEqual(unverified["reasons"], ["尚未验真，需人工核实"])
-            self.bind_issuer(db)
             data = review_data(db, task)
-            self.assertEqual(data[2]["screen"], screen(db, task, *data))
-            self.assertEqual(data[2]["screen"],
-                             dict(status="ELIGIBLE", reasons=[], unverified_count=0, report_count=1))
+            expected = dict(status="ELIGIBLE", reasons=[], report_count=1)
+            self.assertEqual(data[2]["screen"],expected)
+            self.assertEqual(screen(db, task, *data),expected)
+            self.assertNotIn("third_party",data[2]["materials"][0]["engineer_reports"][0])
+            self.bind_issuer(db)
+            self.assertEqual(review_data(db,task)[2]["screen"],expected)
             self.assertEqual(one(db, "select state from task where id=?", self.task)["state"], "REVIEW")
             for status in ("NOT_CHECKED","UNVERIFIABLE","DIFFERENT","AWAITING_COMPARISON","ISSUER_MATCH","STAMP_VERIFIED"):
                 with self.subTest(issuer=status):
                     a, c, r = deepcopy(data)
-                    r["materials"][0]["engineer_reports"][0]["third_party"]["status"] = status
-                    result = screen(db, task, a, c, r)
-                    self.assertEqual(result["status"], "ELIGIBLE" if status == "STAMP_VERIFIED" else "MANUAL")
+                    r["materials"][0]["engineer_reports"][0]["third_party"] = dict(status=status)
+                    self.assertEqual(screen(db, task, a, c, r),expected)
             for field in ("exemption", "missing", "required_scopes", "exemption_issue", "verdict"):
                 with self.subTest(finding=field):
                     a, c, r = deepcopy(data)

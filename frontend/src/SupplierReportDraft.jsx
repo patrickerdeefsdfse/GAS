@@ -284,8 +284,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     const ctrl=new AbortController();
     (async()=>{
       const full=wholeReport&&(file||fullRequest.current===sourceIdentity);
-      // Only supplier RoHS uploads are already staged by the QR check.
-      // Share that promise without cancelling the upload used by draft saves.
+      // Reuse the supplier's staged RoHS upload if the draft is saved during recognition.
       let shared;
       if(file&&wholeReport&&supplier){
         try{shared=await stagePdf(file);}

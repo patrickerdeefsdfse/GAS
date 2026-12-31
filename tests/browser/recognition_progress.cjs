@@ -49,7 +49,6 @@ const files=buildSync({stdin:{contents,loader:'jsx',resolveDir:path.resolve(__di
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="root"></div>'});
       if(p==='/api/material-policy')return json({clauses:[]});
       if(p==='/api/material-intake/pdf'){uploads++;return json({sha,filename:searchParams.get('filename')});}
-      if(p==='/api/supplier/issuer-check')return json({status:'COMPLETE'});
       if(p===url&&searchParams.get('filename')==='msds.pdf')
         return json({source_sha:sha,records:[],fields:{},vision:{available:true,token:'fixture',pages:[1,2,3]}});
       if(p===url){

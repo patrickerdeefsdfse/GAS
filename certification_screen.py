@@ -196,7 +196,6 @@ def screen(db, task, assessment, checks, review):
 
     ids = sorted({r["id"] for m in cards for r in m.get("engineer_reports", [])})
     sources = _sources(db, ids)
-    unverified = set()
     for card in cards:
         reports = card.get("engineer_reports") or []
         if (card.get("verdict") != "PASS" or card.get("issues") or card.get("gaps") or card.get("review_points")
@@ -205,17 +204,6 @@ def screen(db, task, assessment, checks, review):
             reasons.append("均质材料或 RoHS 报告待核实")
         for report in reports:
             eid, kind = report["id"], report["kind"]
-            auth = report.get("third_party") or {}
-            if auth.get("status") not in ("IDENTICAL", "STAMP_VERIFIED", "PREVIEW_MATCH") or auth.get("blocking") or auth.get("pending"):
-                unverified.add(eid)
-                if auth.get("status") == "DIFFERENT":
-                    reasons.append("检测报告与机构记录存在差异")
-                elif auth.get("pending") or auth.get("status") == "AWAITING_COMPARISON":
-                    reasons.append("机构原件待比对")
-                elif auth.get("reason_code")=="NO_CODE":
-                    reasons.append("无二维码，需人工核验。无法自动下载机构原档")
-                else:
-                    reasons.append("尚未验真，需人工核实")
             if report.get("differences"):
                 reasons.append("填报内容与原件有差异或读数待确认")
             if (report.get("blockers") or report.get("missing_items") or report.get("negative_conclusion")
@@ -238,4 +226,4 @@ def screen(db, task, assessment, checks, review):
             if reason:
                 reasons.append(reason)
     return dict(status="MANUAL" if reasons else "ELIGIBLE", reasons=list(dict.fromkeys(reasons)),
-                unverified_count=len(unverified), report_count=len(ids))
+                report_count=len(ids))

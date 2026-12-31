@@ -226,7 +226,7 @@ class BatchTests(WorkbenchCase):
         self.assertEqual(result["created"],1)
         self.post(BASE+"confirm",dict(token=token,confirm=True),status=400)
         with closing(connect(self.database)) as db:
-            self.assertEqual(one(db,"select brand,mpn from task"),dict(brand="昌顺",mpn="VH-2AD 黄"))
+            self.assertEqual(one(db,"select brand,mpn,line from task"),dict(brand="昌顺",mpn="VH-2AD 黄",line=None))
             self.assertEqual(one(db,"select mpn from relation")["mpn"],RELATION["mpn"])
 
     def test_multiple_suppliers_are_independent_skip_only_agent_self_brand_and_inactive_model(self):

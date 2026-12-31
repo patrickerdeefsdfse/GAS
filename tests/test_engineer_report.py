@@ -55,17 +55,19 @@ class EngineerReadingsTest(unittest.TestCase):
         self.assertEqual((finding["reported"],finding["entered"],finding["page"]),("0.15 wt%","150 ppm",2))
 
     def test_engineer_model_guide_limits_four_steps_and_prioritizes_blocking_issue(self):
-        report=dict(kind="TEST",blockers=["机构原件有差异"],differences=[{"field":"Cd","page":3}],missing_items=["Pb"],
-                    standard_alerts=[],third_party={"status":"DIFFERENT"})
+        report=dict(kind="TEST",blockers=["报告已过期"],differences=[{"field":"Cd","page":3}],missing_items=["Pb"],
+                    standard_alerts=[])
         def proposed(key,prompt,feature,validate,**kwargs):
             self.assertIn(engineer_report_guidance("TEST"),prompt)
-            self.assertNotIn("机构原件有差异",prompt)
+            self.assertNotIn("报告已过期",prompt)
+            for term in ("真伪","验真","核验状态","二维码","机构原始报告","官网"):
+                self.assertNotIn(term,prompt)
             self.assertEqual(kwargs["max_tokens"],450)
             return validate({"checks":["sample","signatures","difference","coverage"]})
         with patch("ai_review._request_json",side_effect=proposed),patch("ai_review._bounded_file",return_value=""):
             guide=model_review_guide(report)
         self.assertEqual(len(guide["checks"]),4)
-        self.assertIn("机构原件有差异",guide["checks"][0])
+        self.assertIn("报告已过期",guide["checks"][0])
         self.assertIn("Cd（第 3 页）",guide["checks"][1])
         self.assertFalse(guide["executed_by_model"])
 
@@ -149,6 +151,9 @@ class EngineerReportFlowTests(WorkbenchCase):
     def card(self):
         return self.get(self.path).json["materials"][0]
 
+    def historical_result(self):
+        return self.get(self.issuer).json["verification_result"]
+
     def confirm(self,card,note="",status=200):
         return self.post(self.path,{"material":MATERIAL,"decision":"确认","basis":card["basis"],
                                     "note":note,"expected_round":self.token},status=status)
@@ -161,68 +166,88 @@ class EngineerReportFlowTests(WorkbenchCase):
         self.begin()
         self.post(self.issuer+"/compare",dict(sha=self.sha,version=0,reason="机构系统需要验证码"))
         card=self.card()
-        self.assertEqual(card["engineer_reports"][0]["third_party"]["status"],"UNVERIFIABLE")
-        self.assertFalse(card["engineer_reports"][0]["third_party"]["blocking"])
+        self.assertNotIn("third_party",card["engineer_reports"][0])
+        self.assertEqual(self.historical_result()["status"],"UNVERIFIABLE")
         self.confirm(card,"已逐项核对原件。")
         self.act("close",{"task":self.task})
         self.compare(pdf_fixture("different"),1)
-        self.assertEqual(self.card()["engineer_reports"][0]["third_party"]["status"],"UNVERIFIABLE")
+        self.assertEqual(self.historical_result()["status"],"DIFFERENT")
+        self.assertEqual(self.card()["engineer_reports"],card["engineer_reports"])
+        self.assertEqual(self.get("/api/erp/v1/certifications",RELATION,"erp").json["DATA"]["sources"][0]
+                         ["certification_state"],"CURRENT")
         self.get(self.path,user="vendor",status=403)
         self.post(f"/api/tasks/{self.task}/report-advice",{},user="vendor",status=403)
         self.assertNotIn("third_party",str(self.get("/api/tasks/"+str(self.task),user="vendor").json))
 
-    def test_difference_invalidates_signed_basis_and_unavailable_record_cannot_mask_it(self):
+    def test_history_is_retained_but_is_not_part_of_the_new_content_review(self):
         self.begin()
         self.confirm(self.card(),"已逐项核过合成报告。")
+        signed=self.card()
         self.compare(pdf_fixture("SYNTHETIC CHANGED VALUE"))
-        self.act("close",{"task":self.task},status=400)
         self.post(self.issuer+"/compare",dict(sha=self.sha,version=1,reason="本次未能取回原件"))
         card=self.card()
-        self.assertIsNone(card["manual"])
-        self.assertEqual(card["engineer_reports"][0]["third_party"]["status"],"DIFFERENT")
-        self.confirm(card,"请求通过",status=400)
+        self.assertEqual(self.historical_result()["status"],"DIFFERENT")
+        self.assertEqual(card["basis"],signed["basis"])
+        self.assertEqual(card["manual"],signed["manual"])
+        self.assertNotIn("third_party",card["engineer_reports"][0])
+        self.act("close",{"task":self.task})
+
+    def test_previously_closed_certificate_keeps_its_original_reuse_basis(self):
+        import core
+        self.begin()
+        basis=core.certification_basis
+        with patch.object(core,"certification_basis",side_effect=lambda db,s,c:basis(db,s,c,legacy=True)):
+            self.confirm(self.card(),"已核对。")
+            self.act("close",{"task":self.task})
+        def state():
+            return self.get("/api/erp/v1/certifications",RELATION,"erp").json["DATA"]["sources"][0]["certification_state"]
+        self.assertEqual(state(),"CURRENT")
+        with closing(connect(self.database)) as db,db:
+            db.execute("""insert into report_metadata(evidence_id,issuer,conclusion) values(?, 'Synthetic', 'changed')
+                        on conflict(evidence_id) do update set conclusion=excluded.conclusion""",(self.report_id,))
+        self.assertEqual(state(),"NEEDS_REVIEW")
 
     def test_verification_cites_the_receipt_that_determined_the_outcome(self):
         self.begin()
         self.compare(self.original)
-        self.assertEqual(self.card()["engineer_reports"][0]["third_party"]["reference"],"机构回执 TEST-001")
+        self.assertEqual(self.historical_result()["reference"],"机构回执 TEST-001")
         with patch("report_comparison.compare_pdfs",side_effect=ComparisonUnavailable("稍后重试")):
             self.post(self.issuer+"/compare",dict(version=1,sha=self.sha,reference="机构复核件 TEST-002",
                       official_pdf=base64.b64encode(pdf_fixture("reissued example")).decode()),status=503)
-        pending=self.card()["engineer_reports"][0]["third_party"]
+        pending=self.historical_result()
         self.assertEqual((pending["status"],pending["reference"]),("AWAITING_COMPARISON","机构复核件 TEST-002"))
         self.post(self.issuer,dict(sha=self.sha,version=0,source="issuer_reply",status="MISMATCH",
                   reference="机构书面更正 TEST-003",note="机构确认送审件所列样品与其登记不符"))
         card=self.card()
-        conclusion=card["engineer_reports"][0]["third_party"]
+        conclusion=self.historical_result()
         self.assertEqual((conclusion["status"],conclusion["reference"]),("DIFFERENT","机构书面更正 TEST-003"))
         self.assertIn("样品",conclusion["note"])
-        self.confirm(card,"要求通过",status=400)
+        self.assertNotIn("third_party",card["engineer_reports"][0])
 
     def test_unreadable_official_upload_does_not_leave_a_permanent_review_block(self):
         self.begin()
         broken=b"%PDF-1.7\ntruncated laboratory download"
         self.compare(broken,status=400)
-        self.assertEqual(self.card()["engineer_reports"][0]["third_party"]["status"],"NOT_CHECKED")
+        self.assertEqual(self.historical_result()["status"],"NOT_CHECKED")
         with patch("report_comparison.compare_pdfs",side_effect=ComparisonUnavailable("稍后重试")):
             self.compare(self.original,status=503)
         self.compare(broken,status=400)
-        pending=self.card()["engineer_reports"][0]["third_party"]
+        pending=self.historical_result()
         self.assertEqual(pending["status"],"AWAITING_COMPARISON")
         self.assertEqual(len(pending["pending"]),1)
         self.compare(self.original)
-        verified=self.card()["engineer_reports"][0]["third_party"]
+        verified=self.historical_result()
         self.assertEqual((verified["status"],verified["pending"]),("IDENTICAL",[]))
         self.compare(pdf_fixture("different official original"),version=1)
         self.compare(broken,version=2,status=400)
-        self.confirm(self.card(),"有差异仍需处理",status=400)
+        self.assertEqual(self.historical_result()["status"],"DIFFERENT")
 
-    def test_pending_issuer_original_requires_retry_and_source_mismatch_needs_review_note(self):
+    def test_issuer_pending_does_not_block_but_source_mismatch_needs_review_note(self):
         self.begin()
         with patch("report_comparison.compare_pdfs",side_effect=ComparisonUnavailable("稍后重试")):
             self.compare(self.original,status=503)
-        self.assertEqual(self.card()["engineer_reports"][0]["third_party"]["status"],"AWAITING_COMPARISON")
-        self.confirm(self.card(),status=400)
+        self.assertEqual(self.historical_result()["status"],"AWAITING_COMPARISON")
+        self.assertNotIn("third_party",self.card()["engineer_reports"][0])
         self.compare(self.original)
         original_reading={"version":"1.4","source_sha":self.sha,"kind":"TEST","fields":{},"readings":[
             {"key":"Pb","value":12,"raw":"12","unit":"ppm","sample":"","page":2}],
@@ -232,7 +257,7 @@ class EngineerReportFlowTests(WorkbenchCase):
                        (self.report_id,json.dumps(original_reading),"供应商说明"))
         card=self.card()
         item=card["engineer_reports"][0]
-        self.assertEqual(item["third_party"]["status"],"IDENTICAL")
+        self.assertNotIn("third_party",item)
         self.assertEqual(item["differences"][0]["page"],2)
         self.assertIn("供应商说明",item["remarks"])
         self.assertEqual(item["suggestion"],"人工核对")

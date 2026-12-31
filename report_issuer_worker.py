@@ -1,11 +1,7 @@
-"""Bounded issuer lookups for new supplier submissions. No historical backfill."""
-import argparse
-from contextlib import closing
+"""Legacy issuer diagnostics. Automatic review no longer schedules lookups."""
 from datetime import datetime, timedelta, timezone
 import json
-import os
 import re
-import sys
 
 from core import connect, js, one, rows
 from report_issuer import run_check
@@ -117,24 +113,10 @@ def run(db, after_id, *, preview=False):
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--after-id",required=True,type=int,help="max(evidence.id) at activation")
-    parser.add_argument("--preview",action="store_true",help="count candidates only")
-    args=parser.parse_args(argv)
-    if not 0<args.after_id<2**63 or not os.environ.get("ENV_DATABASE_URL"):
-        print("缺少数据库配置或启用时的报告编号上限。",file=sys.stderr)
-        return 2
-    try:
-        with closing(connect(os.environ["ENV_DATABASE_URL"])) as db:
-            from supplier_issuer import process
-            uploads = 0 if args.preview else process(db)
-            result=run(db,args.after_id,preview=args.preview)
-            result["uploads"]=uploads
-    except Exception:
-        print("未能检查机构验真队列，请核对数据库及版本。",file=sys.stderr)
-        return 2
-    print(json.dumps(result))
-    return 1 if result["errors"] else 0
+    # Old timer units may still invoke this command during a rolling upgrade.
+    # Never connect to the database or an issuer, including for queued uploads.
+    print(json.dumps(dict(enabled=False, processed=0, uploads=0)))
+    return 0
 
 
 if __name__=="__main__":

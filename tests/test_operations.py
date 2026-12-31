@@ -195,5 +195,5 @@ class ScheduledHealth(unittest.TestCase):
         self.assertEqual(data["数据备份"]["finished"],"12-21 08:00")
         self.assertEqual(data["MES 来料"]["status"],"失败")
         self.assertEqual(data["自动审核"]["status"],"超时未更新")
-        self.assertEqual(data["报告验真"]["status"],"执行中")
+        self.assertNotIn("报告验真",data)
         self.assertEqual(data["通知投递"]["status"],"待核实")

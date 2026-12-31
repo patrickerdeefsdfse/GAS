@@ -91,8 +91,6 @@ def _materials(db):
     return rows(db, """select m.id,m.supplier,m.revision,m.class,a.action,a.revision as submitted_revision,
                e.id as report,
                exists(select 1 from evidence_exemption x where x.evidence_id=e.id) as claimed,
-               exists(select 1 from evidence_pdf_comparison c
-                      where c.evidence_id=e.id and c.sha=e.sha) as compared,
                exists(select 1 from supplier_report_reading r where r.evidence_id=e.id) as has_reading
           from material m
           left join flow_review_archive a on a.id=(select h.id from flow_review_archive h
@@ -120,7 +118,7 @@ def _tasks(db):
 
 def _hint(row):
     # These are metadata checks, not retrospective decisions. An existing
-    # snapshot, issuer comparison or link is not proof of a positive verdict.
+    # snapshot or link is not proof of a positive verdict.
     if row["started"]:
         return "员工已开始审核"
     if not row["round_exists"]:
@@ -141,8 +139,6 @@ def _hint(row):
             return "缺少本版 RoHS 报告"
         if row["claimed"]:
             return "豁免需人工核对"
-        if not row["compared"]:
-            return "尚无机构原件比对记录"
         if not row["has_reading"]:
             return "缺少 RoHS 识别记录"
     return "需查看流程核实其余审核条件"
@@ -151,7 +147,7 @@ def _hint(row):
 def material_conditions(db, material, reports, attachments, stage, case, surveys, composition):
     """Live hints for one employee detail, never an audit result or a request to review.
 
-    The detail already has versioned readings and issuer badges. Only fetch the
+    The detail already has versioned readings. Only fetch the
     submission header and account/standard flags; never open a PDF or call a model.
     """
     from a17_policy import _key
@@ -202,29 +198,13 @@ def material_conditions(db, material, reports, attachments, stage, case, surveys
     missing = [title for kind,title in (("TEST","RoHS"),("MSDS","MSDS")) if kind not in latest]
     if missing:
         add("本版缺少 "+"、".join(missing)+" 报告", "请核对本版报告，确实缺件时退回供应商补传。")
-    no_code = []
-    for kind, title in (("TEST","RoHS"),("REACH","REACH"),("HALOGEN","卤素")):
-        badge = latest.get(kind,{}).get("issuer_check") or {}
-        if badge.get("reason_code")=="NO_CODE" and badge.get("status")=="UNVERIFIABLE":
-            no_code.append(title)
-    if no_code:
-        add("、".join(no_code)+" 无二维码，需人工核验",
-            "请通过检测机构官网或书面回执核对报告编号、日期和样品。无法自动下载机构原档，其余检查继续。")
     if (set(latest)-{"TEST","MSDS"} or any(extra.values()) or any(r["revision"]==rev for r in surveys)):
         add("涉及专项要求或补充资料", "核对专项要求、补充报告和对应材料是否一致。")
     if not any(r["revision"]==rev for r in composition):
         add("本版未找到成分明细", "请对照 MSDS 核对成分、CAS 号与质量占比。")
 
     test = latest.get("TEST")
-    waiting = False
     if test:
-        badge = test.get("issuer_check") or {}
-        status = badge.get("status")
-        waiting = status in ("QUEUED","RUNNING","RETRY")
-        if not waiting and "RoHS" not in no_code and status not in ("IDENTICAL","STAMP_VERIFIED","PREVIEW_MATCH"):
-            reason = {"DIFFERENT":"RoHS 与机构记录存在差异", "ISSUER_MATCH":"机构回执一致，仍缺原件比对",
-                      "AWAITING_COMPARISON":"已取得机构原件，尚未完成比对"}.get(status,"RoHS 尚未与机构原件核验一致")
-            add(reason,"查看下方二维码核验结果，对照机构原件核对报告编号、签发日期、样品及检测结果。")
         if test.get("exemptions"):
             add("RoHS 涉及豁免条款", "核实豁免条款的适用范围、证明材料及有效期。")
         reading = test.get("supplier_reading") or {}
@@ -238,7 +218,7 @@ def material_conditions(db, material, reports, attachments, stage, case, surveys
     elif issues:
         status="MANUAL"
     else:
-        status="VERIFYING" if waiting else "PENDING"
+        status="PENDING"
     return dict(status=status, revision=rev, issues=issues)
 
 

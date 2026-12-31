@@ -81,10 +81,10 @@ class CertificationSummaryTests(WorkbenchCase):
                 from evidence where id=?""",(self.report,))
         flagged=self.get(path).json
         self.assertTrue(flagged["can_approve"])
-        self.assertIn("机构记录不一致"," ".join(flagged["blocking_reasons"]))
-        self.assertNotIn("不一致",flagged["return_reason"])
-        self.assertNotIn("仅供员工",flagged["return_reason"])
-        self.assertIn("原件",flagged["return_reason"])
+        self.assertEqual(flagged["blocking_reasons"],card["blocking_reasons"])
+        self.assertEqual(flagged["return_reason"],card["return_reason"])
+        self.assertEqual(flagged["decision_token"],card["decision_token"])
+        self.assertNotIn("仅供员工",str(flagged))
 
     def test_expired_report_changes_summary_but_allows_employee_approval(self):
         task=self.submit_item()

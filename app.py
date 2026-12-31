@@ -1750,11 +1750,6 @@ def app_for(path, ticket=None):
                           left join supplier_report_reading r on r.evidence_id=e.id
                           where e.material=? order by e.issued desc nulls last,e.id desc""",mid)
         attachments=file_history(g.db,mid)
-        if employee():
-            from supplier_issuer import badge
-            for entry in files:
-                if entry["kind"] in ("TEST","ROHS","REACH","HALOGEN"):
-                    entry["issuer_check"]=badge(g.db,entry["id"],entry["sha"])
         events=portal.material_review_events(g.db,mid)
         archived={}
         if discarded and employee():
