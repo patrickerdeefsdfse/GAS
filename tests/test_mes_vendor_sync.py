@@ -85,14 +85,15 @@ class MesVendorSyncTests(DatabaseCase):
         self.assertTrue(self.reference("sources")["active"])
         self.assertEqual(self.count("mes_vendor_link"), 1)
 
-    def test_conflicting_company_or_missing_location_cannot_disable(self):
-        self.sync(snapshot())
-        original = self.relations()
+    def test_supplier_code_wins_over_all_company_spellings_but_locations_are_required(self):
         different = (*KEY[:3], "另一家合成公司")
-        for evidence in (snapshot(OFF, key=different), snapshot(OFF, other={different: ON}),
-                         snapshot(VendorSites(disabled={("", "")}, rows=1))):
-            self.assertEqual(self.sync(evidence)["pending"], 1)
-            self.assertEqual(self.relations(), original)
+        self.assertEqual(self.sync(snapshot(key=different))["added"],1)
+        self.assertEqual(self.sync(snapshot(OFF,other={different:ON})),{"rows":2})
+        self.assertEqual(self.sync(snapshot(VendorSites(disabled={("","")},rows=1)))["pending"],1)
+        self.assertEqual(self.relations()[0]["active"],1)
+        self.assertEqual(self.sync(snapshot(OFF,key=different))["disabled"],1)
+        self.assertEqual(self.sync(snapshot(key=(*KEY[:3],"")))["resumed"],1)
+        self.assertEqual(self.count("relation"),1)
 
     def test_existing_erp_relation_is_never_owned_or_disabled_by_mes(self):
         self.assertEqual(self.send("syncpartsupplierrel", "original", SOURCE), 1)
@@ -147,10 +148,78 @@ class MesVendorSyncTests(DatabaseCase):
         self.assertEqual([r["active"] for r in self.relations()], [1, 0])
         self.assertEqual(self.count("mes_vendor_link"), 2)
 
-    def test_ambiguous_model_cannot_create_relation(self):
-        self.assertEqual(self.send("syncpartmpnrel", "more", dict(MF, MPN_MODEL_ID="008")), 1)
-        self.assertEqual(self.sync(snapshot()), {"rows": 1, "pending": 1})
+    def test_duplicate_ids_share_one_source_and_flow_with_known_model(self):
+        from erp_legacy_source import flow_supply
+        newer=dict(MF,MPN_MODEL_ID="008",UPDATE_TIME="2017-01-04 11:41:24")
+        self.assertEqual(self.send("syncpartmpnrel","more",newer),1)
+        self.assertEqual(self.sync(snapshot()), {"rows":1,"added":1})
+        self.assertEqual(self.sync(snapshot()), {"rows":1})
+        self.assertEqual(self.count("relation"),1)
+        source=self.reference("sources")
+        self.assertEqual(source["details"]["model_id"],"008")
+        for mid in ("007","008","local",""):
+            native,rel,ref=flow_supply(self.db,dict(SOURCE,MPN_MODEL_ID=mid))
+            self.assertEqual(ref["model_id"],"008")
+            self.assertEqual(rel["mpn"],source["mpn"])
+            self.assertEqual(native["supplier"],SUP["CODE"])
+        self.assertEqual(self.sync(snapshot(OFF))["disabled"],1)
+        self.assertEqual(self.sync(snapshot())["resumed"],1)
+
+    def test_unnamed_duplicates_require_a_single_maker_identity_and_no_named_variants(self):
+        from erp_legacy_source import flow_supply
+        from vendor_identity import choose_model
+        for mid in ("011","012"):
+            self.assertEqual(self.send("syncpartmpnrel","twin"+mid,
+                dict(MF,MPN_CODE="hardware",MPN_ID="018",MPN_MODEL_ID=mid,MPN_MODEL_NAME="")),1)
+        snap=snapshot(key=(KEY[0],"hardware","/",KEY[3]))
+        self.assertEqual(self.sync(snap),{"rows":1,"added":1})
+        self.assertEqual(self.sync(snap),{"rows":1})
+        for mid in ("011","012"):
+            native,rel,ref=flow_supply(self.db,dict(SOURCE,MPN="hardware",MPN_ID="018",MPN_MODEL_ID=mid,MPN_MODEL=""))
+            self.assertEqual(ref["model_id"],"012")
+        sample=dict(item="A",part_id="1",manufacturer_id="1",manufacturer_code="X",model_id="1",active=True)
+        self.assertIsNone(choose_model([sample,dict(sample,model_id="2",model_name="A")],""))
+        self.assertIsNone(choose_model([sample,dict(sample,model_id="2",active=False)],""))
+
+    def test_same_name_different_manufacturer_id_is_not_an_alias(self):
+        self.assertEqual(self.send("syncpartmpnrel","more",dict(MF,MPN_MODEL_ID="008",MPN_ID="other")),1)
+        self.assertEqual(self.sync(snapshot()),{"rows":1,"pending":1})
         self.assertFalse(self.relations())
+
+    def test_unique_mes_variant_uses_erp_master_and_retains_original_for_stop(self):
+        key=(*KEY[:2],"M1-X","different")
+        self.assertEqual(self.sync(snapshot(key=key))["added"],1)
+        source=self.reference("sources")["details"]
+        self.assertEqual(source["model_name"],MF["MPN_MODEL_NAME"])
+        self.assertTrue(source["remark2"].endswith("M1-X"))
+        self.assertEqual(self.sync(snapshot(key=key)),{"rows":1})
+        self.assertEqual(self.sync(snapshot(OFF,key=key))["disabled"],1)
+        self.assertEqual(self.sync(snapshot(key=key))["resumed"],1)
+        self.assertEqual(self.count("relation"),1)
+
+    def test_multiple_real_variants_are_never_guessed(self):
+        self.assertEqual(self.send("syncpartmpnrel","more",dict(MF,MPN_MODEL_ID="008",MPN_MODEL_NAME="M2")),1)
+        self.assertEqual(self.sync(snapshot(key=(*KEY[:2],"M3","different")))["pending"],1)
+        self.assertFalse(self.relations())
+
+    def test_status_two_is_a_match_but_cannot_issue_until_reactivated(self):
+        from erp_manual_batch import check
+        self.assertEqual(self.send("syncpart","stop",dict(ITEM,STATUS="2")),1)
+        self.assertEqual(self.sync(snapshot())["held"],1)
+        self.assertEqual(self.relations()[0]["active"],0)
+        self.assertIn("状态为 2",check(self.db,dict(item=KEY[0],supplier=SUP["CODE"],brand="",mpn="",reason="试验")))
+        self.assertEqual(self.sync(snapshot())["held"],0)
+        self.assertEqual(self.send("syncpart","resume",dict(ITEM,STATUS="1")),1)
+        self.assertEqual(self.sync(snapshot())["resumed"],1)
+        self.assertEqual(self.relations()[0]["active"],1)
+
+    def test_stopped_model_cannot_authorize_active_supplier_link(self):
+        self.assertEqual(self.send("syncpartmpnrel","stop",dict(MF,MPN_ENABLE="0")),1)
+        self.assertEqual(self.sync(snapshot())["held"],1)
+        self.assertEqual(self.relations()[0]["active"],0)
+        self.assertEqual(self.sync(snapshot())["added"],0)
+        self.assertEqual(self.send("syncpartmpnrel","resume",MF),1)
+        self.assertEqual(self.sync(snapshot())["resumed"],1)
 
     def test_disabled_part_blocks_new_relationship(self):
         self.assertEqual(self.send("syncpart", "disabled", dict(ITEM, STATUS="0")), 1)

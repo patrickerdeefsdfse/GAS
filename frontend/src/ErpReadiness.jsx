@@ -1,5 +1,6 @@
 import React,{useState} from 'react';
 import {api} from './domain';
+import {erpLabel} from './erpDisplay';
 import {ErrorText,Table,useApp} from './ui';
 
 const path='/api/erp-console/readiness';
@@ -38,7 +39,7 @@ export function ManualBatch(){
   if(data.user.role!=='reviewer')return null;
   const ready=preview?.items.filter(r=>!r.error)||[];
   const vendors=new Set(ready.map(x=>x.supplier)).size;
-  async function run(issue){
+  async function run(issue,choices=null){
     if(busy)return;
     if(issue&&!window.confirm('确认向 '+vendors+' 家供应商下发 '+ready.length+' 条物料认证任务？将按业务联系人配置生成邮件通知。'))return;
     wait(true);fail('');note('');
@@ -48,14 +49,36 @@ export function ManualBatch(){
         set(null);note('已下发 '+result.created+' 条认证任务，可在流程查询中核对。');
         refresh().catch(()=>fail('任务已创建，页面刷新失败，请在流程查询中核对。'));
       }else{
-        const form=new FormData();form.set('file',file);set(null);
+        const form=new FormData();
+        form.set('file',file);
+        if(choices){
+          for(const [line,key] of Object.entries(choices))if(key)form.set('source-'+line,key);
+          // A previous confirmation must never survive a failed recheck.
+          set(current=>({...current,token:''}));
+        }else set(null);
         set(await api(base+'preview',form));
       }
-    }catch(e){fail(e.message);if(issue)set(null);}finally{wait(false);}
+    }catch(e){fail(e.message);set(null);}finally{wait(false);}
+  }
+  function changeSource(row,key){
+    const selections=Object.fromEntries(preview.items.filter(r=>r.choice).map(r=>[r.line,r.choice]));
+    selections[row.line]=key;
+    run(false,selections);
+  }
+  function cell(field,row){
+    if(field==='brand'||field==='mpn')return erpLabel(row[field])||'—';
+    if(field==='result'&&row.options?.length)return <div>
+      <select disabled={busy} aria-label={'第 '+row.line+' 行供货来源'} value={row.choice||''}
+        onChange={event=>changeSource(row,event.target.value)}>
+        <option value="">请选择供货来源</option>
+        {row.options.map(option=><option value={option.key} key={option.key}>{option.label}</option>)}
+      </select>
+      <div>{row.result}</div>
+    </div>;
   }
   return <details className="panel">
     <summary>批量补发物料环保认证</summary>
-    <p className="hint">每次最多 100 行。必填物料编码、供应商编码（分销商 CODE）和补发原因。供货来源不唯一时请填写品牌和厂家型号。编码和型号请按文本填写，保留开头的 0。确认前请核对供应商名称。</p>
+    <p className="hint">每次最多 100 行。必填物料编码、供应商编码（分销商 CODE）和补发原因。同料号、同供应商编码只有一条有效供货来源时，采用系统登记的品牌和型号。有多个来源时，可在预览里选择对应品牌和型号。编码和型号请按文本填写，保留开头的 0。确认前请核对供应商名称。</p>
     <div className="toolbar"><a download href={base+'template.xlsx'}>下载补发模板</a>
       <label>补发名单<input type="file" accept=".xlsx" disabled={busy} onChange={e=>{pick(e.target.files[0]);set(null);fail('');note('');}}/></label>
       <button type="button" disabled={!file||busy} onClick={()=>run(false)}>预览并核对</button></div>
@@ -64,11 +87,11 @@ export function ManualBatch(){
     {preview&&<>
       <p>共 {preview.items.length} 行，可下发 {ready.length} 条，涉及 {vendors} 家供应商。其余行不会下发。预览 15 分钟内有效。</p>
       <div style={{maxHeight:'22rem',overflow:'auto'}}>
-        <Table rows={preview.items.map(r=>({...r,result:r.error||'可下发'}))}
-          cols={['line','item','supplier','name','brand','mpn','reason','result']} headerFilters={false}
+        <Table rows={preview.items.map(r=>({...r,result:[r.source_note,r.error||'可下发'].filter(Boolean).join('。')}))}
+          cols={['line','item','supplier','name','brand','mpn','reason','result']} headerFilters={false} renderCell={cell}
           columnLabels={{line:'行号',item:'物料编码',supplier:'供应商编码',name:'供应商名称',brand:'品牌',mpn:'厂家型号',reason:'补发原因',result:'核对结果'}}/>
       </div>
-      <button type="button" disabled={busy||!ready.length} onClick={()=>run(true)}>确认下发全部可发项（{ready.length}）</button>
+      <button type="button" disabled={busy||!preview.token||!ready.length} onClick={()=>run(true)}>确认下发全部可发项（{ready.length}）</button>
     </>}
   </details>;
 }

@@ -49,7 +49,7 @@ class VendorSites:
 class VendorSnapshot:
     supplier: str
     total: int
-    # Keep each MES company name separate until it has been checked against ERP.
+    # Retain the source spelling for reconciliation. Identity is always the validated CODE.
     groups: dict[tuple[str, str, str, str], VendorSites]
     digest: str
 

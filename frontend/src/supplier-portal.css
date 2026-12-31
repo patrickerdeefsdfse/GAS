@@ -77,3 +77,8 @@
 .library-action-note {display:block;max-width:22em;white-space:normal;color:var(--muted);}
 .supplier-rejection-reason {color:#a12626;font-weight:600;white-space:pre-wrap;overflow-wrap:anywhere;}
 .library-return-note {display:block;margin-top:.25rem;}
+.task-weight-controls {display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;margin-bottom:.65rem}
+.task-weight-controls .actions {margin:0}
+.task-weight-controls strong {margin-inline-start:auto;font-size:.92rem}
+.workspace-detail input.task-weight-input {width:9.5rem;max-width:100%;min-width:6.4rem;padding:.35rem .55rem;font-variant-numeric:tabular-nums}
+.workspace-detail input.task-weight-input[aria-invalid="true"] {border-color:#b32117;background:#fff6f2}

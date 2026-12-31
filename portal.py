@@ -1,12 +1,15 @@
 """Supplier workspace, environmental surveys and employee administration."""
 import calendar
+import hashlib
+import math
+from decimal import Decimal
 import json
 import os
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlencode
 
-from core import COMPANY, js, _link_usage, _weight_total, active_reports_due, audit, catalog_links, control, day, hide_internal_actors, notify, one, other_component_lines, pending_source_task, require, rows, string, task_new
+from core import COMPANY, UNITS, number, js, _link_usage, _weight_total, active_reports_due, audit, catalog_links, control, day, hide_internal_actors, notify, one, other_component_lines, pending_source_task, require, rows, string, task_new
 from history import audit_timestamp, capture_link, read_object, utc_now
 from reports import effective_expiry
 import flow_review
@@ -588,6 +591,9 @@ def task_detail(db, task, user):
     record_activity(db, task, "查看需求", user)
     info = one(db, "select description from item where code=?", task["item"])
     evidence = task_evidence_context(db,task)
+    editable_links = can_unlink(db,task,user)
+    if editable_links:
+        _tag_weight_rows(evidence["links"])
     # A closed task must retain the submitted snapshot, without later QR results.
     if user["role"]=="reviewer" and task["state"]!="CLOSED":
         from supplier_issuer import badge
@@ -647,7 +653,7 @@ def task_detail(db, task, user):
                                        and first_order_training_required(db,user)),
                 rectification=flow_review.case_info(db,task,internal=user["role"]!="supplier"),review_stage=flow_review.stage(db,task,internal=user["role"]!="supplier"),
                 survey_attachments=attachments,survey_reply_attachments=reply_files,survey_reply_rounds=reply_rounds,
-                nodes=nodes, flow_records=flow_records, controls=controls, can_unlink=can_unlink(db,task,user),
+                nodes=nodes, flow_records=flow_records, controls=controls, can_unlink=editable_links,
                 activity=rows(db, """select action,actor,occurred_at from task_activity
                                     where task_id=? order by occurred_at,action""", task["id"]))
 
@@ -827,6 +833,60 @@ def can_unlink(db, task, user):
             and task["state"] == "OPEN" and task["received"]):
         return False
     return not association_review_open(db,task["item"],task["supplier"])
+
+
+def _tag_weight_rows(links):
+    # Bind each edit to the exact position, units and revision the supplier saw.
+    for link in links:
+        if link["unit"] in UNITS and link["valid_revision"] >= 0:
+            shape = [link[k] for k in ("id","item","material","path","quantity","unit","weight",
+                                       "valid_revision","revision","state")]
+            link["weight_version"] = hashlib.sha256(js(shape).encode()).hexdigest()
+
+
+def save_task_weights(db, data, user):
+    """Change only usage weights. The material itself may already be in review."""
+    require(user["role"] == "supplier", "仅供应商可修改本厂任务的使用重量")
+    task_id = data.get("task_id")
+    require(type(task_id) is int and 0 < task_id < 2**63, "任务编号无效")
+    task = task_for(db,task_id,user)
+    require(can_unlink(db,task,user), "请从本厂已签收、可办理且无并行审核的认证任务修改重量")
+    changes = data.get("changes")
+    catalog = catalog_links(db,task["item"],task["supplier"])
+    _tag_weight_rows(catalog["links"])
+    available = {r["id"]:r for r in catalog["links"]}
+    require(isinstance(changes,list) and 0 < len(changes) <= len(available), "请核对待修改的材料关联")
+    updates = []
+    for change in changes:
+        require(isinstance(change,dict) and set(change)=={"link_id","weight_version","total"},
+                "请只填写本次使用总重量")
+        key = change["link_id"]
+        row = available.pop(key,None) if type(key) is int else None
+        require(row and row.get("weight_version") and row["weight_version"] == change["weight_version"],
+                "材料关联已变化，请刷新后重新核对重量。")
+        total = number(change["total"],True)
+        # Existing multi-level links store unit weight, not the total displayed.
+        # Never flatten the path or count the component multipliers a second time.
+        _, factor = _link_usage({**row, "weight":1, "unit":"g"})
+        require(factor, "请检查关联位置的部件数量")
+        unit_weight = number(float(Decimal(str(total))/Decimal(str(factor))),True)
+        grams = _link_usage({**row,"weight":unit_weight})[1]
+        require(grams and math.isclose(grams/UNITS[row["unit"]], total, rel_tol=1e-14),
+                "重量超出可保存范围，请核对数值和单位。")
+        if row["weight"] is not None and math.isclose(row["weight"],unit_weight,rel_tol=1e-15):
+            continue
+        approval = 0 if row["state"]=="PUBLISHED" else row["valid_revision"]
+        updates.append((key,unit_weight,approval))
+    for key,weight,approval in updates:
+        previous = one(db,"select * from link where id=?",key)
+        db.execute("update link set weight=?,valid_revision=? where id=?", (weight,approval,key))
+        capture_link(db,key,previous,user["name"],"修改使用重量")
+    if updates:
+        audit(db,user["name"],"修改任务使用重量",
+              {"task_id":task_id,"item":task["item"],"link_ids":[u[0] for u in updates]})
+        catalog = catalog_links(db,task["item"],task["supplier"])
+        _tag_weight_rows(catalog["links"])
+    return dict(updated=len(updates),links=catalog["links"],item_weight_g=catalog["total_g"])
 
 
 def detach_task_material(db, data, user):

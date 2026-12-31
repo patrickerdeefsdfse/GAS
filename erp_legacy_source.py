@@ -125,6 +125,33 @@ def _flow_model_id(db,models,item,supplier,maker,part_id,maker_id,label,incoming
     one registered source independently agree on the full business identity.
     Keep the strict path for matching IDs, including legacy ID-only sources.
     """
+    # An MES source may represent two identical rows of the ERP manufacturer
+    # catalogue. Only map an alias back to an already bound, unique source.
+    # A true collision with a different model always follows the strict path.
+    if part_id and maker_id and len(models)>1:
+        from vendor_identity import equivalent, model_label
+        copies=[m for m in models if model_label(m.get("model_name"))==model_label(label)]
+        unnamed=not model_label(label) and len(copies)==len(models)
+        if (len(copies)>1 and equivalent(copies,allow_unnamed=unnamed) and copies[0].get("part_id")==part_id
+                and copies[0].get("manufacturer_id")==maker_id
+                and not any(m.get("model_id")==incoming and (m not in copies or not m.get("active")) for m in models)):
+            ids={m["model_id"] for m in copies if m.get("active") is True}
+            known=[]
+            for rel in rows(db,"select mpn,brand from relation where item=? and supplier=?",item,supplier):
+                src=dict(item=item,supplier=supplier,**rel)
+                details=_record("sources",db,src).get("details",{})
+                if (details.get("manufacturer_code")==maker and model_label(details.get("model_name"))==model_label(label)):
+                    known.append((src,details))
+            if len(known)==1:
+                src,details=known[0]
+                mid=details.get("model_id")
+                saved=(_identity(db,src) or {}).get("record",{})
+                owner=one(db,"select active from mes_vendor_link where record_key=? and supplier=?",
+                          reference_key((item,supplier,src["mpn"],src["brand"])),supplier)
+                if (owner and owner["active"] and mid in ids
+                        and details.get("item_id")==part_id and details.get("manufacturer_id")==maker_id
+                        and saved.get("model_id")==mid and saved.get("manufacturer_code")==maker):
+                    return mid
     if not incoming:
         return incoming
     by_id=[m for m in models if incoming==(m.get("model_id") or m.get("model_code"))]

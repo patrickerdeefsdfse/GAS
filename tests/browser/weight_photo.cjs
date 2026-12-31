@@ -37,7 +37,7 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
     const file={name:'物料 3.png',mimeType:'image/png',buffer:bytes};
     const url='/api/tasks/49/weighing-photo';
-    let submitted,fail='',adjustedName='';
+    let submitted,fail='',adjustedName='',weightPayload;
     await page.route('**/*',route=>{
       const request=route.request(),u=new URL(request.url()),p=u.pathname;
       if(p==='/')return route.fulfill({contentType:'text/html',body:'<div id="root"></div>'});
@@ -50,6 +50,16 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
         return route.fulfill({json:{weighing_photo:detail.weighing_photo,photo_adjusted:Boolean(adjustedName)}});
       }
       if(p===url&&request.method()==='GET')return route.fulfill({contentType:'image/png',body:bytes});
+      if(p==='/api/action/task_material_weights'){
+        weightPayload=request.postDataJSON();
+        for(const change of weightPayload.changes) {
+          const row=detail.links.find(r=>r.id===change.link_id);
+          row.grams=Number(change.total);
+          row.weight_version+='-saved';
+        }
+        detail.item_weight_g=detail.links.reduce((sum,r)=>sum+r.grams,0);
+        return route.fulfill({json:{updated:weightPayload.changes.length,links:detail.links,item_weight_g:detail.item_weight_g}});
+      }
       if(p==='/api/action/task_submit'){
         submitted=request.postDataJSON();
         return route.fulfill({json:{ok:true}});
@@ -207,6 +217,36 @@ const bundle=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'.
     await submit.waitFor();
     assert.equal(await submit.isEnabled(),true);
     assert.equal(await input.count(),0);
+    detail.task=task;
+    detail.evidence_source='current';
+    detail.can_unlink=true;
+    detail.links=detail.links.map((r,i)=>({...r,id:i+1,state:'REVIEW',weight_version:'tag-'+i}));
+    await show();
+    const weights=page.locator('input.task-weight-input:visible');
+    await weights.first().waitFor();
+    assert.equal(await weights.count(),4);
+    const save=page.getByRole('button',{name:'保存重量'});
+    await weights.first().fill('0');
+    assert.equal(await save.isDisabled(),true);
+    assert.equal(await submit.isDisabled(),true);
+    await page.getByRole('button',{name:'取消修改'}).click();
+    assert.equal(await weights.first().inputValue(),'9.29');
+    await weights.first().fill('9.28');
+    await weights.nth(1).fill('0.2759');
+    assert.equal(await submit.isDisabled(),true);
+    await save.click();
+    await page.getByText('使用重量已保存。').waitFor();
+    assert.deepEqual(weightPayload,{task_id:49,changes:[{link_id:1,total:'9.28',weight_version:'tag-0'},
+      {link_id:2,total:'0.2759',weight_version:'tag-1'}]});
+    await page.getByText('10.6559 g',{exact:true}).first().waitFor();
+    await show({language:'en'});
+    await weights.first().waitFor();
+    assert.equal(await weights.nth(1).inputValue(),'0.2759');
+    await weights.first().fill('9.27');
+    await page.getByRole('button',{name:'Save weights'}).waitFor();
+    await show({history:true});
+    await page.getByText('10.6559 g',{exact:true}).first().waitFor();
+    assert.equal(await weights.count(),0);
     detail.task={...task,kind:'环保调查'};
     detail.weighing_photo_required=true;
     await show();

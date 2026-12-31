@@ -29,6 +29,72 @@ class FlowCenterTest(WorkbenchCase):
         self.act("reject", {"material":MATERIAL,"reason":"请补充"}, "review")
         self.assertNotIn("submitted_at", self.get("/api/overview").get_json()["materials"][0])
 
+    def test_supplier_can_edit_totals_while_material_pending_without_changing_its_revision(self):
+        tid = self.setup_material()
+        self.act("composition", {"material":MATERIAL,"cas":CAS,"ppm":1_000_000}, "vendor")
+        self.upload("MSDS", "MSDS-1")
+        self.upload("TEST", "TEST-1", {"Pb":1})
+        self.act("submit", {"material":MATERIAL}, "vendor")
+        for position,multiple,unit in (("电容器",2,"g"),("外壳",1,"mg")):
+            self.act("link",{**self.link([{"name":position,"qty":multiple}],unit=unit,quantity=3,weight=2),"task":tid},"vendor")
+        def detail():
+            return self.get(f"/api/tasks/{tid}",user="vendor").get_json()
+        before = detail()
+        a,b = before["links"]
+        self.assertEqual(a["state"],"REVIEW")
+        changes = [{"link_id":r["id"],"weight_version":r["weight_version"],"total":n}
+                   for r,n in ((a,"0.2759"),(b,34.5))]
+        body = {"task_id":tid,"changes":changes}
+        for user in ("review","other"):
+            self.act("task_material_weights",body,user,400)
+        for bad in (None,0,-1,"nan","Infinity",True,1e13,{},[1]):
+            self.act("task_material_weights",{**body,"changes":[changes[0],{**changes[1],"total":bad}]},"vendor",400)
+        for wrong in ({"link_id":a["id"]},{"link_id":99999},{"weight_version":"old"},{"unit":"kg"}):
+            self.act("task_material_weights",{**body,"changes":[changes[0],{**changes[1],**wrong}]},"vendor",400)
+        self.assertEqual(before["links"],detail()["links"])
+        saved = self.act("task_material_weights",body,"vendor")
+        after = detail()
+        self.assertEqual(saved["updated"],2)
+        self.assertEqual(saved["links"],after["links"])
+        self.assertAlmostEqual(after["item_weight_g"],0.3104)
+        x,y = after["links"]
+        self.assertAlmostEqual(x["weight"],0.2759/6)
+        self.assertEqual(y["weight"],11.5)
+        for key in ("id","path","quantity","unit","material","revision","valid_revision","state"):
+            self.assertEqual(a[key],x[key])
+        self.act("task_material_weights",body,"vendor",400)
+        history = self.get("/api/material",{"material":MATERIAL},"vendor").get_json()["link_history"]
+        self.assertEqual(len([h for h in history if h["action"]=="修改使用重量"]),2)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update task set state='REVIEW' where id=?",(tid,))
+        self.assertNotIn("weight_version",detail()["links"][0])
+        self.act("task_material_weights",{"task_id":tid,"changes":[{**changes[0],"weight_version":x["weight_version"]}]},"vendor",400)
+
+    def test_weight_change_preserves_closed_snapshot_and_requires_link_review(self):
+        initial = self.setup_material()
+        self.publish()
+        self.standard()
+        self.act("link",{**self.link(weight=3,unit="g")},"vendor")
+        self.upload_test_weight(initial)
+        self.act("task_submit",{"task_id":initial},"vendor")
+        self.confirm_task_materials(initial)
+        self.act("close",{"task":initial},"review")
+        with closing(connect(self.database)) as db,db:
+            tid = db.execute("insert into task(item,supplier,kind,received) values(?,?,'首次认证',?)",
+                             (ITEM,SUPPLIER,date.today().isoformat())).lastrowid
+        entry = self.get(f"/api/tasks/{tid}",user="vendor").get_json()["links"][0]
+        body = {"task_id":tid,"changes":[{"link_id":entry["id"],"weight_version":entry["weight_version"],"total":2.31}]}
+        with closing(connect(self.database)) as db,db:
+            review = db.execute("insert into task(item,supplier,kind,state) values(?,?,'首次认证','REVIEW')",
+                                (ITEM,SUPPLIER)).lastrowid
+        self.act("task_material_weights",body,"vendor",400)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update task set state='CANCELLED' where id=?",(review,))
+        updated = self.act("task_material_weights",body,"vendor")
+        self.assertEqual(updated["links"][0]["valid_revision"],0)
+        self.assertEqual(updated["item_weight_g"],2.31)
+        self.assertEqual(self.get(f"/api/tasks/{initial}",user="vendor").get_json()["item_weight_g"],3)
+
     def test_detaching_shared_material_is_scoped_and_keeps_certification_snapshot(self):
         initial = self.setup_material()
         self.publish()

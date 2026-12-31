@@ -700,6 +700,8 @@ def app_for(path, ticket=None):
             return jsonify(portal.submit_certification(g.db,data,g.user))
         if action=="task_edit":
             return jsonify(portal.edit_certification(g.db,data,g.user))
+        if action=="task_material_weights":
+            return jsonify(portal.save_task_weights(g.db,data,g.user))
         if action=="task_material_detach":
             return jsonify(portal.detach_task_material(g.db,data,g.user))
         user={**g.user,"verify_report_sample":verified_report_sample} if action in ("material_packet","evidence") else g.user

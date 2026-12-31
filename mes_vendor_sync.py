@@ -18,18 +18,11 @@ from erp_reference import reference_record, stored_reference
 from history import utc_now
 from mes_vendor_reader import VendorReadError, read_vendor
 from mes_vendor_scope import formal_vendor
+from vendor_identity import BASIC_ITEM, ITEM_STOP, MODEL_STOP, choose_model, model_label
 
 ACTOR = "mes-vendor-sync"
 WRITER = dict(name=ACTOR, role="integration", mes_vendor_sync=True)
 LOG = logging.getLogger("mes.vendor")
-
-
-def _norm(s):
-    return (s or "").upper().replace(" ", "").replace("（", "(").replace("）", ")").replace("電", "电")
-
-
-def _model(s):
-    return "" if s in (None, "/") else s
 
 
 def _company(db, code):
@@ -40,25 +33,21 @@ def _company(db, code):
     return vendor["name"]
 
 
-def _evidence(snapshot, name):
-    # Never let a disabled site cancel a different active site. Use only the
-    # current company name to establish a positive match. Unclear stops wait.
-    groups = defaultdict(dict)
-    for (c, m, label, company), sites in snapshot.groups.items():
-        groups[c, m, label][company] = sites
-    for key, companies in groups.items():
-        enabled, disabled = set(), set()
-        for company, sites in companies.items():
-            if _norm(company) == _norm(name):
-                enabled.update(sites.enabled)
-                disabled.update(sites.disabled)
+def _evidence(snapshot):
+    # Every row has already passed the exact CODE and distributor checks in
+    # mes_vendor_reader. An old name does not create another company or site.
+    groups = defaultdict(lambda: (set(),set()))
+    for (c,m,label,_), sites in snapshot.groups.items():
+        enabled,disabled = groups[c,m,model_label(label)]
+        enabled.update(sites.enabled)
+        disabled.update(sites.disabled)
+    for key,(enabled,disabled) in groups.items():
         c, m, label = key
         if not c or not m or any(v.upper().startswith("QA-") for v in key):
             yield key, None, ()
         elif enabled and ("","") not in enabled:
             yield key, True, sorted(enabled)
-        elif (disabled and ("","") not in disabled and not enabled
-              and all(_norm(k)==_norm(name) for k in companies)):
+        elif disabled and ("","") not in disabled and not enabled:
             yield key, False, sorted(disabled)
         else:
             yield key, None, ()
@@ -75,15 +64,20 @@ def _index(db, supplier):
         for r in part:
             d=refs.get((r["item"],supplier,r["mpn"],r["brand"]),{}).get("details",{})
             if d.get("manufacturer_code"):
-                index[r["item"],d["manufacturer_code"],_model(d.get("model_name"))].append(r)
+                label=model_label(d.get("model_name"))
+                if d.get("remark2","").startswith("MES 型号原文："):
+                    label=model_label(d["remark2"].split("：",1)[1])
+                index[r["item"],d["manufacturer_code"],label].append(dict(r,mid=d.get("model_id")))
     return index
 
 
-def _actions(db, snapshot, name, counts):
+def _actions(db, snapshot, counts):
     index = _index(db,snapshot.supplier)
     candidates = []
     unseen=set(index)
-    for key, enabled, locations in _evidence(snapshot,name):
+    evidence=list(_evidence(snapshot))
+    variants=Counter(key[:2] for key,_,_ in evidence)
+    for key, enabled, locations in evidence:
         unseen.discard(key)
         same = index.get(key,())
         if enabled is None or len(same)>1:
@@ -91,20 +85,24 @@ def _actions(db, snapshot, name, counts):
         elif same and bool(same[0]["active"]) == enabled:
             continue
         elif same or enabled:
-            candidates.append((key,enabled,locations,bool(same)))
+            candidates.append((key,enabled,locations,bool(same),same[0].get("mid") if same else "",
+                               not same and enabled and variants[key[:2]]==1))
     if unseen:
         owned={r["record_key"] for r in rows(db,
             "select record_key from mes_vendor_link where supplier=? and active=1",snapshot.supplier)}
         counts["pending"]+=sum(reference_key(tuple(r[k] for k in ("item","supplier","mpn","brand"))) in owned
                                for key in unseen for r in index[key] if r["active"])
-    # Most ineligible rows lack an item or have a status other than 1.
+    # Keep stopped material matches visible but unavailable for issuance.
     result=[]
     for pos in range(0,len(candidates),400):
         subset=candidates[pos:pos+400]
-        items=_references(db,"items",{k[0] for k,enabled,_,_ in subset if enabled})
+        codes={entry[0][0] for entry in subset if entry[1]}
+        items=_references(db,"items",codes)
+        basics=_references(db,BASIC_ITEM,codes-set(items))
         for entry in subset:
-            key, enabled, _, _ = entry
-            if enabled and items.get(key[0],{}).get("details",{}).get("status_code")!="1":
+            key, enabled = entry[:2]
+            if (enabled and key[0] not in basics
+                    and items.get(key[0],{}).get("details",{}).get("status_code") not in ("1","2")):
                 counts["pending"]+=1
             else:
                 result.append(entry)
@@ -130,7 +128,7 @@ class StopIndex:
 
 
 def _change(db, snapshot, entry, stops, write):
-    (c,m,label), enabled, locations, was_known = entry
+    (c,m,label), enabled, locations, was_known, known_id, allow_variant = entry
     s=snapshot.supplier
     if (one(db,"select 1 from qa_fixture_source where item=? and supplier=?",c,s)
         or one(db,"select 1 from task where item=? and supplier=? and account_hold=1",c,s)):
@@ -139,13 +137,28 @@ def _change(db, snapshot, entry, stops, write):
         return "pending"
     item=reference_record(db,"items",dict(item=c))
     d=item["record"].get("details",{}) if item else {}
-    if not d.get("erp_id") or enabled and d.get("status_code")!="1":
+    if not item:
+        basic=stored_reference(db,BASIC_ITEM,reference_key(c))
+        local=one(db,"select description from item where code=?",c)
+        if not (basic and local and basic["record"].get("description")==local["description"]):
+            return "pending"
+        d={"erp_id":basic["record"].get("part_id")}
+    if not d.get("erp_id") or (item and enabled and d.get("status_code") not in ("1","2")):
         return "pending"
     models=catalog_rows(db,"manufacturers",[("item",c),("manufacturer_code",m)])
-    matches=[v for v in models if _model(v.get("model_name"))==label]
-    if len(matches)!=1 or (not label and len(models)!=1):
+    v=choose_model(models,label,known_id=known_id,allow_variant=allow_variant or bool(known_id))
+    if not v or type(v.get("active")) is not bool:
         return "pending"
-    v=matches[0]
+    # A positive distributor record can coexist with a stopped item/model.
+    # Do not re-enable either master or bypass a supplier/ERP stop.
+    hold = ""
+    if enabled:
+        if d.get("status_code")=="2":
+            hold=ITEM_STOP
+        elif not v["active"]:
+            hold=MODEL_STOP
+    if hold:
+        enabled=False
     mid=v.get("model_id")
     if (not mid or not v.get("model_code") or not v.get("manufacturer_id") or v.get("brand")
         or v.get("part_id")!=d["erp_id"] or (enabled and v.get("active") is not True)
@@ -154,6 +167,10 @@ def _change(db, snapshot, entry, stops, write):
     req=dict(PART=c, SUPPLIER=s, MPN=m, MPN_MODEL=v.get("model_name") or "",
              MPN_MODEL_ID=mid, MPN_ID=v["manufacturer_id"], PART_ID=d["erp_id"],
              SUPPLIER_STATUS=str(int(enabled)))
+    if model_label(v.get("model_name"))!=label:
+        req["REMARK2"]="MES 型号原文："+label
+    if hold:
+        req["REMARK1"]=hold
     native,rel,_=resolve_source(db,req)
     key=reference_key(tuple(native[k] for k in ("item","supplier","mpn","brand")))
     owner=one(db,"select * from mes_vendor_link where record_key=? and supplier=?",key,s)
@@ -174,7 +191,7 @@ def _change(db, snapshot, entry, stops, write):
             return "pending"
         action="resumed" if enabled else "disabled"
     else:
-        if (not enabled or was_known or owner or src or ident or
+        if ((not enabled and not hold) or was_known or owner or src or ident or
             one(db,"select 1 from relation where item=? and supplier=? and (active<>1 or exempt<>'')",c,s)):
             return "pending"
         # A missing or aliased source identity must not become a duplicate.
@@ -185,9 +202,9 @@ def _change(db, snapshot, entry, stops, write):
                 return "pending"
             if prior["manufacturer_code"]==m or prior.get("manufacturer_id")==v["manufacturer_id"]:
                 if (not prior.get("model_id") or prior["model_id"]==mid
-                    or _model(prior.get("model_name"))==label):
+                    or model_label(prior.get("model_name")) in (label,model_label(v.get("model_name")))):
                     return "pending"
-        action="added"
+        action="held" if hold else "added"
     if not write:
         return action
     result=project_source(db,req,WRITER)
@@ -202,7 +219,8 @@ def _change(db, snapshot, entry, stops, write):
         identity_stamp=excluded.identity_stamp,active=excluded.active""",
         (key,s,after["updated_at"],marker["updated_at"],int(enabled)))
     audit(db,ACTOR,"MES分销关系同步",dict(action=action,key=key,supplier=s,item=c,maker=m,model=label,
-                                       sites=locations,snapshot=snapshot.digest))
+                                       sites=locations,snapshot=snapshot.digest,erp_model=v.get("model_name"),
+                                       erp_model_id=mid,hold=hold))
     return action
 
 
@@ -223,9 +241,9 @@ def reconcile(db, snapshot, *, apply=False, stop_index=None):
     """Operate only on a fully validated vendor snapshot. Short commits make retries idempotent."""
     counts=Counter(rows=snapshot.total)
     s=snapshot.supplier
-    name=_company(db,s)
+    _company(db,s)
     db.rollback()
-    actions=_actions(db,snapshot,name,counts)
+    actions=_actions(db,snapshot,counts)
     db.rollback()
     cache=stop_index or StopIndex()
     if actions:
@@ -238,7 +256,8 @@ def reconcile(db, snapshot, *, apply=False, stop_index=None):
         supplier=reference_record(db,"suppliers",dict(code=s))
         r=supplier["record"] if supplier else {}
         d=r.get("details",{})
-        if (_company(db,s)!=name or not r.get("active") or _norm(r.get("name"))!=_norm(name)
+        _company(db,s)
+        if (r.get("code")!=s or not r.get("active")
             or d.get("status_code")!="1" or not d.get("erp_id")):
             raise VendorReadError("供应商主档不一致，暂缓写入。")
         cache.refresh(db)
@@ -251,6 +270,8 @@ def reconcile(db, snapshot, *, apply=False, stop_index=None):
                 state="pending"
             db.execute("release mes_source")
             counts[state]+=1
+            if state=="held":
+                counts["pending"]+=1
         if apply:
             db.commit()
         else:

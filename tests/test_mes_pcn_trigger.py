@@ -218,8 +218,9 @@ class TriggerTests(DatabaseCase):
                source(code="CONFLICT",供应商名称="名称不同",total=5)]
         self.pull(*batch)
         with closing(connect(self.database)) as db,db:
-            self.assertEqual(len(read_records(db,linked="no")["records"]),5)
-            self.assertEqual(rows(db,"select id from product_change_notice"),[])
+            self.assertEqual(len(read_records(db,linked="no")["records"]),4)
+            self.assertEqual(rows(db,"select code from mes_pcn_link"),[{"code":"CONFLICT"}])
+            self.assertEqual(rows(db,"select id from task"),[])
         body=dict(item="I",source_mes_code="OLD",kind="工艺变更",reason="核对",effective="2027-01-05",customer_plan="待评估")
         self.post("create",body,400)
         self.post("create",{**body,"source_mes_code":"OTHER","supplier":"X"},400)

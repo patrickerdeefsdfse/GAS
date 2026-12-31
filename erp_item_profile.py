@@ -161,6 +161,10 @@ def describe_relations(db, records):
     ids = {}
     for key,entry in keys.items():
         d = refs.get(key,{}).get("details",{})
+        if not entry.get("active") and d.get("remark1"):
+            from vendor_identity import ITEM_STOP,MODEL_STOP
+            if d["remark1"] in (ITEM_STOP,MODEL_STOP):
+                entry["supply_hold"]=d["remark1"]
         entry.update(manufacturer_code=d.get("manufacturer_code",""),manufacturer_name=d.get("manufacturer_name",""),
                      model_name=display_model(d.get("model_name") or entry["mpn"],
                                               d.get("model_code"), d.get("model_id")),

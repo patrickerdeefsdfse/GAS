@@ -49,6 +49,12 @@ const file={name:'批量补发.xlsx',mimeType:'application/vnd.openxmlformats-of
         if(!req.headers()['content-type'].startsWith('multipart/form-data')||!req.postDataBuffer().includes(file.buffer))
           errors.push('wrong upload');
         previews++;
+        if(previews>=3){
+          const options=[{key:'a'.repeat(64),label:'国巨 · QA1'},{key:'b'.repeat(64),label:'TA-I · QA2'}];
+          const picked=req.postDataBuffer().includes(Buffer.from(options[1].key));
+          return route.fulfill({json:{token:picked?'selected':'',items:[{...row,options,choice:picked?options[1].key:'',
+            error:picked?'':'有多个供货来源，请选择'}]}});
+        }
         return route.fulfill({json:{token:'preview-'+previews,items:previews===1?[blocked]:[row,{...row,line:3,item:'R-124'},blocked]}});
       }
       if(req.method()==='POST'&&p===batch+'confirm'){
@@ -100,6 +106,15 @@ const file={name:'批量补发.xlsx',mimeType:'application/vnd.openxmlformats-of
     assert.deepEqual(confirmations,[{token:'preview-2',confirm:true}]);
     assert.equal(await issue.count(),0,'no resubmission with the consumed token');
     assert.equal(await page.evaluate(()=>window.refreshes),1);
+    await upload.setInputFiles(file);
+    await preview.click();
+    const choose=page.getByLabel('第 2 行供货来源').first();
+    await choose.waitFor();
+    assert.equal(await issue.isDisabled(),true);
+    await choose.selectOption({label:'TA-I · QA2'});
+    await page.getByText(/共 1 行，可下发 1 条/).waitFor();
+    assert.equal(await choose.inputValue(),'b'.repeat(64));
+    assert.equal(confirmations.length,1,'changing a variant only previews the batch');
     assert.deepEqual(errors,[]);
     console.log('ERP readiness and manual certification batch browser checks passed');
   }finally{await browser.close();}

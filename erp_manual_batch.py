@@ -10,6 +10,7 @@ from core import Problem, business_mail_contacts_for, one, pending_source_task, 
 from display_labels import display_label
 from erp_account_dispatch import READY
 from erp_catalog import business_supplier_filter
+from erp_record_details import reference_key
 from mineral_excel import _workbook, export_rows, read_mineral_upload
 from portal import manual_issue
 
@@ -106,11 +107,29 @@ def _matches(key, entered, stored):
         return True
     if key != "mpn":
         return False
-    # A slash denotes an unnamed model. It must not act like a blank filter
-    # which could select an unrelated named model from the same distributor.
+    # Prefer an unnamed model for "/". With no such match the separate
+    # unique-distributor fallback still needs a single active source.
     if entered == "/":
         return visible == ""
     return bool(visible) and _model_spelling(entered) == _model_spelling(visible)
+
+
+def select_source(candidates, entered):
+    """All candidates must already belong to the exact item and supplier CODE."""
+    matches=[r for r in candidates if all(_matches(k,v,r[k]) for k,v in entered.items())]
+    if len(matches)==1:
+        return matches[0],""
+    if len(candidates)==1:
+        # Do not treat an ERP internal ID pasted into the model column as
+        # a variant of a different product, or accept a partial source key.
+        source=candidates[0]
+        model=entered.get("mpn") or ""
+        if (model and (model.isdecimal() and model!=display_label(source["mpn"]) or "旧 ERP" in model)):
+            return None,"请填写厂家型号，不要填写内部编号"
+        return source,"已按料号和供应商编码匹配唯一来源，请核对表中品牌和型号"
+    if len(candidates)>1:
+        return None,"有多个供货来源，请补全品牌和厂家型号"
+    return None,"未匹配到正式启用的供货关系，请核对料号、分销商 CODE、品牌和型号"
 
 
 def check(db,entry):
@@ -120,22 +139,40 @@ def check(db,entry):
     # Recheck the very same input at confirmation, including ambiguous labels
     # added since preview. Keep the exact database key in the signed selection.
     entered=entry.get("entered",dict(brand=brand,mpn=mpn))
-    candidates=db.execute(f"""select r.brand,r.mpn,r.exempt,m.name,
+    candidates=list(db.execute(f"""select r.brand,r.mpn,r.exempt,m.name,
         case when {READY.replace("t.supplier","r.supplier")} then 1 else 0 end usable
         from relation r join supplier_master m on m.code=r.supplier
         where r.item=? and r.supplier=? and r.active=1 and {business_supplier_filter("m",db)}
-        and {production_source_sql('r')}""",(item,supplier))
-    result=[]
-    for candidate in candidates:
-        if all(_matches(key,value,candidate[key]) for key,value in entered.items()):
-            result.append(candidate)
-            if len(result)==2:
-                break
-    if not result:
-        return "未匹配到正式启用的供货关系，请核对料号、分销商 CODE、品牌和型号"
-    if len(result)>1:
-        return "有多个供货来源，请补全品牌和厂家型号"
-    source=result[0]
+        and {production_source_sql('r')}""",(item,supplier)))
+    source,note=select_source(candidates,entered)
+    entry.pop("options",None)
+    entry.pop("source_note",None)
+    if source is None and len(candidates)>1:
+        # Distinct products supplied by the same distributor need an explicit
+        # selection. Don't expose an internal row ID as a manufacturer model.
+        entry["name"]=candidates[0]["name"]
+        by_key={reference_key((item,supplier,r["mpn"],r["brand"])):r for r in candidates}
+        labels={key:" · ".join((display_label(r["brand"]) or "—",display_label(r["mpn"]) or "—"))
+                for key,r in by_key.items()}
+        if len(labels)==len(set(labels.values())):
+            entry["options"]=[{"key":k,"label":labels[k]} for k in sorted(labels,key=labels.get)]
+            source=by_key.get(entry.get("choice"))
+            if source is not None:
+                note="已选择该供应商的供货来源"
+    if entry.get("choice") and (not source or not entry.get("options")):
+        return "已选供货来源发生变化，请重新预览"
+    if source is None:
+        if not candidates:
+            from erp_item_profile import describe_relations
+            stopped=[dict(row) for row in db.execute(
+                f"select * from relation r where r.item=? and r.supplier=? and active=0 and {production_source_sql('r')}",
+                (item,supplier))]
+            if stopped:
+                describe_relations(db,stopped)
+                return next((r["supply_hold"] for r in stopped if r.get("supply_hold")),"该供货关系已停用")
+        return note
+    if note:
+        entry["source_note"]=note
     entry["entered"]=entered
     entry.update(brand=source["brand"],mpn=source["mpn"],name=source["name"])
     if not source["brand"] or not source["mpn"]:
@@ -191,7 +228,13 @@ def register(app,employee):
         if mode=="preview":
             require(len(request.files.getlist("file"))==1,"请选择一份工作簿")
             _,data=read_mineral_upload(request.files.get("file"))
-            items=preview(g.db,parse(data))
+            entries=parse(data)
+            for entry in entries:
+                choice=request.form.get("source-"+str(entry["line"]))
+                if choice:
+                    require(len(choice)==64 and choice.isascii(),"请重新选择供货来源")
+                    entry["choice"]=choice
+            items=preview(g.db,entries)
             accepted=[x for x in items if not x["error"]]
             return jsonify(items=items,token=sign.dumps([actor,accepted]) if accepted else "")
         require(mode=="confirm" and request.is_json,"请先预览再确认下发")

@@ -110,8 +110,8 @@ def select_source(record, sources):
     matching=sources.get((record["item"],record["supplier_code"]),[])
     if not matching:
         return [],"没有对应的有效 ERP 供货来源，或该来源已免认证"
-    if record["supplier_name"] and record["supplier_name"] not in (matching[0]["name"],record["supplier_code"]):
-        return [],"MES 供应商名称与 ERP 编码对应的名称不一致"
+    # sources_for is keyed by the exact item and supplier CODE. A MES name
+    # change does not alter the recipient of an internal assessment.
     if record["model"] in ("","/") and (record.get("flow_status") or record.get("approval_at")):
         return [],"MES 未提供明确的厂家型号，请核实"
     if record["model"]:

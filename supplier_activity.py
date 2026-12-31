@@ -15,7 +15,7 @@ BUSINESS = {
     "composition":"填写材料成分", "evidence":"填写检测报告", "submit":"提交均质材料审核",
     "delete_material":"删除均质草稿", "revise":"更新材料版本", "link":"关联均质材料",
     "batch_link":"批量关联均质材料", "task_submit":"提交物料认证", "task_edit":"修改认证资料",
-    "task_material_detach":"移除材料关联", "contact":"维护联系人", "remove_contact":"移除联系人",
+    "task_material_weights":"修改使用重量","task_material_detach":"移除材料关联", "contact":"维护联系人", "remove_contact":"移除联系人",
     **{k:k for k in ("提交调查反馈","提交认证审核","修正草稿报告信息","修正草稿 RoHS 结果","更新报告补充件",
                        "撤回材料审核","撤回认证审核","撤回调查审核","维护供应商负责人","确认供应商联系方式","PCN 申请")},
 }
@@ -170,7 +170,7 @@ def event_summary(event):
     else:
         if action in ("contact","remove_contact","维护供应商负责人","确认供应商联系方式"):
             return "供应商联系资料"
-        if action in ("receive","task_submit","task_edit","task_material_detach","link","batch_link"):
+        if action in ("receive","task_submit","task_edit","task_material_detach","task_material_weights","link","batch_link"):
             return "认证任务"
         if action=="PCN 申请":
             return "物料变更"

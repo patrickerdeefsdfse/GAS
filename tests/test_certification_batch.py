@@ -86,6 +86,33 @@ class BatchTests(WorkbenchCase):
                 self.assertIn("文本",self.upload([dict(ENTRY,**{field:value})],400)["error"])
         self.assertTrue(self.upload([dict(ENTRY,brand="042",mpn="0123")])["token"])
 
+    def test_distributor_with_two_real_brands_can_be_selected_in_preview(self):
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into relation values(?,?,?, ?,1,'')",(ITEM,SUPPLIER,"RM12FTN0","TA-I"))
+        line=dict(ENTRY,brand="分销商名",mpn="/")
+        before=self.upload([line])
+        self.assertFalse(before["token"])
+        opts=before["items"][0]["options"]
+        self.assertEqual(len(opts),2)
+        choice=next(o["key"] for o in opts if o["label"]=="TA-I · RM12FTN0")
+        def select(key):
+            data={"file":(BytesIO(export_rows("模板",COLUMNS,[line])),"测试.xlsx"),"source-2":key}
+            return self.clients["review"].post(BASE+"preview",data=data,headers=HEADERS).json
+        self.assertFalse(select("a"*64)["token"])
+        reviewed=select(choice)
+        self.assertEqual(reviewed["items"][0]["brand"],"TA-I")
+        self.assertTrue(reviewed["token"])
+        with closing(connect(self.database)) as db,db:
+            self.assertEqual(one(db,"select count(*) n from task")["n"],0)
+            db.execute("update relation set active=0 where mpn='RM12FTN0'")
+        self.post(BASE+"confirm",dict(token=reviewed["token"],confirm=True),status=400)
+        self.assertFalse(select(choice)["token"])
+        with closing(connect(self.database)) as db,db:
+            db.execute("update relation set active=1 where mpn='RM12FTN0'")
+        self.post(BASE+"confirm",dict(token=select(choice)["token"],confirm=True))
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select mpn from task")["mpn"],"RM12FTN0")
+
     def test_preview_duplicates_scope_and_confirm_once(self):
         self.get(BASE+"template.xlsx",user="vendor",status=403)
         self.get(BASE+"template.xlsx")
@@ -123,15 +150,18 @@ class BatchTests(WorkbenchCase):
         with closing(connect(self.database)) as db:
             self.assertEqual(one(db,"select count(*) n from task")["n"],0)
 
-    def test_slash_only_matches_an_unnamed_model_and_rechecks_at_confirmation(self):
+    def test_slash_prefers_unnamed_model_and_rechecks_unique_source_at_confirmation(self):
         request=dict(ENTRY,brand=RELATION["brand"],mpn="/")
-        self.assertFalse(self.upload([request])["token"])
+        unique=self.upload([request])
+        self.assertTrue(unique["token"])
+        self.assertIn("唯一来源",unique["items"][0]["source_note"])
         prefix="旧 ERP 型号 ID · "
         def add(number):
             with closing(connect(self.database)) as db,db:
                 db.execute("insert into relation values(?,?,?,?,1,'')",
                            (ITEM,SUPPLIER,prefix+number,request["brand"]))
         add("1234")
+        self.post(BASE+"confirm",dict(token=unique["token"],confirm=True),status=400)
         batch=self.upload([request])
         self.assertTrue(batch["token"])
         self.assertEqual(batch["items"][0]["mpn"],prefix+"1234")
@@ -142,7 +172,7 @@ class BatchTests(WorkbenchCase):
         with closing(connect(self.database)) as db:
             self.assertEqual(one(db,"select count(*) n from task")["n"],0)
 
-    def test_fullwidth_backslash_is_model_only_and_cannot_merge_sources(self):
+    def test_distributor_code_handles_spelling_changes_without_merging_sources(self):
         stored="MEE20＼ WP95＼ 113uh · 旧 ERP 型号 ID · 8211305"
         brand="浙江＼ 万阳"
         request=dict(ENTRY,brand=brand,mpn=r"MEE20\WP95\113uh")
@@ -157,6 +187,21 @@ class BatchTests(WorkbenchCase):
         with closing(connect(self.database)) as db,db:
             db.execute("insert into relation values(?,?,?,?,1,'')",(ITEM,SUPPLIER,request["mpn"],brand))
         self.assertIn("多个",self.upload([request])["items"][0]["error"])
+        self.post(BASE+"confirm",dict(token=batch["token"],confirm=True),status=400)
+
+    def test_sole_source_by_code_rechecks_variant_and_cannot_change_recipient(self):
+        row=dict(ENTRY,brand="旧名称",mpn="3.0mm")
+        batch=self.upload([row])
+        self.assertTrue(batch["token"])
+        result=batch["items"][0]
+        self.assertIn("供应商编码",result["source_note"])
+        self.assertEqual(result["entered"]["mpn"],"3.0mm")
+        self.assertEqual(result["mpn"],RELATION["mpn"])
+        self.assertFalse(self.upload([dict(row,supplier="OTHER")])["token"])
+        self.assertFalse(self.upload([dict(row,item="OTHER")])["token"])
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into relation values(?,?,?,?,1,'')",(ITEM,SUPPLIER,"m2","b"))
+        self.assertFalse(self.upload([row])["token"])
         self.post(BASE+"confirm",dict(token=batch["token"],confirm=True),status=400)
 
     def test_account_and_changed_relation_are_blocked(self):

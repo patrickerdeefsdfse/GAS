@@ -213,7 +213,7 @@ function ItemDetails({item,scope,selectBom,disabled,children}) {
       renderCell={(key,row)=>{
         if(key==='supplier')return row.supplier;
         if(key==='brand')return [row.brand,erpLabel(row.manufacturer_name)].filter((v,i,a)=>v&&a.indexOf(v)===i).join(' · ')||'—';
-        if(key==='active')return row.active?'启用':'停用';
+        if(key==='active')return row.active?'启用':row.supply_hold||'停用';
         if(key==='flow_no'&&row.task_id)return <Btn link onClick={()=>navigate(terms.history,{task:row.task_id})}>
           {row.flow_no||'#'+row.task_id} · 详情</Btn>;
         return null;
@@ -221,7 +221,7 @@ function ItemDetails({item,scope,selectBom,disabled,children}) {
     <CatalogControls catalog={sources}/></>}
     {makers.length>0&&<details className="erp-makers" open={!item.relation_count}>
       <summary>ERP 制造商与型号 · {maker_count} 条</summary>
-      <p className="hint">制造商资料仅供核对，供货供应商以 ERP 供货关系为准。</p>
+      <p className="hint">制造商资料仅供核对。供货关系按料号和供应商编码匹配，包含 MES 确认的分销商。</p>
       <Table label="ERP 制造商与型号" rows={makers.map(m=>({...m,model_code:modelCode(m)}))} cols={['manufacturer_code','manufacturer_name','brand','model_name','model_code','active','origin']}
         columnLabels={{...columnLabels,model_name:'厂家型号',active:'型号状态',origin:'资料来源'}}
         renderCell={(k,r)=>k==='active'?(r.active==null?'—':r.active?'启用':'停用'):k==='origin'?(r.origin==='sources'?'供货关系':'制造商主档'):null}/>

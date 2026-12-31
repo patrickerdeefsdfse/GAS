@@ -154,7 +154,8 @@ function Selection({code,items,form,onReset}){
     !reason.trim()?'请填写补发原因。':needsConfirm&&!confirmed?'请先确认所选厂商。':'';
   let check='';
   if(missing&&!all.error&&!all.loading&&!items.loading&&!selected.length){
-    const diagnosis=all.total?all.rows.some(r=>r.active)?'存在供货关系，但供应商已停用':'供货关系或对应供应商已停用':
+    const hold=all.rows.find(r=>r.supply_hold)?.supply_hold;
+    const diagnosis=all.total?all.rows.some(r=>r.active)?'存在供货关系，但供应商已停用':hold||'供货关系或对应供应商已停用':
       item?'尚未匹配到供货关系':'未查到有效供货来源';
     check='GPM 物料 '+code+' '+diagnosis+'。请核对 ERP 和 MES 的分销商代码、启用状态及制造商型号，已停用的关系需另行核实。';
   }else if(sources.rows.length&&!choices.length&&sources.rows.some(r=>!completeSource(r))){

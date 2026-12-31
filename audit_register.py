@@ -12,7 +12,7 @@ from paging import log_page
 LOCAL = timezone(timedelta(hours=8))
 ACTIONS = {
     "batch_link":"批量关联均质材料","a17_review":"补录 A17 条款复核","material_packet":"保存均质材料申报",
-    "task_submit":"提交认证审核","task_edit":"撤回并编辑认证","task_material_detach":"移除任务材料关联",
+    "task_submit":"提交认证审核","task_edit":"撤回并编辑认证","task_material_weights":"修改使用重量","task_material_detach":"移除任务材料关联",
     "approve":"审核通过","reject":"驳回","submit":"提交审核","receive":"签收任务","close":"认证结案",
     "item":"维护物料","bom":"维护 BOM","bom_source":"选择 BOM 供货来源","relation":"维护供货关系","order":"接收订单",
     "material":"保存均质材料","composition":"保存材料成分","evidence":"保存报告","surveys":"维护符合性调查",

@@ -75,6 +75,9 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   const [actionError, setActionError] = useState('');
   const [photoError,setPhotoError]=useState('');
   const [adjustedPhotoSha,setAdjustedPhotoSha]=useState('');
+  const [weightDrafts,setWeightDrafts]=useState({});
+  const [weightMessage,setWeightMessage]=useState('');
+  const [weightError,setWeightError]=useState('');
   const [notice, setNotice] = useState('');
   const [reply, setReply] = useState(task.survey_response || task.supplier_feedback || '');
   const [replyFiles,setReplyFiles]=useState([]);
@@ -126,7 +129,16 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
     return {...row,...associationUsage(row,t('直接关联')),flow_status:statusName(current||row)};
   });
   const associationId='cert-associations-'+id;
+  const weightId='task-weights-'+id;
+  const editedWeights=Object.values(weightDrafts);
+  const dirty=editedWeights.length>0;
+  const canEditWeights=editable&&detail.can_unlink&&detail.evidence_source==='current';
+  const invalidWeight=value=>!Number.isFinite(Number(value))||Number(value)<=0||Number(value)>1e12;
+  const invalidEdits=editedWeights.some(change=>invalidWeight(change.total));
+  const staleWeights=dirty&&(!canEditWeights||editedWeights.some(change=>
+    !linkedMaterials.some(link=>link.id===change.link_id&&link.weight_version===change.weight_version)));
   const certIssues=[];
+  if(dirty)certIssues.push({text:t('请先保存或取消重量修改。'),target:weightId});
   if(!survey&&detail?.weighing_photo_required&&!detail.weighing_photo)
     certIssues.push({text:t('请上传物料称重照片后再提交认证。'),target:'weighing-photo-'+id});
   else if(photoError&&detail?.weighing_photo)
@@ -194,6 +206,48 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
       ...(detail?.weighing_photo?.sha&&{weighing_photo_sha:detail.weighing_photo.sha})}), t('认证流程已提交审核。'), true);
   }
 
+  function resetWeights() {
+    setWeightDrafts({});
+    setWeightMessage('');
+    setWeightError('');
+  }
+
+  function editWeight(row,value) {
+    setWeightMessage('');
+    setWeightError('');
+    setWeightDrafts(previous=>{
+      const next={...previous};
+      if(value===String(row.totalWeight??''))delete next[row.id];
+      else next[row.id]={link_id:row.id,total:value,weight_version:previous[row.id]?.weight_version??row.weight_version};
+      return next;
+    });
+  }
+
+  async function saveWeights() {
+    if(!dirty||working||loading||invalidEdits||staleWeights)return;
+    setWorking('weights');
+    setWeightError('');
+    try {
+      const result=await api('/api/action/task_material_weights',{task_id:id,changes:editedWeights});
+      setDetail(prev=>prev&&{...prev,links:result.links,item_weight_g:result.item_weight_g});
+      setWeightDrafts({});
+      setWeightMessage('使用重量已保存。');
+    } catch(error) {
+      setWeightError(error.message);
+    } finally {
+      setWorking('');
+    }
+  }
+
+  function weightCell(column,row) {
+    if(column!=='totalWeight'||!canEditWeights||!row.weight_version)return;
+    const change=weightDrafts[row.id];
+    return <input className="task-weight-input" type="number" step="any" inputMode="decimal" min="0" max="1000000000000"
+      aria-label={[t(terms.totalWeight),row.material,row.subpart,row.unit].join(' · ')}
+      aria-invalid={!!change&&invalidWeight(change.total)} disabled={!!working||loading||staleWeights}
+      value={change?.total??row.totalWeight??''} onChange={event=>editWeight(row,event.currentTarget.value)}/>;
+  }
+
   function detach(row) {
     if(!window.confirm(t('确认删除这条物料与均质材料的关联？'))) return;
     return complete('detach', () => api('/api/action/task_material_detach', {task_id:id, link_id:row.id}),
@@ -201,7 +255,9 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
   }
 
   return <section ref={detailHeading} className="workspace-detail" tabIndex={-1} aria-label={t(terms.workflow)+' · '+taskFlowNumber(record)}>
-    <div className="supplier-task-toolbar"><Btn quiet onClick={()=>done()}>返回流程列表</Btn></div>
+    <div className="supplier-task-toolbar"><Btn quiet disabled={working==='weights'} onClick={()=>{
+      if(!dirty||window.confirm(t('重量修改尚未保存，确定离开？')))done();
+    }}>返回流程列表</Btn></div>
     <Panel title={record.survey_title || record.item || terms.workflow}>
       <dl className="supplier-facts">
         <div><dt>{t(terms.flowNumber)}</dt><dd>{taskFlowNumber(record)}</dd></div>
@@ -276,14 +332,27 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
     {!survey && detail && <Panel title={terms.linkSection}>
       {detail.evidence_source==='certification_snapshot'&&<p className="hint">{t('显示认证结案时的记录。')}</p>}
       {detail.evidence_source==='legacy_current'&&<p className="hint">{t('此历史流程未保存结案快照，以下为当前关联。')}</p>}
-      <Table rows={linkedMaterials}
+      {(dirty||canEditWeights&&linkedMaterials.some(row=>row.weight_version))&&
+        <div className="task-weight-controls" id={weightId} tabIndex={-1}>
+          {dirty?<div className="actions">
+            <Btn disabled={!!working||loading||staleWeights||invalidEdits} onClick={saveWeights}>保存重量</Btn>
+            <Btn quiet disabled={!!working} onClick={resetWeights}>取消修改</Btn>
+            <span className="hint">{t('未保存的重量修改')} · {editedWeights.length}</span>
+          </div>:<span className="hint">{t('可直接修改下表的使用总重量，修改后请保存。')}</span>}
+          {dirty&&staleWeights&&<p className="error-msg" role="alert">{t('材料关联已变化，请刷新后重新核对重量。')}</p>}
+          {invalidEdits&&<p className="error-msg" role="alert">{t('请填写大于零且不超过一万亿的重量。')}</p>}
+          <ErrorText error={weightError}/>
+          {weightMessage&&<span className="supplier-success" role="status">{t(weightMessage)}</span>}
+          <strong>{t(terms.itemWeight)} · {weight}</strong>
+        </div>}
+      <Table rows={linkedMaterials} renderCell={weightCell}
         cols={['material','name','subpart','totalWeight','unit','flow_status']}
         columnLabels={{material:terms.materialCode,name:terms.materialName,subpart:terms.subpart,totalWeight:terms.totalWeight,unit:terms.weightUnit,flow_status:terms.flowStatus}}
         mobileColumns={['material','name','subpart','totalWeight','unit','flow_status']}
         actions={row => <>
           <Btn link onClick={() => open('material', {material:row.material,readOnly:true,compactRelated:true,
             historyRevision:detail.evidence_source==='certification_snapshot'?row.revision:undefined,historyName:row.name})}>查看</Btn>
-          {editable&&detail.can_unlink&&<Btn link disabled={Boolean(working)} onClick={()=>detach(row)}>删除</Btn>}
+          {editable&&detail.can_unlink&&<Btn link disabled={Boolean(working)||dirty} onClick={()=>detach(row)}>删除</Btn>}
         </>}/>
     </Panel>}
     {!survey && editable && record.received && <section className="supplier-material-actions" id={associationId} tabIndex={-1}>
