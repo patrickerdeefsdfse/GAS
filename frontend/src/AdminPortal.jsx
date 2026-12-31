@@ -11,6 +11,7 @@ import {Actions, Btn, ErrorText, Field, Panel, SearchTable, SupplierIdentity, Ta
 import './admin-portal.css';
 import SupplierContactDirectory from './SupplierContactDirectory';
 import SupplierOnboarding from './SupplierOnboarding';
+import BulkJobs from './BulkJobs';
 import './bulk-targets.css';
 import {useNamedRows} from './ColumnSearch';
 import {AnnouncementContent,AnnouncementDialog,AnnouncementList,AttachmentLinks,CompanyContact,latestAnnouncements,readAnnouncementFiles,readAttachmentFiles} from './Communications';
@@ -217,18 +218,20 @@ function Announcements({workspace,loading,error,save}) {
 function PolicyEditor({policy,save,editable}) {
   const [entry,setEntry] = useState({...policy,enabled:Boolean(policy.enabled)});
   const form=useSubmit();
-  const title = {task:'流程到期提醒',report:'报告到期提醒'}[policy.kind] || policy.kind;
+  const task=policy.kind==='task';
+  const title = {task:'物料认证与普通环保调查提醒',report:'报告到期提醒'}[policy.kind] || policy.kind;
   return <form className="admin-policy" onSubmit={e=>form.submit(e,async()=>{
     await save('reminder_policy',{kind:entry.kind,lead_days:Number(entry.lead_days),interval_days:Number(entry.interval_days),enabled:entry.enabled});
     return '提醒规则已保存。';
   })}>
     <h4>{title}</h4>
+    {task&&<p className="hint">首次认证和变更重认证在截止日当天未提交时提醒一次。逾期仍未提交的，每周一提醒一次，提交后停止。下方天数只调整普通环保调查的提醒时间。</p>}
     <div className="admin-inline-fields">
-      <Field label="提前提醒（天）" type="number" min={0} max={365} step={1} required readOnly={!editable} value={entry.lead_days}
+      <Field label={task?'普通环保调查提前提醒（天）':'提前提醒（天）'} type="number" min={0} max={365} step={1} required readOnly={!editable} value={entry.lead_days}
         onChange={lead_days=>setEntry({...entry,lead_days})}/>
-      <Field label="重复提醒间隔（天）" type="number" min={1} max={365} step={1} required readOnly={!editable} value={entry.interval_days}
+      <Field label={task?'普通环保调查重复间隔（天）':'重复提醒间隔（天）'} type="number" min={1} max={365} step={1} required readOnly={!editable} value={entry.interval_days}
         onChange={interval_days=>setEntry({...entry,interval_days})}/>
-      <label className="check"><input type="checkbox" checked={entry.enabled} disabled={!editable} onChange={e=>setEntry({...entry,enabled:e.target.checked})}/>启用</label>
+      <label className="check"><input type="checkbox" checked={entry.enabled} disabled={!editable} onChange={e=>setEntry({...entry,enabled:e.target.checked})}/>{task?'启用物料认证与普通环保调查提醒':'启用'}</label>
       {editable&&<button disabled={form.busy}>保存规则</button>}
     </div>
     {form.feedback}
@@ -297,7 +300,7 @@ function Settings({workspace,loading,error,save,children}) {
     <WorkspaceState loading={loading} error={error}/>
     {workspace?.can_manage&&<MailLedger/>}
     <Panel title="自动提醒设置">
-      <p className="hint">提醒周期适用于尚未完成的流程和需要更新的报告。发送结果可在下方「通知投递记录」查看。</p>
+      <p className="hint">物料认证与普通环保调查共用提醒开关。报告更新单独设置。发送结果可在下方「通知投递记录」查看。</p>
       {(workspace?.reminder_policies||[]).map(policy=><PolicyEditor key={policy.kind} policy={policy} save={save} editable={workspace.can_manage}/>)}
       {workspace&&!workspace.reminder_policies?.length&&<p className="hint">暂无提醒规则。</p>}
     </Panel>
@@ -465,6 +468,7 @@ function Suppliers({workspace,loading,error,save}) {
       canManageAccounts={canManageAccounts} onChange={catalog.retry} save={save}/>}
     <div ref={trainingSection}><SupplierLearningFile supplier={trainingSupplier}/></div>
     <div ref={contactSection}><Panel title="环保联系人">
+      {canManageAccounts&&<BulkJobs kind="onboarding"/>}
       {manages&&<SupplierOnboarding/>}
       <SupplierContactDirectory key={contactSupplier.key} supplier={contactSupplier.code} supplierName={contactSupplier.name} management/>
     </Panel></div>

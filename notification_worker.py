@@ -10,7 +10,7 @@ from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.message import EmailMessage
 
-from core import active_reports_due, business_mail_contacts, business_mail_contacts_for, generate_reminders, notify, one, reminder_policy, rows
+from core import task_reminder_page, certification_reminder_day, active_reports_due, business_mail_contacts, business_mail_contacts_for, generate_reminders, notify, one, reminder_policy, rows
 from database import connect
 import mineral_mail
 from supplier_digest import render_digest
@@ -265,7 +265,13 @@ def source(db, notice, today, *, tasks=None, reports=None, task_policy=None, min
             cutoff = (today + timedelta(days=policy["lead_days"])).isoformat()
             if not policy["enabled"] or not task["due"] or task["due"] > cutoff or (task["issued"] and task["issued"] >= today.isoformat()):
                 return None
-            action = f"截止日期 {task['due']}。请在平台办理任务。"
+            if kind=="认证催办":
+                if dated!=today.isoformat() or not certification_reminder_day(task["due"],today):
+                    return None
+                timing = "今日截止" if task["due"]==today.isoformat() else "已逾期"
+                action = f"{timing}，截止日期 {task['due']}。请在平台办理任务。"
+            else:
+                action = f"截止日期 {task['due']}。请在平台办理任务。"
         subject = f"环保调查《{task['survey_title']}》" if task["survey_title"] else f"料号 {task['item']} 的{task['kind']}"
         notice["task_kind"] = task["kind"]
         flow = f"流程编号 {task['flow_no']}。" if task.get("flow_no") else ""
@@ -539,7 +545,10 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
     with db:
         db.execute("begin immediate")
         expire_announcements(db, now)
-        generate_reminders(db, today)
+        # Yesterday's unaccepted reminder must not consume the next Monday slot.
+        db.execute("""update notice set status='已失效' where kind='认证催办' and status='待重试'
+                      and substr(ref,length(ref)-9,10)<?""",(today.isoformat(),))
+        generate_reminders(db, today, include_tasks=False)
         mineral_mail.generate(db,today)
         if now.astimezone(SHANGHAI).hour>=9:
             mineral_mail.generate_plans(db,today)
@@ -551,6 +560,11 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
         db.execute("""update notice set status='已失效' where kind in ('认证催办','调查催办','报告更新')
                       and status in ('缺联系人','已关闭邮件推送','待投递') and substr(ref,length(ref)-9,10)<>?""",
                    (today.isoformat(),))
+    after = 0
+    while after is not None:
+        with db:
+            db.execute("begin immediate")
+            after = task_reminder_page(db,today,after)
     reconcile_missing_notices(db,today)
     totals = {"sent": 0, "failed": 0}
     if not sender and not demo_contacts:

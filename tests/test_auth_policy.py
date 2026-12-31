@@ -182,7 +182,7 @@ class AuthPolicyTest(DatabaseCase):
                                     json={"kind":"首次认证","days":3.9})
         self.assertEqual(response.status_code,400)
         with closing(connect(self.database)) as db:
-            self.assertEqual(one(db,"select days from sla where kind=?","首次认证")["days"],15)
+            self.assertEqual(one(db,"select days from sla where kind=?","首次认证")["days"],30)
 
     def test_iam_reader_identity_also_requires_iam(self):
         with closing(connect(self.database)) as db, db:

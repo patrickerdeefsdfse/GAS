@@ -1,0 +1,22 @@
+.bulk-jobs { min-width:0; overflow-wrap:anywhere; }
+.bulk-jobs summary { cursor:pointer; font-weight:650; }
+.bulk-jobs .toolbar { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap; margin-block:12px; }
+.bulk-jobs .bulk-history { align-items:end; border-bottom:1px solid var(--line); padding-bottom:14px; }
+.bulk-jobs .bulk-history label { flex:1; min-width:min(100%,18rem); }
+.bulk-jobs .bulk-history select { width:100%; text-overflow:ellipsis; }
+.bulk-jobs .bulk-new { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+.bulk-jobs .bulk-new p,.bulk-jobs .bulk-new .toolbar { margin:0; }
+.bulk-jobs .bulk-new .check { display:flex; align-items:center; gap:6px; }
+.bulk-jobs .bulk-controls .check { flex-basis:100%; }
+.bulk-jobs .bulk-inputs { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap:12px; }
+.bulk-jobs :is(input,select,textarea,button) { max-width:100%; }
+.bulk-jobs .bulk-detail p { margin-block:8px; }
+.bulk-jobs .bulk-plan { background:var(--wash); padding:10px 12px; border-radius:6px; }
+.bulk-jobs .bulk-progress { display:flex; gap:8px 16px; align-items:center; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
+.bulk-jobs .bulk-progress progress { accent-color:var(--primary); flex:1; min-width:min(100%,12rem); max-width:100%; }
+.bulk-jobs .bulk-states { border-top:1px solid var(--line); padding-top:14px; gap:8px; }
+.bulk-jobs .bulk-states input { flex:1; min-width:min(100%,14rem); }
+.bulk-jobs .bulk-states button { font-variant-numeric:tabular-nums; }
+.bulk-jobs .bulk-pages { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:8px 0 12px; }
+.bulk-jobs .bulk-pages .gpm-pages { flex:1; min-width:min(100%,23rem); margin:0; }
+.bulk-jobs .bulk-emails { white-space:pre-line; overflow-wrap:anywhere; }

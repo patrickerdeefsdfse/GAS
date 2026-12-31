@@ -1,0 +1,21 @@
+[Unit]
+Description=GPM account and certification batch worker
+After=network-online.target postgresql.service env-workbench.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=envworkbench
+Group=envworkbench
+WorkingDirectory=/opt/env-workbench
+EnvironmentFile=/etc/env-workbench.env
+Environment=TZ=Asia/Shanghai
+Environment=ENV_DB_POOL_SIZE=0
+ExecStart=/opt/env-workbench/.venv/bin/python -B /opt/env-workbench/bulk_worker.py --work
+TimeoutStartSec=20min
+Nice=8
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

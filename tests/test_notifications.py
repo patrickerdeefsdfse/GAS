@@ -2,7 +2,7 @@
 import smtplib
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -88,9 +88,74 @@ class NotificationTests(DatabaseCase):
             self.db.execute("insert into link(item,material,valid_revision) values('P2','M1',1)")
             self.assertFalse(fixture_notice(self.db,"报告更新",str(report)+"@2026-11-16","S1"))
 
+    def test_both_certification_types_start_with_thirty_day_deadlines(self):
+        with self.db:
+            for kind in ("首次认证", "变更重认证"):
+                key = task_new(self.db, "P1", "S1", kind, "", {})
+                task = one(self.db, "select issued,due from task where id=?", key)
+                elapsed = date.fromisoformat(task["due"]) - date.fromisoformat(task["issued"])
+                self.assertEqual(elapsed, timedelta(days=30))
+
+    def test_deadline_then_overdue_mondays_until_submission(self):
+        self.contact()
+        sunday = self.task("2026-11-15")
+        monday = self.task("2026-11-16")
+        held = self.task("2026-11-16")
+        with self.db:
+            self.db.execute("update task set kind='变更重认证' where id=?", (monday,))
+            self.db.execute("update task set account_hold=1 where id=?", (held,))
+            self.db.execute("update reminder_policy set lead_days=14, interval_days=14 where kind='task'")
+            for d in range(14, 31):
+                if d == 24:
+                    self.db.execute("update task set state='REVIEW' where id=?", (sunday,))
+                day = date(2026, 11, d)
+                generate_reminders(self.db, day)
+                generate_reminders(self.db, day)
+        actual = [n["ref"] for n in self.notices() if n["kind"] == "认证催办"]
+        self.assertCountEqual(actual, [f"{sunday}@2026-11-{d}" for d in (15, 16, 23)]
+                              + [f"{monday}@2026-11-{d}" for d in (16, 23, 30)])
+
+    def test_disabled_task_reminders_do_not_block_reports_or_send_queued_reminders(self):
+        self.contact()
+        self.task("2026-11-16")
+        with self.db:
+            generate_reminders(self.db, date(2026, 11, 16))
+            self.db.execute("update reminder_policy set enabled=0 where kind='task'")
+        self.task("2026-11-15")
+        self.report("report", "2026-01-01", "2026-11-16")
+        sent = []
+        self.worker(sent.append)
+        self.assertEqual([n["kind"] for n in sent], ["报告更新"])
+        self.assertEqual([n["status"] for n in self.notices() if n["kind"] == "认证催办"], ["已失效"])
+
+    def test_scheduled_reminders_page_without_repeating_an_earlier_page(self):
+        self.contact()
+        with self.db:
+            self.db.executemany("""insert into task(item,supplier,kind,due,issued,reason)
+                values('P1','S1','首次认证','2026-11-16','2026-11-01',?)""",[(str(n),) for n in range(502)])
+        for _ in range(2):
+            self.worker()
+        self.assertEqual(one(self.db,"select count(*) n from notice where kind='认证催办'")["n"],502)
+
+    def test_sunday_retry_does_not_suppress_first_overdue_monday_run(self):
+        self.contact()
+        key = self.task("2026-11-15")
+        self.now = datetime(2026, 11, 15, 15, 59, tzinfo=timezone.utc)  # Sunday 23:59 Shanghai
+        self.worker(Mock(side_effect=SendFailure("temporary weekend outage")))
+        self.assertEqual([n["status"] for n in self.notices() if n["kind"] == "认证催办"], ["待重试"])
+        self.now += timedelta(minutes=2)  # Monday 00:01, before the old retry is due
+        sent = []
+        self.worker(sent.append)
+        self.assertEqual([n["ref"] for n in sent], [f"{key}@2026-11-16"])
+        self.assertIn("已逾期", sent[0]["body"])
+        self.now += timedelta(minutes=30)
+        self.worker(sent.append)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual([n["status"] for n in self.notices() if n["kind"] == "认证催办"], ["已失效", "已投递"])
+
     def test_unconfigured_generates_only_current_due_reminders_and_deduplicates(self):
         self.contact()
-        near = self.task("2026-12-01")
+        due = self.task("2026-11-16")
         past = self.task("2026-11-15")
         self.task("2026-12-02")
         self.report("R-old", "2026-01-01", "2026-11-15")
@@ -105,7 +170,7 @@ class NotificationTests(DatabaseCase):
         actual = self.notices()
         self.assertEqual(len(actual), 6)
         refs = {(n["kind"], n["ref"]) for n in actual if n["kind"] != "任务下发"}
-        self.assertEqual(refs, {("认证催办", f"{near}@2026-11-16"), ("认证催办", f"{past}@2026-11-16"),
+        self.assertEqual(refs, {("认证催办", f"{due}@2026-11-16"), ("认证催办", f"{past}@2026-11-16"),
                                 ("报告更新", f"{fresh}@2026-11-16")})
         self.assertTrue(all(n["status"] == "待投递" and n["attempts"] is None for n in actual))
 
@@ -240,7 +305,7 @@ class NotificationTests(DatabaseCase):
 
     def test_one_digest_contains_only_unfinished_tasks_and_current_report(self):
         self.contact()
-        tasks = [self.task("2026-11-20") for _ in range(5)]
+        tasks = [self.task("2026-11-16") for _ in range(5)]
         with self.db:
             self.db.execute("update task set state='CLOSED' where id=?", (tasks[0],))
             self.db.execute("update task set state='REVIEW' where id=?", (tasks[1],))
@@ -339,7 +404,7 @@ class NotificationTests(DatabaseCase):
     def test_rechecks_closed_task_old_report_and_superseded_recipient(self):
         self.contact("old@example.invalid")
         current = self.task()
-        closed = self.task("2026-11-20")
+        closed = self.task("2026-11-16")
         expired = self.report("expired", "2026-01-01", "2026-11-10")
         self.worker()
         with self.db:
@@ -357,20 +422,20 @@ class NotificationTests(DatabaseCase):
         self.assertEqual(states["认证催办", f"{closed}@2026-11-16", "old@example.invalid"], "已失效")
         self.assertEqual(states["报告更新", f"{expired}@2026-11-16", "old@example.invalid"], "已失效")
 
-    def test_restarts_preserve_uncertain_outcome_and_skip_yesterdays_reminders(self):
+    def test_restarts_preserve_uncertain_outcome_and_skip_old_reminders(self):
         self.contact()
-        self.task("2026-11-20")
+        self.task("2026-11-16")
         self.worker()
         with self.db:
             notice = one(self.db, "select * from notice where kind='任务下发'")
             self.db.execute("update notice set status='投递中' where id=?", (notice["id"],))
             self.db.execute("insert into notice_delivery(notice_id,attempts,claimed_at) values(?,1,?)",
                             (notice["id"], self.now.isoformat()))
-        self.now += timedelta(days=1)
+        self.now += timedelta(days=7)
         sent = Mock()
         self.worker(sent)
         sent.assert_called_once()
-        self.assertTrue(sent.call_args.args[0]["ref"].endswith("@2026-11-17"))
+        self.assertTrue(sent.call_args.args[0]["ref"].endswith("@2026-11-23"))
         self.assertEqual([n["status"] for n in self.notices()], ["待核实", "已失效", "已投递"])
 
     def test_contact_removed_and_restored_before_dispatch(self):
@@ -414,7 +479,7 @@ class NotificationTests(DatabaseCase):
 
     def test_preflight_leaves_notices_queued_and_generates_due_reminders(self):
         self.contact()
-        self.task("2026-11-18")
+        self.task("2026-11-16")
         sender=self.sender()
         with patch.object(sender,"check",side_effect=[TimeoutError(),smtplib.SMTPAuthenticationError(535,b"denied")]) as check:
             with patch("notification_worker.smtplib.SMTP") as transport:
@@ -462,19 +527,23 @@ class NotificationTests(DatabaseCase):
         self.assertCountEqual([n["recipient"] for n in sent],["operator@example.invalid",placeholder])
         self.assertTrue(all(n["recipient"]!=placeholder or n["ref"]==str(tid) for n in sent))
 
-    def test_no_same_day_reminder_and_unsigned_task_is_reminded_from_tomorrow(self):
+    def test_unsigned_task_is_reminded_only_on_its_deadline(self):
         self.contact()
         key = self.task()
         with self.db:
-            self.db.execute("update task set issued='2026-11-16',due='2026-12-01' where id=?", (key,))
+            self.db.execute("update task set issued='2026-11-16',due='2026-12-16' where id=?", (key,))
         send = Mock()
         self.worker(send)
         self.worker(send)
         self.assertEqual([call.args[0]["kind"] for call in send.call_args_list], ["任务下发"])
+        self.now += timedelta(days=29)
+        self.worker(send)
+        self.assertEqual(send.call_count, 1)
         self.now += timedelta(days=1)
         self.worker(send)
         self.worker(send)
         self.assertEqual([call.args[0]["kind"] for call in send.call_args_list], ["任务下发","认证催办"])
+        self.assertIn("今日截止", send.call_args.args[0]["body"])
 
 
 if __name__ == "__main__":

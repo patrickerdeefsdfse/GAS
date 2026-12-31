@@ -80,6 +80,40 @@ def business_mail_contacts(db, supplier):
 
 
 def business_mail_contacts_for(db, suppliers):
+    """Respect saved preferences. Only active accounts without contacts need a fallback."""
+    from communications import supplier_email_valid
+    from supplier_onboarding import _parts
+    from erp_account_dispatch import READY
+    codes = list(dict.fromkeys(suppliers))
+    result = {}
+    for start in range(0,len(codes),400):
+        part = codes[start:start+400]
+        result.update(registered_mail_contacts_for(db,part))
+        missing = [s for s in part if not result.get(s)]
+        if not missing:
+            continue
+        marks = ",".join("?" for _ in missing)
+        # A saved contact list, including a disabled list, always overrides the roster.
+        # Do not expose the account mailbox to callers for a different supplier or an unactivated account.
+        candidates = rows(db,f"""select t.supplier,r.emails,t.email from (
+            select m.code supplier,b.email from supplier_master m
+            left join supplier_recovery_mailbox b on b.supplier=m.code
+            left join gate g on g.supplier=m.code
+            where m.code in ({marks}) and m.active=1 and coalesce(g.frozen,0)=0
+            and not exists(select 1 from supplier_onboarding_pending p where p.supplier=m.code)
+            ) t left join supplier_onboarding_reference r on r.code=t.supplier
+            where {READY}""",*missing)
+        for entry in candidates:
+            addresses = {}
+            for address in _parts(entry["emails"] or "") + [(entry["email"] or "").strip()]:
+                if address and len(address)<=254 and supplier_email_valid(address):
+                    addresses.setdefault(address.casefold(),{"email":address,"enabled":1})
+            if addresses:
+                result[entry["supplier"]] = list(addresses.values())
+    return result
+
+
+def registered_mail_contacts_for(db, suppliers):
     if not suppliers:
         return {}
     marks = ",".join("?" for _ in suppliers)
@@ -126,7 +160,7 @@ def reminder_policy(db, kind):
     return one(db, "select lead_days,interval_days,enabled from reminder_policy where kind=?", kind)
 
 
-def schedule_reminder(db, policy, kind, reference, supplier, today):
+def schedule_reminder(db, policy, kind, reference, supplier, today, *, contacts=None):
     reference = str(reference)
     last = one(db, "select created_on from reminder_schedule where kind=? and ref=?", kind, reference)
     if last and date.fromisoformat(last["created_on"]) + timedelta(days=policy["interval_days"]) > today:
@@ -134,7 +168,7 @@ def schedule_reminder(db, policy, kind, reference, supplier, today):
     if one(db, "select id from notice where kind=? and ref like ? and status in ('待重试','投递中')",
            kind, reference+"@%"):
         return
-    notify(db, kind, f"{reference}@{today.isoformat()}", supplier)
+    notify(db, kind, f"{reference}@{today.isoformat()}", supplier,contacts=contacts)
     db.execute("""insert into reminder_schedule(kind,ref,created_on) values(?,?,?)
                   on conflict(kind,ref) do update set created_on=excluded.created_on""", (kind,reference,today.isoformat()))
 
@@ -171,21 +205,49 @@ def active_reports_due(db, today, cutoff, *, supplier=None, report_id=None, repo
     return result
 
 
-def generate_reminders(db, today=None):
-    today = today or date.today()
+def certification_reminder_day(due, today):
+    """One reminder on the deadline and then on Mondays, China calendar dates."""
+    day = today.isoformat()
+    return bool(due and (due == day or due < day and today.weekday()==0))
+
+
+def task_reminder_page(db, today, after=0, size=250):
+    """The timer commits after each page, releasing the application writer lock."""
     task_policy = reminder_policy(db,"task")
     if task_policy["enabled"]:
+        day = today.isoformat()
         cutoff = (today + timedelta(days=task_policy["lead_days"])).isoformat()
-        tasks = rows(db, """select t.id,t.supplier,t.kind from task t where t.state='OPEN' and t.due<=?
+        # Avoid scanning all overdue tasks on non-Mondays. A deadline on Monday matches once.
+        deadline = "t.due<=?" if today.weekday()==0 else "t.due=?"
+        tasks = rows(db, f"""select t.id,t.supplier,t.kind,t.due from task t
+                         where t.id>? and t.state='OPEN' and t.account_hold=0
+                         and ((t.kind='环保调查' and t.due<=?) or (t.kind<>'环保调查' and {deadline}))
                          and (t.issued is null or t.issued<?) and not exists(
                          select 1 from supplier_master s where s.code=t.supplier and s.active=0)
                          and not exists(select 1 from reminder_schedule r where r.ref=cast(t.id as text)
-                            and r.kind=case when t.kind='环保调查' then '调查催办' else '认证催办' end
-                            and r.created_on>?)""",cutoff, today.isoformat(),
-                     (today-timedelta(days=task_policy["interval_days"])).isoformat())
+                         and r.kind=case when t.kind='环保调查' then '调查催办' else '认证催办' end
+                         and r.created_on>case when t.kind='环保调查' then ? else ? end)
+                         order by t.id limit ?""",
+                     after,cutoff,day,day,(today-timedelta(days=task_policy["interval_days"])).isoformat(),
+                     (today-timedelta(days=1)).isoformat(),size)
+        mail = business_mail_contacts_for(db, [task["supplier"] for task in tasks])
         for task in tasks:
-            kind = "调查催办" if task["kind"]=="环保调查" else "认证催办"
-            schedule_reminder(db,task_policy,kind,task["id"],task["supplier"],today)
+            contacts = mail.get(task["supplier"],[])
+            if task["kind"]=="环保调查":
+                schedule_reminder(db,task_policy,"调查催办",task["id"],task["supplier"],today,contacts=contacts)
+            elif certification_reminder_day(task["due"],today):
+                schedule_reminder(db,{"interval_days":1},"认证催办",task["id"],task["supplier"],today,contacts=contacts)
+        if len(tasks)==size:
+            return tasks[-1]["id"]
+    return None
+
+
+def generate_reminders(db, today=None, *, include_tasks=True):
+    today = today or date.today()
+    if include_tasks:
+        after = 0
+        while after is not None:
+            after = task_reminder_page(db,today,after)
     report_policy = reminder_policy(db,"report")
     if report_policy["enabled"]:
         cutoff = (today + timedelta(days=report_policy["lead_days"])).isoformat()

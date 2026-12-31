@@ -49,7 +49,7 @@ class ErpDemoTest(DatabaseCase):
         query = {key: order[key] for key in ("item", "supplier", "mpn", "brand")}
         status = erp.get("/api/erp/v1/certifications", query_string=query).get_json()["DATA"]["sources"][0]
         self.assertEqual(status["workflow_state"], "AWAITING_RECEIPT")
-        self.assertEqual(date.fromisoformat(status["due_on"]) - date.fromisoformat(status["issued_on"]), timedelta(days=15))
+        self.assertEqual(date.fromisoformat(status["due_on"]) - date.fromisoformat(status["issued_on"]), timedelta(days=30))
 
         vendor = app.test_client()
         supplier_login = vendor.post("/api/login", json={"name": PREVIEW_SUPPLIER, "password": password, "entry": "supplier"},

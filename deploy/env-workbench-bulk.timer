@@ -1,0 +1,10 @@
+[Unit]
+Description=Process pending GPM batches
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=8s
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

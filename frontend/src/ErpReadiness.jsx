@@ -2,6 +2,7 @@ import React,{useState} from 'react';
 import {api} from './domain';
 import {erpLabel} from './erpDisplay';
 import {ErrorText,Table,useApp} from './ui';
+import BulkJobs from './BulkJobs';
 
 const path='/api/erp-console/readiness';
 const base='/api/certifications/batch/';
@@ -76,7 +77,9 @@ export function ManualBatch(){
       <div>{row.result}</div>
     </div>;
   }
-  return <details className="panel">
+  return <>
+    <BulkJobs kind="certification"/>
+    <details className="panel">
     <summary>批量补发物料环保认证</summary>
     <p className="hint">每次最多 100 行。必填物料编码、供应商编码（分销商 CODE）和补发原因。同一料号按供应商编码分别下发。唯一来源与原表品牌型号不一致时，以原表填写的品牌和型号为准。留空或填“/”时按供货关系匹配。有多个来源时可在预览中选择。原型号停用或飞玥将自己填为品牌时只跳过该行。编码和型号请按文本填写，保留开头的 0。确认前请核对供应商名称。</p>
     <div className="toolbar"><a download href={base+'template.xlsx'}>下载补发模板</a>
@@ -93,5 +96,6 @@ export function ManualBatch(){
       </div>
       <button type="button" disabled={busy||!preview.token||!ready.length} onClick={()=>run(true)}>确认下发全部可发项（{ready.length}）</button>
     </>}
-  </details>;
+    </details>
+  </>;
 }

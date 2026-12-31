@@ -124,7 +124,7 @@ class FeedbackPortalTest(DatabaseCase):
         task_id=one_task["task"]
         task=self.v1.get(f"/api/tasks/{task_id}").json["task"]
         self.assertEqual((task["order_no"],task["line"]),("PO-01","001"))
-        self.assertEqual(date.fromisoformat(task["due"])-date.fromisoformat(task["issued"]),timedelta(days=15))
+        self.assertEqual(date.fromisoformat(task["due"])-date.fromisoformat(task["issued"]),timedelta(days=30))
         self.assertEqual(self.v2.get(f"/api/tasks/{task_id}/download").status_code,404)
         status=self.erp.get("/api/erp/v1/certifications?item=QA-P&supplier=QA-V1").json["DATA"]["sources"][0]
         self.assertEqual((status["task_id"],status["workflow_state"],status["certification_state"]),
@@ -374,13 +374,18 @@ class FeedbackPortalTest(DatabaseCase):
         policy={"kind":"task","lead_days":3,"interval_days":2,"enabled":True}
         self.post(self.reviewer,"/api/admin/reminder_policy",policy,403)
         self.post(self.admin,"/api/admin/reminder_policy",policy)
-        due=date.today()+timedelta(days=15)
+        due=date.today()+timedelta(days=30)
         with closing(connect(self.database)) as db, db:
-            for offset in (4,3,2,1):
+            survey_id=db.execute("""insert into task(item,supplier,kind,issued,due)
+                                   select item,supplier,'环保调查',issued,due from task where id=?""",
+                                 (task_id,)).lastrowid
+            for offset in (4,3,2,1,0):
                 generate_reminders(db,due-timedelta(days=offset))
             actual=rows(db,"select ref from notice where kind='认证催办' order by id")
-        self.assertEqual([row["ref"] for row in actual],
-                         [f"{task_id}@{due-timedelta(days=3)}",f"{task_id}@{due-timedelta(days=1)}"])
+            surveys=rows(db,"select ref from notice where kind='调查催办' order by id")
+        self.assertEqual([row["ref"] for row in actual],[f"{task_id}@{due}"])
+        self.assertEqual([row["ref"] for row in surveys],
+                         [f"{survey_id}@{due-timedelta(days=3)}",f"{survey_id}@{due-timedelta(days=1)}"])
 
     def test_bom_version_control_and_purchase_control(self):
         self.task_chain()

@@ -28,15 +28,15 @@ class SupplierDigestTests(DatabaseCase):
         return run_once(self.db, sender, lambda: self.now, batch=1)
 
     def test_midnight_shanghai_reminder_snapshot_and_current_task_guidance(self):
-        self.now=datetime(2026,12,28,16,0,4,tzinfo=timezone.utc)
+        self.now=datetime(2026,12,27,16,0,4,tzinfo=timezone.utc)
         with self.db:
             self.db.executemany("""insert into task(id,item,supplier,kind,due,issued)
-                values(?,'P1','S1','首次认证','2026-12-28','2026-12-10')""",[(1,),(2,),(3,)])
+                values(?,'P1','S1','首次认证','2026-12-27','2026-12-10')""",[(1,),(2,),(3,)])
         sent=[]
         self.assertEqual(self.work(sent.append),{"sent":1,"failed":0})
         message,=sent
         for part in (message["body"],message["html"]):
-            for text in ("统计时间（北京时间）2026-12-29 00:00:04","当前未处理 3 项，其中逾期 3 项",
+            for text in ("统计时间（北京时间）2026-12-28 00:00:04","当前未处理 3 项，其中逾期 3 项",
                          "当前待办为准","已提交、已撤销或已关闭","认证流程 → 流程查询","已撤销并移除的任务无需办理",
                          "认证流程 → 待办任务","https://gpm.megmeet.com:7442/"):
                 self.assertIn(text,part)

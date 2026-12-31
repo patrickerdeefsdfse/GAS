@@ -97,7 +97,7 @@ def _snapshot(db, item, supplier, shared=None):
     elif not supplier_row["ready"]:
         disabled = "供应商账号未启用或未激活，请先核实账号。"
     elif not emails:
-        disabled = "没有启用的业务收件邮箱，请先核实厂商联系人。"
+        disabled = "没有可用收件邮箱，请核对通知名单或登记邮箱。"
     previous = one(db, "select max(id) latest from task where item=? and supplier=?", item, supplier)["latest"]
     state = dict(item=item, description=description, bom_only=not master, supplier=supplier,
                  name=supplier_row["name"], linked=linked, choices=choices, disabled=disabled)

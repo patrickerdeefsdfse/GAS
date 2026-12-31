@@ -220,7 +220,7 @@ def app_for(path, ticket=None):
         g.db=connect(path)
         writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "automatic_issuer_check", "import_components", "stage_material_pdf", "rd_import",
             "upload_weighing_photo", "report_job", "renew_employee_download", "merge_supplier_page",
-            "mineral_product_start")
+            "mineral_product_start", "bulk_preview")
                     or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
         if request.endpoint=="certification_batch" and request.view_args.get("mode")=="preview":
             writable=False
@@ -760,6 +760,8 @@ def app_for(path, ticket=None):
     register_pending_review(app, employee)
     from erp_manual_batch import register as register_manual_batch
     register_manual_batch(app, employee)
+    from bulk_jobs import register as register_bulk
+    register_bulk(app, path, business_reviewer, role_admin)
     from erp_readiness import register as register_readiness
     register_readiness(app, employee)
 

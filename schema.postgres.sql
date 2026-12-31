@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS supplier_reference_contact(
 CREATE UNIQUE INDEX IF NOT EXISTS supplier_reference_mail ON supplier_reference_contact(lower(email)) WHERE email<>'';
 CREATE UNIQUE INDEX IF NOT EXISTS supplier_reference_phone ON supplier_reference_contact(phone) WHERE phone<>'';
 CREATE TABLE IF NOT EXISTS sla(kind TEXT PRIMARY KEY,days INTEGER NOT NULL);
-INSERT INTO sla VALUES('首次认证',15),('变更重认证',15) ON CONFLICT(kind) DO NOTHING;
+INSERT INTO sla VALUES('首次认证',30),('变更重认证',30) ON CONFLICT(kind) DO NOTHING;
 CREATE TABLE IF NOT EXISTS task(id BIGSERIAL PRIMARY KEY,item TEXT REFERENCES item,supplier TEXT,kind TEXT,mpn TEXT,brand TEXT,order_no TEXT,line TEXT,received TEXT,due TEXT,state TEXT NOT NULL DEFAULT 'OPEN',reason TEXT,
     issued TEXT,issue_source TEXT NOT NULL DEFAULT 'recorded',account_hold INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS task_scope ON task(supplier,state,due);
@@ -592,3 +592,30 @@ CREATE TABLE IF NOT EXISTS mail_ledger_notice(
     notice_id BIGINT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, body TEXT NOT NULL,
     PRIMARY KEY(delivery_id,notice_id));
 CREATE INDEX IF NOT EXISTS mail_ledger_notice_lookup ON mail_ledger_notice(notice_id,kind,ref);
+
+CREATE TABLE IF NOT EXISTS supplier_onboarding_pending(
+    supplier TEXT PRIMARY KEY, signature TEXT NOT NULL, addresses TEXT NOT NULL, actor TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bulk_job(
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('onboarding','certification')),
+    actor TEXT NOT NULL, actor_version INTEGER NOT NULL, title TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('preparing','preview','running','paused','done','cancelled','error')),
+    revision INTEGER NOT NULL DEFAULT 1, created BIGINT NOT NULL, updated BIGINT NOT NULL,
+    available BIGINT NOT NULL DEFAULT 0, total INTEGER NOT NULL DEFAULT 0,
+    counts TEXT NOT NULL DEFAULT '{}', summary TEXT NOT NULL DEFAULT '{}',
+    message TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS bulk_job_by_actor ON bulk_job(actor,kind,created DESC);
+CREATE INDEX IF NOT EXISTS bulk_job_by_status ON bulk_job(status,available);
+CREATE TABLE IF NOT EXISTS bulk_input(
+    job TEXT PRIMARY KEY REFERENCES bulk_job(id) ON DELETE CASCADE, options TEXT NOT NULL, workbook BYTEA
+);
+CREATE TABLE IF NOT EXISTS bulk_entry(
+    job TEXT NOT NULL REFERENCES bulk_job(id) ON DELETE CASCADE, line INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('ready','skipped','processing','success','failed','uncertain')),
+    search_key TEXT NOT NULL, details TEXT NOT NULL, reason TEXT NOT NULL, result TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(job,line)
+);
+CREATE INDEX IF NOT EXISTS bulk_entry_by_state ON bulk_entry(job,state,line);
+
+CREATE INDEX IF NOT EXISTS bulk_entry_in_progress ON bulk_entry(job,line) WHERE state='processing';

@@ -1,4 +1,6 @@
 """Reviewer-only manual issue batches. A preview never creates a task."""
+from collections import defaultdict
+from hashlib import sha256
 from io import BytesIO
 
 from flask import g, jsonify, request, send_file
@@ -6,7 +8,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from openpyxl import load_workbook
 from openpyxl.comments import Comment
 
-from core import Problem, audit, business_mail_contacts_for, one, pending_source_task, production_source_sql, require, task_new
+from core import Problem, audit, business_mail_contacts_for, js, one, pending_source_task, production_source_sql, require, task_new
 from display_labels import display_label
 from erp_account_dispatch import READY
 from erp_catalog import business_supplier_filter
@@ -179,7 +181,62 @@ def select_source(candidates, entered):
     return None,"未匹配到正式启用的供货关系，请核对料号、分销商 CODE、品牌和型号"
 
 
-def check(db,entry):
+def apply_source(entry,entered,source,note,unique):
+    supplier=entry["supplier"]
+    if note:
+        entry["source_note"]=note
+    entry["entered"]=entered
+    entry.update(brand=source["brand"],mpn=source["mpn"],name=source["name"])
+    if not source["brand"] or not source["mpn"]:
+        return "供货关系缺少品牌或厂家型号"
+    if source["exempt"]:
+        return "该来源免认证"
+    original=sheet_fields(entered,source) if unique else None
+    if original:
+        if any(not v.isprintable() or v!=display_label(v) for v in original.values()):
+            return "请填写有效的原表品牌和厂家型号"
+        entry["matched_source"]=dict(brand=source["brand"],mpn=source["mpn"])
+        entry.update(original)
+        entry["source_note"]="已按料号和供应商编码核实供货关系，本次按原表品牌和型号下发"
+    if excluded_brand(supplier,display_label(entry["brand"])):
+        return "跳过该行，飞玥为代理商，需填写实际品牌"
+    return ""
+
+
+def delivery_targets(db, suppliers):
+    if not suppliers:
+        return {}
+    marks = ",".join("?" for _ in suppliers)
+    vendors = {r["code"]: dict(r) for r in db.execute(f"""
+        select m.code,m.name,case when {business_supplier_filter('m',db)} then 1 else 0 end formal,g.frozen
+        from supplier_master m left join gate g on g.supplier=m.code where m.code in ({marks})""", suppliers)}
+    # Snapshot account identities, not just an enabled/disabled flag. No raw
+    # email addresses or account names need to appear in the batch detail.
+    ready = READY.replace("t.supplier", "r.supplier and a.name=r.name")
+    accounts = defaultdict(list)
+    for r in db.execute(f"""select r.supplier,r.name from account r where r.role='supplier'
+                            and r.enabled=1 and r.supplier in ({marks}) and {ready}""", suppliers):
+        accounts[r["supplier"]].append(r["name"])
+    addresses = business_mail_contacts_for(db, suppliers)
+    for supplier, vendor in vendors.items():
+        emails = sorted(r["email"] for r in addresses.get(supplier, ()) if r["enabled"])
+        members = sorted(accounts.get(supplier, ()))
+        vendor["recipient"] = sha256(js([members, emails]).encode()).hexdigest()
+        vendor["usable"] = bool(members)
+        vendor["mail"] = bool(emails)
+    return vendors
+
+def delivery_error(vendor):
+    if vendor["frozen"]:
+        return "供应商已冻结"
+    if not vendor["usable"]:
+        return "供应商账号未启用或未激活"
+    if not vendor["mail"]:
+        return "没有可用收件邮箱"
+    return ""
+
+
+def check(db,entry,targets=None):
     item,supplier,brand,mpn,reason=(entry[k] for k,_ in COLUMNS)
     if not item or not supplier or not reason:
         return "请填写物料编码、供应商编码和补发原因"
@@ -190,8 +247,7 @@ def check(db,entry):
     skip=_sheet_model(db,item,supplier,entered)
     if skip:
         return skip
-    candidates=list(db.execute(f"""select r.brand,r.mpn,r.exempt,m.name,
-        case when {READY.replace("t.supplier","r.supplier")} then 1 else 0 end usable
+    candidates=list(db.execute(f"""select r.brand,r.mpn,r.exempt,m.name
         from relation r join supplier_master m on m.code=r.supplier
         where r.item=? and r.supplier=? and r.active=1 and {business_supplier_filter("m",db)}
         and {production_source_sql('r')}""",(item,supplier)))
@@ -222,23 +278,10 @@ def check(db,entry):
                 describe_relations(db,stopped)
                 return next((r["supply_hold"] for r in stopped if r.get("supply_hold")),"该供货关系已停用")
         return note
-    if note:
-        entry["source_note"]=note
-    entry["entered"]=entered
-    entry.update(brand=source["brand"],mpn=source["mpn"],name=source["name"])
-    if not source["brand"] or not source["mpn"]:
-        return "供货关系缺少品牌或厂家型号"
-    if source["exempt"]:
-        return "该来源免认证"
-    original=sheet_fields(entered,source) if len(candidates)==1 else None
-    if original:
-        if any(not v.isprintable() or v!=display_label(v) for v in original.values()):
-            return "请填写有效的原表品牌和厂家型号"
-        entry["matched_source"]=dict(brand=source["brand"],mpn=source["mpn"])
-        entry.update(original)
-        entry["source_note"]="已按料号和供应商编码核实供货关系，本次按原表品牌和型号下发"
-    if excluded_brand(supplier,display_label(entry["brand"])):
-        return "跳过该行，飞玥为代理商，需填写实际品牌"
+    error=apply_source(entry,entered,source,note,len(candidates)==1)
+    if error:
+        return error
+    original=entry.get("matched_source")
     existing=pending_source_task(db,(item,supplier,entry["mpn"],entry["brand"]))
     if original and not existing:
         existing=pending_source_task(db,(item,supplier,source["mpn"],source["brand"]))
@@ -248,22 +291,20 @@ def check(db,entry):
     # from another tab must not make the original confirmation reusable.
     entry["previous"]=one(db,"""select max(id) latest from task where item=? and supplier=?
                        and mpn=? and brand=?""",item,supplier,entry["mpn"],entry["brand"])["latest"]
-    if not source["usable"]:
-        return "供应商账号未启用或未激活"
-    if one(db,"select 1 from gate where supplier=? and frozen=1",supplier):
-        return "供应商已冻结"
-    emails=business_mail_contacts_for(db,[supplier]).get(supplier,())
-    if not any(r["enabled"] for r in emails):
-        return "没有启用的业务收件邮箱"
-    return ""
+    vendor=(targets if targets is not None else delivery_targets(db,[supplier])).get(supplier)
+    if not vendor or not vendor["formal"]:
+        return "未匹配到正式启用的供应商"
+    entry["recipient"]=vendor["recipient"]
+    return delivery_error(vendor)
 
 
 def preview(db,entries):
     _check_numeric_sources(db,entries)
+    targets=delivery_targets(db,tuple({e["supplier"] for e in entries}))
     items, seen = [], set()
     for line in entries:
         entry=dict(line)
-        error=check(db,entry)
+        error=check(db,entry,targets)
         key=tuple(entry[k] for k in ("item","supplier","mpn","brand"))
         if not error and key in seen:
             error="表内供货来源重复"
@@ -271,6 +312,25 @@ def preview(db,entries):
             seen.add(key)
         items.append(dict(entry,error=error))
     return items
+
+
+def issue_checked(db,item,actor):
+    """Only for server-side selections just revalidated inside the current transaction."""
+    if item.get("matched_source"):
+        # Only server-confirmed and freshly rechecked spreadsheet entries get
+        # this path. The task must not rewrite the ERP/MES catalogue
+        # or inherit the certification of the different model.
+        tid=task_new(db,item["item"],item["supplier"],"首次认证",item["reason"],
+                     dict(mpn=item["mpn"],brand=item["brand"]))
+        db.execute("update task set issue_source='manual' where id=?", (tid,))
+        audit(db,actor,"按原表型号补发认证",dict(task_id=tid,line=item["line"],
+              item=item["item"],supplier=item["supplier"],entered=item["entered"],
+              matched_source=item["matched_source"]))
+    else:
+        result=manual_issue(db,item,actor)
+        require(not result["existing"],"已有在办流程，本批未下发，请重新预览")
+        tid=result["task_id"]
+    return tid
 
 
 def register(app,employee):
@@ -308,22 +368,8 @@ def register(app,employee):
         except BadData as exc:
             raise Problem("预览已失效，请重新导入") from exc
         require(owner==actor and accepted and payload.get("confirm") is True,"请由预览本人确认")
-        require(preview(g.db,accepted)==accepted,"供货关系、账号或流程已变化，本批未下发，请重新预览")
+        require(preview(g.db,accepted)==accepted,"供货关系、账号、收件邮箱或流程已变化，本批未下发，请重新预览")
         ids=[]
         for item in accepted:
-            if item.get("matched_source"):
-                # Only signed and freshly rechecked spreadsheet entries get
-                # this path. The task must not rewrite the ERP/MES catalogue
-                # or inherit the certification of the different model.
-                tid=task_new(g.db,item["item"],item["supplier"],"首次认证",item["reason"],
-                             dict(mpn=item["mpn"],brand=item["brand"]))
-                g.db.execute("update task set issue_source='manual' where id=?", (tid,))
-                audit(g.db,actor,"按原表型号补发认证",dict(task_id=tid,line=item["line"],
-                      item=item["item"],supplier=item["supplier"],entered=item["entered"],
-                      matched_source=item["matched_source"]))
-            else:
-                result=manual_issue(g.db,item,actor)
-                require(not result["existing"],"已有在办流程，本批未下发，请重新预览")
-                tid=result["task_id"]
-            ids.append(tid)
+            ids.append(issue_checked(g.db,item,actor))
         return jsonify(created=len(ids),tasks=ids)

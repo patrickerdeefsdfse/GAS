@@ -25,7 +25,7 @@ def mail_line(value):
     return " ".join("".join(ch if ch.isprintable() else " " for ch in str(value or "")).split())
 
 
-def access_notice(db, target, name, purpose, code, key, link_token):
+def access_notice(db, target, name, purpose, code, key, link_token, *, multiple=False):
     title = "供应商账号验证码"
     operation = "激活账号" if purpose == "activate" else "重置密码"
     tag = "【"+PLATFORM_NAME+"】"
@@ -53,12 +53,14 @@ def access_notice(db, target, name, purpose, code, key, link_token):
     if purpose == "activate":
         title = f"请激活供应商账号（{title_vendor}）"
         origin = mail_line(mailbox(os.environ["ENV_SMTP_FROM"]))
+        group = ("贵司多个登记邮箱会分别收到本账号的同一份邀请。请由一位负责人完成激活，"
+                 "完成后其他邮件中的链接和验证码随即失效，无需重复操作。\n" if multiple else "")
         body = (f"{addressee}，您好！\n\n"
                 f"自2027年1月1日起，麦格米特原环保系统停止使用，环保业务正式切换至「{PLATFORM_NAME}」。"
                 "请贵司环保负责人激活账号，后续在新平台接收认证任务、提交资料和更新报告。\n\n"
                 f"【供应商登录入口】\n{SUPPLIER_ENTRY}\n登录账号（厂商代码）　{identifier}\n"
                 "请认准 megmeet.com 域名。原系统密码无法直接使用。\n\n"
-                "【激活账号】\n请点击以下一次性链接，设置至少 12 位的新密码。链接在 24 小时内有效，请勿转发。\n"
+                f"【激活账号】\n{group}请点击以下一次性链接，设置至少 12 位的新密码。链接在 24 小时内有效，请勿转发。\n"
                 f"{SUPPLIER_ENTRY}#{fragment}\n\n"
                 f"本次激活账号验证码为 {code}，10 分钟内有效。通过上方链接设置密码时无需输入验证码。\n"
                 "如链接已过期或无法打开，请从上方供应商入口选择「首次激活」，输入厂商代码，"
@@ -83,6 +85,28 @@ def access_notice(db, target, name, purpose, code, key, link_token):
             f"\n【核实与联系】\n{help_text}\n\n本邮件由{PLATFORM_NAME}自动发送，请勿直接回复。如您并非负责人，请告知贵司环保负责人从官方入口办理。\n"
             "深圳麦格米特电气股份有限公司 · 环保合规团队")
     return {"kind":title,"subject":tag+title,"recipient":target["email"],"body":body,"ref":message_ref}
+
+
+def deliver_activation(notice, recipients):
+    """One supplier's single-use invitation, sent privately to each approved address.
+
+    Never include SMTP errors, tokens or the body in the per-address status.
+    """
+    try:
+        sender = SmtpSender(os.environ)
+    except Exception:
+        return {email:"failed" for email in recipients}
+    outcomes = {}
+    for email in recipients:
+        try:
+            sender(dict(notice, recipient=email))
+        except SendFailure as exc:
+            outcomes[email] = "uncertain" if exc.uncertain else "failed"
+        except Exception:
+            outcomes[email] = "uncertain"
+        else:
+            outcomes[email] = "sent"
+    return outcomes
 
 
 def verification_mail_configured():
@@ -113,9 +137,12 @@ def recovery_destination(db, name):
     return account if account["email"] else None
 
 
+ACTIVATED_ACCOUNTS = """select name from supplier_login_device
+    union all select actor as name from audit where action in ('供应商邮箱激活','供应商找回密码')"""
+
+
 def activation_available(db, name):
-    completed = one(db, """select 1 from supplier_login_device where name=?
-        union all select 1 from audit where actor=? and action in ('供应商邮箱激活','供应商找回密码') limit 1""", name, name)
+    completed = one(db, "select 1 from ("+ACTIVATED_ACCOUNTS+") activated where name=? limit 1", name)
     return not completed
 
 
@@ -141,6 +168,47 @@ def record_device(db, name):
 def updated_supplier_password(db,name):
     db.execute("""insert into supplier_password_policy(name,changed_at) values(?,?)
                   on conflict(name) do update set changed_at=excluded.changed_at""",(name,int(time.time())))
+
+
+def challenge_retry_at(db, owner, peer, peer_limit, now):
+    """Single invitations and batches share the same rolling limits."""
+    db.execute("delete from supplier_access_challenge where created_at<=? and coalesce(expires_at,created_at+600)<=?",(now-3600,now))
+    staff = one(db, """select count(*) as n,min(created_at) as oldest from supplier_access_challenge
+                       where peer=? and created_at>?""", peer, now-3600)
+    user = one(db, """select count(*) as n,min(created_at) as oldest,max(created_at) as latest
+                      from supplier_access_challenge where owner=? and created_at>?""", owner, now-3600)
+    return max(staff["oldest"]+3600 if staff["n"]>=peer_limit else 0,
+               user["oldest"]+3600 if user["n"]>=5 else 0,
+               user["latest"]+60 if user["n"] and user["latest"]>now-60 else 0)
+
+
+def reserve_challenge(db, name, purpose, invitation, now, owner, peer):
+    """Persist only digests. The caller must commit before handing the message to SMTP."""
+    key=secrets.token_urlsafe(24)
+    code=f"{secrets.randbelow(1_000_000):06d}"
+    link_token=secrets.token_urlsafe(32) if invitation else None
+    lifetime=FIRST_INVITE_SECONDS if invitation and purpose=="activate" else CODE_SECONDS
+    target=recovery_destination(db,name)
+    if target and purpose=="activate" and not activation_available(db,name):
+        target=None
+    dest=protect(target["email"]) if target else ""
+    db.execute("""insert into supplier_access_challenge
+        (id,owner,purpose,peer,created_at,code_hash,recipient_hash,version,delivered,attempts,expires_at,link_hash)
+        values(?,?,?,?,?,?,?,?,0,0,?,?)""",
+        (key,owner,purpose,peer,now,protect(key+":"+code),dest,target["version"] if target else 0,
+         now+lifetime,protect(key+":link:"+link_token) if invitation else None))
+    return key,code,link_token,lifetime,target
+
+
+def confirm_challenge(db, key, owner, now):
+    current = db.execute("""update supplier_access_challenge set delivered=1 where id=? and owner=? and not exists
+        (select 1 from supplier_access_challenge where owner=? and created_at>? and delivered=1)""",
+        (key,owner,owner,now))
+    if current.rowcount != 1:
+        return False
+    db.execute("update supplier_access_challenge set delivered=0 where owner=? and id<>? and created_at<=?",
+               (owner,key,now))
+    return True
 
 
 def register_supplier_access(app, password_hash, manager):
@@ -174,25 +242,10 @@ def register_supplier_access(app, password_hash, manager):
             peer_limit=PUBLIC_REQUESTS_PER_HOUR
         owner=protect("account:"+name)
         db=g.db
-        db.execute("delete from supplier_access_challenge where created_at<=? and coalesce(expires_at,created_at+600)<=?",(now-3600,now))
-        if (one(db,"select count(*) as n from supplier_access_challenge where peer=? and created_at>?",peer,now-3600)["n"]>=peer_limit or
-                one(db,"select count(*) as n from supplier_access_challenge where owner=? and created_at>?",owner,now-3600)["n"]>=5 or
-                one(db,"select 1 from supplier_access_challenge where owner=? and created_at>?",owner,now-60)):
+        if challenge_retry_at(db,owner,peer,peer_limit,now):
             return jsonify(error="验证码请求过于频繁，请稍后再试。"),429
         # Reserve the request before mail delivery, without holding the application write lock.
-        key=secrets.token_urlsafe(24)
-        code=f"{secrets.randbelow(1_000_000):06d}"
-        link_token=secrets.token_urlsafe(32) if invitation else None
-        lifetime=FIRST_INVITE_SECONDS if invitation and purpose=="activate" else CODE_SECONDS
-        target=recovery_destination(db,name)
-        if target and purpose=="activate" and not activation_available(db,name):
-            target=None
-        dest=protect(target["email"]) if target else ""
-        db.execute("""insert into supplier_access_challenge
-            (id,owner,purpose,peer,created_at,code_hash,recipient_hash,version,delivered,attempts,expires_at,link_hash)
-            values(?,?,?,?,?,?,?,?,0,0,?,?)""",
-            (key,owner,purpose,peer,now,protect(key+":"+code),dest,target["version"] if target else 0,
-             now+lifetime,protect(key+":link:"+link_token) if invitation else None))
+        key,code,link_token,lifetime,target=reserve_challenge(db,name,purpose,invitation,now,owner,peer)
         db.commit()
         if target:
             submitting=False
@@ -215,11 +268,7 @@ def register_supplier_access(app, password_hash, manager):
                     return jsonify(error="邮件通道未成功投递，请核对通道和登记邮箱后重试。"),503
             else:
                 db.execute("begin immediate")
-                db.execute("""update supplier_access_challenge set delivered=1 where id=? and not exists
-                    (select 1 from supplier_access_challenge where owner=? and created_at>? and delivered=1)""",
-                    (key,owner,now))
-                db.execute("update supplier_access_challenge set delivered=0 where owner=? and id<>? and created_at<=?",
-                           (owner,key,now))
+                confirm_challenge(db,key,owner,now)
                 if invitation:
                     audit(db,g.user["name"],"发送供应商密码设置链接",{"supplier":name,"purpose":purpose})
                     return jsonify(sent=True,purpose=purpose,expires_in=lifetime)
@@ -254,9 +303,11 @@ def register_supplier_access(app, password_hash, manager):
                 db.commit()
             return jsonify(error="验证码无效或已过期，请核对或重新获取。"),400
         salt,digest=password_hash(data.get("password"))
+        from onboarding_actions import apply_pending
+        first_setup=apply_pending(db,name)
         db.execute("update account set salt=?,digest=?,credential_version=credential_version+1 where name=?",(salt,digest,name))
         updated_supplier_password(db,name)
-        if challenge["purpose"]=="activate":
+        if challenge["purpose"]=="activate" or first_setup:
             db.execute("update supplier_password_policy set first_contacts=1 where name=?",(name,))
         db.execute("update supplier_access_challenge set delivered=0 where owner=?",(challenge["owner"],))
         db.execute("delete from auth_session where name=?", (name,))

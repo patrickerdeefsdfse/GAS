@@ -577,7 +577,10 @@ function SettingsPage() {
   const {data} = useApp();
   return <>
     <Actions names={['sla','template','survey_type']}/>
-    <Panel title="任务下发后的办理期限"><Table rows={data.sla} cols={['kind','days']}/></Panel>
+    <Panel title="任务下发后的办理期限">
+      <p className="hint">首次认证和变更重认证默认均为 30 天。管理员可通过「配置下发后期限」分别调整，当前天数见下表。已下发任务请以流程中的办理截止日期为准。</p>
+      <Table rows={data.sla} cols={['kind','days']}/>
+    </Panel>
     <Panel title="受控判据版本"><Table rows={data.rules} cols={['customer','version','anchor','active']}/></Panel>
     <TemplateLibrary/>
     <Panel title="采购与交期卡控"><Actions names={['gate_check','freeze','exception','remind']}/></Panel>

@@ -161,8 +161,8 @@ class AcceptanceEdges(WorkbenchCase):
         today=date.today()
         row=self.get("/api/overview").get_json()["tasks"][0]
         self.assertEqual((row["issued"],row["due"],row["received"]),
-                         (today.isoformat(),(today+timedelta(days=15)).isoformat(),None))
-        with patch("core.date",future_clock(16)):
+                         (today.isoformat(),(today+timedelta(days=30)).isoformat(),None))
+        with patch("core.date",future_clock(31)):
             for op in ["purchase","promise"]:
                 self.post("/api/control/"+op,{"supplier":SUPPLIER},"erp",409)
             self.assertEqual(self.act("receive",{"task":task},"vendor")["due"],row["due"])

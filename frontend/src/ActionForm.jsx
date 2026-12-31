@@ -26,15 +26,21 @@ export default function ActionForm({action,onSaved,...initial}) {
   const t=useSupplierText();
   const [defaultTitle,spec]=forms[action], keys=spec.split(' ').filter(Boolean).map(s=>s.replace('?',''));
   const title=action==='contact'?(initial.id?'更新联系人':'创建联系人'):defaultTitle;
+  const deadlineDays=kind=>String(data.sla?.find(r=>r.kind===kind)?.days??30);
   const [state,set]=useState(()=>{
     const defaults={customer:'公司',days:'',source:'EIP',...Object.fromEntries(Object.entries(options).map(([k,v])=>[k,v[0]])),...initial};
+    if(action==='sla'&&initial.days==null)defaults.days=deadlineDays(defaults.kind);
     if(data.user.role==='supplier') defaults.supplier=data.user.supplier;
     return {...defaults,mapping:Object.entries(initial.mapping || {'物料编码':'item','环保结论':'verdict'}).map(([title,field])=>({title,field})),
       surveys:initial.surveys||[],rules:[ruleDefault],before:[{}],after:[{}]};
   });
   const [error,showError]=useState(''),[busy,working]=useState(false);
   const [templatePending,setTemplatePending]=useState(false),[defaultMapping,setDefaultMapping]=useState(!initial.mapping);
-  function change(key,value){if(key==='mapping')setDefaultMapping(false);set(s=>({...s,[key]:value}));}
+  function change(key,value){
+    if(key==='mapping')setDefaultMapping(false);
+    if(action==='sla'&&key==='kind')return set(s=>({...s,kind:value,days:deadlineDays(value)}));
+    set(s=>({...s,[key]:value}));
+  }
   function importMapping(rows){
     const previous=defaultMapping?[]:state.mapping;
     const used=new Set(previous.map(r=>(r.title||'').trim()));
@@ -89,6 +95,7 @@ export default function ActionForm({action,onSaved,...initial}) {
   }
   if(!can(data,action)) return <p>{t('当前账号没有此操作权限。')}</p>;
   return <form onSubmit={submit}>
+    {action==='sla'&&<p className="hint">首次认证和变更重认证默认均为 30 天。请选择任务类型，填入 1 至 365 的整数。启用提醒后，截止日未提交会提醒一次，逾期后每周一提醒，提交后停止。</p>}
     {action==='reject'&&initial.draftSource&&<p className="hint">{initial.draftSource} · 请对照报告原件修改意见，确认后再退回给供应商。</p>}
     {action==='revise'&&<p className="hint">发起后将为关联料号重开认证任务，原版报告保留在档案中。</p>}
     {action==='standard'&&<p className="hint">发布后按此版本判定。请填写签批文件、版本和条款。</p>}
@@ -112,7 +119,7 @@ export default function ActionForm({action,onSaved,...initial}) {
       const numeric=['id','task','days'].includes(k);
       const reference=action==='chemical'&&k==='cas'?{placeholder:'例如 58-08-2',maxLength:12,autoComplete:'off'}:{};
       return <Field key={k} label={name} value={state[k]} onChange={v=>change(k,v)} options={options[k]} type={numeric?'number':k==='until'?'date':k==='email'?'email':'text'}
-        min={numeric?1:undefined} readOnly={k==='supplier'&&data.user.role==='supplier'||['material','task','id'].includes(k)&&initial[k]!=null}
+        min={numeric?1:undefined} max={action==='sla'&&k==='days'?365:undefined} readOnly={k==='supplier'&&data.user.role==='supplier'||['material','task','id'].includes(k)&&initial[k]!=null}
         required={!spec.split(' ').includes(k+'?')&&!['new_items','old_items'].includes(k)} {...reference}/>;
     })}</div><ErrorText error={error}/><div className="modal-actions"><button disabled={busy||templatePending}>{t(busy?'正在保存…':action==='reject'?'确认驳回':title)}</button></div>
   </form>;

@@ -65,6 +65,7 @@ if ! grep -q '^ENV_EXPORT_DIR=' /etc/env-workbench.env; then
     printf 'ENV_EXPORT_DIR=%s\n' "$export_dir" >> /etc/env-workbench.env
 fi
 install -m 644 deploy/env-workbench.service deploy/env-workbench-notifications.service deploy/env-workbench-notifications.timer /etc/systemd/system/
+install -m 644 deploy/env-workbench-bulk.service deploy/env-workbench-bulk.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-backup.service deploy/env-workbench-backup.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-mes-pcn.service deploy/env-workbench-mes-pcn.timer /etc/systemd/system/
 install -m 644 deploy/env-workbench-mes-vendor.service deploy/env-workbench-mes-vendor.timer /etc/systemd/system/
@@ -95,6 +96,7 @@ systemctl daemon-reload
 systemctl enable env-workbench.service
 systemctl restart env-workbench.service
 systemctl enable --now env-workbench-notifications.timer
+systemctl enable --now env-workbench-bulk.timer
 systemctl enable --now env-workbench-backup.timer
 if grep -q '^ENV_MES_PCN_USER_CODE=.' /etc/env-workbench.env; then
     systemctl enable --now env-workbench-mes-pcn.timer
