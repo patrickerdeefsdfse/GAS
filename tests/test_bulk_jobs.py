@@ -61,6 +61,64 @@ class BulkJobs(WorkbenchCase):
         job = self.get(self.url).json["job"]
         return self.post(self.url+"/"+action,dict(revision=job["revision"],confirm=True,**extra)).json["job"]
 
+    def pending_certifications(self):
+        db=self.db
+        db.execute("update supplier_onboarding_reference set code=? where code='530001'",(SUPPLIER,))
+        db.execute("delete from supplier_login_device where name='vendor'")
+        db.commit()
+        res=self.clients["review"].post(CERT+"/preview",headers=HEADERS,data=dict(
+            reason="仅合成测试",on_activation="1",
+            file=(BytesIO(workbook(original(),original(OTHER),original())),"批次.xlsx")))
+        self.url=CERT+"/"+res.json["job"]["id"]
+        self.assertTrue(worker.step(db))
+        job=self.get(self.url).json["job"]
+        self.assertEqual(job["summary"]["deferred"],1)
+        self.assertEqual(job["counts"]["skipped"],1)
+        self.action("confirm")
+        self.assertTrue(worker.step(db))
+        self.assertTrue(worker.step(db))
+        self.assertFalse(worker.step(db))
+        self.assertEqual(one(db,"select count(*) n from task")["n"],1)
+        self.assertEqual(one(db,"select supplier from task")["supplier"],OTHER)
+        self.assertEqual(self.get(self.url,dict(state="queued")).json["items"][0]["result"],"")
+        db.execute("insert into supplier_login_device values('vendor','vendor','','','')")
+        db.execute("update bulk_job set available=0")
+        db.commit()
+
+    def test_wait_while_unactivated_then_issue_exactly_once(self):
+        self.pending_certifications()
+        self.assertTrue(worker.step(self.db))
+        self.assertFalse(worker.step(self.db))
+        self.assertEqual(self.get(self.url).json["job"]["counts"]["success"],2)
+        self.assertEqual(one(self.db,"select count(*) n from notice where kind='任务下发'")["n"],2)
+
+    def test_waiting_row_rechecks_source_and_honors_cancel(self):
+        self.pending_certifications()
+        self.db.execute("update relation set active=0 where supplier=?",(SUPPLIER,))
+        self.db.commit()
+        self.assertTrue(worker.step(self.db))
+        self.assertEqual(self.get(self.url).json["job"]["counts"]["skipped"],2)
+        self.assertEqual(one(self.db,"select count(*) n from task")["n"],1)
+
+    def test_cancel_waiting_batch(self):
+        self.pending_certifications()
+        self.action("cancel")
+        self.assertFalse(worker.step(self.db))
+        self.assertEqual(one(self.db,"select count(*) n from task")["n"],1)
+
+    def test_large_overview_and_staff_routes(self):
+        self.db.executemany("insert into task(item,supplier,kind,state,due) values(?,?,?,'REVIEW','2027-01-28')",
+                            [(ITEM,SUPPLIER,"首次认证")]*301)
+        self.db.commit()
+        data=self.get("/api/overview",dict(slim=1)).json
+        self.assertEqual(data["task_paging"]["pending"],301)
+        self.assertEqual(len(data["tasks"]),3)
+        page=self.get("/api/staff/tasks",dict(scope="inbox",offset=300)).json
+        self.assertEqual((page["total"],len(page["tasks"])),(301,1))
+        self.get("/api/staff/tasks",user="vendor",status=403)
+        self.get("/api/staff/tasks",user="erp",status=403)
+        self.assertNotIn("task_paging",self.get("/api/overview",dict(slim=1),user="vendor").json)
+
     def test_confirm_and_recover(self):
         data = self.ready(["530001"])
         self.assertEqual(data["job"]["summary"]["attention"],0)

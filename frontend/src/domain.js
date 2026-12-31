@@ -37,11 +37,13 @@ export function isStaffPending(row,user) {
   return row.state==='REVIEW'&&(!row.current_reviewer||row.current_reviewer===user.name||row.can_reassign===true);
 }
 
-export function staffPending({user,tasks=[],materials=[],mineral_review_count=0}) {
+export function staffPending({user,tasks=[],materials=[],mineral_review_count=0,task_paging}) {
   const visible=row=>isStaffPending(row,user);
   const itemTasks=tasks.filter(visible),materialTasks=materials.filter(visible);
   // Mineral investigations have no individual reviewer and stay shared.
-  return {tasks:itemTasks,materials:materialTasks,total:itemTasks.length+materialTasks.length+Number(mineral_review_count)};
+  // Large overviews include only the first few certification tasks for the home screen.
+  const taskCount=task_paging?Number(task_paging.pending)+itemTasks.filter(row=>row.kind==='环保调查').length:itemTasks.length;
+  return {tasks:itemTasks,materials:materialTasks,total:taskCount+materialTasks.length+Number(mineral_review_count)};
 }
 
 export const labels = {

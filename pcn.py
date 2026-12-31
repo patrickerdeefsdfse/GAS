@@ -222,6 +222,16 @@ def register_pcn(app, employee, path):
                     r[key] = json.loads(r[key])
                 r["source_kind"]="MES_PCN" if r["source_mes_code"] else r["assessment"].get("source_kind","UNKNOWN")
                 r["mes_auto"]=bool(r["assessment"].get("mes_auto"))
+        if not supplier:
+            identifiers=sorted({int(i) for r in result for i in r["tasks"] if str(i).isascii() and str(i).isdigit()})
+            numbers={}
+            for start in range(0,len(identifiers),400):
+                part=identifiers[start:start+400]
+                marks=",".join("?" for _ in part)
+                for row in rows(g.db,f"select task_id,flow_no from task_flow_number where task_id in ({marks})",*part):
+                    numbers[str(row["task_id"])]=row["flow_no"]
+            for r in result:
+                r["task_numbers"]={str(i):numbers[str(i)] for i in r["tasks"] if str(i) in numbers}
         return jsonify(records=result,types=TYPES)
 
     @app.get("/api/pcn/<ident>/impact")

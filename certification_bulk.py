@@ -17,6 +17,7 @@ SHEET = "半年内交易的物料"
 COLUMNS = (("item", "物料编码"), ("description", "物料名称"), ("supplier", "供应商编码"),
            ("name", "供应商名称"), ("brand", "品牌"), ("mpn", "品牌型号"))
 LIMIT = 100_000
+WAIT_ACCOUNT = "供应商账号未启用或未激活"
 KEY = ("item", "supplier", "mpn", "brand")
 
 
@@ -186,10 +187,10 @@ def _evaluate(row, vendor, active, stopped, models, latest, pending, padded):
     if any((not mpn or mpn == k[2]) and (not brand or brand == k[3])
            for k in keys for mpn, brand in pending):
         return "已有在办流程，暂存或办理中"
+    row["previous"] = [latest.get(key) for key in keys]
     error = manual.delivery_error(vendor)
     if error:
         return error
-    row["previous"] = [latest.get(key) for key in keys]
     row["recipient"] = vendor["recipient"]
     return ""
 
@@ -212,13 +213,20 @@ def _block(db, records):
         yield row
 
 
-def preview(db, data, reason):
+def preview(db, data, reason, *, on_activation=False):
     """Yield JSON-ready entries. Raw source keys stay in the private plan only."""
     source = _read_rows(data, reason)
     size = 400 if isinstance(db, sqlite3.Connection) else 2000
     seen = set()
+    roster = {r["code"] for r in db.execute("select code from supplier_onboarding_reference")} if on_activation else set()
     while records := list(islice(source, size)):
         for row in _block(db, records):
+            # Defer only the last gate. Source selection, exclusions, duplicate and
+            # prior-task checks must already have passed for this roster supplier.
+            if (row["error"] == WAIT_ACCOUNT and row["supplier"] in roster and
+                    "previous" in row and "entered" in row):
+                row.update(error="",after_activation=True,
+                           note="等待账号激活，激活后复核并下发"+("；"+row["note"] if row["note"] else ""))
             key = tuple(row[k] for k in KEY)
             if not row["error"]:
                 if key in seen:
@@ -230,6 +238,8 @@ def preview(db, data, reason):
                          note=row["note"], error=row["error"], action="跳过" if row["error"] else "补发认证")
             if not row["error"]:
                 entry["plan"] = row
+                if row.get("after_activation"):
+                    entry["action"] = "激活后补发"
             yield entry
 
 
@@ -241,7 +251,16 @@ def execute(db, entry, actor):
                numeric=plan["numeric"], name="", error="", note="", **plan["entered"])
     current = next(_block(db, [raw]))
     require(not current["error"], current["error"])
-    for field in ("brand", "mpn", "matched_source", "previous", "recipient"):
+    keys = ("brand", "mpn", "matched_source", "previous")
+    if plan.get("after_activation"):
+        # Account recipients become known at activation. Bind the company and
+        # source to the approved plan, then use only current opted-in contacts.
+        require(entry["supplier"] == current["supplier"] and one(db,
+                "select code from supplier_onboarding_reference where code=?", current["supplier"]),
+                "通知名单已变化，请重新预检")
+    else:
+        keys += ("recipient",)
+    for field in keys:
         require(current.get(field) == plan.get(field), "供货来源、流程、账号或收件邮箱已变化，请重新预检")
     task_id = manual.issue_checked(db, current, actor)
     result = one(db, "select flow_no from task_flow_number where task_id=?", task_id)

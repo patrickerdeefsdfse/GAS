@@ -46,7 +46,8 @@ const row={line:2,supplier:'001234',name:'模拟供应商',state:'ready',action:
         if(accounts)previews.push(req.postDataJSON());
         else{
           const data=req.postDataBuffer();
-          previews.push({name:url.searchParams.get('filename'),file:data.includes(file.buffer),reason:data.includes(Buffer.from('补发测试'))});
+          previews.push({name:url.searchParams.get('filename'),file:data.includes(file.buffer),reason:data.includes(Buffer.from('补发测试')),
+            deferred:data.includes('name="on_activation"\r\n\r\n1\r\n')});
         }
         job={id:'batch-'+previews.length,kind,status:'preparing',counts:{},summary:{},total:0,
           title:accounts?'通知名单':file.name,created:'2026-12-31 11:30:00',updated:'2026-12-31 11:31:00',revision:1,can_manage:true};
@@ -62,7 +63,7 @@ const row={line:2,supplier:'001234',name:'模拟供应商',state:'ready',action:
         const response=reply({job,items,total:state?items.length:job.total,page,pages:!accounts&&job.total?2:1});
         if(job.status==='preparing')job={...job,status:'preview',total:accounts?3:51,revision:2,
           counts:accounts?{ready:2,skipped:1}:{ready:51},summary:accounts?{activate:1,contacts:1,multiple:1,addresses:3,invitations:2,
-            shared:1,attention:previews.length===1?2:0,reactivate:previews.length===1?1:0}:{}};
+            shared:1,attention:previews.length===1?2:0,reactivate:previews.length===1?1:0}:{deferred:previews.at(-1).deferred?39:0}};
         return response;
       }
       if(kind&&req.method()==='POST'&&id===job.id&&action){
@@ -169,12 +170,14 @@ const row={line:2,supplier:'001234',name:'模拟供应商',state:'ready',action:
     await section.click();
     await page.getByText(/^后台批量补发/).click();
     const input=page.getByLabel('物料清单',{exact:true});
+    const onActivation=page.getByLabel('未激活的名单供应商在激活后自动复查并下发');
+    assert.equal(await onActivation.isChecked(),false);
     await input.setInputFiles(file);
     assert.ok(await start.isDisabled());
     await page.getByLabel('统一补发原因').fill('补发测试');
     await start.click();
     await confirm.waitFor();
-    assert.deepEqual(previews[2],{name:file.name,file:true,reason:true});
+    assert.deepEqual(previews[2],{name:file.name,file:true,reason:true,deferred:false});
     await button('下一页').click();
     await page.getByRole('cell',{name:'52',exact:true}).waitFor();
     await page.setViewportSize({width:375,height:820});
@@ -184,6 +187,20 @@ const row={line:2,supplier:'001234',name:'模拟供应商',state:'ready',action:
     await button('暂停批次').waitFor();
     assert.match(dialogs.at(-1),/下发 51 条物料认证任务，生成供应商待办和邮件通知/);
     assert.deepEqual(actions,['confirm','pause','resume','retry','cancel','confirm','confirm']);
+    await button('新建预检').click();
+    await input.setInputFiles(file);
+    await page.getByLabel('统一补发原因').fill('补发测试');
+    await onActivation.check();
+    await start.click();
+    await confirm.waitFor();
+    assert.deepEqual(previews[3],{name:file.name,file:true,reason:true,deferred:true});
+    assert.match(await page.locator('.bulk-detail').innerText(),/39 行需等待账号激活，已计入可执行行.*30 天，从实际下发日算起/);
+    assert.equal(actions.length,7);
+    await confirm.click();
+    await button('暂停批次').waitFor();
+    assert.match(dialogs.at(-1),/处理 51 条物料认证记录.*39 行需等待账号激活.*30 天，从实际下发日算起/s);
+    await button('新建预检').click();
+    assert.equal(await onActivation.isChecked(),false);
     assert.deepEqual(errors,[]);
     console.log('Bulk account and certification browser checks passed');
   }finally{await browser.close();}

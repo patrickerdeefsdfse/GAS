@@ -617,5 +617,6 @@ CREATE TABLE IF NOT EXISTS bulk_entry(
     PRIMARY KEY(job,line)
 );
 CREATE INDEX IF NOT EXISTS bulk_entry_by_state ON bulk_entry(job,state,line);
+CREATE INDEX IF NOT EXISTS bulk_activation_queue ON bulk_entry(job,result,line) WHERE state='ready';
 
 CREATE INDEX IF NOT EXISTS bulk_entry_in_progress ON bulk_entry(job,line) WHERE state='processing';

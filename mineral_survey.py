@@ -747,7 +747,9 @@ def register_minerals(app, employee, authorize_account):
     def mineral_tasks():
         audience()
         where,args = query_filters()
-        page = max(1,min(1_000_000,int(request.args.get("page","1"))))
+        raw_page=request.args.get("page","1")
+        require(raw_page.isascii() and raw_page.isdecimal() and len(raw_page)<=9,"请填写有效的页码")
+        page = max(1,min(1_000_000,int(raw_page)))
         today=_today().isoformat()
         data=rows(g.db,list_sql()+where+f""" order by case when {_FOLLOWUP} or (t.state in ('OPEN','REMEDIATION')
                   and coalesce(nullif(t.correction_due,''),t.due) < ?) then 0 else 1 end,t.updated desc,t.id limit 50 offset ?""",

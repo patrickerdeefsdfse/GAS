@@ -66,7 +66,7 @@ export function invitationFeedback(result){
   const label=result.purpose==='activate'?'首次激活链接':result.purpose==='recover'?'密码重置链接':'密码设置链接';
   const seconds=result.expires_in;
   const valid=Number.isInteger(seconds)&&seconds>0?
-    (seconds%3600===0?seconds/3600+' 小时':Math.ceil(seconds/60)+' 分钟'):'';
+    (seconds%86400===0?seconds/86400+' 天':seconds%3600===0?seconds/3600+' 小时':Math.ceil(seconds/60)+' 分钟'):'';
   return label+'已发至登记邮箱'+(valid?'，'+valid+'内有效':'')+'。';
 }
 

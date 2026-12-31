@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core import connect, generate_reminders, initialize, one, rows, task_new
-from notification_worker import SendFailure, configured_sender, demo_contact_pairs, run_once, stamp
+from notification_worker import SendFailure, claim_notices, configured_sender, demo_contact_pairs, run_once, stamp
 from portal import admin_action
 from test_workflows import DatabaseCase
 
@@ -55,6 +55,112 @@ class NotificationTests(DatabaseCase):
 
     def sender(self):
         return configured_sender({"ENV_SMTP_HOST": "example.invalid", "ENV_SMTP_FROM": "env@example.invalid"})
+
+    def supplier_account(self, name, enabled):
+        with self.db:
+            self.db.execute("""insert into account(name,role,supplier,salt,digest,enabled)
+                              values(?,'supplier','S1',?,?,?)""",(name,b'fixture',b'fixture',enabled))
+
+    def test_disabled_supplier_account_blocks_queued_dispatch_and_deadline_reminders(self):
+        self.contact()
+        self.task()
+        self.task("2026-11-16")
+        self.supplier_account("S1",0)
+        sent=[]
+        self.worker(sent.append)
+        self.worker(sent.append)
+        self.assertFalse(sent)
+        self.assertEqual({n["kind"] for n in self.notices()}, {"任务下发","认证催办"})
+        self.assertTrue(all(n["status"]=="已失效" for n in self.notices()))
+        self.assertFalse(one(self.db, "select 1 from mail_ledger"))
+
+    def test_another_active_account_still_allows_the_digest(self):
+        self.contact()
+        self.task()
+        self.supplier_account("S1",0)
+        self.supplier_account("S1-secondary",1)
+        sent=[]
+        self.worker(sent.append)
+        self.assertEqual(len(sent),1)
+
+    def test_legacy_supplier_with_contacts_and_no_login_keeps_notifications(self):
+        self.contact()
+        self.task()
+        sent=[]
+        self.worker(sent.append)
+        self.assertEqual([m["recipient"] for m in sent], ["supplier@example.invalid"])
+
+    def after_claim(self, sql):
+        def change(*args,**kwargs):
+            group=claim_notices(*args,**kwargs)
+            with self.db:
+                self.db.execute(sql)
+            return group
+        return patch("notification_worker.claim_notices",side_effect=change)
+
+    def test_disabling_account_after_claim_prevents_mixed_digest(self):
+        self.contact()
+        self.task()
+        self.report("expired", "2026-01-01", "2026-11-10")
+        self.supplier_account("S1",1)
+        sent=[]
+        with self.after_claim("update account set enabled=0 where name='S1'"):
+            self.worker(sent.append)
+        self.assertFalse(sent)
+        self.assertTrue(all(n["status"]=="已失效" for n in self.notices()))
+
+    def test_opt_out_after_claim_prevents_mixed_digest_and_retry(self):
+        self.contact()
+        self.task()
+        self.report("expired", "2026-01-01", "2026-11-10")
+        sent=[]
+        with self.after_claim("""insert into contact_preference(contact_id,gender,remark,mail_enabled)
+                                 select id,'','',0 from contact where supplier='S1'"""):
+            self.worker(sent.append)
+        self.worker(sent.append)
+        self.assertFalse(sent)
+        self.assertTrue(all(n["status"] in ("联系人已变更","已关闭邮件推送") for n in self.notices()))
+        self.assertFalse(one(self.db,"select 1 from mail_ledger"))
+
+    def test_replacement_after_claim_gets_one_dispatch_and_old_address_gets_none(self):
+        self.contact()
+        self.task()
+        sent=[]
+        with self.after_claim("update contact set email='replacement@example.invalid' where supplier='S1'"):
+            self.worker(sent.append)
+        self.assertFalse(sent)
+        self.worker(sent.append)
+        self.worker(sent.append)
+        self.assertEqual([m["recipient"] for m in sent],["replacement@example.invalid"])
+
+    def test_transferred_task_regroups_even_when_mailbox_is_shared(self):
+        self.contact()
+        self.task()
+        with self.db:
+            self.db.execute("insert into contact(supplier,email) values('S2','supplier@example.invalid')")
+        sent=[]
+        with self.after_claim("update task set supplier='S2' where supplier='S1'"):
+            self.worker(sent.append)
+        self.assertFalse(sent)
+        self.assertEqual([(n["status"],n["attempts"]) for n in self.notices()],[("待投递",None)])
+        self.worker(sent.append)
+        self.worker(sent.append)
+        self.assertEqual([(m["supplier"],m["recipient"]) for m in sent],[("S2","supplier@example.invalid")])
+        self.assertEqual(self.notices()[0]["attempts"],1)
+
+    def test_transferred_task_only_reaches_new_company(self):
+        self.contact()
+        self.task()
+        with self.db:
+            self.db.execute("insert into contact(supplier,email) values('S2','new-company@example.invalid')")
+        sent=[]
+        with self.after_claim("update task set supplier='S2' where supplier='S1'"):
+            self.worker(sent.append)
+        self.assertFalse(sent)
+        for _ in range(3):
+            self.worker(sent.append)
+        self.assertEqual([(m["supplier"],m["recipient"]) for m in sent],[("S2","new-company@example.invalid")])
+        self.assertFalse(one(self.db,"select 1 from notice where status='投递中'"))
 
     def test_registered_fixture_stays_in_site_when_contacts_added(self):
         with self.db:

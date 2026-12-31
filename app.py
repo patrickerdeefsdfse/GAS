@@ -572,6 +572,13 @@ def app_for(path, ticket=None):
             return jsonify(error="仅管理员可查看通知投递记录"),403
         return jsonify(notices=delivery_notices(g.db))
 
+    @app.get("/api/staff/tasks")
+    def staff_task_page():
+        if not employee() or g.erp_scope or g.user["supplier"]:
+            return jsonify(error="仅员工可查询物料认证任务"),403
+        from staff_tasks import page
+        return jsonify(page(g.db,g.user,request.args))
+
     @app.get("/api/overview")
     def overview():
         if g.erp_scope or app.config["AUTH_MODE"]=="iam_supplier" and session.get("auth_method")=="service":
@@ -582,7 +589,20 @@ def app_for(path, ticket=None):
         slim=employee() and (app.config["AUTH_MODE"]=="iam_supplier" or request.args.get("slim")=="1")
         suffix=" where supplier=?" if scoped else ""
         args=[g.user["supplier"]] if scoped else []
-        tasks=portal.task_list(db,g.user["supplier"] if scoped else None)
+        task_paging=None
+        # Old clients and small accounts can continue using the original task list.
+        # At scale the employee UI fetches certifications only when a page is requested.
+        if slim and not scoped and not g.user["supplier"] and one(db,
+                "select 1 as present from task where kind<>'环保调查' limit 1 offset 299"):
+            import staff_tasks, flow_review
+            tasks,task_paging=staff_tasks.overview(db,g.user)
+            surveys_only=rows(db,portal.task_query(False)+" where t.kind='环保调查' order by t.id desc")
+            for entry in surveys_only:
+                entry["submitted_at_local"]=portal.local_minute(entry.get("submitted_at"))
+            flow_review.fill_reviewers(db,surveys_only)
+            tasks.extend(surveys_only)
+        else:
+            tasks=portal.task_list(db,g.user["supplier"] if scoped else None)
         if scoped:
             from history import draft_deletion_options
             material=rows(db,"select * from material where state<>'DELETED' and supplier=? order by id",*args)
@@ -628,6 +648,8 @@ def app_for(path, ticket=None):
              suppliers=[] if slim else rows(db,"select * from supplier_master" + (" where code=?" if scoped else ""),*args),
              chemicals=chemicals,can_add_chemical=employee(),today=datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(),
              announcements=portal.active_announcements(db, supplier_account=g.user["name"] if scoped else None))
+        if task_paging is not None:
+            out["task_paging"]=task_paging
         if scoped or employee():
             directory=company_directory(db)
             out["company_contacts"]=directory

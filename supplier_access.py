@@ -4,7 +4,9 @@ import hmac
 import os
 import re
 import secrets
+import smtplib
 import time
+from contextlib import nullcontext
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 
@@ -16,7 +18,8 @@ from mineral_mail import SUPPLIER_ENTRY
 from notification_worker import PLATFORM_NAME, SUPPLIER_PORTAL_URL, SendFailure, SmtpSender, configured_sender, mailbox
 
 CODE_SECONDS = 600
-FIRST_INVITE_SECONDS = 24 * 60 * 60
+FIRST_INVITE_DAYS = 30
+FIRST_INVITE_SECONDS = FIRST_INVITE_DAYS * 24 * 60 * 60
 PUBLIC_REQUESTS_PER_HOUR = 16
 STAFF_INVITES_PER_HOUR = 120
 
@@ -60,12 +63,12 @@ def access_notice(db, target, name, purpose, code, key, link_token, *, multiple=
                 "请贵司环保负责人激活账号，后续在新平台接收认证任务、提交资料和更新报告。\n\n"
                 f"【供应商登录入口】\n{SUPPLIER_ENTRY}\n登录账号（厂商代码）　{identifier}\n"
                 "请认准 megmeet.com 域名。原系统密码无法直接使用。\n\n"
-                f"【激活账号】\n{group}请点击以下一次性链接，设置至少 12 位的新密码。链接在 24 小时内有效，请勿转发。\n"
+                f"【激活账号】\n{group}请点击以下一次性链接，设置至少 12 位的新密码。链接在 {FIRST_INVITE_DAYS} 天内有效，请勿转发。\n"
                 f"{SUPPLIER_ENTRY}#{fragment}\n\n"
                 f"本次激活账号验证码为 {code}，10 分钟内有效。通过上方链接设置密码时无需输入验证码。\n"
                 "如链接已过期或无法打开，请从上方供应商入口选择「首次激活」，输入厂商代码，"
                 "重新获取验证码，并使用最新邮件中的验证码设置密码。\n\n"
-                "【首次登录后】\n请确认环保负责人、业务负责人和公司负责人的联系方式，"
+                "【首次登录后】\n请确认环保负责人、业务负责人和环保部门负责人的联系方式，"
                 "再到「认证流程 → 待办任务」查看需要办理的事项。"
                 "如需新建均质材料，请进入「材料填报 → 创建均质材料」上传 RoHS 测试报告和 MSDS 文件。\n"
                 f"认证任务和报告到期提醒将由 {origin} 发出，建议将该邮箱加入白名单，避免漏收。\n\n"
@@ -87,25 +90,48 @@ def access_notice(db, target, name, purpose, code, key, link_token, *, multiple=
     return {"kind":title,"subject":tag+title,"recipient":target["email"],"body":body,"ref":message_ref}
 
 
+class _ActivationOutcome(dict):
+    """Per-mailbox statuses plus an in-memory signal to pause the batch."""
+    transport = False
+
+
+def _pause_activation(exc):
+    # SmtpSender preserves the underlying response. A temporary relay/recipient
+    # refusal or a disconnect during DATA also warrants pausing subsequent sends.
+    if exc.transport or exc.uncertain:
+        return True
+    cause = exc.__cause__
+    if isinstance(cause, smtplib.SMTPRecipientsRefused):
+        return any(400 <= code < 500 for code, _ in cause.recipients.values())
+    return isinstance(cause, smtplib.SMTPResponseException) and 400 <= cause.smtp_code < 500
+
+
 def deliver_activation(notice, recipients):
     """One supplier's single-use invitation, sent privately to each approved address.
 
     Never include SMTP errors, tokens or the body in the per-address status.
     """
+    outcomes = _ActivationOutcome.fromkeys(recipients, "failed")
     try:
         sender = SmtpSender(os.environ)
+        with getattr(sender, "batch_session", nullcontext)():
+            for email in outcomes:
+                try:
+                    sender(dict(notice, recipient=email))
+                except SendFailure as exc:
+                    outcomes[email] = "uncertain" if exc.uncertain else "failed"
+                    if _pause_activation(exc):
+                        outcomes.transport = True
+                        break
+                except Exception:
+                    outcomes[email] = "uncertain"
+                    outcomes.transport = True
+                    break
+                else:
+                    outcomes[email] = "sent"
     except Exception:
-        return {email:"failed" for email in recipients}
-    outcomes = {}
-    for email in recipients:
-        try:
-            sender(dict(notice, recipient=email))
-        except SendFailure as exc:
-            outcomes[email] = "uncertain" if exc.uncertain else "failed"
-        except Exception:
-            outcomes[email] = "uncertain"
-        else:
-            outcomes[email] = "sent"
+        # Session setup/close failure. Keep all known delivery results.
+        outcomes.transport = True
     return outcomes
 
 

@@ -36,7 +36,8 @@ def _entries(db, job):
     if job["kind"] == "onboarding":
         yield from onboarding_actions.plan(db, **opts)
     else:
-        yield from certification_bulk.preview(db, bytes(stored["workbook"]), opts["reason"])
+        yield from certification_bulk.preview(db, bytes(stored["workbook"]), opts["reason"],
+                                              on_activation=opts.get("on_activation") is True)
 
 
 def _preview(db, job):
@@ -63,7 +64,13 @@ def _preview(db, job):
                     reason = "需核实 · " + reason
             key = " ".join(str(entry.get(k) or "") for k in ("line","supplier","name","item","brand","mpn","activation_email"))
             key += " " + " ".join(entry.get("business_emails",[]))
-            spool.write(js([ident,entry["line"],state,key.casefold(),js(entry),reason]) + "\n")
+            # No receipt exists yet on a ready row. Its indexed result field
+            # stores only the supplier gate until execution replaces it.
+            gate = ""
+            if not skipped and job["kind"]=="certification" and entry["plan"].get("after_activation"):
+                gate=entry["supplier"]
+                summary["deferred"]=summary.get("deferred",0)+1
+            spool.write(js([ident,entry["line"],state,key.casefold(),js(entry),reason,gate]) + "\n")
         db.rollback()
         total = counts["ready"] + counts["skipped"]
         if not total:
@@ -75,13 +82,13 @@ def _preview(db, job):
             db.rollback()
             return
         spool.seek(0)
-        fields = "bulk_entry(job,line,state,search_key,details,reason)"
+        fields = "bulk_entry(job,line,state,search_key,details,reason,result)"
         if pg:
             with db.connection.cursor() as cursor, cursor.copy("COPY "+fields+" FROM STDIN") as stream:
                 for line in spool:
                     stream.write_row(json.loads(line))
         else:
-            db.executemany("insert into "+fields+" values(?,?,?,?,?,?)",(json.loads(line) for line in spool))
+            db.executemany("insert into "+fields+" values(?,?,?,?,?,?,?)",(json.loads(line) for line in spool))
         changed = db.execute("""update bulk_job set status='preview',updated=?,revision=revision+1,total=?,
                  counts=?,summary=?,message=? where id=? and revision=? and status='preparing'""",
                  (now(),total,js(counts),js(summary),"预检完成，确认后才会执行",ident,job["revision"]))
@@ -167,8 +174,29 @@ def _send(db, ident, line, delivery):
     info = onboarding_actions.finish(db,delivery,outcome,job["actor"])
     state = {"done":"success","failed":"failed","uncertain":"uncertain"}[info["status"]]
     _transition(db,row,c,state,info["message"],info.get("result",""))
-    _progress(db,job,c)
+    if info.get("transport"):
+        _progress(db,job,c,"邮件通道繁忙或连接中断，15 分钟后继续其余供应商，请核对失败记录",now()+900)
+    else:
+        _progress(db,job,c)
     db.commit()
+
+
+def _ready_rows(db, job):
+    from erp_account_dispatch import READY
+    ident=job["id"]
+    if job["kind"]!="certification" or not json.loads(job["summary"]).get("deferred"):
+        return rows(db,"select * from bulk_entry where job=? and state='ready' order by line limit ?",ident,CHUNK)
+    queue="select * from bulk_entry where job=? and state='ready' and result=? order by line limit ?"
+    pending=rows(db,queue,ident,"",CHUNK)
+    if pending:
+        return pending
+    # Seek by company, not spreadsheet order. An inactive row must never block
+    # the remaining suppliers. All eligibility checks run again inside execute().
+    company=one(db,f"""select t.supplier from account t
+        where t.role='supplier' and t.enabled=1
+        and exists(select 1 from bulk_entry e where e.job=? and e.state='ready' and e.result=t.supplier)
+        and {READY} order by t.supplier limit 1""",ident)
+    return rows(db,queue,ident,company["supplier"],CHUNK) if company else []
 
 
 def _run_chunk(db, ident):
@@ -183,7 +211,12 @@ def _run_chunk(db, ident):
         return
     c = counts_of(job)
     start = time.monotonic()
-    for row in rows(db,"select * from bulk_entry where job=? and state='ready' order by line limit ?",ident,CHUNK):
+    selected=_ready_rows(db,job)
+    if not selected and c["queued"] and json.loads(job["summary"]).get("deferred"):
+        _progress(db,job,c,"等待供应商激活，系统每 5 分钟复查一次。实际下发后起算办理期限。",now()+300)
+        db.commit()
+        return
+    for row in selected:
         info = _execute(db,job,row)
         if info["status"]=="wait":
             _progress(db,job,c,info["message"],int(info["retry_at"])+1)
@@ -195,6 +228,10 @@ def _run_chunk(db, ident):
             _progress(db,job,c,"正在发送激活邮件")
             db.commit()
             _send(db,ident,row["line"],info["delivery"])
+            return
+        if info.get("transport"):
+            _progress(db,job,c,"请检查邮件通道，15 分钟后继续其余供应商",now()+900)
+            db.commit()
             return
         if time.monotonic()-start >= .35:
             break

@@ -353,6 +353,26 @@ def stamp(value):
     return value.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
+def _source_batch(db, page, today):
+    """Load the current owners, deadlines and statuses once per bounded page."""
+    task_ids, report_ids, mineral_ids = set(), set(), set()
+    for n in page:
+        if n["kind"] in mineral_mail.KINDS:
+            mineral_ids.add(n["ref"].partition("@")[0])
+            continue
+        key = notice_ref_id(n["ref"].partition("@")[0])
+        if key is not None:
+            (report_ids if n["kind"]=="报告更新" else task_ids).add(key)
+    marks = ",".join("?" for _ in task_ids)
+    tasks = {r["id"]:r for r in rows(db, OPEN_TASK_SQL+f" and t.id in ({marks})",*task_ids)} if task_ids else {}
+    report_policy = reminder_policy(db,"report")
+    cutoff = (today + timedelta(days=report_policy["lead_days"])).isoformat()
+    reports = {r["id"]:r for r in active_reports_due(db,today.isoformat(),cutoff,report_ids=report_ids)} if report_policy["enabled"] else {}
+    policy = reminder_policy(db,"task")
+    mineral_tasks = mineral_mail.live_tasks(db,mineral_ids)
+    return dict(tasks=tasks, reports=reports, task_policy=policy, mineral_tasks=mineral_tasks)
+
+
 def reconcile_missing_notices(db, today):
     """Find changed placeholders in bounded read snapshots. Recheck those rows under the writer lock."""
     with db:
@@ -366,25 +386,12 @@ def reconcile_missing_notices(db, today):
             if not page:
                 break
             cursor = page[-1]["id"]
-            task_ids, report_ids, mineral_ids = set(), set(), set()
-            for n in page:
-                if n["kind"] in mineral_mail.KINDS:
-                    mineral_ids.add(n["ref"].partition("@")[0])
-                    continue
-                key = notice_ref_id(n["ref"].partition("@")[0])
-                if key is not None:
-                    (report_ids if n["kind"]=="报告更新" else task_ids).add(key)
-            marks = ",".join("?" for _ in task_ids)
-            tasks = {r["id"]:r for r in rows(db, OPEN_TASK_SQL+f" and t.id in ({marks})",*task_ids)} if task_ids else {}
-            report_policy = reminder_policy(db,"report")
-            cutoff = (today + timedelta(days=report_policy["lead_days"])).isoformat()
-            reports = {r["id"]:r for r in active_reports_due(db,today.isoformat(),cutoff,report_ids=report_ids)} if report_policy["enabled"] else {}
-            policy = reminder_policy(db,"task")
-            mineral_tasks = mineral_mail.live_tasks(db,mineral_ids)
-            contacts = business_mail_contacts_for(db,{r["supplier"] for r in (*tasks.values(),*reports.values(),*mineral_tasks.values())})
+            live = _source_batch(db,page,today)
+            contacts = business_mail_contacts_for(db, {r["supplier"] for kind in ("tasks","reports","mineral_tasks")
+                                                         for r in live[kind].values()})
             changed = []
             for n in page:
-                current = source(db,n,today,tasks=tasks,reports=reports,task_policy=policy,mineral_tasks=mineral_tasks)
+                current = source(db,n,today,**live)
                 emails = contacts.get(current[0],[]) if current else []
                 if current and n["kind"] in mineral_mail.KINDS:
                     emails=mineral_mail.task_contacts(db,n["ref"].partition("@")[0],current[0],emails)
@@ -435,36 +442,50 @@ def digest_message(owner, notices, *, db=None, today=None, snapshot=None):
     return message
 
 
+def _release_claim(db, n):
+    """Nothing was sent. Return the notice to the queue with its original retry budget."""
+    restored = db.execute("update notice set status=? where id=? and status='投递中'",
+                          (n["status"],n["id"])).rowcount
+    if restored and n["attempts"] is None:
+        db.execute("delete from notice_delivery where notice_id=?",(n["id"],))
+    elif restored:
+        db.execute("""update notice_delivery set attempts=?,claimed_at=?,retry_at=?,last_error=?
+                      where notice_id=?""",(n["attempts"],n["claimed_at"],n["retry_at"],n["last_error"],n["id"]))
+
+
 def current_task_notices(db, owner, claimed, today):
-    """Recheck tasks between queue claim and digest snapshot, without re-enqueuing."""
-    if not any(n["kind"] in TASK_NOTICES for n in claimed):
-        return claimed
-    policy = reminder_policy(db,"task")
+    """Recheck each notification under the digest snapshot's write lock."""
+    # Preserve contact-only suppliers and suppliers with another enabled login.
+    disabled = one(db, "select max(enabled) active from account where role='supplier' and supplier=?", owner)["active"] == 0
+    registered = business_mail_contacts(db, owner)
     current = []
     for start in range(0,len(claimed),400):
         batch = claimed[start:start+400]
-        task_notices = [n for n in batch if n["kind"] in TASK_NOTICES]
-        if not task_notices:
-            current.extend(batch)
-            continue
-        marks = ",".join("?" for _ in task_notices)
+        marks = ",".join("?" for _ in batch)
         queued = {n["id"] for n in rows(db,f"select id from notice where status='投递中' and id in ({marks})",
-                                       *(n["id"] for n in task_notices))}
-        ids = {notice_ref_id(n["ref"].partition("@")[0]) for n in task_notices}
-        marks = ",".join("?" for _ in ids)
-        tasks = {r["id"]:r for r in rows(db,OPEN_TASK_SQL+f" and t.id in ({marks})",*ids)}
+                                       *(n["id"] for n in batch))}
+        live = _source_batch(db,batch,today)
         for notice in batch:
-            if notice["kind"] not in TASK_NOTICES:
-                current.append(notice)
-                continue
             if notice["id"] not in queued:
                 continue
-            # Reuse the delivery rules for signatures, replaced returns, deadlines and holds.
-            result = source(db,notice,today,tasks=tasks,task_policy=policy)
-            if result and result[0]==owner:
-                current.append({**notice,"body":result[1]})
-            else:
+            result = source(db,notice,today,**live)
+            if result and result[0] != owner:
+                # Regroup under the new supplier even when the two mailboxes coincide.
+                _release_claim(db,notice)
+                continue
+            if not result or disabled:
                 db.execute("update notice set status='已失效' where id=? and status='投递中'",(notice["id"],))
+                continue
+            contacts = registered
+            if notice["kind"] in mineral_mail.KINDS:
+                contacts = mineral_mail.task_contacts(db,notice["ref"].partition("@")[0],owner,registered)
+            recipient = notice["recipient"].strip().casefold()
+            if not any(c["enabled"] and c["email"].strip().casefold()==recipient for c in contacts):
+                if notice["kind"] != "新公告":
+                    notify(db,notice["kind"],notice["ref"],owner,contacts=contacts)
+                db.execute("update notice set status='联系人已变更' where id=? and status='投递中'",(notice["id"],))
+                continue
+            current.append({**notice,"body":result[1]})
     return current
 
 
@@ -475,13 +496,7 @@ def restore_unsent(db, claimed, delivery_id, completed):
     with db:
         db.execute("begin immediate")
         for n in claimed:
-            restored = db.execute("update notice set status=? where id=? and status='投递中'",
-                                  (n["status"],n["id"])).rowcount
-            if restored and n["attempts"] is None:
-                db.execute("delete from notice_delivery where notice_id=?",(n["id"],))
-            elif restored:
-                db.execute("""update notice_delivery set attempts=?,claimed_at=?,retry_at=?,last_error=?
-                              where notice_id=?""",(n["attempts"],n["claimed_at"],n["retry_at"],n["last_error"],n["id"]))
+            _release_claim(db,n)
         finish_delivery(db, delivery_id, stamp(completed), "未投递")
 
 

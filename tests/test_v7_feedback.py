@@ -117,7 +117,7 @@ class SupplierAccountTest(DatabaseCase):
             self.assertEqual(send(admin,"/api/admin/mail-check",{}),{"ok":True})
             check.assert_called_once()
             self.assertEqual(send(admin,"/api/admin/supplier-invite",{"supplier":code}),
-                             {"sent":True,"purpose":"activate","expires_in":86400})
+                             {"sent":True,"purpose":"activate","expires_in":30*86400})
         url=urlsplit(next(line for line in mail[0]["body"].splitlines() if line.startswith("https://") and "/#" in line))
         self.assertEqual((url.scheme,url.netloc,url.path,url.query),("https","gpm.megmeet.com:7442","/",""))
         link=parse_qs(url.fragment)

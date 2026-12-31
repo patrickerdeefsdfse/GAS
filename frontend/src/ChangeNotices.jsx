@@ -113,7 +113,7 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
             '\n下发后供应商会收到待办，并可能收到邮件。'))return;
           save('issue',{id});
         }}>下发重认证任务</Btn>}
-        {!!current.tasks?.length&&<p>关联重认证任务　{current.tasks.map(i=>taskNumbers.get(String(i))||'#'+i).join('、')}</p>}
+        {!!current.tasks?.length&&<p>关联重认证任务　{current.tasks.map(i=>current.task_numbers?.[i]||taskNumbers.get(String(i))||'#'+i).join('、')}</p>}
         {!!current.assessment?.confirmed_customers?.length&&<Table rows={current.assessment.confirmed_customers.map(name=>({customer:name,
           reference:current.notifications?.[name]?.reference||'待通知'}))} cols={['customer','reference']} columnLabels={{reference:'客户通知凭据'}}/>}
         {canEdit&&current.state==='重认证中'&&<>{!!current.assessment?.confirmed_customers?.length&&<form className="admin-form" onSubmit={e=>{e.preventDefault();save('notify',{id,customer,reference:receipt})}}>

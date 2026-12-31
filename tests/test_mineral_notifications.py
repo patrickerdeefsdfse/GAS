@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 from core import connect, initialize, notify, one, rows
 import mineral_mail
 import mineral_followup
-from notification_worker import configured_sender, run_once
+from notification_worker import claim_notices, configured_sender, run_once
 from test_workflows import DatabaseCase
 
 
@@ -49,6 +49,26 @@ class MineralNotificationTests(DatabaseCase):
 
     def work(self):
         return run_once(self.db,self.sent.append,clock=lambda:self.now)
+
+    def test_survey_specific_recipient_rechecked_before_digest(self):
+        self.contact()
+        key=self.task(due="2027-01-31")
+        with self.db:
+            self.db.execute("""insert into account(name,role,supplier,salt,digest)
+                values(?,'supplier',?,?,?)""",(self.code,self.code,b'fixture',b'fixture'))
+            self.db.execute("""insert into mineral_notice_target(task,supplier,supplier_name,email)
+                values(?,?,'合成调查厂商','synthetic@example.invalid')""",(key,self.code))
+        def change(*args, **kwargs):
+            group=claim_notices(*args, **kwargs)
+            with self.db:
+                self.db.execute("update mineral_notice_target set email='mineral-only@example.invalid' where task=?",(key,))
+            return group
+        with patch("notification_worker.claim_notices",side_effect=change):
+            self.work()
+        self.assertFalse(self.sent)
+        self.work()
+        self.work()
+        self.assertEqual([m["recipient"] for m in self.sent],["mineral-only@example.invalid"])
 
     def same_day_plans(self):
         self.contact()

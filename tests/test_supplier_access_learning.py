@@ -48,13 +48,14 @@ class SupplierAccessLearningTest(DatabaseCase):
         options={"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid","ENV_IAM_PUBLIC_ORIGIN":"https://unused.invalid"}
         with patch.dict(os.environ,options),patch("supplier_access.SmtpSender",return_value=captured.append):
             sent=self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
-            self.assertEqual((sent["expires_in"],sent["purpose"]),(86400,"activate"))
+            self.assertEqual((sent["expires_in"],sent["purpose"]),(30*86400,"activate"))
             n=captured.pop()
             self.assertNotRegex(n["subject"],r"[\r\n]")
             self.assertIn("Synthetic Line / QA-MAIL",n["subject"])
             self.assertTrue(n["subject"].startswith("【麦格米特绿色产品GPM管理平台】"))
             for text in ("自2027年1月1日起","原环保系统停止使用","正式切换","首次激活","待办任务",
-                         "sender@example.invalid","报告到期提醒","白名单","原系统密码","24 小时",
+                         "sender@example.invalid","报告到期提醒","白名单","原系统密码","30 天",
+                         "环保负责人、业务负责人和环保部门负责人",
                          "至少 12 位","请认准 megmeet.com","深圳麦格米特电气股份有限公司 · 环保合规团队"):
                 self.assertIn(text,n["body"])
             self.assertNotIn("unused.invalid",n["body"])
@@ -91,7 +92,6 @@ class SupplierAccessLearningTest(DatabaseCase):
     def test_migrated_code_and_first_invite_expiry(self):
         staff=self.app.test_client()
         sign_in_fixture(staff,self.database,"QA-EMPLOYEE")
-        now=int(time.time())
         captured=[]
         with patch.dict(os.environ,{"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}),patch(
                 "supplier_access.SmtpSender",return_value=captured.append):
@@ -100,12 +100,18 @@ class SupplierAccessLearningTest(DatabaseCase):
             frag=parse_qs(urlsplit(url).fragment)
             verify={"name":"QA-MAIL","challenge":frag["challenge"][0],"link_token":frag["link_token"][0],
                     "password":secrets.token_urlsafe(20)}
-            with patch("supplier_access.time.time",return_value=now+86410):
+            with closing(connect(self.database)) as db:
+                invite=one(db,"select created_at,expires_at from supplier_access_challenge where id=?",verify["challenge"])
+            self.assertEqual(invite["expires_at"]-invite["created_at"],30*86400)
+            with patch("supplier_access.time.time",return_value=invite["expires_at"]):
                 self.post("/api/supplier-access/verify",verify,400)
                 # Legacy entries had neither an expiry column value nor a link proof.
                 challenge=self.post("/api/supplier-access/request-code",{"name":"QA-MAIL","purpose":"activate"})["challenge"]
                 code=re.search(r"验证码为 ([0-9]{6})",captured.pop()["body"])[1]
                 with closing(connect(self.database)) as db,db:
+                    self.assertIsNone(one(db,"select id from supplier_access_challenge where id=?",verify["challenge"]))
+                    self.assertEqual(one(db,"select expires_at-created_at as ttl from supplier_access_challenge where id=?",
+                                         challenge)["ttl"],600)
                     db.execute("update supplier_access_challenge set expires_at=null,link_hash=null where id=?",(challenge,))
                 self.post("/api/supplier-access/verify",{"name":"QA-MAIL","challenge":challenge,"code":code,
                           "password":secrets.token_urlsafe(20)})

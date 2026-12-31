@@ -7,6 +7,7 @@ import './bulk-jobs.css';
 const number=x=>Number(x||0).toLocaleString('zh-CN');
 const attention=summary=>Number(summary.attention||summary.reactivate||0);
 const inviteCount=summary=>summary.invitations==null?'激活邮件':' '+number(summary.invitations)+' 封激活邮件';
+const deferredNote=summary=>'预检时有 '+number(summary.deferred)+' 行需等待账号激活，已计入可执行行。激活后自动复查，符合条件才下发。办理期限默认 30 天，从实际下发日算起';
 const phases={preparing:'预检中',preview:'预检完成',running:'执行中',paused:'已暂停',done:'执行结束',cancelled:'已取消',error:'预检失败'};
 const labels={ready:'可执行',skipped:'已跳过',queued:'排队中',processing:'处理中',success:'成功',failed:'失败',uncertain:'结果待核实'};
 const tones={success:'pass',failed:'fail',uncertain:'pending',ready:'info',processing:'info'};
@@ -20,6 +21,7 @@ const columns={
 function PreviewForm({accounts,busy,fetching,onPreview}){
   const [all,setAll]=useState(false),[codes,write]=useState('');
   const [file,pick]=useState(null),[reason,setReason]=useState('');
+  const [onActivation,setOnActivation]=useState(false);
   const selected=all?[]:[...new Set(codes.split(/[\s,，;；、]+/).filter(Boolean))];
   const tooLarge=file?.size>20*1024*1024;
   const valid=accounts?all||selected.length>0:file&&!tooLarge&&reason.trim();
@@ -28,6 +30,7 @@ function PreviewForm({accounts,busy,fetching,onPreview}){
     if(accounts)return onPreview({codes:selected,multiple:true});
     const form=new FormData();
     form.set('file',file);form.set('reason',reason.trim());
+    if(onActivation)form.set('on_activation','1');
     onPreview(form);
   }
   return <div className="bulk-new">
@@ -43,6 +46,9 @@ function PreviewForm({accounts,busy,fetching,onPreview}){
         <label>物料清单<input type="file" accept=".xlsx" disabled={busy} onChange={e=>pick(e.target.files[0])}/></label>
         <Field label="统一补发原因" value={reason} maxLength={500} required disabled={busy} onChange={setReason} placeholder="五列模板中已填写的行优先使用行内原因"/>
       </div>
+      <label className="check"><input type="checkbox" disabled={busy} checked={onActivation}
+        onChange={e=>setOnActivation(e.target.checked)}/>未激活的名单供应商在激活后自动复查并下发</label>
+      <p className="hint">默认跳过未激活的供应商。勾选后，符合条件的名单记录会等待账号激活。办理期限默认 30 天，从实际下发日算起。本批次不会开通账号或发送激活邮件。</p>
       {tooLarge&&<ErrorText error="文件超过 20 MB，请分成多个文件预检。"/>}
     </>}
     <div className="toolbar">
@@ -65,6 +71,7 @@ function Plan({job,accounts,review,busy}){
         <span role="status">已处理 {number(finished)} / {number(job.total)} 行（含跳过）</span>
         <progress aria-label="批次进度" value={finished} max={Math.max(job.total,1)}/>
       </div>}
+    {!accounts&&summary.deferred>0&&<p className="gap-note">{deferredNote(summary)}。</p>}
     {accounts&&<p className="hint">预检计划开通 {number(summary.activate)} 家，仅补充邮箱 {number(summary.contacts)} 家。按供应商编码合计 {number(summary.addresses)} 个通知邮箱，其中 {number(summary.multiple)} 家有多个收件地址。
       {summary.shared>0&&'有 '+number(summary.shared)+' 家共用邮箱，属正常情况，不同编码分别发送。'}
       {!preview&&'各邮箱发送结果见明细中的「说明」和「处理结果」。'}
@@ -92,6 +99,7 @@ function Controls({job,accounts,disabled,submit}){
       onClick={()=>{if(!prompt||window.confirm(prompt+note))submit(key,acknowledge&&checked);}}>{title}</button>;
   }
   const target=accounts?'开通 '+number(summary.activate)+' 家并发送'+inviteCount(summary)+'，另为 '+number(summary.contacts)+' 家补充业务邮箱。\n新账号向所有可用邮箱逐一发送，同一编码下相同邮箱只发一次，不同编码分别发送。任一地址激活后，同一编码的其他激活链接失效':
+    summary.deferred>0?'处理 '+number(counts.ready)+' 条物料认证记录，下发时生成供应商待办和邮件通知。\n'+deferredNote(summary):
     '下发 '+number(counts.ready)+' 条物料认证任务，生成供应商待办和邮件通知';
   const name=job.title+'（'+job.created+'）';
   return <div className="toolbar bulk-controls">

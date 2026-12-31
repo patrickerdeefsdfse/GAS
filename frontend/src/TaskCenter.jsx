@@ -1,10 +1,11 @@
 import {erpLabel} from './erpDisplay.js';
-import React, {useContext,useEffect,useState} from 'react';
-import {api,EMPTY_DISPLAY,isBlankValue,isSupplierPending,localMinute,reportLibraryStatus,staffPending,taskFlowNumber,terms} from './domain';
+import React, {useContext,useEffect,useRef,useState} from 'react';
+import {api,EMPTY_DISPLAY,isBlankValue,isStaffPending,isSupplierPending,localMinute,reportLibraryStatus,staffPending,taskFlowNumber,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
 import ReviewActor,{actorRow,reviewerLabel} from './ReviewActor';
 import {CertificationTable,DecisionButtons} from './CertificationReview';
+import {readStaffTasks,useStaffTasks} from './staffTasks';
 
 const {itemCertification:certification,materialCertification:material,survey}=terms;
 const types=[certification,material,survey];
@@ -140,26 +141,75 @@ function asMaterial(entry,t,today,supplierView) {
     current_handler:currentHandler(entry,t,supplierView),report_status:t(reportStatus)};
 }
 
-function exportFlows(rows,cols,labels,t) {
+function flowCSV(rows,cols,labels,t,header=true) {
   const escape=value=>{
     const text=String(value??'');
     return '"'+(/^[\s\uFEFF]*[=+\-@]|^[\t\r]/.test(text)?"'":'')+text.replaceAll('"','""')+'"';
   };
-  const lines=[[...cols.map(column=>t(labels[column]||column)),t('空值原因')],...rows.map(row=>{
+  const lines=rows.map(row=>{
     const hideMaterialItem=key=>row.flow_type===material&&['item','item_name'].includes(key);
     const missing=cols.filter(key=>!hideMaterialItem(key)&&isBlankValue(row[key]));
     const values=cols.map(key=>hideMaterialItem(key)||isBlankValue(row[key])?EMPTY_DISPLAY:
       ['status_name','flow_type','overdue'].includes(key)?t(row[key]??''):
       ['issued','due','received'].includes(key)?localMinute(row[key]):row[key]);
     return [...values,missing.map(key=>t(labels[key]||key)+' · '+t(emptyReason(row,key))).join(' / ')];
-  })];
-  const url=URL.createObjectURL(new Blob(['\uFEFF',lines.map(row=>row.map(escape).join(',')).join('\r\n')],
-    {type:'text/csv;charset=utf-8'}));
+  });
+  if(header)lines.unshift([...cols.map(column=>t(labels[column]||column)),t('空值原因')]);
+  return lines.map(row=>row.map(escape).join(',')).join('\r\n');
+}
+
+function downloadCSV(parts,t){
+  const url=URL.createObjectURL(new Blob(['\uFEFF',...parts],{type:'text/csv;charset=utf-8'}));
   const file=document.createElement('a');
   file.href=url;
   file.download=t('导出流程清单')+'.csv';
   file.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+function StaffFlowExport({remote,local,convert,cols,labels,t,data}){
+  const request=useRef(null);
+  const [progress,show]=useState(null),[error,fail]=useState('');
+  const total=remote.prefix+local.length;
+  useEffect(()=>()=>request.current?.abort(),[]);
+  async function run(){
+    if(request.current)return;
+    const controller=new AbortController();
+    request.current=controller;
+    show(0);fail('');
+    try{
+      // Convert one batch at a time. Keep only the encoded CSV blobs, never all task objects.
+      const parts=[];
+      let before=0,n=0;
+      function append(batch){
+        if(!batch.length)return;
+        parts.push(new Blob([parts.length?'\r\n':'',flowCSV(batch,cols,labels,t,!parts.length)]));
+      }
+      while(n<remote.prefix){
+        const query=remote.criteria+'&offset=0&limit=1000'+(before?'&before='+before:'');
+        const page=await readStaffTasks(query,data,controller.signal);
+        if(controller.signal.aborted)return;
+        if(page.total!==remote.prefix-n)throw Error('流程数量有变化，请刷新列表后重新导出。');
+        for(const task of page.tasks){
+          if(!Number.isSafeInteger(task.id)||task.id<1||before&&task.id>=before)throw Error('流程顺序有变化，请刷新列表后重新导出。');
+          before=task.id;
+        }
+        append(page.tasks.map(convert));
+        n+=page.tasks.length;
+        show(n);
+      }
+      for(let i=0;i<local.length;i+=1000)append(local.slice(i,i+1000));
+      if(!controller.signal.aborted)downloadCSV(parts,t);
+    }catch(ex){if(!controller.signal.aborted)fail(ex.message);}
+    finally{request.current=null;show(null);}
+  }
+  return <>
+    <Btn quiet disabled={!total||progress!==null} onClick={run}>导出流程清单</Btn>
+    {!total&&<small className="hint">当前没有可导出的流程。</small>}
+    {progress!==null&&<><small role="status">正在导出 {progress} / {total} 条</small>
+      <Btn link onClick={()=>request.current?.abort()}>取消导出</Btn></>}
+    <ErrorText error={error}/>
+  </>;
 }
 
 export default function TaskCenter({history=false, renderTask}) {
@@ -171,17 +221,32 @@ export default function TaskCenter({history=false, renderTask}) {
   const [historyFilters,setHistoryFilters]=useState({});
   const [notice,setNotice]=useState(''),[editError,setEditError]=useState(''),[editing,setEditing]=useState(null);
   const staffInbox=!supplier&&!history;
+  const paging=!supplier&&data.task_paging;
+  const memory=useRef(null);
+  const scope=history?'history':'inbox';
   // Scope the source before opening a saved link, computing tabs, searching or exporting.
   const {tasks,materials}=staffInbox?staffPending(data):data;
-  const selectedTask=tasks.find(row=>row.id===selected?.id);
+  const localTasks=paging?tasks.filter(row=>row.kind==='环保调查'):tasks;
+  const localSelection=localTasks.find(row=>row.id===selected?.id);
+  const detail=useStaffTasks(paging&&selected&&!localSelection?
+    new URLSearchParams({scope,id:selected.id}).toString():'',data);
+  const selectedTask=localSelection||detail?.result?.tasks.find(row=>String(row.id)===String(selected?.id));
   const available=selectedTask&&(!supplier||history||isSupplierPending(selectedTask));
   useEffect(()=>{
-    if(selected&&!available){select(null);clearInitialTask();}
-  },[selected,available,clearInitialTask]);
-  if(available) return renderTask(selectedTask,message=>{
+    if(selected&&!available&&!detail){select(null);clearInitialTask();}
+  },[selected,available,clearInitialTask,detail]);
+  function back(message){
     select(null);clearInitialTask();
     if(typeof message==='string')setNotice(message);
-  },selected.readOnly);
+  }
+  if(detail&&!available)return <div className="workspace-detail">
+    <Btn quiet onClick={back}>返回流程列表</Btn>
+    {detail.pending?<p role="status">正在读取流程…</p>:detail.error?
+      <><ErrorText error={detail.error}/><Btn quiet onClick={detail.reload}>重新读取流程</Btn></>:
+      <p role="status">{history?'该流程不存在或当前账号无权查看。':'该流程已不在你的待办中。请返回列表或到「流程查询」查看。'}</p>}
+  </div>;
+  if(available)return renderTask(selectedTask,back,selected.readOnly||Boolean(detail&&
+    (data.user.role!=='reviewer'||selectedTask.state==='REVIEW'&&!isStaffPending(selectedTask,data.user))));
   const reportsBySource=new Map();
   const source=(supplier,item)=>JSON.stringify([supplier,item]);
   for(const m of data.materials){
@@ -205,7 +270,8 @@ export default function TaskCenter({history=false, renderTask}) {
       reportsBySource.get(key).push({summary,statuses});
     }
   }
-  const records=[...tasks.map(row=>asTask(row,data.today,reportsBySource.get(source(row.supplier,row.item)),t,supplier,english)),
+  const convert=row=>asTask(row,data.today,reportsBySource.get(source(row.supplier,row.item)),t,supplier,english);
+  const records=[...localTasks.map(convert),
     ...materials.map(m=>asMaterial(m,t,data.today,supplier))];
   if(history) for(const m of data.materials) {
     // The current version is already listed. While its replacement is pending,
@@ -225,8 +291,8 @@ export default function TaskCenter({history=false, renderTask}) {
   const filterValues=key=>[...new Set(shown.map(row=>row[key]).filter(Boolean))];
   const historyStatuses=({flow_type:type})=>['待审核','驳回','通过',
     ...(type===material?['草稿']:type?['待提交']:['待提交','草稿']),
-    ...(shown.some(row=>(!type||row.flow_type===type)&&row.account_hold)?[terms.accountHold]:[]),
-    ...(shown.some(row=>(!type||row.flow_type===type)&&row.status_name==='已终止')?['已终止']:[])];
+    ...((!type||type===certification)&&paging?.held||shown.some(row=>(!type||row.flow_type===type)&&row.account_hold)?[terms.accountHold]:[]),
+    ...((!type||type===certification)&&paging?.cancelled||shown.some(row=>(!type||row.flow_type===type)&&row.status_name==='已终止')?['已终止']:[])];
   const materialList=!history&&group===material;
   const staffReview=staffInbox&&group!==survey;
   const certificationInbox=staffInbox&&group===certification;
@@ -312,7 +378,7 @@ export default function TaskCenter({history=false, renderTask}) {
     <ErrorText error={editError}/>
     {!history&&<div className="workbench-tabs" role="group" aria-label={t(terms.taskList)}>
       {types.map(type=><button type="button" key={type} aria-pressed={group===type} onClick={()=>setGroup(type)}>
-        {t(type)}{badge(active.filter(row=>row.flow_type===type).length)}</button>)}
+        {t(type)}{badge(paging&&type===certification?paging.pending:active.filter(row=>row.flow_type===type).length)}</button>)}
       <button type="button" onClick={()=>navigate('冲突矿产调查',{mineralReview:!supplier&&mineralCount>0})}>
         {supplier?t('冲突矿产调查待办'):'冲突矿产调查 · 待人工审核'}{badge(mineralCount)}
       </button>
@@ -320,6 +386,8 @@ export default function TaskCenter({history=false, renderTask}) {
     <Panel title={history?'全部流程':group}>
       {showChannel&&<p className="hint">按「审核方式」查找 AI 自动审核或人工审核通过的物料和均质材料。AI 审核摘要仅供参考，未通过的流程不标记审核方式。</p>}
       <SearchTable key={history?'history':group} rows={shown} cols={cols} resultTable={certificationInbox?CertificationTable:Table}
+        staffTasks={paging&&(history||certificationInbox)?{scope,data,convert,memory,enabled:mixedList||selectedType===certification}:undefined}
+        initialPageSize={paging&&(history||certificationInbox)?20:undefined}
         pageSizes={certificationInbox?[10,20,30]:undefined}
         searchColumns={[...cols,'id','flow_name','material_model',...(!supplier?['supplier_name']:[])]} columnLabels={labels}
         defaultColumns={certificationInbox?['flow_id','cert_origin','item','item_name','supplier','certification_analysis','due']:
@@ -346,9 +414,10 @@ export default function TaskCenter({history=false, renderTask}) {
           return <span title={t(why)}>{EMPTY_DISPLAY}</span>;
         }}
         searchLabel={searchLabel} searchPlaceholder={searchLabel} empty={history?'暂无流程记录。':'当前没有此类待办流程。'}
-        toolbarActions={!materialList?results=>
+        toolbarActions={!materialList?(results,pageRows,remote)=>remote?
+          <StaffFlowExport key={remote.criteria} remote={remote} local={results} convert={convert} cols={exportColumns} labels={exportLabels} t={t} data={data}/>:
           <><Btn quiet disabled={!results.length} title={!results.length?t('当前没有可导出的流程。'):undefined}
-            aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>exportFlows(results,exportColumns,exportLabels,t)}>导出流程清单</Btn>
+            aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>downloadCSV([flowCSV(results,exportColumns,exportLabels,t)],t)}>导出流程清单</Btn>
             {!results.length&&<small id="no-flow-export" className="hint">{t('当前没有可导出的流程。')}</small>}</>:undefined}
         actions={actions}/>
     </Panel>

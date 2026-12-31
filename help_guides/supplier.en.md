@@ -12,7 +12,7 @@ If an older invitation opens the employee page, select **Continue to set your su
 
 ### Activate or reset
 
-- First invitation from Megmeet? Open the link within 24 hours and set a password of at least 12 characters.
+- First invitation from Megmeet? Open the link within 30 days and set a password of at least 12 characters. The link expires as soon as you activate the account.
 - Resetting an existing password by email? The reset link expires in 10 minutes.
 - For self-service, select **First activation** or **Forgot password**. Enter the six-digit code sent to your registered email within 10 minutes.
 

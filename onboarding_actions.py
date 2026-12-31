@@ -296,7 +296,7 @@ def prepare(db, row, actor):
                 or one(db, "select 1 from supplier_access_challenge where owner=? and delivered=1", owner)):
             return dict(status="skipped", message="账号或邀请已变更，不重复发送")
     if not access.verification_mail_configured():
-        return dict(status="failed", message="激活邮件服务未配置，请核对后重试")
+        return dict(status="failed", message="激活邮件服务未配置，请核对后重试", transport=True)
     now = int(time.time())
     peer = access.protect("invite-employee:"+actor)
     retry_at = access.challenge_retry_at(db, owner, peer, access.STAFF_INVITES_PER_HOUR, now)
@@ -329,6 +329,7 @@ def deliver(delivery):
 
 def finish(db, delivery, outcome, actor):
     code = delivery.supplier
+    transport = getattr(outcome, "transport", False)
     labels = {"sent":"已发送", "failed":"未发出", "uncertain":"结果待核实"}
     states = {email:outcome.get(email, "uncertain") for email in delivery.recipients}
     counts = {k:sum(v == k for v in states.values()) for k in labels}
@@ -341,7 +342,8 @@ def finish(db, delivery, outcome, actor):
                            where id=? and owner=? and delivered=0""", delivery.key, delivery.owner)
     if (data.get("state") != "sending" or pending["signature"] != delivery.pending or pending["actor"] != actor
             or not challenge):
-        return dict(status="uncertain", message="账号或邀请状态已变化，请核实投递记录", result=details)
+        return dict(status="uncertain", message="账号或邀请状态已变化，请核实投递记录", result=details,
+                    transport=transport)
     target = access.recovery_destination(db, code)
     if counts["failed"] == len(states):
         db.execute("delete from supplier_access_challenge where id=? and delivered=0", (delivery.key,))
@@ -355,10 +357,11 @@ def finish(db, delivery, outcome, actor):
         audit(db, actor, "发送供应商密码设置链接", {"supplier":code, "purpose":"activate"})
         data["state"] = "sent"
         warning = "。请核实账号登记邮箱的收件情况" if states[target["email"]] != "sent" else ""
-        result = dict(status="done", message=f"激活邀请{totals}。链接有效期 24 小时，任一完成即可{warning}")
+        result = dict(status="done", message=f"激活邀请{totals}。链接有效期 {access.FIRST_INVITE_DAYS} 天，任一完成即可{warning}")
     else:
         data["state"] = "uncertain"
         result = dict(status="uncertain", message=f"激活邀请{totals}。请核实投递及账号状态，不自动重发")
     result["result"] = details
+    result["transport"] = transport
     db.execute("update supplier_onboarding_pending set addresses=? where supplier=?", (js(data), code))
     return result

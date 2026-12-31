@@ -243,7 +243,7 @@ export default function ErpConsole() {
     view==='orders'?{outcome:[...new Set(rows.map(row=>row.outcome).filter(Boolean))]}:{};
   const taskIds=new Map((data.tasks||[]).map(task=>[String(task.id),task.id]));
   function flowAction(row) {
-    const task=taskIds.get(String(row.task));
+    const task=taskIds.get(String(row.task))??(data.task_paging&&Number.isSafeInteger(Number(row.task))&&Number(row.task)>0?Number(row.task):undefined);
     return task!=null&&<Btn link onClick={()=>navigate(terms.history,{task})}>{terms.viewFlow}</Btn>;
   }
   let rowAction;

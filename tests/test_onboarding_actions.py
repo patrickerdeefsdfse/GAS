@@ -1,13 +1,14 @@
 import json
 import re
 import secrets
+import smtplib
 import time
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from app import account, app_for
 from core import audit, business_mail_contacts, connect, one, registered_mail_contacts_for
-from notification_worker import SendFailure
+from notification_worker import SendFailure, SmtpSender
 from onboarding_actions import deliver, finish, plan, prepare
 from supplier_onboarding import prepare as validate, store_initial
 from test_workflows import DatabaseCase, HEADERS
@@ -80,11 +81,17 @@ class OnboardingActionsTest(DatabaseCase):
             self.assertFalse(self.outbox)
             self.assertEqual(registered(db,"530001"), [])
             self.assertEqual(plan(db, ["530001"])[0]["action"], "skip")
-        self.assertEqual(self.send(item)["status"], "done")
+        result = self.send(item)
+        self.assertEqual(result["status"], "done")
+        self.assertIn("30 天", result["message"])
+        self.assertFalse(result["transport"])
         self.assertEqual([m["recipient"] for m in self.outbox],row["activation_emails"])
         self.assertEqual(len({m["body"] for m in self.outbox}),1)
         for notice in self.outbox:
             self.assertIn("其他邮件中的链接和验证码随即失效",notice["body"])
+            self.assertIn("30 天内有效", notice["body"])
+            self.assertIn("10 分钟内有效", notice["body"])
+            self.assertIn("环保负责人、业务负责人和环保部门负责人", notice["body"])
             for address in row["activation_emails"]:
                 if address != notice["recipient"]:
                     self.assertNotIn(address,str(notice))
@@ -97,8 +104,16 @@ class OnboardingActionsTest(DatabaseCase):
             private = json.dumps(item["revised_row"]) + str(one(db, "select * from supplier_onboarding_pending"))
             for secret in (self.link()["link_token"], re.search(r"验证码为 (\d{6})", body)[1]):
                 self.assertNotIn(secret,private)
-        self.activate()
-        self.activate(expected=400)
+        invite = one(self.db,"select created_at,expires_at from supplier_access_challenge")
+        self.assertEqual(invite["expires_at"]-invite["created_at"],30*86400)
+        with patch("supplier_access.time.time",return_value=invite["expires_at"]-1):
+            # A public request triggers cleanup but cannot purge a still-valid link.
+            check = self.app.test_client().post("/api/supplier-access/request-code",
+                json={"name":"unused","purpose":"activate"},headers=HEADERS)
+            self.assertEqual(check.status_code,200)
+            self.activate()
+            self.outbox.reverse()
+            self.activate(expected=400)
         with self.db as db:
             self.assertCountEqual(registered(db,"530001"),
                                   [{"email":email,"enabled":1} for email in row["business_emails"]])
@@ -130,6 +145,53 @@ class OnboardingActionsTest(DatabaseCase):
         self.activate()
         self.assertEqual(len(registered(self.db,"530001")),3)
         self.assertEqual(plan(self.db, ["530001"])[0]["action"],"skip")
+
+    def test_smtp_connection_reused_with_private_envelopes(self):
+        with self.db as db:
+            row=plan(db, ["530001"])[0]
+            item=prepare(db,row,self.actor)
+        with patch("supplier_access.SmtpSender",SmtpSender), patch("notification_worker.smtplib.SMTP") as smtp:
+            client=smtp.return_value
+            client.noop.return_value=(250,b"OK")
+            result=self.send(item)
+            self.assertEqual(result["status"],"done")
+            self.assertFalse(result["transport"])
+            smtp.assert_called_once()
+            client.quit.assert_called_once()
+            calls=client.send_message.call_args_list
+            self.assertEqual([c.kwargs["to_addrs"] for c in calls],[[e] for e in row["activation_emails"]])
+            self.assertEqual([str(c.args[0]["To"]) for c in calls],row["activation_emails"])
+            self.assertEqual(len({str(c.args[0]["Message-ID"]) for c in calls}),len(calls))
+
+    def test_smtp_rate_limit_pauses_after_partial_success_without_invalidating_link(self):
+        with self.db as db:
+            item=prepare(db, plan(db, ["530001"])[0], self.actor)
+        with patch("supplier_access.SmtpSender",SmtpSender), patch("notification_worker.smtplib.SMTP") as smtp:
+            client=smtp.return_value
+            client.noop.return_value=(250,b"OK")
+            client.send_message.side_effect=[None, smtplib.SMTPDataError(451,b"try later")]
+            result=self.send(item)
+            self.assertEqual(client.send_message.call_count,2)
+        self.assertTrue(result["transport"])
+        self.assertEqual(result["status"],"done")
+        self.assertIn("未发出 2 个",result["message"])
+        self.assertEqual(prepare(self.db,item["revised_row"],self.actor)["status"],"skipped")
+        self.outbox.append(item["delivery"].notice)
+        self.activate()
+
+    def test_smtp_transient_recipient_refusal_pauses_permanent_does_not(self):
+        with self.db as db:
+            item=prepare(db, plan(db, ["530001"])[0], self.actor)
+        with patch("supplier_access.SmtpSender",SmtpSender), patch("notification_worker.smtplib.SMTP") as smtp:
+            client=smtp.return_value
+            client.send_message.side_effect=[
+                smtplib.SMTPRecipientsRefused({"first@example.test":(550,b"bad recipient")}),
+                smtplib.SMTPRecipientsRefused({"next@example.test":(452,b"rate limited")})]
+            result=self.send(item)
+            self.assertEqual(client.send_message.call_count,2)
+        self.assertEqual(result["status"],"failed")
+        self.assertTrue(result["transport"])
+        self.assertIsNone(one(self.db,"select * from supplier_access_challenge"))
 
     def test_existing_accounts_keep_password_and_mail_preferences(self):
         with self.db as db:
@@ -213,6 +275,8 @@ class OnboardingActionsTest(DatabaseCase):
         with patch("supplier_access.SmtpSender") as sender:
             sender.return_value.side_effect=[SendFailure("refused"),OSError(),SendFailure("rejected")]
             result=self.send(item)
+            self.assertEqual(sender.return_value.call_count,2)
+        self.assertTrue(result["transport"])
         self.assertEqual(result["status"],"uncertain")
         self.assertIn("未发出 2 个",result["message"])
         self.assertIn("结果待核实 1 个",result["message"])
@@ -356,8 +420,11 @@ class OnboardingActionsTest(DatabaseCase):
             row = plan(db, ["530001"])[0]
             item = prepare(db, row, self.actor)
         with patch("supplier_access.SmtpSender") as smtp:
-            smtp.return_value.side_effect = SendFailure("temporary")
-            self.assertEqual(self.send(item)["status"], "failed")
+            smtp.return_value.side_effect = SendFailure("temporary", transport=True)
+            result=self.send(item)
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue(result["transport"])
+            self.assertEqual(smtp.return_value.call_count,1)
         with self.db as db:
             before = one(db,"select * from account where name='530001'")
             self.assertIsNone(one(db, "select * from supplier_access_challenge"))
@@ -404,7 +471,9 @@ class OnboardingActionsTest(DatabaseCase):
         with self.db as db:
             row = plan(db, ["530001"])[0]
             with patch("supplier_access.verification_mail_configured", return_value=False):
-                self.assertEqual(prepare(db, row, self.actor)["status"],"failed")
+                failure=prepare(db, row, self.actor)
+                self.assertEqual(failure["status"],"failed")
+                self.assertTrue(failure["transport"])
             db.execute("update gate set frozen=0 where supplier='530004'")
             prepare(db, plan(db, ["530004"])[0], self.actor)
             with patch("supplier_access.STAFF_INVITES_PER_HOUR",1):

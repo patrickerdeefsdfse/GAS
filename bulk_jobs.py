@@ -72,7 +72,7 @@ def public_item(row, waiting):
         if state == "skipped":
             reason = "批次已取消，未执行"
     info.update(reactivate_emails=entry.get("reactivate_emails",[]), shared_emails=entry.get("shared_emails",[]), source_pending=bool(entry.get("source_pending")),
-                line=row["line"], state=state, reason=reason, result=row["result"],
+                line=row["line"], state=state, reason=reason, result="" if row["state"]=="ready" else row["result"],
                 email=entry.get("activation_email") or "", activation_emails=entry.get("activation_emails",[]),
                 emails=entry.get("business_emails") or [])
     if info["action"] in ("activate","contacts","skip"):
@@ -104,7 +104,9 @@ def requested_input(kind):
     require(content.startswith(b"PK\x03\x04"), "请检查文件是否为可打开的 XLSX 工作簿")
     reason = request.form.get("reason","").strip()
     require(len(reason)<=500, "共用补发原因不能超过 500 字")
-    return name, dict(reason=reason), content
+    on_activation = request.form.get("on_activation","0")
+    require(on_activation in ("0","1"), "请核实激活后下发选项")
+    return name, dict(reason=reason,on_activation=on_activation=="1"), content
 
 
 def schedule(db, kind, user, inputs):
