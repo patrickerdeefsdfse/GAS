@@ -78,7 +78,7 @@ export function ManualBatch(){
   }
   return <details className="panel">
     <summary>批量补发物料环保认证</summary>
-    <p className="hint">每次最多 100 行。必填物料编码、供应商编码（分销商 CODE）和补发原因。同料号、同供应商编码只有一条有效供货来源时，采用系统登记的品牌和型号。有多个来源时，可在预览里选择对应品牌和型号。编码和型号请按文本填写，保留开头的 0。确认前请核对供应商名称。</p>
+    <p className="hint">每次最多 100 行。必填物料编码、供应商编码（分销商 CODE）和补发原因。同一料号按供应商编码分别下发。唯一来源与原表品牌型号不一致时，以原表填写的品牌和型号为准。留空或填“/”时按供货关系匹配。有多个来源时可在预览中选择。原型号停用或飞玥将自己填为品牌时只跳过该行。编码和型号请按文本填写，保留开头的 0。确认前请核对供应商名称。</p>
     <div className="toolbar"><a download href={base+'template.xlsx'}>下载补发模板</a>
       <label>补发名单<input type="file" accept=".xlsx" disabled={busy} onChange={e=>{pick(e.target.files[0]);set(null);fail('');note('');}}/></label>
       <button type="button" disabled={!file||busy} onClick={()=>run(false)}>预览并核对</button></div>

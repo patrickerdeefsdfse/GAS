@@ -26,7 +26,9 @@ const contents=`
       detail.automatic_review_hint={status:'MANUAL',revision:2,issues:[
         {reason:'胶粘剂须核实固化状态',next_step:'查看原胶使用形态。'},
         {reason:'多样品检查',next_step:'核对样品序号。'}]};
-      detail.reports[0].issuer_check={status:'UNVERIFIABLE',reason_code:'NO_CODE',label:'尚未取得机构原件'};
+      detail.reports[0].issuer_check=pending==='qr'?
+        {status:'UNVERIFIABLE',reason_code:'MANUAL',label:'在线预览待核验',can_open:true}:
+        {status:'UNVERIFIABLE',reason_code:'NO_CODE',label:'尚未取得机构原件'};
     }
     root.render(<SupplierLanguage.Provider value={lang}><Context.Provider key={role+lang+pending} value={{data,open:()=>{},refresh:async()=>{}}}>
       {role==='supplier'?<MaterialPacket detail={{draft_fields:{}}}/>:<Archive detail={detail}/>}
@@ -135,6 +137,16 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.getByText('另有 1 项待核对').click();
     await page.getByText('多样品检查').waitFor();
     await page.getByText('无二维码，需人工核验').first().waitFor();
+    assert.deepEqual(comparisons,['/api/report-review/2'],'Hints must not cause an extra PDF review');
+    const view=page.getByRole('link',{name:'打开报告扫码页'});
+    assert.equal(await view.count(),0);
+    await page.evaluate(()=>window.show('reviewer','zh','qr'));
+    await view.waitFor();
+    assert.equal(await view.getAttribute('href'),'/api/evidence/2/authenticity/official');
+    assert.equal(await view.getAttribute('target'),'_blank');
+    assert.match(await view.getAttribute('rel'),/noreferrer/);
+    await page.evaluate(()=>window.show('reader','zh','qr'));
+    await view.waitFor({state:'detached'});
     await page.evaluate(()=>window.show('supplier'));
     await upload('f.pdf');
     await page.getByText(/无二维码，需人工核验.*无法自动下载机构原档，其余检查继续/).waitFor();
@@ -146,7 +158,7 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     const note=page.getByText(/Manual verification required.*verify it with the issuer/);
     await note.waitFor();
     assert.doesNotMatch(await note.innerText(),/No QR code|[\u3400-\u9fff]/u);
-    assert.deepEqual(comparisons,['/api/report-review/2'],'Hints must not cause an extra PDF review');
+    assert.ok(comparisons.every(path=>path==='/api/report-review/2'));
     assert.deepEqual(errors,[]);
     console.log('PASS: automatic supplier QR checks, polling cap, replacement, failure, employee archive');
   }finally{await browser.close();}

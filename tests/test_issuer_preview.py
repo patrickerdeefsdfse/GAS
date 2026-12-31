@@ -10,6 +10,9 @@ from test_workflows import WorkbenchCase
 URL="https://mycti.cti-cert.com/H5/reportQuery.html?reportno=TEST1234&randomno=DEMO7"
 
 
+SGS="https://rohs.sgsonline.com.cn/CheckReport.aspx?key="+"a"*64
+
+
 class TransportTests(unittest.TestCase):
     def test_broker_stays_on_qr_origin_and_rejects_downloads(self):
         host="https://"+urlsplit(URL).hostname
@@ -24,6 +27,65 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(allowed(URL,"POST"))
         with self.assertRaises(ValueError):
             ip.preview("https://example.com/")
+
+    def test_qr_goes_straight_to_preview_once_for_all_three_supported_routes(self):
+        from report_issuer import _lookup
+        for url,name in [(URL,"华测"),(SGS,"SGS"),
+                         ("https://eecloud.sgs.com/QRreport.aspx?c=CN&g=12345678-1234-1234-1234-123456789012","SGS")]:
+            with patch("report_issuer.issuer_links",return_value=[url]), \
+                    patch.object(ip,"available",return_value=True), \
+                    patch.object(ip,"check",return_value=("MANUAL",ip.MANUAL["blocked_content"],None)) as view, \
+                    patch("issuer_transport.retrieve") as fetch:
+                status,note,issuer,digest,proof=_lookup(b"test")
+                self.assertEqual((status,issuer,proof),("MANUAL",name,None))
+                self.assertEqual(len(digest),64)
+                self.assertNotIn(url,note)
+                view.assert_called_once_with(url,b"test")
+                fetch.assert_not_called()
+        with patch("report_issuer.issuer_links",return_value=[SGS]), \
+                patch.object(ip,"available",return_value=False),patch("issuer_transport.retrieve") as fetch:
+            self.assertEqual(_lookup(b"pdf")[0],"UNAVAILABLE")
+            fetch.assert_not_called()
+
+    def test_distinguishes_qr_page_and_content_gate_without_retry(self):
+        # Simulated in memory. No issuer access or real QR key.
+        from io import BytesIO
+        from unittest.mock import Mock
+        import json
+        def simulate(url, replies):
+            sock=Mock()
+            lines=[]
+            responses=[]
+            for i,(code,body,disposition) in enumerate(replies):
+                req=dict(url=url if not i else "https://"+urlsplit(url).hostname+"/report/view",
+                         method="GET",headers={},type="xhr" if i else "document",preview=bool(i or url==SGS))
+                lines.append(json.dumps(req).encode()+b"\n")
+                res=Mock(status=code,length=None)
+                res.__enter__=Mock(return_value=res)
+                res.__exit__=Mock(return_value=False)
+                res.read1.side_effect=[body,b""]
+                res.getheader.side_effect=lambda field,default="",d=disposition: d if field=="Content-Disposition" else default
+                res.getheaders.return_value=[]
+                responses.append(res)
+            sock.makefile.return_value=BytesIO(b"".join(lines))
+            with patch.object(ip,"_address",return_value="192.0.2.1"):
+                view=ip._View(url)
+            conn=view.conn=Mock()
+            conn.getresponse.side_effect=responses
+            result=view.run(sock)
+            self.assertEqual(conn.request.call_count,len(replies))
+            return result
+        ok=(200,b"<html>Report Query</html>","")
+        firewall=(200,"<title>网站防火墙</title>".encode(),"")
+        denied=(403,b"","")
+        file=(200,b"%PDF-1.7\nreport\n%%EOF","")
+        for url,replies,detail in (
+                (URL,[firewall],"access_page"),(URL,[denied],"blocked_entry"),
+                (SGS,[ok,denied],"blocked_content"),(URL,[ok,firewall],"access_content"),
+                (URL,[ok,(200,file[1],"attachment; filename=report.pdf")],"attachment"),
+                (SGS,[(302,b"","")],"entry_redirect")):
+            self.assertEqual(simulate(url,replies),("MANUAL",ip.MANUAL[detail],None))
+        self.assertEqual(simulate(SGS,[file])[0],"PREVIEW_PDF")
 
     def test_gate_and_metadata_never_invoke_compare(self):
         for result in ("pending","gate","no_preview","no_pages","number"):

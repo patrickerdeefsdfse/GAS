@@ -482,11 +482,11 @@ def save_link(db, d, user, *, expiry_cache=None, pending_reviews=None):
             link_id=db.execute("""insert into link(item,material,path,quantity,weight,unit,valid_revision)
                                   values(?,?,?,?,?,?,?)""", values).lastrowid
         capture_link(db,link_id,None,user["name"],"建立材料关联")
-        if material["state"]=="REVIEW":
-            if pending_reviews is None:
-                flow_review.sync_linked_reviewers(db,[material])
-            else:
-                pending_reviews[material["id"]]=material
+    if writing and material["state"] in ("REVIEW","PUBLISHED"):
+        if pending_reviews is None:
+            flow_review.sync_linked_reviewers(db,[material])
+        else:
+            pending_reviews[material["id"]]=material
     return dict(saved=True,link_id=link_id,valid_revision=approval)
 
 
@@ -868,6 +868,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                 string(d,"reason")
                 flow_review.return_case(db,m,d,user)
                 db.execute("update material set state='DRAFT' where id=?",(mid,))
+                flow_review.align_certification_reviews(db,m["supplier"])
             else:
                 material_basics(m)
                 if action=="submit":
@@ -1079,6 +1080,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         require(not issues,"；".join(issues))
         db.execute("update link set valid_revision=? where id=?",(material["revision"],link_id))
         capture_link(db,link_id,previous,actor,"内部确认关联变更")
+        flow_review.sync_linked_reviewers(db,[material])
     elif action=="standard":
         rules = d.get("rules")
         require(isinstance(rules,list) and rules,"判据不能为空")

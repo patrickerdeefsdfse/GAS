@@ -76,6 +76,15 @@ class IssuerWorkerTests(DatabaseCase):
         self.assertEqual(worker.run(self.db,self.cutoff)["processed"],1)
         self.lookup.assert_called_once_with(b"newest")
 
+    def test_only_active_production_supplements_qualify_for_issuer_check(self):
+        with self.db as db:
+            db.execute("update supplier_master set source='业务补录'")
+            self.report("NEW")
+            self.report("STOP",vendor="V2")
+            self.report("QA",vendor="QA-GPCM-SUPPLIER")
+        self.assertEqual(worker.run(self.db,self.cutoff,preview=True)["selected"],1)
+        self.lookup.assert_not_called()
+
     def test_no_manual_or_comparison_override(self):
         with self.db as db:
             db.execute("""insert into evidence_verification values(?,?,1,'MATCH','issuer_reply','ref','','staff','')""",

@@ -128,7 +128,7 @@ def badge(db,ident,sha=None):
                     on j.supplier=t.supplier and j.sha=t.sha where t.evidence_id=? and t.sha=?""",ident,sha)
         if job and job["state"]!="COMPLETE":
             return _public(job)
-    return {k:result[k] for k in ("status","label","note","reason_code")}
+    return {k:result[k] for k in ("status","label","note","reason_code","can_open") if k in result}
 
 
 def _inspect(db,sha):

@@ -26,11 +26,11 @@ LOG = logging.getLogger("mes.vendor")
 
 
 def _company(db, code):
-    vendor = one(db, """select name from supplier_master where active=1 and source='ERP'
+    vendor = one(db, """select name,source from supplier_master where active=1 and source in ('ERP','业务补录')
         and code=? and not exists(select 1 from gate where supplier=? and frozen=1)""", code, code)
     if not vendor or not formal_vendor(code, vendor["name"]):
         raise VendorReadError("供应商已停用、冻结或不在正式范围。")
-    return vendor["name"]
+    return vendor
 
 
 def _evidence(snapshot):
@@ -256,9 +256,12 @@ def reconcile(db, snapshot, *, apply=False, stop_index=None):
         supplier=reference_record(db,"suppliers",dict(code=s))
         r=supplier["record"] if supplier else {}
         d=r.get("details",{})
-        _company(db,s)
-        if (r.get("code")!=s or not r.get("active")
-            or d.get("status_code")!="1" or not d.get("erp_id")):
+        company=_company(db,s)
+        # A confirmed roster entry can supply the CODE without inventing an
+        # ERP identifier. Never use that exception for a conflicting ERP record.
+        supplemental = company["source"]=="业务补录" and supplier is None
+        if not supplemental and (r.get("code")!=s or not r.get("active")
+                                 or d.get("status_code")!="1" or not d.get("erp_id")):
             raise VendorReadError("供应商主档不一致，暂缓写入。")
         cache.refresh(db)
         for entry in actions[pos:pos+30]:
@@ -292,7 +295,7 @@ def due_suppliers(db, requested=(), now=None):
         return list(dict.fromkeys(requested))
     records=rows(db, """select s.code,s.name from supplier_master s
         left join mes_vendor_sync_state t on s.code=t.supplier
-        where s.active=1 and s.source='ERP' and not exists
+        where s.active=1 and s.source in ('ERP','业务补录') and not exists
         (select 1 from gate where supplier=s.code and frozen=1)
         and (t.attempted_at is null or t.attempted_at<=case when t.status='success' then ? else ? end)
         order by coalesce(t.attempted_at,''),s.code""", success, failure)

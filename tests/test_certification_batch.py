@@ -196,13 +196,59 @@ class BatchTests(WorkbenchCase):
         result=batch["items"][0]
         self.assertIn("供应商编码",result["source_note"])
         self.assertEqual(result["entered"]["mpn"],"3.0mm")
-        self.assertEqual(result["mpn"],RELATION["mpn"])
+        self.assertEqual(result["mpn"],"3.0mm")
+        self.assertEqual(result["matched_source"]["mpn"],RELATION["mpn"])
         self.assertFalse(self.upload([dict(row,supplier="OTHER")])["token"])
         self.assertFalse(self.upload([dict(row,item="OTHER")])["token"])
         with closing(connect(self.database)) as db,db:
             db.execute("insert into relation values(?,?,?,?,1,'')",(ITEM,SUPPLIER,"m2","b"))
         self.assertFalse(self.upload([row])["token"])
         self.post(BASE+"confirm",dict(token=batch["token"],confirm=True),status=400)
+
+    def test_use_original_when_source_has_a_different_model_and_recheck_stop(self):
+        from erp_record_details import store_reference
+        original=dict(ENTRY,brand="昌顺",mpn="VH-2AD 黄")
+        batch=self.upload([original])
+        self.assertEqual(batch["items"][0]["mpn"],original["mpn"])
+        self.assertIn("按原表",batch["items"][0]["source_note"])
+        with closing(connect(self.database)) as db,db:
+            store_reference(db,"manufacturers",(ITEM,"昌顺","10"),
+                            dict(item=ITEM,manufacturer_code="昌顺",model_name="VH-2AD 黄",active=False))
+        self.post(BASE+"confirm",dict(token=batch["token"],confirm=True),status=400)
+        blocked=self.upload([original,ENTRY])
+        self.assertIn("停用",blocked["items"][0]["error"])
+        self.assertFalse(blocked["items"][1]["error"])
+        with closing(connect(self.database)) as db,db:
+            store_reference(db,"manufacturers",(ITEM,"昌顺","11"),
+                            dict(item=ITEM,manufacturer_code="昌顺",model_name="VH-2AD 黄",active=True))
+        token=self.upload([original])["token"]
+        result=self.post(BASE+"confirm",dict(token=token,confirm=True)).json
+        self.assertEqual(result["created"],1)
+        self.post(BASE+"confirm",dict(token=token,confirm=True),status=400)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(one(db,"select brand,mpn from task"),dict(brand="昌顺",mpn="VH-2AD 黄"))
+            self.assertEqual(one(db,"select mpn from relation")["mpn"],RELATION["mpn"])
+
+    def test_multiple_suppliers_are_independent_skip_only_agent_self_brand_and_inactive_model(self):
+        with closing(connect(self.database)) as db,db:
+            for s,name,who,brand in (("630173","深圳市飞玥科技有限公司","vendor","国巨"),
+                                     ("530224","深圳市中络电子有限公司","other","中络")):
+                db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values(?,?,'','ERP','',1)",(s,name))
+                db.execute("insert into contact(supplier,name,email) values(?,'甲',?)",(s,s+"@example.com"))
+                db.execute("insert into relation values(?,?,'M',?,1,'')",(ITEM,s,brand))
+                db.execute("update account set supplier=? where name=?",(s,who))
+                db.execute("insert into supplier_login_device values(?,?,'','','')",(s,who))
+            db.execute("insert into relation values(?,'630173','old','国巨',0,'')",(ITEM,))
+        agent=dict(ENTRY,supplier="630173",brand="国巨",mpn="M")
+        real=dict(ENTRY,supplier="530224",brand="中络",mpn="M")
+        result=self.upload([dict(agent,brand="飞玥",mpn="/"),dict(agent,mpn="old"),real,agent])
+        self.assertIn("代理",result["items"][0]["error"])
+        self.assertIn("停用",result["items"][1]["error"])
+        self.assertEqual([e["error"] for e in result["items"][2:]],["",""])
+        self.assertEqual(self.post(BASE+"confirm",dict(token=result["token"],confirm=True)).json["created"],2)
+        with closing(connect(self.database)) as db:
+            self.assertEqual({(r["supplier"],r["brand"]) for r in db.execute("select * from task")},
+                             {("530224","中络"),("630173","国巨")})
 
     def test_account_and_changed_relation_are_blocked(self):
         preview=self.upload([ENTRY])

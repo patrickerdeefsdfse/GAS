@@ -110,7 +110,7 @@ def directory(db, args):
     entries = rows(db, """select r.code,r.company,r.source_row,r.findings,m.name as master,m.active,
             g.frozen, a.enabled as account_enabled
         from supplier_onboarding_reference r
-        left join supplier_master m on m.code=r.code and m.source='ERP'
+        left join supplier_master m on m.code=r.code and m.source in ('ERP','业务补录')
         left join gate g on g.supplier=r.code
         left join (select supplier,max(enabled) as enabled from account
                    where role='supplier' group by supplier) a on a.supplier=r.code

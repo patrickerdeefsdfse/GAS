@@ -23,7 +23,7 @@ _SCOPE = """select e.id,e.sha,e.material,e.revision,e.number,e.filename,
         (select checked_at from evidence_issuer_lookup h
          where h.evidence_id=e.id and h.sha=e.sha order by h.attempt desc limit 1) as checked_at
     from evidence e join material m on m.id=e.material and m.revision=e.revision
-    join supplier_master s on s.code=m.supplier and s.active=1 and s.source='ERP'
+    join supplier_master s on s.code=m.supplier and s.active=1 and s.source in ('ERP','业务补录')
     where e.id>? and m.state='REVIEW' and e.kind in ('TEST','ROHS') and length(e.sha)=64
     and not exists (select 1 from supplier_issuer_target t where t.evidence_id=e.id)
     and e.id=(select n.id from evidence n where n.material=e.material and n.revision=e.revision

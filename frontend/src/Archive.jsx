@@ -515,7 +515,9 @@ function CurrentArchive({detail:original,notice,draftIssues,readOnly=false,flowQ
         <p className="gap-note">{t('请打开 RoHS 原件核对')}{comparison.records.filter(r=>!['一致','选测未填'].includes(r.comparison)).map(r=>r.key).join('、')}{t('。逐项原因可在「RoHS 测试结果」查看。')}</p>}
       {reportError?.kind==='TEST'&&<p className="gap-note">{t('自动核对未完成，请对照 RoHS 原件查看读数。')}</p>}
       <div className="actions">{currentMsds&&<a href={'/api/evidence/'+currentMsds.id+'?inline=1'} target="_blank" rel="noreferrer">{t('打开 MSDS 原件')}</a>}
-        {currentTest&&<a href={'/api/evidence/'+currentTest.id+'?inline=1'} target="_blank" rel="noreferrer">{t('打开 RoHS 原件')}</a>}</div>
+        {currentTest&&<a href={'/api/evidence/'+currentTest.id+'?inline=1'} target="_blank" rel="noreferrer">{t('打开 RoHS 原件')}</a>}
+        {role==='reviewer'&&currentTest?.id&&currentTest.issuer_check?.can_open&&
+          <a href={'/api/evidence/'+currentTest.id+'/authenticity/official'} target="_blank" rel="noreferrer noopener">打开报告扫码页</a>}</div>
     </section>}
     {m.state==='REVIEW'&&role==='reader'&&<p className="hint">{t('当前账号仅可查看。办理审核需要“内部审核”权限。')}</p>}
     {m.state==='REVIEW'&&role==='reviewer'&&<div className="review-decision-bar">

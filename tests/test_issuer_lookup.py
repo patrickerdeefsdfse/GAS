@@ -90,8 +90,10 @@ class IssuerTests(WorkbenchCase):
 
     def test_official_same_bytes_reviewer_and_version(self):
         pdf=pdf_fixture("QA-ISSUER")
-        with patch("report_issuer.issuer_links",return_value=[URL]), patch("report_issuer.retrieve",
-                return_value=("OFFICIAL_PDF","取得原件",pdf)) as fetch:
+        # A historical stored original must still bind to the exact upload.
+        from report_issuer import _digest
+        with patch("report_issuer.issuer_links",return_value=[URL]), patch("report_issuer._lookup",
+                return_value=("OFFICIAL_PDF","取得原件","SGS",_digest(URL),pdf)) as fetch:
             for role in ("vendor","erp"):
                 self.post(self.path+"/automatic",self.body,user=role,status=403)
                 self.get(self.path+"/official",user=role,status=403)
@@ -107,7 +109,7 @@ class IssuerTests(WorkbenchCase):
             self.assertFalse(redirect.data)
             self.post(self.path+"/automatic",self.body,status=409)
             self.post(self.path+"/automatic",dict(self.body,version=1))
-            fetch.assert_called_once_with(URL)
+            fetch.assert_called_once_with(pdf)
 
     def test_negative_scans_do_not_render_the_pdf_twice(self):
         from report_issuer import _lookup
@@ -117,11 +119,13 @@ class IssuerTests(WorkbenchCase):
                 worker.assert_called_once_with("issuer",b"pdf")
 
     def test_inconclusive_result_never_passes(self):
-        with patch("report_issuer.issuer_links",return_value=[URL]), patch("report_issuer.retrieve",
-                return_value=("MANUAL","需要官网核对",None)):
+        with patch("report_issuer.issuer_links",return_value=[URL]), patch("issuer_preview.available",return_value=True), \
+                patch("issuer_preview.check",return_value=("MANUAL","扫码页已打开，未能读取报告正文",None)):
             state=self.post(self.path+"/automatic",self.body).get_json()
         self.assertIsNone(state["comparison"])
         self.assertEqual(state["automatic"]["status"],"MANUAL")
+        self.assertTrue(state["verification_result"]["can_open"])
+        self.assertNotIn(URL,str(state))
         self.assertNotEqual(state["verification_result"]["status"],"IDENTICAL")
         with patch("report_issuer.issuer_links",return_value=[URL[:-1]+"b"]):
             self.get(self.path+"/official",status=400)

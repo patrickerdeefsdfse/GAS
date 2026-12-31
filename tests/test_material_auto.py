@@ -241,7 +241,7 @@ class MaterialAutoTests(WorkbenchCase):
     def test_no_qr_finishes_other_checks_without_publishing_or_exposing_private_data(self):
         import material_auto
         from supplier_issuer import badge
-        self.prepare(verified=False,content="90% - 100%")
+        self.prepare(verified=False,content="90% - 99%")
         with closing(connect(self.database)) as db, db:
             db.execute("""insert into evidence_issuer_lookup(evidence_id,sha,attempt,status,message,
                           issuer,checked_at,actor,link_digest) select id,sha,1,'NO_CODE','private','',
@@ -292,9 +292,75 @@ class MaterialAutoTests(WorkbenchCase):
             check("存在差异")
             self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
 
-    def test_msds_range_requires_human(self):
-        self.prepare(content="90% - 100%")
-        self.assert_manual()
+    def test_reading_holds_show_safe_actionable_fields_and_series_suffix(self):
+        from material_auto import _reading_hold
+        from msds_screen import same_grade
+        self.assertTrue(same_grade("EK-1700G系列","EK-1700G"))
+        self.assertTrue(same_grade("EK-1700G series","EK-1700G"))
+        self.assertFalse(same_grade("EK-1700G系列","EK-1700B"))
+        self.assertFalse(same_grade("EK-1700G","EK-1701G"))
+        issues=[dict(field="检测机构"),dict(field="Pb",unconfirmed=True),dict(field="private")]
+        text=_reading_hold(dict(has_reading=True,differences=issues))
+        self.assertIn("检测机构与填报不同",text)
+        self.assertIn("Pb原文待核对",text)
+        self.assertNotIn("private",text)
+        self.assertFalse(_reading_hold(dict(has_reading=True)))
+        self.assertIn("不符合",_reading_hold(dict(has_reading=True,negative_conclusion={"page":1})))
+
+    def test_msds_closed_range_includes_declared_boundary(self):
+        self.prepare(content="90% - 100%",model="CU101HT")
+        with closing(connect(self.database)) as db, db:
+            self.assertEqual(review_material(db,MATERIAL),dict(status="ELIGIBLE",reasons=[]))
+
+    def test_msds_intervals_are_inclusive_without_changing_units_or_filling_blanks(self):
+        from material_auto import _mass_bounds,_check_concentrations,Problem
+        from decimal import Decimal
+        for content in ("9% - 13%","9~13%","9～13％","9至13 wt.%","9 to 13 % w/w","90000–130000 mg/kg"):
+            self.assertEqual(_mass_bounds(content),(90000,130000),content)
+        self.assertEqual(_mass_bounds("0~0.0001%"),(0,Decimal(1)))
+        for content in ("13% - 9%","<1%","5-10","3%~3ppm","10-11% (v/v)","9,13%","50%~125%","~9%","10% to <20%"):
+            self.assertIsNone(_mass_bounds(content),content)
+        row=dict(cas="7440-50-8",content="9~13%",mass_basis=True)
+        for ppm in (90000,105000,130000):
+            _check_concentrations([row],{row["cas"]:dict(ppm=ppm)})
+        with self.assertRaisesRegex(Problem,"20%～25%，申报 32%"):
+            _check_concentrations([dict(row,content="20-25%"),dict(issues=["unmatched"])],{row["cas"]:dict(ppm=320000)})
+        for ppm in (89999.9,130000.01):
+            with self.assertRaises(Problem):
+                _check_concentrations([row],{row["cas"]:dict(ppm=ppm)})
+        with self.assertRaises(Problem):
+            _check_concentrations([dict(row,non_mass_basis=True)],{row["cas"]:dict(ppm=130000)})
+
+    def test_msds_compares_both_language_percentages_and_excludes_hazards_and_totals(self):
+        from msds_screen import _extract_fields,matches_name,same_grade
+        text="""型号: YM-NT603HT
+Section 2 - Composition, Information on Ingredients 成分/组成信息
+PrincipalconstituentChemicalName 主成分化学名称及含量 CAS Number
+Benzimidazole ：0.5% 苯并咪唑：0.50% 51-17-2
+CH3COOH: 5% 乙酸：5% 64-19-7
+總量 TOTAL 100%
+Section 3 -Hazards Identification 危险性概述
+Compound X 50% 7440-50-8"""
+        fields,_=_extract_fields([(1,text)])
+        self.assertTrue(same_grade(fields["model"],"YM-NT603"))
+        self.assertEqual([r["cas"] for r in fields["records"]],["51-17-2","64-19-7"])
+        self.assertTrue(matches_name(fields["records"][1]["name"],dict(cas="64-19-7",name="乙酸")))
+        self.assertFalse(matches_name(fields["records"][1]["name"],dict(cas="7440-50-8",name="铜")))
+        self.assertTrue(_extract_fields([(1,text.replace("0.50%","2%"))])[0]["records"][0]["issues"])
+        self.assertTrue(same_grade("DH-8000 W169B","DH-8000W169"))
+        for a,b in (("YM-NT603HT","YM-NT603HX"),("CU101","CU101A3"),("AB-1","AB-1K"),
+                    ("12345","12345B"),("CU101","CU101ABC"),("CU101","CU102"),("CU101","XCU101")):
+            self.assertFalse(same_grade(a,b))
+        grade,_=_extract_fields([(1,"型号：KB-5150 (CEM-1)")])
+        self.assertEqual((grade["primary"],grade["qualified"]),("kb5150","cem1kb5150"))
+
+    def test_msds_conflicting_grade_suffix_in_rohs_cannot_be_accepted(self):
+        from material_auto import _msds,Problem
+        self.prepare(model="CU101HT")
+        with closing(connect(self.database)) as db,db:
+            report=one(db,"select * from evidence where kind='MSDS'")
+            with self.assertRaisesRegex(Problem,"与 RoHS"):
+                _msds(db,dict(model="CU101"),report,{"7440-50-8":{"ppm":1000000}},cache_only=False,rohs_model="CU101HX")
 
     def test_msds_different_model_requires_human(self):
         self.prepare(model="CU102")

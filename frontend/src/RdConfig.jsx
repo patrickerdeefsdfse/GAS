@@ -59,7 +59,8 @@ function CategoryList({data,edit,focusOwner,clearOwner}){
       <button type="button" className="quiet" onClick={()=>edit('import')}>导入分工表</button>
       <a href={base+'/export.xlsx'} download>导出 Excel</a>
     </div>
-    <p className="hint">先按 ERP 分类匹配，缺少分类代码时再用料号匹配。{shared>0&&'有 '+shared+' 个代码需结合分类名称判断。'}未匹配到唯一负责人的认证待办，由可办理的负责人轮流分担。无人可办理时保留在公共待办。</p>
+    <p className="hint">先按 ERP 分类匹配，缺少分类代码时再用料号匹配。{shared>0&&'有 '+shared+' 个代码需结合分类名称判断。'}未匹配到唯一负责人的物料认证，由可办理的负责人轮流分担。无人可办理时保留在公共待办。</p>
+    <p className="hint">均质材料跟随关联物料的审核人。未关联的均质材料只参考同一家供应商已关联物料的负责人。有多人时随机选一人，已开始审核的保留原办理人。暂无参考时，新提交的均质材料先进入公共待办，建立关联后再匹配。</p>
     {focusOwner&&<div className="rd-scope">正在查看 {nameOf(focusOwner)} 负责的类别
       <button className="link" type="button" onClick={clearOwner}>查看全部类别</button></div>}
     <SearchTable key={focusOwner?.employee} rows={focusOwner?rows.filter(r=>r.owner===focusOwner.employee):rows}

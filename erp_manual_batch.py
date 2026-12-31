@@ -6,7 +6,7 @@ from itsdangerous import BadData, URLSafeTimedSerializer
 from openpyxl import load_workbook
 from openpyxl.comments import Comment
 
-from core import Problem, business_mail_contacts_for, one, pending_source_task, production_source_sql, require
+from core import Problem, audit, business_mail_contacts_for, one, pending_source_task, production_source_sql, require, task_new
 from display_labels import display_label
 from erp_account_dispatch import READY
 from erp_catalog import business_supplier_filter
@@ -114,6 +114,53 @@ def _matches(key, entered, stored):
     return bool(visible) and _model_spelling(entered) == _model_spelling(visible)
 
 
+def excluded_brand(supplier, brand):
+    # Only this distributor is excluded when listed as its own maker.
+    # Genuine manufacturers routinely supply their own brands.
+    return supplier=="630173" and "".join((brand or "").split()) in {
+        "飞玥","飞玥科技","深圳市飞玥科技有限公司","深圳飞玥科技有限公司"}
+
+
+def original_stopped(brand, mpn, models):
+    from vendor_identity import model_label, spelling
+    if not brand:
+        return False
+    matching=[m for m in models if spelling(brand) in (
+        spelling(m.get("manufacturer_code")),spelling(m.get("brand")),spelling(m.get("manufacturer_name")))
+        and model_label(m.get("model_name"))==model_label(mpn)]
+    return bool(matching) and all(m.get("active") is False for m in matching)
+
+
+def _sheet_model(db, item, supplier, entered):
+    from erp_legacy_source import catalog_rows
+    if excluded_brand(supplier,entered["brand"]):
+        return "跳过该行，飞玥为代理商，品牌填了飞玥"
+    if entered["brand"] and entered["mpn"]:
+        if original_stopped(entered["brand"],entered["mpn"],catalog_rows(db,"manufacturers",[("item",item)])):
+            return "跳过该行，原表厂家型号已停用"
+        disabled=db.execute("select brand,mpn from relation where item=? and supplier=? and active=0",
+                            (item,supplier))
+        if any(all(_matches(k,v,r[k]) for k,v in entered.items()) for r in disabled):
+            active=db.execute("select brand,mpn from relation where item=? and supplier=? and active=1",
+                              (item,supplier))
+            if not any(all(_matches(k,v,r[k]) for k,v in entered.items()) for r in active):
+                return "跳过该行，原表供货关系已停用"
+    return ""
+
+
+def sheet_fields(entered, source):
+    """Retain the entered product for a single confirmed distributor.
+
+    A missing label or slash is not a new model. Internal source keys are
+    preserved when the original already has the same visible brand and MPN.
+    """
+    if not entered["brand"] or not entered["mpn"] or entered["mpn"] in ("/","／"):
+        return None
+    if all(_matches(k,v,source[k]) for k,v in entered.items()):
+        return None
+    return dict(brand=entered["brand"],mpn=entered["mpn"])
+
+
 def select_source(candidates, entered):
     """All candidates must already belong to the exact item and supplier CODE."""
     matches=[r for r in candidates if all(_matches(k,v,r[k]) for k,v in entered.items())]
@@ -139,6 +186,10 @@ def check(db,entry):
     # Recheck the very same input at confirmation, including ambiguous labels
     # added since preview. Keep the exact database key in the signed selection.
     entered=entry.get("entered",dict(brand=brand,mpn=mpn))
+    entry.pop("matched_source",None)
+    skip=_sheet_model(db,item,supplier,entered)
+    if skip:
+        return skip
     candidates=list(db.execute(f"""select r.brand,r.mpn,r.exempt,m.name,
         case when {READY.replace("t.supplier","r.supplier")} then 1 else 0 end usable
         from relation r join supplier_master m on m.code=r.supplier
@@ -179,13 +230,24 @@ def check(db,entry):
         return "供货关系缺少品牌或厂家型号"
     if source["exempt"]:
         return "该来源免认证"
-    existing=pending_source_task(db,(item,supplier,source["mpn"],source["brand"]))
+    original=sheet_fields(entered,source) if len(candidates)==1 else None
+    if original:
+        if any(not v.isprintable() or v!=display_label(v) for v in original.values()):
+            return "请填写有效的原表品牌和厂家型号"
+        entry["matched_source"]=dict(brand=source["brand"],mpn=source["mpn"])
+        entry.update(original)
+        entry["source_note"]="已按料号和供应商编码核实供货关系，本次按原表品牌和型号下发"
+    if excluded_brand(supplier,display_label(entry["brand"])):
+        return "跳过该行，飞玥为代理商，需填写实际品牌"
+    existing=pending_source_task(db,(item,supplier,entry["mpn"],entry["brand"]))
+    if original and not existing:
+        existing=pending_source_task(db,(item,supplier,source["mpn"],source["brand"]))
     if existing:
         return "已有在办流程，暂存或办理中"
     # Include the latest task in the signed snapshot. A fast closure or a retry
     # from another tab must not make the original confirmation reusable.
     entry["previous"]=one(db,"""select max(id) latest from task where item=? and supplier=?
-                       and mpn=? and brand=?""",item,supplier,source["mpn"],source["brand"])["latest"]
+                       and mpn=? and brand=?""",item,supplier,entry["mpn"],entry["brand"])["latest"]
     if not source["usable"]:
         return "供应商账号未启用或未激活"
     if one(db,"select 1 from gate where supplier=? and frozen=1",supplier):
@@ -249,7 +311,18 @@ def register(app,employee):
         require(preview(g.db,accepted)==accepted,"供货关系、账号或流程已变化，本批未下发，请重新预览")
         ids=[]
         for item in accepted:
-            result=manual_issue(g.db,item,actor)
-            require(not result["existing"],"已有在办流程，本批未下发，请重新预览")
-            ids.append(result["task_id"])
+            if item.get("matched_source"):
+                # Only signed and freshly rechecked spreadsheet entries get
+                # this path. The task must not rewrite the ERP/MES catalogue
+                # or inherit the certification of the different model.
+                tid=task_new(g.db,item["item"],item["supplier"],"首次认证",item["reason"],item)
+                g.db.execute("update task set issue_source='manual' where id=?", (tid,))
+                audit(g.db,actor,"按原表型号补发认证",dict(task_id=tid,line=item["line"],
+                      item=item["item"],supplier=item["supplier"],entered=item["entered"],
+                      matched_source=item["matched_source"]))
+            else:
+                result=manual_issue(g.db,item,actor)
+                require(not result["existing"],"已有在办流程，本批未下发，请重新预览")
+                tid=result["task_id"]
+            ids.append(tid)
         return jsonify(created=len(ids),tasks=ids)

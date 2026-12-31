@@ -49,6 +49,50 @@ class MesVendorSyncTests(DatabaseCase):
         with self.db:
             return json.loads(one(self.db, "select payload from erp_reference where kind=?", kind)["payload"])
 
+    def test_business_master_can_receive_mes_before_real_erp_sync_without_inventing_ids(self):
+        from mes_vendor_sync import due_suppliers
+        code="530014"
+        evidence=VendorSnapshot(code,1,{(*KEY[:3],"旧厂名"):ON},"b"*64)
+        with self.db as db:
+            db.execute("""insert into supplier_master(code,name,address,source,synced_at,active)
+                          values(?,'补录厂商','原地址','业务补录','',1)""",(code,))
+            self.assertIn(code,due_suppliers(db))
+            self.assertEqual(due_suppliers(db,[code]),[code])
+        self.assertEqual(self.sync(evidence)["added"],1)
+        self.assertEqual(self.sync(evidence),{"rows":1})
+        self.assertEqual(self.relations()[0]["supplier"],code)
+        self.assertNotIn("supplier_id",self.reference("sources")["details"])
+        self.assertEqual(one(self.db,"select count(*) n from erp_reference where kind='suppliers'")["n"],1)
+        self.db.commit()
+        self.assertEqual(self.send("syncsupplier","confirmed",dict(CODE=code,NAME="已更名",STATUS="0",ID="0099")),1)
+        with self.db as db:
+            master=one(db,"select name,address,source,active from supplier_master where code=?",code)
+            self.assertEqual(master,dict(name="已更名",address="原地址",source="ERP",active=0))
+            self.assertNotIn(code,due_suppliers(db))
+            with self.assertRaises(VendorReadError):
+                due_suppliers(db,[code])
+        with self.assertRaises(VendorReadError):
+            reconcile(self.db,evidence,apply=True)
+        self.db.rollback()
+        self.assertEqual(self.count("notice"),0)
+        self.assertEqual(self.count("task"),0)
+
+    def test_supplement_does_not_weaken_erp_validation_or_frozen_vendor_rule(self):
+        from mes_vendor_sync import due_suppliers
+        with self.db as db:
+            db.execute("delete from erp_reference where kind='suppliers'")
+        with self.assertRaises(VendorReadError):
+            reconcile(self.db,snapshot(),apply=True)
+        self.db.rollback()
+        with self.db as db:
+            db.execute("update supplier_master set source='业务补录'")
+            db.execute("insert into gate(supplier,frozen) values(?,1)",(SUP["CODE"],))
+            self.assertNotIn(SUP["CODE"],due_suppliers(db))
+        with self.assertRaises(VendorReadError):
+            reconcile(self.db,snapshot(),apply=True)
+        self.db.rollback()
+        self.assertFalse(self.relations())
+
     def test_preview_add_repeat_and_empty_snapshot_never_remove_or_issue_tasks(self):
         mixed = snapshot(VendorSites(enabled={("101", "A")}, disabled={("381", "B")}, rows=3))
         self.assertEqual(reconcile(self.db, mixed), {"rows": 3, "added": 1})

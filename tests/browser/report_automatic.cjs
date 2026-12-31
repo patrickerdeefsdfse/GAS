@@ -112,12 +112,12 @@ const files=buildSync({stdin:{loader:'jsx',resolveDir:path.resolve(__dirname,'..
     await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('dialog').count(),1);
     release();
-    const official=page.getByRole('link',{name:'在官网核验本报告'});
+    const official=page.getByRole('link',{name:'打开报告扫码页'});
     assert.equal(await official.getAttribute('href'),base+'/official');
     assert.equal(await official.getAttribute('target'),'_blank');
     assert.match(await official.getAttribute('rel'),/noreferrer/);
     assert.equal(await page.getByText(/无二维码，需人工核验/).count(),0);
-    await page.getByText(/最近一次扫码.*SGS.*需在官网核验/).waitFor();
+    await page.getByText(/最近一次扫码.*SGS.*需人工核验/).waitFor();
     assert.equal(await button('确认仅加盖章').count(),0);
     await scan.click();
     await button('重新读取比对状态').waitFor();

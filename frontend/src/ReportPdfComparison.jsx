@@ -14,7 +14,7 @@ const differenceLabels={
   MISSING_PAGE:'提交件缺页',EXTRA_PAGE:'提交件多页',UNREADABLE:'无法读取页面'
 };
 const differenceColumns={page:'位置',kind:'差异类型',official:'机构原件',submitted:'供应商提交件'};
-const automaticLabels={OFFICIAL_PDF:'已取得机构原件',MANUAL:'需在官网核验',UNAVAILABLE:'暂未取得机构原件',
+const automaticLabels={OFFICIAL_PDF:'已取得机构原件',MANUAL:'需人工核验',UNAVAILABLE:'暂未取得机构原件',
   PREVIEW_MATCH:'机构在线预览一致',PREVIEW_DIFFERENT:'在线预览有差异，请人工核实',
   NO_CODE:noCode.label,UNSUPPORTED:'暂不支持该机构自动核验',MULTIPLE:'识别到多个核验入口'};
 // A QR code may contain a private document key. Navigation always goes via
@@ -157,9 +157,9 @@ export default function ReportPdfComparison({path,data,onResult,onReload,disable
       <div className="toolbar">
         <button type="button" disabled={busy} onClick={()=>run('automatic')}>
           {operation==='automatic'?'正在向机构查询…':'一键扫码验真'}</button>
-        {automatic?.can_open&&!conflict&&<a href={path+'/official'} target="_blank" rel="noreferrer noopener">在官网核验本报告</a>}
+        {automatic?.can_open&&!conflict&&<a href={path+'/official'} target="_blank" rel="noreferrer noopener">打开报告扫码页</a>}
       </div>
-      <p className="hint">扫码后核对机构在线预览，不向外部发送供应商 PDF。华测请选「报告预览 / Preview」，仅显示「已完成」时仍需核实报告内容。</p>
+      <p className="hint">系统直接打开二维码对应的页面，在本地比对在线预览和供应商报告。需要人工核验时，华测请选「报告预览 / Preview」。仅显示「已完成」还不能确认报告内容一致。</p>
       {automatic&&<div role="status">
         <strong>最近一次扫码　{automatic.issuer&&automatic.issuer+' · '}{noQr&&compared?'未识别到可用二维码':automaticLabels[automatic.status]||'待核对'}</strong>
         {automatic.checked_at&&<span>　{dateTime(automatic.checked_at)}</span>}

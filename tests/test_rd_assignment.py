@@ -6,7 +6,7 @@ from app import account
 from core import connect, one
 from erp_record_details import store_reference
 import flow_review
-from test_workflows import CAS, ITEM, MATERIAL, ORDER, RELATION, WorkbenchCase, sign_in_fixture
+from test_workflows import CAS, ITEM, MATERIAL, ORDER, RELATION, SUPPLIER, WorkbenchCase, sign_in_fixture
 
 
 FIRST, SECOND = "iam:M0088101", "iam:M0088102"
@@ -120,9 +120,11 @@ class AssignmentTests(WorkbenchCase):
 
     def test_late_links_and_unlink_only_reassign_unclaimed_material(self):
         self.submit_material()
-        self.assertEqual(self.material_stage()["reviewer"],FIRST)
+        original=self.material_stage()
+        self.assertIsNone(original["reviewer"])
         self.act("link",{**self.link(PATH),"task":self.task},"vendor")
         self.assertEqual(self.material_stage()["reviewer"],FIRST)
+        self.assertEqual(self.material_stage()["round_token"],original["round_token"])
         self.assertFalse(self.material_stage("vendor")["under_review"])
         item = self.get("/api/overview").json["materials"][0]
         self.assertEqual((item["current_reviewer"],item["reviewer_name"]),(FIRST,"甲员工"))
@@ -143,7 +145,7 @@ class AssignmentTests(WorkbenchCase):
         self.post("/api/reviews/start",{"material":MATERIAL,"revision":1},SECOND)
         self.assertEqual(self.material_stage()["reviewer"],SECOND)
 
-    def test_batch_preserves_rotation_unless_current_links_agree(self):
+    def test_batch_uses_known_owner_when_another_category_is_unassigned(self):
         other=self.second_order()
         self.submit_material()
         self.act("batch_link",{"tasks":[self.task,other],"entries":[self.link(PATH)]},"vendor")
@@ -157,7 +159,29 @@ class AssignmentTests(WorkbenchCase):
         with closing(connect(self.database)) as db,db:
             db.execute("update rd_category set owner=null where code='2002'")
         self.act("submit",{"material":MATERIAL},"vendor")
-        self.assertEqual(self.material_stage()["reviewer"],SECOND)
+        self.assertEqual(self.material_stage()["reviewer"],FIRST)
+
+    def test_total_weight_change_removes_unconfirmed_reference_from_supplier_pool(self):
+        self.submit_material()
+        self.act("approve",{"material":MATERIAL},FIRST)
+        self.act("link",{**self.link(PATH),"task":self.task},"vendor")
+        other=self.second_order()
+        self.act("link",{**self.link(PATH),"item":PART,"task":other},"vendor")
+        orphan=dict(id="UNLINKED",revision=1,supplier=SUPPLIER)
+        with closing(connect(self.database)) as db,db:
+            db.execute("insert into material(id,revision,supplier,state) values(?,1,?,'REVIEW')",
+                       (orphan["id"],SUPPLIER))
+            db.execute("insert into flow_review_stage values(?,?,?, ?,null)",
+                       (*flow_review.subject(orphan),"orphan-round",FIRST))
+            self.assertEqual(flow_review.align_certification_reviews(db,SUPPLIER),0)
+        entry=self.task_detail("vendor")["links"][0]
+        self.act("task_material_weights",{"task_id":self.task,"changes":[
+            {"link_id":entry["id"],"weight_version":entry["weight_version"],"total":120}]},"vendor")
+        with closing(connect(self.database)) as db,db:
+            after=flow_review.stage(db,orphan)
+            self.assertEqual(after["reviewer"],SECOND)
+            self.assertEqual(after["round_token"],"orphan-round")
+            self.assertIsNone(after["started_at"])
 
     def test_change_recertification_routes_and_fallback_excludes_surveys_and_disabled_users(self):
         with closing(connect(self.database)) as db,db:

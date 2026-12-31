@@ -8,7 +8,7 @@ from database import Postgres
 from erp_legacy_bom import PROJECT as LEGACY_BOM_PROJECT
 
 # References are not address book entries. Only account managers can consult
-# them, and only while this exact ERP company still lacks a registered contact.
+# them, and only while this exact registered company still lacks a registered contact.
 _MASKED_REFERENCES = """(
     select source.supplier,source.supplier_name,source.name,source.origin,
         case when ce.supplier is null then source.email else '' end as email,
@@ -32,7 +32,7 @@ _MASKED_REFERENCES = """(
 REFERENCE_CONTACTS = f"""(
     select r.supplier,r.name,r.email,r.phone,r.origin || '待核实' as job
     from {_MASKED_REFERENCES} r join supplier_master m on m.code=r.supplier
-    where m.source='ERP' and m.active=1 and m.name=r.supplier_name
+    where m.source in ('ERP','业务补录') and m.active=1 and m.name=r.supplier_name
       and not exists(select 1 from contact a where a.supplier=r.supplier)
       and not exists(select 1 from supplier_role_contact b where b.supplier=r.supplier)
       and (r.phone<>'' or r.email<>'')

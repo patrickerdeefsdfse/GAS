@@ -61,11 +61,23 @@ NO_CODE_NOTE = "未识别到可用的机构二维码，无法自动下载机构�
 AUTO_STAMP_REVIEWER = "GPM自动审核"
 
 
+# Keep the stored audit message intact. Earlier scans checked only for
+# a downloadable PDF, so they cannot describe today's online preview.
+_PREVIEW_NOTES = {
+    "机构返回在线页面，未直接提供 PDF。请在官网核对并登记回执或提交原件。":
+        "上次扫码只读到查询页，尚未比对报告正文。可重新扫码核对在线预览。",
+    "机构要求登录或人工验证，请在官网继续。":
+        "上次扫码遇到访问限制，未核实报告正文，请打开扫码页人工核验。",
+}
+
+
 def last_lookup(db,report):
     lookup=one(db,"""select status,message,issuer,checked_at,link_digest,attempt from evidence_issuer_lookup
         where evidence_id=? and sha=? order by attempt desc limit 1""",report["id"],report["sha"])
     if lookup and lookup["status"]=="NO_CODE":
         lookup["message"]=NO_CODE_NOTE
+    elif lookup and lookup["status"]=="MANUAL" and lookup["link_digest"]:
+        lookup["message"]=_PREVIEW_NOTES.get(lookup["message"],lookup["message"])
     return lookup
 
 
@@ -87,6 +99,7 @@ def verification_result(db, report):
     c,m=comparison.get("status"),manual.get("status")
     reference=""
     reason_code=""
+    can_open=False
     differing=c=="DIFFERENT" and not comparison.get("confirmed_at")
     if differing or m=="MISMATCH":
         status="DIFFERENT"
@@ -123,11 +136,15 @@ def verification_result(db, report):
         if lookup:
             status,label,reason="UNVERIFIABLE","尚未取得机构原件",lookup["message"]
             reason_code=lookup["status"]
+            can_open=bool(lookup["link_digest"] and reason_code in ("MANUAL","UNAVAILABLE"))
+            if can_open:
+                label="在线预览待核验"
             if reason_code=="NO_CODE":
                 label=NO_CODE_LABEL
         else:
             status,label,reason="NOT_CHECKED","尚无机构核验记录","尚未登记机构原件或官方回执。"
     return dict(status=status,label=label,note=reason or "",reason_code=reason_code,
+                **({"can_open":True} if can_open else {}),
                 blocking=status in ("DIFFERENT","AWAITING_COMPARISON"),
                 reference=reference or "",
                 manual_reference=manual.get("reference") or "", manual_note=manual.get("note") or "",

@@ -1,5 +1,7 @@
 """Review ownership, controlled decisions and comparable correction evidence."""
 import json
+import random
+from collections import defaultdict
 from flask import current_app, has_app_context
 
 from core import COMPANY, audit, js, latest, one, other_component_lines, require, rows, standards_for
@@ -62,35 +64,118 @@ def stage(db, record, *, internal=True):
     return current
 
 
-def _linked_reviewers(db, materials):
-    """A shared material only has an owner if every linked part points to the same person."""
+def _material_routes(db, materials, current):
+    """Direct parent > category. Borrow only from valid links of this supplier.
+
+    A borrowed owner is never evidence for another assignment. One person has
+    one chance regardless of how many materials, usages or tasks they own.
+    """
     from rd_config import reviewers_for_items
-    marks = ",".join("?" for _ in materials)
-    links = rows(db, f"select distinct material,item from link where material in ({marks})", *materials)
-    items = sorted({row["item"] for row in links if row["item"]})
-    assignments = reviewers_for_items(db, items) if items else {}
-    groups = {mid:set() for mid in materials}
-    for row in links:
-        groups[row["material"]].add(assignments.get(row["item"]))
-    return {mid:owners.pop() if len(owners)==1 else None for mid,owners in groups.items()}
+    if not materials:
+        return {}
+    suppliers = sorted({m["supplier"] for m in materials if m.get("supplier")})
+    if not suppliers:
+        return {}
+    links = []
+    for offset in range(0,len(suppliers),400):
+        batch = suppliers[offset:offset+400]
+        marks = ",".join("?" for _ in batch)
+        links.extend(rows(db,f"""select distinct m.id,m.supplier,m.state,m.revision,l.item,l.valid_revision,
+                 s.reviewer,s.started_at,s.round_token,t.id as task_id
+            from material m join link l on l.material=m.id
+            left join task t on t.item=l.item and t.supplier=m.supplier
+                         and t.kind<>'环保调查' and t.state='REVIEW'
+            left join flow_review_stage s on s.subject='task' and s.ref=cast(t.id as text)
+            where m.supplier in ({marks})""",*batch))
+    active = active_employees(db,local=_local())
+    linked, live, category = set(),defaultdict(list),defaultdict(set)
+    by_supplier = defaultdict(set)
+    valid = [l for l in links if l["item"] and l["valid_revision"]==l["revision"] and l["revision"]>0]
+    owned = {(l["id"],l["item"]) for l in valid if l["reviewer"] in active}
+    configured = reviewers_for_items(db,sorted({l["item"] for l in valid}))
+    for link in valid:
+        mid = link["id"]
+        linked.add(mid)
+        owner = link["reviewer"]
+        if owner in active:
+            live[mid].append((not link["started_at"],link["started_at"] or link["round_token"],
+                              link["task_id"],owner))
+        elif (mid,link["item"]) not in owned and configured.get(link["item"]):
+            category[mid].add(configured[link["item"]])
+        if link["state"] in ("REVIEW","PUBLISHED"):
+            by_supplier[link["supplier"]].add(mid)
+
+    # When the supplier is still filling the parent task, a linked material
+    # may already be under review. Its claimant is an actual owner. A mere
+    # provisional assignment is never used as new evidence.
+    claimed = {}
+    refs = {subject(l)[1]:l["id"] for l in valid if l["state"]=="REVIEW" and not live[l["id"]]}
+    keys = list(refs)
+    for offset in range(0,len(keys),400):
+        batch = keys[offset:offset+400]
+        marks = ",".join("?" for _ in batch)
+        for s in rows(db,f"""select ref,reviewer from flow_review_stage where subject='material'
+                         and ref in ({marks}) and started_at is not null""",*batch):
+            if s["reviewer"] in active:
+                claimed[refs[s["ref"]]] = s["reviewer"]
+
+    direct = {}
+    for mid in linked:
+        if live[mid]:
+            direct[mid] = (min(live[mid])[-1],"跟随物料审核人")
+        elif mid in claimed:
+            direct[mid] = (claimed[mid],"保留已开始审核的负责人")
+        elif category[mid]:
+            choices = category[mid]
+            direct[mid] = (current[mid] if current.get(mid) in choices else min(choices),"按关联物料分类")
+    pools = defaultdict(set)
+    for supplier,mids in by_supplier.items():
+        for mid in mids:
+            # Keep all distinct parent owners, including when one published
+            # material is shared by multiple part types. Only use a category
+            # for a part that has no active parent reviewer of its own.
+            if mid in claimed:
+                pools[supplier].add(claimed[mid])
+            else:
+                pools[supplier].update(entry[-1] for entry in live[mid])
+                pools[supplier].update(category[mid])
+
+    assignments = {}
+    stale = {l["id"] for l in links} - linked
+    for m in materials:
+        mid = m["id"]
+        before = current.get(mid)
+        if mid in direct:
+            assignments[mid] = direct[mid]
+            continue
+        pool = pools[m.get("supplier")]
+        if mid in linked or not pool or (mid in stale and before in active):
+            # A stale revision is not a supplier reference. An existing active
+            # reviewer can keep their round while there is no usable evidence.
+            assignments[mid] = (before if before in active else None, "待明确物料负责人")
+        elif len(pool)==1:
+            assignments[mid] = (next(iter(pool)), "跟随同供应商关联物料负责人")
+        else:
+            owner = before if before in pool else random.choice(sorted(pool))
+            assignments[mid] = (owner, "同供应商关联物料负责人中随机分配")
+    return assignments
 
 
-def _route_audit(db, record, reviewer, previous=None, *, rotated=False):
+def _route_audit(db, record, reviewer, previous=None, *, assignment=None):
     detail = ({"task_id":record["id"], "item":record["item"]} if "kind" in record else
               {"material":record["id"], "revision":record["revision"]})
-    if rotated:
-        detail["assignment"] = "轮流分派"
+    if assignment:
+        detail["assignment"] = assignment
     audit(db, "系统自动下发", "研发配置自动分派", dict(detail, reviewer=reviewer, previous_reviewer=previous))
 
 
-def align_certification_reviews(db, supplier=None):
+def _align_parent_groups(db, supplier=None):
     """Keep one owner for a group of live tasks sharing the same pending revisions.
 
-    Run in the submission/claim transaction. A claimed round takes precedence,
-    otherwise inherit the first submitted parent, including its rotation result.
-    A shared revision is one review, never a copy per parent.
+    Prefer an active parent, first claimed then first submitted. A material
+    claimed before its parent arrived keeps that claim but cannot transfer
+    the parent or its other children to a different reviewer.
     """
-    from collections import defaultdict
     scope = " and t.supplier=?" if supplier else ""
     links = rows(db, """select distinct t.id,t.item,t.kind,t.supplier,m.id as mid,m.revision
         from task t join link l on l.item=t.item
@@ -132,7 +217,7 @@ def align_certification_reviews(db, supplier=None):
                       and (key[0]=="task" or stages[key]["started_at"])]
         if not candidates:
             continue
-        source = min(candidates,key=lambda k:(not stages[k]["started_at"],k[0]!="task",
+        source = min(candidates,key=lambda k:(k[0]!="task",not stages[k]["started_at"],
                                               stages[k]["started_at"] or stages[k]["round_token"],k))
         owner = stages[source]["reviewer"]
         for key in sorted(group):
@@ -142,89 +227,113 @@ def align_certification_reviews(db, supplier=None):
             moved = db.execute("""update flow_review_stage set reviewer=? where subject=? and ref=?
                                   and round_token=? and started_at is null""",(owner,*key,entry["round_token"]))
             if moved.rowcount:
-                _route_audit(db,records[key],owner,entry["reviewer"])
+                _route_audit(db,records[key],owner,entry["reviewer"],assignment="同一物料及共用均质统一审核")
                 changed += 1
     return changed
 
 
 def _assignments(db, records, *, team=None, existing=None):
-    """Prefer a single category owner. Never rotate a pending review on a repeated link edit."""
     from rd_config import eligible_owners, reviewers_for_items, rotate_reviewers
-    materials = [m["id"] for m in records if "kind" not in m]
-    linked = {}
-    for start in range(0,len(materials),400):
-        linked.update(_linked_reviewers(db,materials[start:start+400]))
+    materials = [m for m in records if "kind" not in m]
+    linked = _material_routes(db,materials,existing or {})
     tasks = reviewers_for_items(db,[t["item"] for t in records if "kind" in t and t.get("item")])
-    owners = []
+    routing = []
     for record in records:
-        owner = tasks.get(record.get("item")) if "kind" in record else linked.get(record["id"])
-        if not owner and existing:
-            owner = existing.get(subject(record)[1])
-        owners.append(owner)
-    missing = owners.count(None)
+        if "kind" in record:
+            routing.append((tasks.get(record.get("item")), "按物料分类"))
+        else:
+            routing.append(linked.get(record["id"],(None,"")))
+    # Keep the existing team rotation for unclassified part certifications
+    # and legacy records without a supplier. Never use it for a supplier's
+    # standalone material while waiting for the supplier's first valid link.
+    def fallback(record,owner):
+        return not owner and ("kind" in record or not record.get("supplier"))
+    missing = sum(fallback(r,o) for r,(o,_) in zip(records,routing))
     if missing and team is None:
         team = eligible_owners(db)
     rotation = iter(rotate_reviewers(db,team,missing))
-    return [(record,owner or next(rotation,None),not owner) for record,owner in zip(records,owners)]
+    return [(r,next(rotation,None),"轮流分派") if fallback(r,o) else (r,o,why)
+            for r,(o,why) in zip(records,routing)]
+
+
+def align_certification_reviews(db, supplier=None):
+    """Resolve shared parent rounds before assigning standalone material reviews."""
+    changed = _align_parent_groups(db,supplier)
+    scope = " and supplier=?" if supplier else ""
+    pending = rows(db,"""select id,supplier,revision from material
+        where state='REVIEW' and coalesce(supplier,'')<>''"""+scope,*((supplier,) if supplier else ()))
+    if not pending:
+        return changed
+    by_ref = {subject(m)[1]:m for m in pending}
+    refs = list(by_ref)
+    stages = []
+    for offset in range(0,len(refs),400):
+        batch = refs[offset:offset+400]
+        marks = ",".join("?" for _ in batch)
+        stages.extend(rows(db,f"""select ref,reviewer,round_token from flow_review_stage
+             where subject='material' and started_at is null and ref in ({marks}) order by ref""",*batch))
+    current = {by_ref[s["ref"]]["id"]:s["reviewer"] for s in stages}
+    routes = _material_routes(db,[by_ref[s["ref"]] for s in stages],current)
+    for entry in stages:
+        material = by_ref[entry["ref"]]
+        owner,reason = routes[material["id"]]
+        if not owner or owner==entry["reviewer"]:
+            continue
+        moved = db.execute("""update flow_review_stage set reviewer=? where subject='material'
+            and ref=? and round_token=? and started_at is null and coalesce(reviewer,'')=coalesce(?,'')""",
+            (owner,entry["ref"],entry["round_token"],entry["reviewer"]))
+        if moved.rowcount:
+            _route_audit(db,material,owner,entry["reviewer"],assignment=reason)
+            changed += 1
+    return changed
 
 
 def assign_pending_reviewers(db):
     """Backfill only open, unclaimed certification rounds under the caller's write lock."""
     from rd_config import eligible_owners
     team = eligible_owners(db)
-    if not team:
-        return align_certification_reviews(db)
     reserved = {(r["subject"],r["ref"]) for r in db.execute("""select subject,ref from flow_review_stage
                 where coalesce(reviewer,'')<>'' or started_at is not null""")}
     tasks = rows(db,"""select id,item,kind from task where state='REVIEW' and kind<>'环保调查' order by id""")
-    materials = rows(db,"select id,revision from material where state='REVIEW' order by id")
+    materials = rows(db,"select id,revision,supplier from material where state='REVIEW' order by id")
     waiting = [record for record in tasks+materials if subject(record) not in reserved]
     count = 0
-    for record,reviewer,rotated in _assignments(db,waiting,team=team):
+    for record,reviewer,assignment in _assignments(db,waiting,team=team):
+        if not reviewer:
+            if record.get("supplier") and "kind" not in record:
+                # Old pending revisions may predate flow_review_stage. Keep
+                # them in the public queue until the first usable link arrives.
+                db.execute("""insert into flow_review_stage(subject,ref,round_token,reviewer)
+                              values(?,?,?,null) on conflict(subject,ref) do nothing""",
+                           (*subject(record),utc_now()))
+            continue
         result = db.execute("""insert into flow_review_stage(subject,ref,round_token,reviewer) values(?,?,?,?)
             on conflict(subject,ref) do update set reviewer=excluded.reviewer
             where flow_review_stage.started_at is null and coalesce(flow_review_stage.reviewer,'')=''""",
             (*subject(record),utc_now(),reviewer))
         if result.rowcount:
             count += 1
-            _route_audit(db,record,reviewer,rotated=rotated)
+            _route_audit(db,record,reviewer,assignment=assignment)
     return count + align_certification_reviews(db)
 
 
 def sync_linked_reviewers(db, materials):
-    # A supplier may submit a material before linking it. Never transfer a claimed review.
-    waiting = {subject(m)[1]:m for m in materials if m["state"]=="REVIEW"}
-    if not waiting:
-        return
-    marks = ",".join("?" for _ in waiting)
-    stages = rows(db, f"""select ref,reviewer,round_token from flow_review_stage where subject='material'
-                        and started_at is null and ref in ({marks}) order by ref""",*waiting)
-    if not stages:
-        return
-    assigned = _assignments(db,[waiting[s["ref"]] for s in stages],
-                            existing={s["ref"]:s["reviewer"] or None for s in stages})
-    for active,(material,reviewer,rotated) in zip(stages,assigned):
-        if active["reviewer"] == reviewer:
-            continue
-        result = db.execute("""update flow_review_stage set reviewer=?
-                               where subject='material' and ref=? and round_token=? and started_at is null""",
-                            (reviewer,active["ref"],active["round_token"]))
-        if result.rowcount:
-            _route_audit(db, material, reviewer, active["reviewer"],rotated=rotated)
-    for supplier in {m.get("supplier") for m in waiting.values() if m.get("supplier")}:
+    # A link on one material can also give other unlinked materials a first
+    # supplier-specific owner. Reconcile the affected suppliers once per batch.
+    for supplier in sorted({m["supplier"] for m in materials if m.get("supplier")}):
         align_certification_reviews(db,supplier)
 
 
 def set_submitted(db, record, *, route=False):
     reviewer = None
-    rotated = False
+    assignment = None
     if route and record.get("kind") != "环保调查":
-        _,reviewer,rotated = _assignments(db,[record])[0]
+        _,reviewer,assignment = _assignments(db,[record])[0]
     db.execute("""insert into flow_review_stage(subject,ref,round_token,reviewer) values(?,?,?,?)
                   on conflict(subject,ref) do update set round_token=excluded.round_token,
                   reviewer=excluded.reviewer,started_at=null""", (*subject(record), utc_now(), reviewer))
     if reviewer:
-        _route_audit(db, record, reviewer,rotated=rotated)
+        _route_audit(db, record, reviewer,assignment=assignment)
 
 
 def clear_stage(db, record):
@@ -416,4 +525,6 @@ def withdraw(db, record, data, user):
         audit(db,user["name"],action,{"task_id":record["id"],"reason":"供应商撤回本次送审"})
     capture(db,record,"withdraw",user["name"])
     clear_stage(db,record)
+    if record.get("supplier") and record.get("kind")!="环保调查":
+        align_certification_reviews(db,record["supplier"])
     return {"state":"DRAFT" if kind=="material" else "OPEN"}

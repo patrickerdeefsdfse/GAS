@@ -130,7 +130,8 @@ def _conflicts(db, roster, companies, workbook_owners):
 
 
 def plan(db, roster):
-    companies = {r[0]:r[1] for r in db.execute("select code,name from supplier_master where active=1 and (source='ERP' or (source='内部测试' and substr(code,1,3)='QA-'))")}
+    companies = {r[0]:r[1] for r in db.execute("""select code,name from supplier_master
+                  where active=1 and (source in ('ERP','业务补录') or (source='内部测试' and substr(code,1,3)='QA-'))""")}
     registered = set()
     used, owners, previous = set(), _roster_owners(roster), defaultdict(list)
     conflicts = _conflicts(db, roster, companies, owners)

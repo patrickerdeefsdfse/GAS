@@ -1,4 +1,5 @@
 """Conservative, local MSDS ingredient-table reading for employee review."""
+from decimal import Decimal
 import hashlib
 import json
 import re
@@ -81,6 +82,28 @@ def _name(value):
     if not value or _MISSING_NAME.fullmatch(value) or _CAS_HEAD.search(value) or not any(ch.isalpha() for ch in value):
         return None
     return value
+
+
+_SUM_ROW = re.compile(r"^(?:(?:合[计計]|[总總][计計量]|[总總]和)\s*(?:total)?|total)\s*:?\s*100(?:\.0+)?\s*%$",re.I)
+_DOUBLE_PERCENT = re.compile(
+    rf"^\s*([^:%]{{1,90}}?)\s*:\s*(\d{{1,3}}(?:\.\d{{1,8}})?)\s*%\s+"
+    rf"([^:%]{{1,70}}?)\s*:\s*(\d{{1,3}}(?:\.\d{{1,8}})?)\s*%\s+({_CAS})\s*$")
+
+
+def _bilingual_percent(line,page):
+    """One CAS, with the name and amount independently printed in both languages."""
+    match=_DOUBLE_PERCENT.fullmatch(line)
+    if not match:
+        return None
+    en,a,zh,b,cas=match.groups()
+    if (not re.search("[A-Za-z]",en) or re.search(r"[\u3400-\u9fff]",en)
+            or not re.search(r"[\u3400-\u9fff]",zh) or _CAS_INLINE.search(en+" "+zh)
+            or Decimal(a)!=Decimal(b)):
+        return _unresolved(page,"中英文成分或含量不一致，请核对原件")
+    row=_row(f"{en.strip()}/{zh.strip()}     {cas}     {a}%",page,"%",False)
+    if row:
+        row["bilingual_percent"]=True
+    return row
 
 
 def _row(line, page, implied_unit, components, content_first=False, formula_column=False):
@@ -194,7 +217,9 @@ def _extract(pages, *, image_pages=()):
                     if len(records)>=_MAX_ROWS:
                         return records
                 continue
-            section = _section(line)
+            # "Section 3 -Hazards Identification" ends a composition table
+            # just as "3. Hazards Identification" does.
+            section = _section(line) or re.match(r"^section\s*\d{1,2}\s*-\s*\w",line,re.I)
             heading = (_COMPOSITION.search(line) or _COMPOSITION_ALT.search(line)) and not _CAS_INLINE.search(line)
             if heading and (section or not in_section):
                 if not in_section:
@@ -252,7 +277,11 @@ def _extract(pages, *, image_pages=()):
                 continue
             if table and serial and _CAS_INLINE.search(raw):
                 raw = re.sub(r"^\s*\d{1,3}\s{2,}","",raw)
-            row = _row(raw, page, unit, components,content_first,formula_column) if table else None
+            if table and records and _SUM_ROW.fullmatch(line):
+                continue
+            row = _bilingual_percent(raw,page) if table and not components else None
+            if not row and table:
+                row = _row(raw, page, unit, components,content_first,formula_column)
             if not row and (candidate or (table and len(_COLS.split(line))>=3 and
                                         any(_CONTENT.fullmatch(cell) for cell in _COLS.split(line)))):
                 row=_unresolved(page,"疑似成分行未能可靠配对，请核对原件")

@@ -882,6 +882,10 @@ def save_task_weights(db, data, user):
         db.execute("update link set weight=?,valid_revision=? where id=?", (weight,approval,key))
         capture_link(db,key,previous,user["name"],"修改使用重量")
     if updates:
+        if task.get("supplier") and any(approval==0 for _,_,approval in updates):
+            # Changed usage of a published revision is no longer an approved
+            # supplier reference until its link is confirmed again.
+            flow_review.align_certification_reviews(db,task["supplier"])
         audit(db,user["name"],"修改任务使用重量",
               {"task_id":task_id,"item":task["item"],"link_ids":[u[0] for u in updates]})
         catalog = catalog_links(db,task["item"],task["supplier"])
@@ -901,7 +905,7 @@ def detach_task_material(db, data, user):
     if link is None:
         return {"removed": False}
     db.execute("delete from link where id=?", (link_id,))
-    material = one(db,"select id,revision,state from material where id=?",link["material"])
+    material = one(db,"select id,revision,state,supplier from material where id=?",link["material"])
     flow_review.sync_linked_reviewers(db,[material])
     capture_link(db, link_id, link, user["name"], "删除材料关联")
     audit(db, user["name"], "删除任务材料关联",
@@ -1172,6 +1176,8 @@ def admin_action(db, action, data, user, password_hash, manage_users=False, prot
         db.execute("""insert into task_submission(task_id,review_note,submitted_at) values(?,?,'')
                       on conflict(task_id) do update set review_note=excluded.review_note""",(task["id"],reason))
         db.execute("update task set state='OPEN' where id=?",(task["id"],))
+        if task.get("supplier"):
+            flow_review.align_certification_reviews(db,task["supplier"])
         notify(db,"任务退回",f"{task['id']}@{utc_now()}",task["supplier"])
         audit(db,actor,"退回认证任务",{"task_id":task["id"],"reason":reason})
         return {"state":"OPEN"}

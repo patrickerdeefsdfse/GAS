@@ -6,7 +6,7 @@ import issuer_preview
 from core import audit, one, require
 from database import Postgres
 from files import evidence_bytes
-from issuer_transport import approved_url, retrieve
+from issuer_transport import approved_url
 from report_authenticity import NO_CODE_NOTE, last_lookup, latest_comparison, report_state, rohs_report, save_comparison
 from report_comparison import _run_worker, compare_pdfs, ComparisonUnavailable
 
@@ -53,13 +53,12 @@ def _lookup(submitted):
     if not urls:
         return "NO_CODE",NO_CODE_NOTE,"","",None
     url=urls[0]
-    if issuer_preview.available() and approved_url(url)=="华测":
+    # Open exactly the decoded report page once. An unavailable browser or
+    # an issuer challenge must never switch to a second download request.
+    if issuer_preview.available():
         status,message,pdf=issuer_preview.check(url,submitted)
     else:
-        status,message,pdf=retrieve(url)
-        if (status=="MANUAL" and approved_url(url)=="SGS" and message.startswith("机构返回在线页面")
-                and issuer_preview.available()):
-            status,message,pdf=issuer_preview.check(url,submitted)
+        status,message,pdf=issuer_preview.RETRY
     return status,message,approved_url(url),_digest(url),pdf
 
 

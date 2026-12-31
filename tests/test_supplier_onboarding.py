@@ -53,6 +53,19 @@ class OnboardingTests(DatabaseCase):
                 with self.assertRaises(Problem):
                     directory(db,args)
 
+    def test_supplement_is_visible_without_activating_any_account_or_recipient(self):
+        with self.db as db:
+            db.execute("""insert into supplier_master(code,name,address,source,synced_at,active)
+                          values('010022','示例公司22','','业务补录','',1)""")
+            item,=directory(db,{"q":"010022"})["rows"]
+            self.assertEqual((item["state"],item["account_state"]),("已匹配","未创建"))
+            self.assertFalse(business_mail_contacts(db,"010022"))
+            db.execute("update supplier_master set active=0 where code='010022'")
+            self.assertEqual(directory(db,{"q":"010022"})["rows"][0]["state"],"厂商已停用")
+            db.execute("update supplier_master set active=1,source='EIP' where code='010022'")
+            self.assertEqual(directory(db,{"q":"010022"})["rows"][0]["state"],"缺厂商主档")
+            self.assertEqual(one(db,"select count(*) n from notice")["n"],0)
+
     def test_never_invites_or_changes_contact(self):
         with self.db as db:
             self.assertEqual(store_initial(db,self.values,"测试"),0)

@@ -86,6 +86,22 @@ class ReviewDirectoryTest(WorkbenchCase):
             self.assertTrue(all(c["origin"].endswith("待核实") and not c["name"] for c in visible["rows"]))
             self.assertEqual(erp_catalog.page(db,"directory-contacts",dict(supplier="611001"))["total"],0)
 
+    def test_supplemental_references_remain_management_only_and_never_send(self):
+        from core import business_mail_contacts
+        with closing(connect(self.database)) as db, db:
+            db.execute("""insert into supplier_master(code,name,address,source,synced_at,active)
+                          values('611009','合成厂','','业务补录','',1)""")
+            contact=[("测试","13800138008","example@example.org","MES")]
+            data=plan(db,{"611009":dict(company="合成厂",reason="",contacts=contact)})
+            self.assertEqual(len(data["contacts"]),1)
+            apply_plan(db,data,"a"*64,fingerprint(data))
+            query=dict(supplier="611009",directory="management")
+            self.assertEqual(erp_catalog.page(db,"directory-contacts",query,manage=True)["total"],1)
+            self.assertEqual(erp_catalog.page(db,"directory-contacts",dict(supplier="611009"))["total"],0)
+            self.assertFalse(business_mail_contacts(db,"611009"))
+            db.execute("update supplier_master set name='其他厂' where code='611009'")
+            self.assertEqual(erp_catalog.page(db,"directory-contacts",query,manage=True)["total"],0)
+
     def test_incremental_additions_do_not_duplicate_existing_single_values(self):
         with closing(connect(self.database)) as db,db:
             db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('611006','合成厂','','ERP','',1)")

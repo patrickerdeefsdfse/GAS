@@ -138,11 +138,13 @@ def _name(value):
 
 
 def _identity(m, fields, kind):
+    from msds_screen import same_grade
     for key, label, wanted in (("supplier_name","均质供应商",m["maker"]),("sample_model","型号",m["model"]),
                                ("sample_name","名称",m["name"])):
         value = fields.get(key) or (fields.get("material_name") if key=="sample_name" else None) or {}
-        require(_name(wanted) and _name(value.get("value"))==_name(wanted) and value.get("page")==1,
-                kind+" 的"+label+"缺失或与填报不一致")
+        actual=value.get("value")
+        same=same_grade(actual,wanted) if key=="sample_model" else _name(actual)==_name(wanted)
+        require(_name(wanted) and same and value.get("page")==1,kind+" 的"+label+"缺失或与填报不一致")
     if fields.get("material_name"):
         require(_name(fields["material_name"]["value"])==_name(m["name"]),kind+" 原材料名称需核实")
 
@@ -160,8 +162,62 @@ def _mass_ppm(content):
     return value if 0 < value <= 1000000 else None
 
 
-def _msds(db,m,report,composition,*,cache_only,release_preview=False):
-    from msds_screen import matches_name, model_key
+def _mass_bounds(content):
+    """A closed interval is evidence for a declaration, never a substitute for one."""
+    exact=_mass_ppm(content)
+    if exact is not None:
+        return exact,exact
+    from msds_review import _normalized
+    text=_normalized(content or "").strip()
+    if len(text)>60:
+        return None
+    ends=re.split(r"\s*(?:-|~|至|到|\bto\b)\s*",text,flags=re.I)
+    if len(ends)!=2:
+        return None
+    first,last=ends
+    match=re.fullmatch(r"(\d{1,7}(?:\.\d{1,8})?)\s*([^\d]+)",last)
+    if not match:
+        return None
+    scale=match[2]
+    if re.fullmatch(r"\d{1,7}(?:\.\d{1,8})?",first):
+        first+=scale
+    if ("%" in first)!=("%" in last):
+        return None
+    lo,hi=_mass_ppm(first),_mass_ppm(last)
+    if lo is None and re.fullmatch(r"0+(?:\.0+)?\s*"+re.escape(scale),first,re.I):
+        lo=Decimal(0)
+    if lo is None or hi is None or hi<lo:
+        return None
+    return lo,hi
+
+
+def _percent(ppm):
+    return format((ppm/10000).normalize(),"f")+"%"
+
+
+def _check_concentrations(records,composition):
+    # Report a concrete discrepancy even if another row has a missing CAS.
+    compared=set()
+    for row in records:
+        cas=row.get("cas")
+        if cas not in composition or row.get("issues") or row.get("component_table") or row.get("component"):
+            continue
+        if cas in compared:
+            raise Problem("MSDS 成分 CAS 重复，请核对 "+cas+" 的各项配比")
+        compared.add(cas)
+        basis=row.get("mass_basis") or row.get("bilingual_percent")
+        require(basis and not row.get("non_mass_basis"),"MSDS 中 CAS "+cas+" 的含量单位或计量基准需核实")
+        bounds=_mass_bounds(row.get("content"))
+        require(bounds,"MSDS 中 CAS "+cas+" 的含量带限定符或单位不明确，请核对原件")
+        lo,hi=bounds
+        value=Decimal(str(composition[cas]["ppm"]))
+        if not lo<=value<=hi:
+            reported=_percent(lo) if lo==hi else _percent(lo)+"～"+_percent(hi)
+            raise Problem(f"MSDS 中 CAS {cas} 的含量为 {reported}，申报 {_percent(value)}，请核对配比")
+
+
+def _msds(db,m,report,composition,*,cache_only,release_preview=False,rohs_model=None):
+    from msds_screen import matches_name, model_key, same_grade
     from substances import with_aliases
     source = _document(db,report,cache_only=cache_only,release_preview=release_preview)
     # Both this check and the independent RoHS check compare against the same
@@ -172,26 +228,26 @@ def _msds(db,m,report,composition,*,cache_only,release_preview=False):
     require(source["model"] and source["model"] not in ("/","na","n/a","无","未知","未提供"),
             "MSDS 未识别到明确的厂家型号，请对照均质型号和 RoHS 报告")
     declared_model=model_key(m["model"])
-    require(declared_model and declared_model in (source["model"],source["qualified"]),
-            "MSDS 厂家型号与均质型号无法完全对应，请核对规格、系列和后缀")
+    grades=[v for v in (source["model"],source["qualified"]) if v]
+    require(any(same_grade(declared_model,g) for g in grades),
+            "MSDS 厂家型号与均质型号无法对应，请核对规格和系列")
     require(not source.get("obscured"),"MSDS 型号或成分所在页可能存在遮挡，请核对原件")
     records = source["records"]
-    require(not any(row.get("content") and re.search(r"[-~<>≥≤≈至到]|\bto\b",row["content"],re.I) for row in records),
-            "MSDS 含量为区间或带限定符，需核对申报的具体占比")
+    _check_concentrations(records,composition)
+    if rohs_model:
+        printed=grades+[source.get("primary")]
+        require(any(same_grade(rohs_model,g) for g in printed),"MSDS 与 RoHS 标明的厂家型号不同，请核对材料规格")
     require(not any(row.get("issues") for row in records),"MSDS 成分表有未能配对的 CAS、物质名称或含量")
     require(0<len(records)<100 and len(records)==len(composition),"MSDS 成分明细不完整或条数不一致")
     labels = {r["cas"]:r for r in with_aliases(db,[dict(row) for row in composition.values()])}
     seen = set()
     for row in records:
         cas = row["cas"]
-        require(not row["issues"] and not row["component_table"] and row["mass_basis"]
-                and not row.get("non_mass_basis") and not row.get("component"),"MSDS 成分或质量基准需核实")
+        require(not row["component_table"] and not row.get("component"),"MSDS 按部件列出成分，需核对本次材料配方")
         require(workflow.cas_ok(cas) and cas not in seen and cas in composition,"MSDS 成分 CAS 缺失、重复或不一致")
         seen.add(cas)
-        declared = composition[cas]
         require(matches_name(row["name"],labels[cas]),"MSDS 物质名称与 CAS "+cas+" 的物质库名称或别名不一致")
-        require(_mass_ppm(row["content"])==Decimal(str(declared["ppm"])),
-                "MSDS 含量为区间、单位不明或与申报占比不一致")
+
 
 
 def _verification_hold(db,report,auth):
@@ -209,6 +265,12 @@ def _verification_hold(db,report,auth):
                          order by attempt desc limit 1""",report["id"],report["sha"])
         if lookup:
             status = lookup["status"]
+    if status=="MANUAL":
+        from issuer_preview import MANUAL
+        from report_authenticity import _PREVIEW_NOTES
+        note=auth.get("note")
+        if note in MANUAL.values() or note in _PREVIEW_NOTES.values():
+            return base+"。"+note
     detail = {
         "QUEUED":"扫码验真已排队", "RUNNING":"扫码验真中", "RETRY":"等待自动重试",
         "NOT_CHECKED":"尚无核验记录，请核对原件", "NO_CODE":"未识别到二维码，无法自动下载机构原档。无二维码，需人工核验",
@@ -220,14 +282,42 @@ def _verification_hold(db,report,auth):
     return base+"，"+detail if detail else base
 
 
+def _reading_hold(result):
+    # Show only known field names. Remarks and OCR text may be sensitive.
+    if not result.get("has_reading"):
+        return "RoHS 报告暂未识别到检测数据，请核对原件"
+    if result.get("negative_conclusion"):
+        return "RoHS 报告有不符合结论，请核对原件"
+    if result.get("blockers"):
+        return "RoHS 报告有效期、读数或机构核验有待处理项，请查看报告审核详情"
+    missing=[key for key in ROHS_KEYS if key in result.get("missing_items",())]
+    if missing:
+        return "RoHS 缺少填报结果，请补齐 "+"、".join(missing)
+    if result.get("differences"):
+        labels=set(ROHS_KEYS)|{"报告编号","签发日期","检测机构","样品名称","报告自身结论","检出限","样品型号"}
+        items=[]
+        for finding in result["differences"]:
+            key=finding.get("field")
+            if key in labels:
+                reason="原文待核对" if finding.get("unconfirmed") else "与填报不同"
+                items.append(key+reason)
+        return "RoHS "+"、".join(dict.fromkeys(items)) if items else "RoHS 报告与填报信息需逐项核对"
+    if result.get("standard_alerts") and (result.get("needs_note") or result.get("remarks")):
+        return "RoHS 检测项目有适用范围或限值提示，请核对对应条款"
+    if result.get("remarks"):
+        return "RoHS 报告有检测备注或供应商说明，请核对说明内容"
+    if result.get("needs_note") or result.get("missing_items"):
+        return "RoHS 初筛有待确认项目，请在测试结果中逐项核对"
+    return ""
+
+
 def _test(db,m,report,result,*,cache_only,release_preview=False):
     from rohs_qualifiers import effective_rows, metal_area_negative, paired_dash
     # This branch checks the supplier's readings independently of the issuer lookup.
     original = _sources(db,[report["id"]])[report["id"]]
     require(not original["claimed"],"涉及豁免条款，须人工核实")
-    require(result["has_reading"] and not result["differences"] and not result["missing_items"]
-            and not result["blockers"] and not result["needs_note"] and not result["remarks"],
-            "RoHS 识别不完整、存在差异或需核实的说明")
+    hold = _reading_hold(result)
+    require(not hold,hold)
     issue = _reading_issue(original,result)
     require(not issue,issue)
     summary = json.loads(original["summary_json"])
@@ -325,12 +415,26 @@ def _screen(db,m,holds,*,cache_only,release_preview=False):
     composition = {row["cas"]:row for row in rows(db,"""select c.cas,c.ppm,k.name,l.name_zh,l.name_en
                    from composition c join chemical k on k.cas=c.cas left join chemical_labels l on l.cas=c.cas
                    where c.material=? and c.revision=?""",mid,rev)}
-    require(composition and all(r["ppm"]>0 and workflow.cas_ok(cas) for cas,r in composition.items())
-            and sum(Decimal(str(r["ppm"])) for r in composition.values())==1000000,
-            "申报 CAS 或成分含量待核实，须合计 100%")
+    if "/" in composition:
+        holds.append("成分中有 CAS 填写为 / 的其他物质，需人工核实物质身份")
+    if any(not workflow.cas_ok(cas) for cas in composition if cas!="/"):
+        holds.append("申报的 CAS 格式或校验位有误，请核对成分表")
+    if not composition or any(not r["ppm"] or r["ppm"]<0 for r in composition.values()):
+        holds.append("申报成分缺失或含量未填写为正数")
+    else:
+        total=sum(Decimal(str(r["ppm"])) for r in composition.values())
+        if total!=1000000:
+            holds.append("申报成分含量合计 "+_percent(total)+"，请核对至 100%")
+    def compare_msds():
+        source=_sources(db,[reports["TEST"]["id"]])[reports["TEST"]["id"]]
+        summary=json.loads(source["summary_json"] or "{}")
+        model=((summary.get("fields") or {}).get("sample_model") or {}).get("value")
+        _msds(db,m,reports["MSDS"],composition,cache_only=cache_only,
+              release_preview=release_preview,rohs_model=model)
+
     for check in (
         lambda: _test(db,m,reports["TEST"],result,cache_only=cache_only,release_preview=release_preview),
-        lambda: _msds(db,m,reports["MSDS"],composition,cache_only=cache_only,release_preview=release_preview),
+        compare_msds,
         lambda: _limits(m,rules,reports,composition,db=db),
     ):
         try:
