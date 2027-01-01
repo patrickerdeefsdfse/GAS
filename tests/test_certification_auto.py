@@ -17,6 +17,12 @@ class AutomaticCertificationTests(WorkbenchCase):
     bind_readings = fixtures.CertificationScreenTests.bind_readings
     bind_issuer = fixtures.CertificationScreenTests.bind_issuer
 
+    def setUp(self):
+        super().setUp()
+        # Isolated test databases must not inherit the deployment's pause state.
+        self.marker=Path(self.enterContext(TemporaryDirectory())) / "pause"
+        self.enterContext(patch("certification_auto.PAUSE_MARKER", self.marker))
+
     def prepare(self, *, verified=True):
         self.submit_review()
         with closing(connect(self.database)) as db, db:
@@ -41,6 +47,12 @@ class AutomaticCertificationTests(WorkbenchCase):
         result = review_one(db, self.task, apply=True)
         self.assertEqual(result["status"], expected, result)
         self.assertEqual(self.snapshot(db), before)
+
+    def test_paused_workers_do_not_read_or_apply_any_batch(self):
+        self.marker.touch()
+        with patch("certification_auto.connect",side_effect=AssertionError):
+            for worker in (run_materials,run):
+                self.assertEqual(worker(self.database,apply=True),{"PAUSED":1})
 
     def test_read_only_preview_then_automatic_closure_of_assigned_but_unstarted_task(self):
         self.prepare(verified=False)
@@ -89,6 +101,26 @@ class AutomaticCertificationTests(WorkbenchCase):
             send.assert_not_called()
         with closing(connect(self.database)) as db:
             self.assertEqual(self.snapshot(db), after)
+
+    def test_effective_manual_mismatch_blocks_automatic_task_only_for_this_original(self):
+        self.prepare()
+        with closing(connect(self.database)) as db, db:
+            def record(version,status,stale=False):
+                db.execute("""insert into evidence_verification
+                    select id,case when ?=1 then 'obsolete' else sha end,?,?,'issuer_reply','private','private',
+                    'review','2026-12-30' from evidence where id=?""",(int(stale),version,status,self.report))
+            record(1,"MISMATCH",True)
+            self.assertEqual(review_one(db,self.task)["status"],"ELIGIBLE")
+            record(1,"MISMATCH")
+            record(2,"UNCONFIRMED")
+            before=self.snapshot(db)
+            blocked=review_one(db,self.task,apply=True)
+            self.assertEqual(blocked["status"],"MANUAL")
+            self.assertIn("人工标记为不一致",str(blocked))
+            self.assertNotIn("private",str(blocked))
+            self.assertEqual(self.snapshot(db),before)
+            record(3,"MATCH")
+            self.assertEqual(review_one(db,self.task)["status"],"ELIGIBLE")
 
     def test_no_issuer_check_needed_but_changed_report_reading_needs_a_person(self):
         summary = self.prepare(verified=False)

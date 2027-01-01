@@ -32,10 +32,11 @@ class MaterialAutoTests(WorkbenchCase):
         self.assertFalse(any(map(supported_category,categories)))
         self.assertEqual(len(set(map(category_reason,categories))),4)
 
-    def prepare(self, *, content="100%", model="CU101", verified=True, accreditation=True, dehp="ND", msds_pdf=None):
+    def prepare(self, *, content="100%", model="CU101", verified=True, accreditation=True, dehp="ND", msds_pdf=None,
+                category="metal"):
         self.act("standard", a18_policy.company_standard())
         self.act("chemical", {"cas":"7440-50-8", "name":"Copper"})
-        self.act("material", {"material":MATERIAL, "name":"Copper", "class":"metal", "maker":"Demo Metals",
+        self.act("material", {"material":MATERIAL, "name":"Copper", "class":category, "maker":"Demo Metals",
                               "model":"CU101", "supplier":SUPPLIER}, "vendor")
         self.act("composition", {"material":MATERIAL, "cas":"7440-50-8", "ppm":1000000}, "vendor")
         today = date.today().isoformat()
@@ -47,7 +48,7 @@ class MaterialAutoTests(WorkbenchCase):
         values["DEHP"] = dehp
         test = cover+["Test Report No.: SYNTHETIC-R","Testing Laboratory: Synthetic Labs",
                      "ISO/IEC 17025   CNAS L12345" if accreditation else "No accreditation",
-                     "Conclusion: Pass"]+[f"{k}: {v} ppm" for k,v in values.items()]
+                     "Conclusion: Pass"]+[f"{k}: --" if v=="NA" else f"{k}: {v} ppm" for k,v in values.items()]
         for kind,lines,number in [("TEST",test,"SYNTHETIC-R"),("MSDS",msds,"SYNTHETIC-S")]:
             eid = self.act("evidence", {"material":MATERIAL, "kind":kind, "number":number, "filename":number+".pdf",
                 "data":base64.b64encode(msds_pdf if kind=="MSDS" and msds_pdf else text_pdf(lines)).decode(),
@@ -67,7 +68,7 @@ class MaterialAutoTests(WorkbenchCase):
                 fields={key:dict(value=value,page=1) for key,value in fields.items()},
                 spec_check=dict(standard="A18", source_sha=a18_policy.SHA256, status="checked", hits=[]),
                 preliminary=dict(status="pass", reasons=[]),
-                readings=[dict(key=k,raw=str(v),value=v,unit="ppm",page=1) for k,v in values.items()])
+                readings=[dict(key=k,raw="--" if v=="NA" else str(v),value=v,unit="ppm",page=1) for k,v in values.items()])
             db.execute("insert into supplier_report_reading(evidence_id,summary_json) values(?,?)",
                        (self.report,json.dumps(self.summary)))
             if verified:
@@ -234,6 +235,39 @@ class MaterialAutoTests(WorkbenchCase):
             self.assertEqual(result["status"],"MANUAL",result)
             self.assertTrue(result["reasons"])
             self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+
+    def test_manual_mismatch_blocks_auto_publication_even_after_successful_preview(self):
+        self.prepare()
+        with closing(connect(self.database)) as db, db:
+            self.assertEqual(review_material(db,MATERIAL)["status"],"ELIGIBLE")
+            db.execute("""insert into evidence_verification select id,sha,1,'MISMATCH','issuer_reply','private',
+                'private','review','2026-12-30' from evidence where id=?""",(self.report,))
+            result=review_material(db,MATERIAL,apply=True)
+            self.assertEqual(result["status"],"MANUAL")
+            self.assertIn("人工标记为不一致",str(result))
+            self.assertNotIn("private",str(result))
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+        hint=self.get("/api/material",{"material":MATERIAL}).json["automatic_review_hint"]
+        self.assertIn("人工标记为不一致",hint["issues"][0]["reason"])
+        self.assertNotIn("private",str(hint))
+        self.assertNotIn("automatic_review_hint",self.get("/api/material",{"material":MATERIAL},"vendor").json)
+
+    def test_glass_organic_dash_requires_manual_review(self):
+        self.prepare(category="玻璃",dehp="NA")
+        with closing(connect(self.database)) as db,db:
+            for apply in (False,True):
+                result=review_material(db,MATERIAL,apply=apply)
+                self.assertEqual(result["status"],"MANUAL",result)
+                self.assertIn("DEHP",str(result))
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+        hint=self.get("/api/material",{"material":MATERIAL}).json["automatic_review_hint"]
+        self.assertIn("DEHP",str(hint["issues"]))
+
+    def test_metal_organic_dash_still_allowed(self):
+        self.prepare(dehp="NA")
+        with closing(connect(self.database)) as db,db:
+            result=review_material(db,MATERIAL)
+            self.assertEqual(result["status"],"ELIGIBLE",result)
 
     def test_material_auto_approves_without_issuer_history_or_network(self):
         self.prepare(verified=False)

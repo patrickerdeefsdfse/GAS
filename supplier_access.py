@@ -237,7 +237,7 @@ def confirm_challenge(db, key, owner, now):
     return True
 
 
-def register_supplier_access(app, password_hash, manager):
+def register_supplier_access(app, password_hash, manager, reauthorize):
     @app.post("/api/supplier-access/request-code")
     def supplier_request_code():
         data=request.get_json()
@@ -310,25 +310,33 @@ def register_supplier_access(app, password_hash, manager):
                      or (isinstance(link_token,str) and re.fullmatch(r"[A-Za-z0-9_-]{43}",link_token) and not code)),
                 "请输入厂商代码和六位验证码，或重新打开邮件中的完整链接")
         db=g.db
-        challenge=one(db,"select * from supplier_access_challenge where id=?",key)
-        target=recovery_destination(db,name)
-        valid=(challenge and challenge["delivered"] and challenge["attempts"]<5 and
-               challenge["owner"]==protect("account:"+name) and
-               target and challenge["version"]==target["version"] and challenge["recipient_hash"]==protect(target["email"])
-               and (challenge["purpose"]!="activate" or activation_available(db,name)))
-        if valid:
+        def valid_challenge(challenge):
+            target=recovery_destination(db,name)
+            if not (challenge and challenge["delivered"] and challenge["attempts"]<5 and
+                    challenge["owner"]==protect("account:"+name) and
+                    target and challenge["version"]==target["version"] and challenge["recipient_hash"]==protect(target["email"])
+                    and (challenge["purpose"]!="activate" or activation_available(db,name))):
+                return False
             if link_token:
-                valid=(challenge["link_hash"] and challenge["expires_at"] and challenge["expires_at"]>time.time()
-                       and hmac.compare_digest(challenge["link_hash"],protect(key+":link:"+link_token)))
-            else:
-                valid=(challenge["created_at"]+CODE_SECONDS>time.time()
-                       and hmac.compare_digest(challenge["code_hash"],protect(key+":"+code)))
-        if not valid:
+                return (challenge["link_hash"] and challenge["expires_at"] and challenge["expires_at"]>time.time()
+                        and hmac.compare_digest(challenge["link_hash"],protect(key+":link:"+link_token)))
+            return (challenge["created_at"]+CODE_SECONDS>time.time()
+                    and hmac.compare_digest(challenge["code_hash"],protect(key+":"+code)))
+
+        challenge=one(db,"select * from supplier_access_challenge where id=?",key)
+        if not valid_challenge(challenge):
             if challenge:
                 db.execute("update supplier_access_challenge set attempts=attempts+1 where id=?",(key,))
                 db.commit()
             return jsonify(error="验证码无效或已过期，请核对或重新获取。"),400
+        # No changes have been made. Release the shared writer lock for the
+        # costly hash, then revalidate under lock before consuming the proof.
+        db.rollback()
         salt,digest=password_hash(data.get("password"))
+        db.execute("begin immediate")
+        current=one(db,"select * from supplier_access_challenge where id=?",key)
+        if not valid_challenge(current) or any(current[k]!=challenge[k] for k in ("version","recipient_hash","purpose")):
+            return jsonify(error="验证码无效或已过期，请核对或重新获取。"),400
         from onboarding_actions import apply_pending
         first_setup=apply_pending(db,name)
         db.execute("update account set salt=?,digest=?,credential_version=credential_version+1 where name=?",(salt,digest,name))
@@ -348,11 +356,20 @@ def register_supplier_access(app, password_hash, manager):
         data=request.get_json()
         old,new=data.get("current"),data.get("password")
         require(isinstance(old,str) and 0<len(old)<=1024 and old!=new,"请填写当前密码，并设置不同的新密码")
-        name=g.user["name"]
+        name,supplier=g.user["name"],g.user["supplier"]
         row=one(g.db,"select salt,digest from account where name=?",name)
+        g.db.rollback()
         require(hmac.compare_digest(bytes(row["digest"]),hashlib.pbkdf2_hmac("sha256",old.encode(),bytes(row["salt"]),310000)),
                 "当前密码错误")
         salt,digest=password_hash(new)
+        g.db.execute("begin immediate")
+        refusal=reauthorize()
+        if refusal is not None:
+            return refusal
+        if (g.user["role"]!="supplier" or g.user["name"]!=name or g.user["supplier"]!=supplier
+                or not one(g.db,"select 1 as present from account where name=? and salt=? and digest=?",
+                           name,row["salt"],row["digest"])):
+            return jsonify(error="账号状态已更新，请重新登录"),401
         g.db.execute("update account set salt=?,digest=?,credential_version=credential_version+1 where name=?",(salt,digest,name))
         updated_supplier_password(g.db,name)
         g.db.execute("delete from auth_session where name=?",(name,))

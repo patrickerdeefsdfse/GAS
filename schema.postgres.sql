@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS supplier_master(
     synced_at TEXT NOT NULL,
     source_version BIGINT
 );
-CREATE TABLE IF NOT EXISTS contact(id BIGSERIAL PRIMARY KEY,supplier TEXT,name TEXT,job TEXT,email TEXT,phone TEXT,UNIQUE(supplier,email));
+CREATE TABLE IF NOT EXISTS contact(id BIGSERIAL PRIMARY KEY,supplier TEXT,name TEXT,job TEXT,email TEXT,phone TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS contact_person_mailbox ON contact(supplier,lower(trim(email)),trim(name),trim(phone));
 CREATE TABLE IF NOT EXISTS supplier_onboarding_reference(
     code TEXT PRIMARY KEY CHECK(code<>''), company TEXT NOT NULL CHECK(company<>''),
     source_row INTEGER NOT NULL UNIQUE CHECK(source_row>1), batch TEXT NOT NULL,

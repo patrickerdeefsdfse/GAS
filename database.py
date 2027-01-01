@@ -62,6 +62,7 @@ class Record(dict):
 class Result:
     def __init__(self, cursor, inserted=False):
         self.cursor = cursor
+        self._columns = None
         self.rowcount = cursor.rowcount
         row = cursor.fetchone() if inserted else None
         self.lastrowid = row[0] if row else None
@@ -75,7 +76,11 @@ class Result:
         if row is None:
             self.cursor.close()
             return None
-        return Record(zip([c.name for c in self.cursor.description], row))
+        # Psycopg builds column objects for every description access. A Result
+        # wraps one statement, so a single set of names covers the entire list.
+        if self._columns is None:
+            self._columns = tuple(c.name for c in self.cursor.description)
+        return Record(zip(self._columns, row))
 
     def __iter__(self):
         try:
@@ -230,12 +235,36 @@ def add_columns(db, is_postgres, changes):
                 db.execute(f"alter table {table} add column {clause}{column} {definition}")
 
 
+def migrate_contact_mailboxes(db, is_postgres):
+    """Keep each contact's ID and opt-in while allowing colleagues to share one mailbox."""
+    if is_postgres:
+        db.execute("""create unique index if not exists contact_person_mailbox
+                      on contact(supplier,lower(trim(email)),trim(name),trim(phone))""")
+        db.execute("alter table contact drop constraint if exists contact_supplier_email_key")
+    elif any([field["name"] for field in db.execute("select name from pragma_index_info(?) order by seqno",
+                                                   (idx["name"],))]==["supplier","email"]
+             for idx in db.execute("pragma index_list(contact)") if idx["unique"]):
+        # SQLite cannot drop an inline UNIQUE. Preserve the dependent table across the rebuild.
+        db.execute("create temp table keep_contact_prefs as select * from contact_preference")
+        db.execute("create table contact_new(id integer primary key,supplier text,name text,job text,email text,phone text)")
+        db.execute("insert into contact_new select id,supplier,name,job,email,phone from contact")
+        db.execute("drop table contact")
+        db.execute("alter table contact_new rename to contact")
+        db.execute("""create unique index contact_person_mailbox
+                      on contact(supplier,lower(trim(email)),trim(name),trim(phone))""")
+        db.execute("insert into contact_preference select * from keep_contact_prefs")
+        db.execute("drop table keep_contact_prefs")
+    db.execute("insert into workbench_migration(name) values('contact_person_mailbox_v1')")
+
+
 def migrate(db, is_postgres):
     from history import backfill_history, backfill_task_dates
     account_migration = "account_version_material_history_v1"
     task_migration = "task_issued_v1"
     monitor_migration = "request_log_peer_v1"
     applied = {row["name"] for row in db.execute("select name from workbench_migration")}
+    if "contact_person_mailbox_v1" not in applied:
+        migrate_contact_mailboxes(db, is_postgres)
     if "mineral_removal_plan_v1" not in applied:
         add_columns(db,is_postgres,{"mineral_file":{
             name:"TEXT NOT NULL DEFAULT ''" for name in ("removal_plan","submitted_plan","plan_scope")}})

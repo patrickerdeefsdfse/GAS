@@ -201,8 +201,25 @@ def _entries(db, codes, reserved=False, approved_primary=None):
     return result
 
 
-def plan(db, codes=None, multiple=True):
-    """Read-only. Keep the old argument for queued previews, always include all valid addresses."""
+def _renewal(db, code):
+    """Only explicitly named existing accounts with a registered destination and no live invitation."""
+    row = _entries(db, [code], reserved=True)[0]
+    if row["action"] != "activate":
+        return row
+    owner = access.protect("account:"+code)
+    target = access.recovery_destination(db, code)
+    if (not target or target["email"] != row["activation_email"] or _pending(db, code)
+            or one(db, """select 1 from supplier_access_challenge where owner=?
+                      and coalesce(expires_at,created_at+600)>?""", owner, int(time.time()))):
+        return dict(row, action="skip", reason="已有有效邀请、正在办理或登记邮箱变化，不重复发送")
+    return dict(row, renewal=_credential_key(db, code), reason="已有账号，重新邀请 · "+row["reason"])
+
+
+def plan(db, codes=None, multiple=True, *, renew_inactive=False):
+    """Only a scoped, reviewed renewal job may revisit unactivated accounts."""
+    if renew_inactive:
+        require(codes and len(codes)<=100, "请指定需重新邀请的供应商")
+        return [_renewal(db, code) for code in dict.fromkeys(codes)]
     return _entries(db, codes)
 
 
@@ -280,7 +297,9 @@ def prepare(db, row, actor):
     """Requires the worker's write transaction and a confirmed, server-side preview row."""
     code = row["supplier"]
     retry = bool(row.get("pending"))
-    live = _entries(db, [code], reserved=retry, approved_primary=row.get("activation_email"))[0]
+    renewal = not retry and bool(row.get("renewal"))
+    live = (_renewal(db, code) if renewal else
+            _entries(db, [code], reserved=retry, approved_primary=row.get("activation_email"))[0])
     if live["action"] == "skip":
         return dict(status="skipped", message=live["reason"])
     if _approved_fields(row) != _approved_fields(live):
@@ -302,7 +321,7 @@ def prepare(db, row, actor):
     retry_at = access.challenge_retry_at(db, owner, peer, access.STAFF_INVITES_PER_HOUR, now)
     if retry_at:
         return dict(status="wait", message="已达发送频率上限，稍后继续", retry_at=retry_at)
-    if not retry:
+    if not retry and not renewal:
         from app import password_hash
         from portal import admin_action
         admin_action(db, "supplier_account", dict(supplier=code, enabled=True, email_activation=True,

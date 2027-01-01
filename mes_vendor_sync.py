@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from core import Problem, audit, connect, one, rows
+from core import Problem, connect, one, rows
 from erp_item_profile import _references
 from erp_legacy_source import (LEGACY_IDENTITIES, MissingMapping, catalog_rows,
                                project_source, resolve_source)
@@ -207,7 +207,10 @@ def _change(db, snapshot, entry, stops, write):
         action="held" if hold else "added"
     if not write:
         return action
-    result=project_source(db,req,WRITER)
+    # Store the site evidence and the actual relation in one transactional audit event.
+    event=dict(action=action,key=key,maker=m,model=label,sites=locations,
+               snapshot=snapshot.digest,erp_model=v.get("model_name"),erp_model_id=mid,hold=hold)
+    result=project_source(db,req,{**WRITER,"mes_change":event})
     if result["status"]!="APPLIED":
         return "pending"
     after=stored_reference(db,"sources",key)
@@ -218,9 +221,6 @@ def _change(db, snapshot, entry, stops, write):
         values(?,?,?,?,?) on conflict(record_key) do update set source_stamp=excluded.source_stamp,
         identity_stamp=excluded.identity_stamp,active=excluded.active""",
         (key,s,after["updated_at"],marker["updated_at"],int(enabled)))
-    audit(db,ACTOR,"MES分销关系同步",dict(action=action,key=key,supplier=s,item=c,maker=m,model=label,
-                                       sites=locations,snapshot=snapshot.digest,erp_model=v.get("model_name"),
-                                       erp_model_id=mid,hold=hold))
     return action
 
 

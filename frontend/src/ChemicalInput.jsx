@@ -1,6 +1,9 @@
 import React,{useEffect,useId,useRef,useState} from 'react';
 import {api} from './domain';
 import {useSupplierText} from './SupplierLanguage';
+import {autoLookup,chemicalLookup} from './chemicalLookup';
+
+const lookup=chemicalLookup(api);
 
 export default function ChemicalInput({value,index,onChange,remember,knownNumber}) {
   const t=useSupplierText(),id=useId(),input=useRef(null);
@@ -32,6 +35,7 @@ export default function ChemicalInput({value,index,onChange,remember,knownNumber
   async function search(raw,commit=false) {
     const query=raw.normalize('NFKC').trim();
     if(!query||query==='/')return;
+    if(!commit&&!autoLookup(query,document.activeElement===input.current))return;
     const current=job.current;
     if(current?.query===query) {
       if(commit)current.commit=true;
@@ -44,7 +48,7 @@ export default function ChemicalInput({value,index,onChange,remember,knownNumber
     job.current=request;
     if(commit)setMessage('正在查找物质…');
     try {
-      request.result=await api('/api/chemicals?q='+encodeURIComponent(query)+'&resolve=1',undefined,request.controller.signal);
+      request.result=await lookup(query,request.controller.signal);
       if(job.current!==request||input.current?.value.normalize('NFKC').trim()!==query)return;
       if(request.result.missing_cas){
         // Dictionary updates are live. Retry the same number on Enter or refocus.
@@ -69,6 +73,7 @@ export default function ChemicalInput({value,index,onChange,remember,knownNumber
   },[]);
   useEffect(()=>{
     clearTimeout(timer.current);
+    if(job.current?.query&&job.current.query!==value.normalize('NFKC').trim())dismiss();
     if(value.trim()&&!knownNumber&&!composing.current)timer.current=setTimeout(()=>search(value),250);
     return ()=>clearTimeout(timer.current);
   },[value,knownNumber]);

@@ -90,7 +90,7 @@ def _discrepancies(report, metadata, selected, reading, values, category=None):
             continue
         entered=values.get(key)
         if report.get("kind")=="TEST":
-            if paired_dash(row,entered) or metal_area_negative(row,category,entered):
+            if paired_dash(row,entered,category) or metal_area_negative(row,category,entered):
                 continue
             if key=="Cr6+" and str(entered).split(" ")[0]=="NA":
                 issue="六价铬须有重量法或面积法的有效检测结果，请核对原件。"
@@ -194,7 +194,7 @@ def review_report(db,report,today):
             key=test_key(item.get("key") or "")
             read,issue=_saved_reading(kind,key,item)
             entered=(values or {}).get(key)
-            if paired_dash(item,entered) or not issue and rohs_not_detected(key,read) and rohs_not_detected(key,entered):
+            if paired_dash(item,entered,category) or not issue and rohs_not_detected(key,read) and rohs_not_detected(key,entered):
                 confirmed_nd.add(key)
             if metal_area_negative(item,category,entered):
                 confirmed_area.add(key)

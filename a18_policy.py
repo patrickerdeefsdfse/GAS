@@ -262,6 +262,13 @@ _POLYMERS=("塑胶","橡胶","油漆油墨","塑胶/油墨等")
 _OTHER=("玻璃","陶瓷","玻璃陶瓷","纸类","木材","胶水","胶粘剂","泡棉","皮革","PCB")
 _PLATING="表面金属镀层"
 _KNOWN=(*_METALS,*_POLYMERS,*_OTHER,_PLATING)
+_FOUR_METAL_PANEL=("金属","不锈钢",_PLATING)
+ORGANIC_TESTS=("PBB","PBDE","DEHP","DBP","BBP","DIBP")
+
+
+def allows_four_metal_panel(category):
+    """Section 4.5. Unknown categories and solders cannot waive the six organic results."""
+    return a17_policy._key(category) in _FOUR_METAL_PANEL
 
 
 def applications_for(category):
@@ -290,7 +297,7 @@ def company_standard():
     add(PIGMENT,PIGMENT,_POLYMERS,("Cr6+",),None,2,"禁用")
     # Section 4.5 specifies which tests are needed. Ordinary metal generally supplies four,
     # solder and non-metallic materials including glass and ceramics supply the full panel.
-    full_panel=tuple(m for m in _KNOWN if m not in ("金属","不锈钢",_PLATING))
+    full_panel=tuple(m for m in _KNOWN if not allows_four_metal_panel(m))
     for name,row in (("PBB",5),("PBDE",6)):
         add("需提供完整 RoHS 报告的材料","普通",full_panel,(name,),None,row,"ND")
     for name in ("DEHP","DBP","BBP","DIBP"):

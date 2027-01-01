@@ -85,6 +85,35 @@ async function scenario(browser, key, language, mobile) {
     if (key === 'home') {
       assert(await confirm.isEnabled());
       assert.equal(await page.locator('dialog[open]').count(), 0);
+      const editor=page.locator('.contact-editor');
+      const fillContact=async(name,mail) => {
+        await byButton(page,'新增联系人').click();
+        await editor.getByLabel('姓名',{exact:true}).fill(name);
+        await editor.getByLabel('电话',{exact:true}).fill('13800000001');
+        await editor.getByLabel('邮箱',{exact:true}).fill(mail);
+        await editor.getByLabel('职务',{exact:true}).fill('环保业务');
+        const box=await editor.locator('.contact-mail-check input').boundingBox();
+        assert(box.width<50);
+      };
+      const saveContact=async() => {
+        const save=page.waitForResponse(r=>r.url().endsWith('/api/action/contact'));
+        await byButton(editor,'保存').click();
+        assert.equal((await save).status(),200);
+        await editor.waitFor({state:'hidden'});
+      };
+      await fillContact('联系人甲','team@example.invalid');
+      await saveContact();
+      await fillContact('联系人乙','second@example.invalid');
+      await saveContact();
+      await byButton(page.locator('tr').filter({hasText:'联系人乙'}),'修改').click();
+      await editor.getByLabel('邮箱',{exact:true}).fill('team@example.invalid');
+      await editor.getByText(/多人可共用邮箱/).waitFor();
+      await saveContact();
+      await fillContact('联系人甲','TEAM@example.invalid');
+      assert(await byButton(editor,'保存').isDisabled());
+      await byButton(editor,'修改已有联系人').click();
+      assert.equal(await editor.getByLabel('邮箱',{exact:true}).inputValue(),'team@example.invalid');
+      await byButton(editor,'取消').click();
       const overview = await page.request.get(origin + '/api/overview?slim=1');
       assert((await overview.json()).announcements.some(note => note.unread));
       await confirm.click();

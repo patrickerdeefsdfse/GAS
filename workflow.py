@@ -733,15 +733,26 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         from communications import contact_fields, save_contact_preferences
         supplier = owned(string(d,"supplier"),user)
         name, email, phone = contact_fields(d)
-        values = (supplier,name,string(d,"job"),email,phone)
-        changed=True
-        if d.get("id"):
-            contact_id=int(d["id"])
-            prev=one(db,"select name,job,email,phone from contact where id=? and supplier=?",int(d["id"]),supplier)
+        job=d.get("job")
+        require(isinstance(job,str) and 0<len(job.strip())<=120 and job.strip().isprintable(),"请填写有效的职务")
+        values = (supplier,name,job.strip(),email,phone)
+        contact_id=None
+        if d.get("id") is not None:
+            raw_id=str(d["id"])
+            require(raw_id.isascii() and raw_id.isdecimal() and len(raw_id)<=19 and 0<int(raw_id)<2**63,
+                    "联系人不存在，请刷新")
+            contact_id=int(raw_id)
+            prev=one(db,"select name,job,email,phone from contact where id=? and supplier=?",contact_id,supplier)
             require(prev,"联系人不存在")
+        # The same supplier can have several people sharing a team mailbox.
+        require(not one(db,"""select 1 from contact where supplier=? and lower(trim(email))=lower(?)
+                         and trim(name)=? and trim(phone)=? and id<>?""",supplier,email,name,phone,contact_id or 0),
+                "已有姓名、电话和邮箱完全相同的其他联系人，请直接修改已有记录。")
+        changed=True
+        if contact_id is not None:
             changed=tuple(prev[k] for k in ("name","job","email","phone"))!=values[1:]
             require(db.execute("update contact set supplier=?,name=?,job=?,email=?,phone=? where id=? and supplier=?",
-                               (*values,int(d["id"]),supplier)).rowcount,"联系人不存在")
+                               (*values,contact_id,supplier)).rowcount,"联系人不存在")
         else:
             contact_id=db.execute("insert into contact(supplier,name,job,email,phone) values(?,?,?,?,?)",values).lastrowid
         save_contact_preferences(db,d,contact_id=contact_id)
@@ -1144,5 +1155,8 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         # When the same request is retried, retain the original source revision.
         audit_fields["revision"] = result["diff"][0]["before"]
         audit_fields["event_id"]="material-revision:"+js([result["material"],result["revision"]-1])
-    audit(db,actor,action,audit_fields)
+    if action=="relation" and user.get("mes_vendor_sync") and user.get("mes_change"):
+        audit(db,actor,"MES分销关系同步",{**user["mes_change"],**audit_fields})
+    else:
+        audit(db,actor,action,audit_fields)
     return result

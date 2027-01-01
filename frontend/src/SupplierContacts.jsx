@@ -23,6 +23,11 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
   const ordered=supplierContactRoles.flatMap(role=>roleRecords.filter(r=>r.role===role));
   const rows=[...ordered,...contacts].map((r,i)=>({...r,seq:i+1,job:r.role?t(roleTitle(r.role)):r.job,
     responsible:r.role?'是':'否',push:(r.mail_enabled??mailDefault(r.role))?'已开启':'已关闭'}));
+  const sameMailbox=rows.filter(r=>draft?.email?.trim()&&
+    (r.email||'').trim().toLowerCase()===draft.email.trim().toLowerCase()&&
+    (r.role?r.role!==draft.type:r.id!==dialog?.row?.id));
+  const duplicate=draft?.type===other&&sameMailbox.find(r=>!r.role&&draft.name.trim()&&draft.phone.trim()&&
+    (r.name||'').trim()===draft.name.trim()&&(r.phone||'').trim()===draft.phone.trim());
   const missing=confirmation.missing_roles||(onboarding?supplierContactRoles:[]);
   const readyToConfirm=Array.isArray(confirmation.missing_roles)&&missing.length===0;
   const guide=useRef(null),confirmButton=useRef(null),focusConfirm=useRef(false);
@@ -43,7 +48,7 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
   }
   function show(mode,row){setDialog({mode,row});setError('');setNotice('');}
   function close(){if(!busy){setDialog(null);setError('');}}
-  function change(key,value){setDraft(prev=>({...prev,[key]:value}));}
+  function change(key,value){setError('');setDraft(prev=>({...prev,[key]:value}));}
   async function update(path,payload,message){
     if(busy)return;
     setBusy(true);setError('');setNotice('');
@@ -62,6 +67,7 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
   }
   function save(event){
     event.preventDefault();
+    if(duplicate)return;
     if(phoneIssue||emailIssue){
       check({phone:true,email:true});
       event.currentTarget.querySelector(phoneIssue?'input[type=tel]':'input[type=email]')?.focus();
@@ -150,8 +156,13 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
         {draft.type===other&&<Field label="职务" required maxLength={120} value={draft.job} onChange={v=>change('job',v)}/>}
         <Field label="性别" value={draft.gender} options={[[ '', '未填写'],'男','女']} onChange={v=>change('gender',v)}/>
         <label className="wide">{t('备注')}<textarea rows={2} maxLength={500} value={draft.remark} onChange={e=>change('remark',e.target.value)}/></label>
-        <label className="contact-mail-check"><input type="checkbox" checked={draft.mail_enabled} onChange={e=>change('mail_enabled',e.target.checked)}/>{t('邮件推送')}</label>
-      </div><ErrorText error={error}/><div className="actions"><button disabled={busy}>{t(busy?'保存中…':'保存')}</button>
+        <label className="wide contact-mail-check"><input type="checkbox" checked={draft.mail_enabled} onChange={e=>change('mail_enabled',e.target.checked)}/>{t('邮件推送')}</label>
+      </div>
+      {duplicate?<div role="alert" className="error-msg">
+        {t('已有姓名、电话和邮箱完全相同的其他联系人，请直接修改已有记录。')}{' '}
+        <Btn link type="button" onClick={()=>edit(duplicate)}>{t('修改已有联系人')}</Btn>
+      </div>:sameMailbox.length>0&&<p role="status" className="muted">{t('多人可共用邮箱。只要有一人开启邮件推送，同一任务的同一次通知就会向此邮箱发送一份。')}</p>}
+      <ErrorText error={error}/><div className="actions"><button disabled={busy||!!duplicate}>{t(busy?'保存中…':'保存')}</button>
         <Btn quiet disabled={busy} onClick={close}>取消</Btn></div></fieldset></form>}
       {dialog.mode==='view'&&<dl className="contact-details">{detailFields.map(k=><div key={k}><dt>{t(headings[k])}</dt>
         <dd>{isBlankValue(dialog.row[k])?EMPTY_DISPLAY:['gender','push','responsible'].includes(k)?t(dialog.row[k]):dialog.row[k]}</dd></div>)}</dl>}

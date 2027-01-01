@@ -243,16 +243,17 @@ def material_flow_context(db, materials, supplier=None):
                 entry.update(current_reviewer=stage["reviewer"],reviewer_name=stage["display_name"])
     if supplier is None:
         flow_review.fill_reviewers(db,waiting.values())
-    key = _audit_field(db,"material")
-    revision = _audit_field(db, "revision")
-    for row in rows(db,f"""select m.id,a.created from audit a join (
+    if waiting:
+        key = _audit_field(db,"material")
+        revision = _audit_field(db, "revision")
+        for row in rows(db,f"""select m.id,a.created from audit a join (
                       select m.id,max(a.id) as audit_id from audit a join material m on {key}=m.id
                       where a.action in ('submit','approve','reject','revise') and m.state='REVIEW'
                       and (a.action<>'submit' or {revision} is null or cast({revision} as text)=cast(m.revision as text))"""
                     + (" and m.supplier=?" if supplier is not None else "")
                     + " group by m.id) m on m.audit_id=a.id where a.action='submit'", *args):
-        if row["id"] in by_id and (stamp := audit_timestamp(row["created"])):
-            by_id[row["id"]]["submitted_at"] = stamp.isoformat()
+            if row["id"] in by_id and (stamp := audit_timestamp(row["created"])):
+                by_id[row["id"]]["submitted_at"] = stamp.isoformat()
     policy = one(db,"select enabled,lead_days from reminder_policy where kind='report'")
     if policy and policy["enabled"]:
         today = date.today()
@@ -582,7 +583,6 @@ def save_material_decision(db,task,customer,user,data):
 def task_detail(db, task, user):
     from supplier_learning import first_order_training_required
     task["submitted_at_local"]=local_minute(task.get("submitted_at"))
-    record_activity(db, task, "查看需求", user)
     info = one(db, "select description from item where code=?", task["item"])
     evidence = task_evidence_context(db,task)
     editable_links = can_unlink(db,task,user)

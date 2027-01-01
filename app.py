@@ -150,7 +150,7 @@ def app_for(path, ticket=None):
     register_communications(app, lambda: role_admin())
     from supplier_access import protect, register_supplier_access, record_device, verification_mail_configured
     from supplier_learning import register_learning
-    register_supplier_access(app,password_hash,lambda:role_admin())
+    register_supplier_access(app,password_hash,lambda:role_admin(),lambda:authorize_account())
     register_learning(app,lambda: employee())
     register_mcp(app,path)
     from help_center import guide_role, register_help
@@ -220,8 +220,7 @@ def app_for(path, ticket=None):
         g.db=connect(path)
         writable = (request.method=="POST" and request.endpoint not in ("download_supplier_directory", "deliver", "delivery_advice", "report_review", "report_review_ai", "engineer_report_advice", "certification_ai_brief", "correction_advice", "msds_review", "preview_supplier_report", "preview_customer_headers", "report_identity", "report_comparison", "automatic_issuer_check", "import_components", "stage_material_pdf", "rd_import",
             "upload_weighing_photo", "report_job", "renew_employee_download", "merge_supplier_page",
-            "mineral_product_start", "bulk_preview")
-                    or request.method in ("GET","HEAD") and request.endpoint in ("view_task","download_task"))
+            "mineral_product_start", "bulk_preview"))
         if request.endpoint=="certification_batch" and request.view_args.get("mode")=="preview":
             writable=False
         if request.endpoint=="leave_suggestion" and multipart_report:
@@ -469,6 +468,15 @@ def app_for(path, ticket=None):
                 service_entry=row["role"] in ("reader","integration") and d.get("entry")!="supplier"
                 if name.startswith("iam:") or not (supplier_entry or service_entry):
                     return jsonify(error=failure_tip),401
+            # As for login itself, do the expensive rotation hash outside the
+            # writer lock. Both account version and expiry are rechecked below.
+            rotation=None
+            if row["role"]=="supplier" and name!="QA-GPCM-SUPPLIER" and d.get("new_password"):
+                policy=one(g.db,"select changed_at from supplier_password_policy where name=?",name)
+                g.db.rollback()
+                if policy and policy["changed_at"]+90*86400<=now:
+                    require(d["new_password"]!=password,"新密码须与当前密码不同")
+                    rotation=password_hash(d["new_password"])
             g.db.execute("begin immediate")
             current=one(g.db,"select credential_version from account where name=? and enabled=1",name)
             if not current or current["credential_version"]!=row["credential_version"]:
@@ -484,11 +492,10 @@ def app_for(path, ticket=None):
                     # The current password was verified above. Clear this successful attempt even when prompting for rotation.
                     g.db.execute("delete from login_attempt where token=?",(attempt,))
                     g.db.execute("delete from supplier_password_attempt where owner=?",(protect("account:"+name),))
-                    if not d.get("new_password"):
+                    if rotation is None:
                         g.db.commit()
                         return jsonify(error="密码已满 90 天，请设置新密码后继续。"),428
-                    require(d["new_password"]!=password,"新密码须与当前密码不同")
-                    salt,digest=password_hash(d["new_password"])
+                    salt,digest=rotation
                     g.db.execute("update account set salt=?,digest=?,credential_version=credential_version+1 where name=?",(salt,digest,name))
                     updated_supplier_password(g.db,name)
                     g.db.execute("delete from auth_session where name=?",(name,))
@@ -676,6 +683,11 @@ def app_for(path, ticket=None):
                 notices=[] if slim or not role_admin() else delivery_notices(db),
                 audits=rows(db,"select id,created,actor,action from audit order by id desc limit 80"),
                 assessments=rows(db,"select id,item,customer,created,verdict from assessment order by id desc limit 200"))
+        if scoped or slim:
+            # Keep the complete overview while avoiding repeated key sorting
+            # and six-byte ASCII escapes for each Chinese character in large lists.
+            body=app.json.dumps(out,ensure_ascii=False,sort_keys=False,separators=(",",":"))
+            return app.response_class(body+"\n",mimetype=app.json.mimetype)
         return jsonify(out)
 
     def report_sample_proof(source_sha, sample):
@@ -954,13 +966,38 @@ def app_for(path, ticket=None):
         from certification_review import review_data
         return jsonify(review_data(g.db,task)[2])
 
-    @app.get("/api/tasks/<int:task_id>")
-    def view_task(task_id):
+    def task_for_activity(task_id, action):
+        # Employee views and previously recorded supplier visits are read-only.
+        # A first visit must recheck account and task ownership after upgrading.
         if g.user["role"]!="supplier" and not employee():
-            return jsonify(error="仅公司员工和任务所属供应商可查看需求"),403
+            return None,(jsonify(error="仅公司员工和任务所属供应商可"+action),403)
+        if not 0 < task_id < 2**63:
+            return None,(jsonify(error="任务不存在"),404)
+        first = g.user["role"]=="supplier" and one(g.db, """select 1 as present from task t
+                 where t.id=? and t.supplier=? and t.account_hold=0 and not exists
+                 (select 1 from task_activity a where a.task_id=t.id and a.action=?)""",
+                 task_id,g.user["supplier"],action)
+        if first:
+            supplier = g.user["supplier"]
+            g.db.rollback()
+            g.db.execute("begin immediate")
+            refusal = authorize_account()
+            if refusal is not None:
+                return None,refusal
+            if g.user["role"]!="supplier" or g.user["supplier"]!=supplier:
+                return None,(jsonify(error="账号权限已变化，请重新登录"),403)
         task=portal.task_for(g.db,task_id,g.user)
         if not task:
-            return jsonify(error="任务不存在"),404
+            return None,(jsonify(error="任务不存在"),404)
+        if first:
+            portal.record_activity(g.db,task,action,g.user)
+        return task,None
+
+    @app.get("/api/tasks/<int:task_id>")
+    def view_task(task_id):
+        task,refusal=task_for_activity(task_id,"查看需求")
+        if refusal is not None:
+            return refusal
         return jsonify(portal.task_detail(g.db,task,g.user))
 
     @app.route("/api/tasks/<int:task_id>/material-checks",methods=["GET","POST"])
@@ -1025,13 +1062,10 @@ def app_for(path, ticket=None):
 
     @app.get("/api/tasks/<int:task_id>/download")
     def download_task(task_id):
-        if g.user["role"]!="supplier" and not employee():
-            return jsonify(error="仅公司员工和任务所属供应商可下载需求"),403
-        task=portal.task_for(g.db,task_id,g.user)
-        if not task:
-            return jsonify(error="任务不存在"),404
+        task,refusal=task_for_activity(task_id,"下载需求")
+        if refusal is not None:
+            return refusal
         description=one(g.db,"select description from item where code=?",task["item"])
-        portal.record_activity(g.db,task,"下载需求",g.user)
         fields=[("任务编号",task_id),("流程类型",task["kind"]),("厂商代码",task["supplier"]),("截止日期",task["due"])]
         if task["kind"]=="环保调查":
             fields.extend([("环保调查主题",task["survey_title"]),("调查要求",task["survey_prompt"])])
@@ -1071,7 +1105,7 @@ def app_for(path, ticket=None):
 
     @app.get("/api/chemicals")
     def chemical_lookup():
-        from substances import browse_chemicals, list_chemicals
+        from substances import browse_chemicals, list_chemicals, resolve_chemical
         if request.args.get("browse")=="1":
             if not employee():
                 return jsonify(error="仅公司员工可分页查看 CAS 字典"),403
@@ -1080,14 +1114,7 @@ def app_for(path, ticket=None):
             return jsonify(browse_chemicals(g.db,request.args.get("after",""),int(limit),request.args.get("page")))
         query=request.args.get("q","")
         if request.args.get("resolve")=="1":
-            import unicodedata
-            from workflow import cas_ok
-            exact=list_chemicals(g.db,query,exact_only=True)
-            if not exact and cas_ok(unicodedata.normalize("NFKC",query).strip()):
-                # Do not offer a similarly numbered substance as a replacement.
-                return jsonify(exact_cas=[],chemicals=[],missing_cas=True)
-            return jsonify(exact_cas=[r["cas"] for r in exact],
-                           chemicals=exact or (list_chemicals(g.db,query) if query.strip() else []))
+            return jsonify(resolve_chemical(g.db, query))
         return jsonify(chemicals=list_chemicals(g.db,query))
 
     @app.get("/api/standard-reference/a17")

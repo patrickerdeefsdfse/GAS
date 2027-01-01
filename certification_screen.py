@@ -7,9 +7,36 @@ from a18_policy import SHA256
 from core import COMPANY, one, rows
 from engineer_report import TITLES, _saved_reading, _unit
 from reports import ROHS_KEYS, rohs_not_detected, test_key
-from rohs_qualifiers import effective_rows, metal_area_negative, metal_mass_screen, paired_dash
+from rohs_qualifiers import effective_rows, metal_area_negative, metal_mass_screen, organic_gap, paired_dash
 from supplemental_results import CATALOG
 from supplier_interpretation import _spec, detection_issues, report_conclusion_status
+
+
+# Match core.latest's report per kind and the latest definitive finding on that exact file.
+# Neither a subsequent UNCONFIRMED nor an old record for replaced bytes changes the result.
+CURRENT_MISMATCH = """
+    (select v.status from evidence_verification v where v.evidence_id=e.id and v.sha=e.sha
+       and v.status in ('MATCH','MISMATCH') order by v.version desc limit 1)='MISMATCH'
+    and e.id=(select f.id from evidence f where f.material=e.material and f.revision=e.revision
+       and f.kind=e.kind order by f.issued desc nulls last,f.id desc limit 1)"""
+
+
+def conflict_reason(mid,kind):
+    title=TITLES.get(kind,"MSDS" if kind=="MSDS" else "检测")
+    return f"{mid} 的 {title} 报告已由人工标记为不一致，请人工复核"
+
+
+def manual_conflicts(db, revisions):
+    """Honor definitive staff findings on selected originals only. No issuer requests."""
+    ids=list(revisions)
+    for start in range(0,len(ids),400):
+        batch=ids[start:start+400]
+        marks=",".join("?" for _ in batch)
+        for row in rows(db,f"""select e.material,e.revision,e.kind from evidence e
+            where e.material in ({marks}) and {CURRENT_MISMATCH}""",*batch):
+            mid,rev,kind=row["material"],row["revision"],row["kind"]
+            if rev==revisions[mid]:
+                yield conflict_reason(mid,kind)
 
 
 def _sources(db, ids):
@@ -79,6 +106,9 @@ def _reading_issue(source, report):
     declared = json.loads(source.get("values_json") or "{}")
     readings=summary.get("readings") or []
     if kind=="TEST":
+        gap=organic_gap(declared,source.get("category"))
+        if gap:
+            return gap
         readings=effective_rows(readings)
         spec=metal_mass_screen(spec,readings,source.get("category"),declared)
     if (spec.get("standard") != "A18" or spec.get("source_sha") != SHA256
@@ -94,7 +124,7 @@ def _reading_issue(source, report):
                 or (row.get("sample") or "") != sample or key in observed):
             return "原件读数、页码或样品待确认"
         observed.add(key)
-        if kind=="TEST" and paired_dash(row,declared.get(key)):
+        if kind=="TEST" and paired_dash(row,declared.get(key),source.get("category")):
             na.add(key)
             validated.append({**row,"key":key,"cas":""})
             continue
@@ -169,6 +199,7 @@ def screen(db, task, assessment, checks, review):
     if one(db, "select 1 as claimed from flow_review_stage where subject='task' and ref=? and started_at is not null",str(task["id"])):
         reasons.append("员工已开始办理，保留人工审核")
     cards = review.get("materials") or []
+    reasons.extend(manual_conflicts(db,{m["material"]:m["revision"] for m in cards}))
     if review.get("material_blockers") or checks.get("material_blockers"):
         reasons.append("本轮均质材料尚未全部审核通过或关联版本已变化")
     if (task.get("state") != "REVIEW" or task.get("kind") == "环保调查"

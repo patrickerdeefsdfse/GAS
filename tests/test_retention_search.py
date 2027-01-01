@@ -190,6 +190,33 @@ class ChemicalContentSearchTest(WorkbenchCase):
             self.assertEqual(list_chemicals(db, "%_nonexistent"), [])
             self.assertEqual(list_chemicals(db, "lead\x00salt"), [])
 
+    def test_numeric_fragment_suggests_only_matching_cas_and_prioritizes_prefix(self):
+        import substances
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into chemical(cas,name) values(?,?)", [
+                ("7440-50-8", "Copper"), ("17440-51-8", "Synthetic"),
+                ("1317-38-0", "Ref 7440-5")])
+            db.execute("insert into alias(term,cas) values(?,?)", ("7440-5", "1317-38-0"))
+            with patch.object(substances, "exact_chemical_names", side_effect=AssertionError):
+                partial = substances.resolve_chemical(db, "７４４０－５")
+                self.assertEqual(partial["exact_cas"], [])
+                self.assertEqual([r["cas"] for r in partial["chemicals"]], ["7440-50-8", "17440-51-8"])
+                self.assertEqual([r["cas"] for r in list_chemicals(db,"7440-5",1)], ["7440-50-8"])
+                self.assertEqual(list_chemicals(db, "4444444-1"), [])
+                self.assertEqual(substances.resolve_chemical(db, "7440-50-8")["exact_cas"], ["7440-50-8"])
+
+    def test_partial_name_search_checks_exact_names_only_once(self):
+        import substances
+        with patch.object(substances, "exact_chemical_names", wraps=substances.exact_chemical_names) as exact:
+            found=self.get("/api/chemicals",{"q":"ＥＡＤ","resolve":"1"},"vendor").json
+            self.assertEqual(found["exact_cas"], [])
+            self.assertEqual([c["cas"] for c in found["chemicals"]],[CAS])
+            self.assertEqual(exact.call_count, 1)
+            exact.reset_mock()
+            missing=self.get("/api/chemicals",{"q":"３０２３１－４９－３","resolve":"1"},"vendor").json
+            self.assertTrue(missing["missing_cas"])
+            exact.assert_not_called()
+
     def test_missing_cas_resolves_after_review_and_preserves_same_name_choices(self):
         def lookup(query):
             return self.get("/api/chemicals",{"q":query,"resolve":"1"},"vendor").json

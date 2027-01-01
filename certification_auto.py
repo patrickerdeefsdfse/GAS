@@ -14,6 +14,12 @@ from database import connect, postgres
 
 ACTOR = "GPM自动审核"
 BATCH = 25
+PAUSE_MARKER = Path("/etc/env-workbench-approval.paused")
+
+
+def approval_paused():
+    """The operator's pause file is shared by the scheduler, CLI and staff dashboard."""
+    return PAUSE_MARKER.is_file()
 
 
 def _lock_timeout(error):
@@ -44,6 +50,8 @@ def review_one(db, task_id, *, apply=False):
 
 def run_materials(path, *, apply=False, cursor=None):
     """Check homogeneous materials before selecting certification tasks."""
+    if apply and approval_paused():
+        return {"PAUSED": 1}
     from material_auto import review_material
     after = cursor.read_text("utf8") if cursor and cursor.is_file() else ""
     counts = Counter()
@@ -78,6 +86,8 @@ def run_materials(path, *, apply=False, cursor=None):
 
 def run(path, *, apply=False, cursor=None):
     """Rotate pending rounds so a long-running manual case cannot starve the queue."""
+    if apply and approval_paused():
+        return {"PAUSED": 1}
     last = int(cursor.read_text("ascii")) if cursor and cursor.is_file() else 0
     counts = Counter()
     with closing(connect(path)) as db:

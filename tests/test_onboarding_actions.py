@@ -138,6 +138,31 @@ class OnboardingActionsTest(DatabaseCase):
         with self.db as db:
             return finish(db, delivery, outcome, self.actor)
 
+    def test_explicit_renewal_keeps_existing_account_and_checks_live_requests(self):
+        from supplier_access import manage_recovery_mailbox, reserve_challenge, protect
+        def renewal():
+            return plan(self.db, ["530005"], renew_inactive=True)[0]
+        with self.db as db:
+            self.assertEqual(renewal()["action"], "skip")
+            manage_recovery_mailbox(db, "530005", "active@example.test")
+            original = one(db, "select * from account where name='530005'")
+            self.assertEqual(plan(db, ["530005"])[0]["action"], "skip")
+            row=renewal()
+            self.assertEqual(row["action"], "activate")
+            reserve_challenge(db,"530005","activate",True,int(time.time()),protect("account:530005"),"employee")
+            self.assertEqual(renewal()["action"], "skip")
+            self.assertEqual(prepare(db,row,self.actor)["status"], "skipped")
+            db.execute("update supplier_access_challenge set expires_at=1,created_at=0")
+            item=prepare(db,row,self.actor)
+            self.assertEqual(item["status"], "sent_pending")
+            self.assertEqual(one(db,"select * from account where name='530005'"), original)
+            self.assertEqual(renewal()["action"], "skip")
+        self.assertEqual(self.send(item)["status"], "done")
+        self.assertEqual(len(self.outbox),2)
+        self.activate()
+        self.assertEqual(len(registered(self.db,"530005")),2)
+        self.assertEqual(renewal()["action"], "skip")
+
     def test_all_addresses_even_when_old_client_requests_first_only(self):
         with self.db as db:
             item=prepare(db, plan(db, ["530001"], multiple=False)[0], self.actor)

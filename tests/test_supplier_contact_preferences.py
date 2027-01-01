@@ -20,6 +20,45 @@ class SupplierContactPreferenceTests(WorkbenchCase):
     def role(self,role,**changes):
         self.post("/api/supplier/role-contact",{"role":role,**self.person,**changes},"vendor")
 
+    def test_shared_team_mailbox_keeps_people_and_notifies_once(self):
+        from core import notify
+        first=self.ordinary(remark="保留",mail_enabled=False)
+        payload={**self.person,"supplier":SUPPLIER,"job":"环保","name":"另一联系人","mail_enabled":True}
+        self.act("contact",{**payload,"email":"another@example.test"},"vendor")
+        contacts=self.get("/api/overview",user="vendor").json["contacts"]
+        second=next(c["id"] for c in contacts if c["id"]!=first["id"])
+        self.act("contact",{**payload,"id":second},"vendor")
+        self.act("contact",{**payload,"id":second,"remark":"已核实"},"vendor")
+        duplicate=self.act("contact",{**payload,"email":" TEAM@example.test "},"vendor",400)
+        self.assertIn("完全相同",duplicate["error"])
+        self.act("contact",{**payload,"id":first["id"]},"vendor",400)
+        self.act("contact",{**payload,"id":second},"other",400)
+        self.act("contact",{**payload,"name":"第三人"},"vendor")
+        self.role("环保负责人")
+        with closing(connect(self.database)) as db,db:
+            notify(db,"任务下发","shared",SUPPLIER)
+            self.assertEqual(one(db,"select count(*) n from notice where ref='shared'")["n"],1)
+            self.assertEqual(one(db,"select count(*) n from contact where supplier=?",SUPPLIER)["n"],3)
+            self.assertEqual(one(db,"select mail_enabled,remark from contact_preference where contact_id=?",
+                                 first["id"]),dict(mail_enabled=0,remark="保留"))
+
+    def test_migration_preserves_existing_ids_and_preferences(self):
+        from database import initialize, postgres
+        first=self.ordinary(remark="保留",mail_enabled=False)
+        with closing(connect(self.database)) as db,db:
+            db.execute("delete from workbench_migration where name='contact_person_mailbox_v1'")
+            db.execute("drop index contact_person_mailbox")
+            if postgres(self.database):
+                db.execute("alter table contact add constraint contact_supplier_email_key unique(supplier,email)")
+            else:
+                db.execute("create unique index contact_supplier_email_key on contact(supplier,email)")
+        initialize(self.database)
+        initialize(self.database)
+        with closing(connect(self.database)) as db,db:
+            self.assertEqual(one(db,"select mail_enabled,remark from contact_preference where contact_id=?",
+                                 first["id"]),dict(mail_enabled=0,remark="保留"))
+        self.ordinary(name="同部门同事")
+
     def test_supplier_phone_and_mail_formats_for_both_contact_endpoints(self):
         for phone in ("138 0000 0001","0755-12345678 转 123","010-12345678-123","（021）12345678",
                       "+86 755 12345678 ext. 789","0086-13800000001","+1 (415) 555-0139","555-0139"):

@@ -30,6 +30,8 @@ const messages = {
   '服务暂时无法处理请求，请联系管理员':'The service cannot process this request right now. Contact the administrator.',
   '邮箱格式无效':'Enter a valid email address.',
   '联系人不存在':'Contact not found.',
+  '请填写有效的职务':'Enter a valid job title.',
+  '已有姓名、电话和邮箱完全相同的其他联系人，请直接修改已有记录。':'Another contact has the same name, phone number and email address. Edit the existing entry.',
   '联系人不存在，请刷新':'This contact is no longer available. Refresh the list.',
   '该邮箱已登记，请编辑已有联系人':'That email address is already registered. Edit the existing contact.',
   '请核对性别':'Check the selected gender.',

@@ -101,6 +101,7 @@ function Reviews({data:d}){
     <Metrics items={[[ '待审核',d.pending,'物料与均质材料'],['AI 自动通过',d.automatic,'通过总量 '+d.approved],
       ['AI 通过占比',d.auto_percent==null?null:d.auto_percent+'%','分母为全部通过记录'],
       ['平均通过用时',d.avg_hours==null?null:d.avg_hours+' 小时','本轮送审到通过 · '+d.timed+' 条']]} />
+    {d.approval_paused&&<p className="gap-note" role="status">AI 自动审批已暂停。请由负责人审核物料和均质材料。系统仍可识别报告并提示需要核对的内容。</p>}
     <Panel title="审核结果"><Table rows={d.approvals_by_type} cols={['label','approved','automatic','manual','rejected']} columnLabels={labels} headerFilters={false}/></Panel>
     <Panel title="AI 自动审核通过记录">
       <p className="hint">仅统计已由系统正式通过的流程。可在「流程查询」按「审核方式」筛选，或在审核记录的「办理人」查看 AI 标记。</p>
@@ -123,7 +124,7 @@ function Reviews({data:d}){
       {total>visible.length&&<p className="hint">展示前 {visible.length} 条。全部记录请到待办任务查看。</p>}
       {check&&<div role="status" className="gap-note"><strong>{check.code} · 自动审核条件</strong>
         {check.busy?' 正在核对…':check.error?<ErrorText error={check.error}/>:
-          check.status==='ELIGIBLE'?<p>当前符合自动审核条件，等待定时任务复核。检查不会签批流程。</p>:
+          check.status==='ELIGIBLE'?<p>本次检查未发现需要补充的内容，审批结果以审核记录为准。检查不会签批流程。</p>:
             <ul>{check.reasons.map((reason,i)=><li key={i}>{reason}</li>)}</ul>}</div>}
       <SearchTable key={String(gapsOnly)} rows={visible.map(display)} actions={r=>r.ref&&
         <Btn link disabled={check?.busy} onClick={()=>inspect(r)}>查看自动审核条件</Btn>}

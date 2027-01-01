@@ -59,7 +59,19 @@ def material_components(db, mid, revision=None):
     return [readable_labels(r) for r in found]
 
 
-def list_chemicals(db, query, limit=50, *, exact_only=False):
+def resolve_chemical(db, query):
+    """Return exact choices, or suggestions only when the input isn't a valid CAS."""
+    query = unicodedata.normalize("NFKC", query).strip()
+    exact = list_chemicals(db, query, exact_only=True)
+    if exact or not query:
+        return dict(exact_cas=[r["cas"] for r in exact], chemicals=exact)
+    if cas_ok(query):
+        # A complete number must not resolve to a similar substance.
+        return dict(exact_cas=[], chemicals=[], missing_cas=True)
+    return dict(exact_cas=[], chemicals=list_chemicals(db, query, _suggestions=True))
+
+
+def list_chemicals(db, query, limit=50, *, exact_only=False, _suggestions=False):
     query = unicodedata.normalize("NFKC", query.strip())[:120]
     if (not query and exact_only) or (query and not query.isprintable()):
         return []
@@ -70,18 +82,27 @@ def list_chemicals(db, query, limit=50, *, exact_only=False):
         records = rows(db, sql + " where c.cas=?", query)
         if records or exact_only:
             return with_aliases(db, records, "%" + query + "%")
+    # Numeric fragments are CAS suggestions. Never turn a number embedded in
+    # another substance's name/alias into a match for that CAS.
+    if re.fullmatch(r"[0-9]{1,7}(?:-[0-9]{0,2}(?:-[0-9]?)?)?", query):
+        if exact_only:
+            return []
+        return _cas_suggestions(db, query, limit)
     if query and not records:
         term = query.lower()
         escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         like = "%" + escaped + "%"
-        records = exact_chemical_names(db, term, escaped, limit)
+        if not _suggestions:
+            records = exact_chemical_names(db, term, escaped, limit)
         if exact_only:
             return with_aliases(db, records, like)
         if len(records) < limit:
-            labeled = rows(db, DICTIONARY_SELECT + """ where c.cas in (select cas from chemical_labels
-                 where lower(name_zh) like ? escape '!' or lower(name_en) like ? escape '!')
-                 order by case when lower(l.name_zh)=? or lower(l.name_en)=? then 0 else 1 end,c.cas limit ?""",
-                 like, like, term, term, limit)
+            # Exact matches already lead the list. Limit the label search before
+            # joining sources and names, even for very common substrings.
+            labeled = rows(db, """with selected as (select cas from chemical_labels
+                 where lower(name_zh) like ? escape '!' or lower(name_en) like ? escape '!'
+                 order by cas limit ?) """ + sql + """ join selected x on x.cas=c.cas order by c.cas""",
+                 like, like, limit)
             known = {r["cas"] for r in records}
             records = (records + [r for r in labeled if r["cas"] not in known])[:limit]
         if len(records) == limit:
@@ -136,17 +157,53 @@ def list_chemicals(db, query, limit=50, *, exact_only=False):
     return with_aliases(db,records,like)
 
 
+def _cas_suggestions(db, term, limit):
+    # Try indexed prefixes before an infix lookup. Limit identifiers before
+    # joining display data; ordering millions of rows by name is unnecessary.
+    if _byte_order(db):
+        # ':' immediately follows digits in ASCII; CAS only contains digits
+        # and dashes. An explicit range also works with prepared query plans.
+        selected = rows(db, """select cas from chemical where cas>=? and cas<?
+                            order by cas limit ?""", term, term+":", limit)
+    else:
+        selected = rows(db, "select cas from chemical where cas like ? order by cas limit ?",
+                        term + "%", limit)
+    first = term.split("-", 1)[0]
+    if len(selected) < limit and len(first) < 7:
+        # With only one or two digits before a dash, the trigram index can
+        # expand very large posting lists. Walk the ordered CAS index instead.
+        if isinstance(db, Postgres) and len(first) < 3:
+            predicate, value = "strpos(cas,?)>1", term
+        else:
+            predicate, value = "cas like ?", "%" + term + "%"
+        selected += rows(db, f"""select cas from chemical where {predicate}
+                            and cas not like ? order by cas limit ?""",
+                         value, term+"%", limit-len(selected))
+    if not selected:
+        return []
+    ids = [r["cas"] for r in selected]
+    marks = ",".join("?" for _ in ids)
+    found = rows(db, DICTIONARY_SELECT + f" where c.cas in ({marks})", *ids)
+    found.sort(key=lambda r: (not r["cas"].startswith(term), r["cas"]))
+    return with_aliases(db, found)
+
+
+def _byte_order(db):
+    if not isinstance(db, Postgres):
+        return True
+    locale=one(db,"select datcollate from pg_database where datname=current_database()")
+    return locale and locale["datcollate"] in ("C","C.UTF-8","C.utf8","POSIX")
+
+
 def exact_chemical_names(db, term, escaped, limit):
     # The long, common words in a polymer name can make the trigram LIKE
     # branch more expensive than a scan. With byte ordering the existing
     # lower(name) B-tree can select precisely the range of "name [cas ...]".
     prefix = "lower(name) like ? escape '!'"
     params = [escaped + " [cas %]"]
-    if isinstance(db, Postgres):
-        locale=one(db,"select datcollate from pg_database where datname=current_database()")
-        if locale and locale["datcollate"] in ("C","C.UTF-8","C.utf8","POSIX"):
-            prefix = "lower(name)>=? and lower(name)<?"
-            params = [term+" [cas ",term+" [cas!"]
+    if isinstance(db, Postgres) and _byte_order(db):
+        prefix = "lower(name)>=? and lower(name)<?"
+        params = [term+" [cas ",term+" [cas!"]
     return rows(db, f"""with exact as (
             select cas,0 as priority from chemical where lower(name)=?
             union all

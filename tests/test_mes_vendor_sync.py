@@ -114,6 +114,13 @@ class MesVendorSyncTests(DatabaseCase):
                              ("success", 0, 0, 1))
             self.assertTrue(state["success_at"])
             self.assertEqual(one(self.db, "select count(*) n from audit where action='MES分销关系同步'")["n"], 1)
+            log=rows(self.db,"select action,detail from audit where actor='mes-vendor-sync'")
+            self.assertEqual(len(log),1)
+            detail=json.loads(log[0]["detail"])
+            self.assertEqual(detail["snapshot"],mixed.digest)
+            self.assertEqual(detail["action"],"added")
+            for field in ("item","supplier","mpn","brand","active","exempt"):
+                self.assertEqual(detail[field],original[field])
 
     def test_only_explicit_disabled_evidence_can_stop_and_active_can_resume(self):
         self.assertEqual(self.sync(snapshot(OFF)), {"rows": 1})

@@ -80,7 +80,7 @@ import a17_policy
 import a18_policy
 import flow_review
 import flow_review_archive
-from certification_screen import _reading_issue, _sources, exact_ppm
+from certification_screen import _reading_issue, _sources, exact_ppm, manual_conflicts
 from core import COMPANY, Problem, checked_reports, material_rules, one, require, rows, rule_detail, standards_for
 from engineer_report import _unit, review_report
 from files import evidence_bytes
@@ -308,7 +308,7 @@ def _test(db,m,report,result,*,cache_only,release_preview=False):
     require(set(values)==set(ROHS_KEYS) and len(readings)==len(ROHS_KEYS),"RoHS 十项未完整对应")
     for reading in readings:
         key = test_key(reading["key"])
-        if paired_dash(reading,values[key]) or metal_area_negative(reading,m["class"],values[key]):
+        if paired_dash(reading,values[key],m["class"]) or metal_area_negative(reading,m["class"],values[key]):
             continue
         require(reading["page"]<=document["pages"] and _unit(reading.get("unit"))=="ppm"
                 and _unit(reading.get("source_unit") or reading["unit"])=="ppm","RoHS 结果页码或单位不明确")
@@ -337,7 +337,9 @@ def category_reason(category):
 
 
 def _screen(db,m,holds,*,cache_only,release_preview=False):
+    from rohs_qualifiers import organic_gap
     mid,rev = m["id"],m["revision"]
+    holds.extend(manual_conflicts(db,{mid:rev}))
     workflow.material_basics(m)
     require(not one(db,"select 1 from gate where supplier=? and frozen=1",m["supplier"])
             and not one(db,"select 1 from supplier_master where code=? and active=0",m["supplier"]),
@@ -369,6 +371,9 @@ def _screen(db,m,holds,*,cache_only,release_preview=False):
                 "本轮报告或申报内容已变更")
     reports,issues = checked_reports(db,mid,rev,{})
     require(not issues,"；".join(issues))
+    gap=organic_gap(json.loads(reports["TEST"]["values_json"]),m["class"])
+    if gap:
+        holds.append(gap)
     result = review_report(db,reports["TEST"],date.today().isoformat())
     workflow.check_optional_reports(db,mid,rev)
     composition = {row["cas"]:row for row in rows(db,"""select c.cas,c.ppm,k.name,l.name_zh,l.name_en

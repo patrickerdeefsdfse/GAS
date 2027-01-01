@@ -78,7 +78,7 @@ class QualifierTests(unittest.TestCase):
         self.assertIsNone(self.issue())
         self.assertEqual(self.confirmed(),{"Pb"})
         for k in ROHS_KEYS:
-            self.assertEqual(paired_dash({**self.pb,"key":k},"NA"),k!="Cr6+")
+            self.assertEqual(paired_dash({**self.pb,"key":k},"NA","金属"),k!="Cr6+")
         for raw in ("NA","N/A","-","—","",None,"ND","1000"):
             with self.subTest(raw=raw):
                 self.pb.update(raw=raw)
@@ -96,6 +96,24 @@ class QualifierTests(unittest.TestCase):
         self.summary["readings"].append({**self.pb,"raw":"112","value":112,"unit":"ppm"})
         self.assertFalse(self.confirmed())
         self.assertEqual([r["value"] for r in effective_rows(self.summary["readings"]) if r["key"]=="Pb"],[112])
+
+    def test_organic_dashes_need_a_confirmed_four_metal_class(self):
+        for key in ("PBB","PBDE","DEHP","DBP","BBP","DIBP"):
+            row=next(r for r in self.summary["readings"] if r["key"]==key)
+            original=dict(row)
+            row.update(raw="--",value="NA",unit="")
+            self.values[key]="NA"
+            for category in ("金属","metal","不锈钢","金属镀层"):
+                with self.subTest(key=key,category=category):
+                    self.assertIsNone(self.issue(category))
+                    self.assertEqual(self.confirmed(category),{key})
+            for category in ("塑胶","plastic","橡胶","玻璃","陶瓷","焊料","无铅焊料","PCB","未知",None):
+                with self.subTest(key=key,category=category):
+                    self.assertIn(key,self.issue(category))
+                    self.assertIn("人工复核",self.issue(category))
+                    self.assertFalse(self.confirmed(category))
+            row.update(original)
+            self.values[key]="ND"
 
     def test_chromium_needs_a_real_method_and_numeric_mass_keeps_actual_limit(self):
         self.cr.update(raw="--",value="NA")
@@ -166,7 +184,7 @@ class QualifierScreenTests(WorkbenchCase):
             self.assertEqual(detail["reported_readings"],{"Cr6+":"ND µg/cm²"})
             self.assertEqual(review["screen"]["status"],"ELIGIBLE",review["screen"])
 
-    def test_verified_dash_passes_a_single_rule_and_never_a_sum(self):
+    def test_verified_dash_cannot_clear_required_glass_result_or_sum(self):
         values={**dict.fromkeys(ROHS_KEYS,"ND"),"DBP":"NA","DIBP":0}
         decisions.CertificationDecisionTests.submit(self,values=values,usage_path=[dict(name="普通",qty=1)])
         with closing(connect(self.database)) as db, db:
@@ -179,9 +197,14 @@ class QualifierScreenTests(WorkbenchCase):
             db.execute("update supplier_report_reading set summary_json=? where evidence_id=?",(json.dumps(summary),self.report))
             assessment,_,review=review_data(db,task)
             detail=next(r for r in assessment["details"] if r["substances"]==["DBP"])
-            self.assertEqual(detail["verdict"],"PASS")
+            self.assertEqual(detail["verdict"],"PENDING")
             self.assertIsNone(detail["measured"])
             self.assertEqual(detail["qualifiers"],{"DBP":"NA"})
-            self.assertEqual(review["screen"]["status"],"ELIGIBLE",review["screen"])
+            self.assertEqual(review["screen"]["status"],"MANUAL",review["screen"])
+            self.assertIn("DBP",str(review["screen"]["reasons"]))
+            self.assertTrue(review["can_approve"])
+            from certification_auto import review_one
+            self.assertEqual(review_one(db,self.task,apply=True)["status"],"MANUAL")
+            self.assertEqual(one(db,"select state from task where id=?",self.task)["state"],"REVIEW")
             total=dict(path="test",op="<=",ppm=50,substances=["Pb","Cr6+","Cd","Hg"])
             self.assertEqual(rule_detail(total,{**values,"Pb":"NA"},{},accept_rohs_nd=True,confirmed={"Pb"})["verdict"],"PENDING")

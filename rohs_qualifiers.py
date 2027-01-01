@@ -57,9 +57,19 @@ def effective_rows(records):
     return result
 
 
-def paired_dash(row, entered):
+def organic_gap(values, category):
+    from a18_policy import ORGANIC_TESTS, allows_four_metal_panel
+    missing=[key for key in ORGANIC_TESTS if values.get(key)=="NA"]
+    if missing and not allows_four_metal_panel(category):
+        return "A18 要求核实 "+"、".join(missing)+" 的检测结果，填报 NA 不能代替实测结果，请人工复核"
+    return None
+
+
+def paired_dash(row, entered, category):
+    from a18_policy import ORGANIC_TESTS, allows_four_metal_panel
     key=test_key(row.get("key") or "")
     return (key in ROHS_KEYS and key!="Cr6+"
+            and (key not in ORGANIC_TESTS or allows_four_metal_panel(category))
             and not row.get("issue") and row.get("raw")=="--" and row.get("value")=="NA" and entered=="NA")
 
 
@@ -136,4 +146,4 @@ def verified_qualifiers(db, report, values, category):
     counts=Counter(keys)
     return {k for k,r in zip(keys,rows) if counts[k]==1 and (r.get("sample") or "")==sample
             and type(r.get("page")) is int and 1<=r["page"]<=n
-            and (paired_dash(r,values.get(k)) or metal_area_negative(r,category,values.get(k)))}
+            and (paired_dash(r,values.get(k),category) or metal_area_negative(r,category,values.get(k)))}

@@ -141,6 +141,41 @@ class SupplierAccessLearningTest(DatabaseCase):
         self.post("/api/supplier/change-password",{"current":new,"password":self.secret})
         self.assertEqual(self.client.get("/api/overview").status_code,401)
 
+    def test_verify_rechecks_proof_after_hash_without_blocking_writers(self):
+        import hashlib
+        real_hash=hashlib.pbkdf2_hmac
+        account_sql="select salt,digest,credential_version from account where name='QA-MAIL'"
+        with closing(connect(self.database)) as db:
+            original=one(db,account_sql)
+        for purpose in ("activate","recover"):
+            mail=[]
+            with patch.dict(os.environ,{"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}),patch(
+                    "supplier_access.SmtpSender",return_value=mail.append):
+                key=self.post("/api/supplier-access/request-code",{"name":"QA-MAIL","purpose":purpose})["challenge"]
+            fields={"name":"QA-MAIL","password":secrets.token_urlsafe(20),"challenge":key,
+                    "code":re.search(r"验证码为 ([0-9]{6})",mail[0]["body"])[1]}
+            def concurrent_update(*args):
+                with closing(connect(self.database)) as other,other:
+                    if hasattr(other,"set_trace_callback"):
+                        other.execute("PRAGMA busy_timeout=500")
+                    else:
+                        other.execute("set local lock_timeout='500ms'")
+                    other.execute("begin immediate")
+                    if purpose=="activate":
+                        other.execute("update supplier_recovery_mailbox set email='new@example.invalid' where supplier='QA-MAIL'")
+                    else:
+                        other.execute("update supplier_access_challenge set delivered=0 where id=?",(key,))
+                return real_hash(*args)
+            with patch("hashlib.pbkdf2_hmac",side_effect=concurrent_update) as hashing,patch(
+                    "onboarding_actions.apply_pending") as apply_pending:
+                self.post("/api/supplier-access/verify",fields,400)
+                hashing.assert_called_once()
+                apply_pending.assert_not_called()
+            with closing(connect(self.database)) as db,db:
+                self.assertEqual(one(db,account_sql),original)
+                self.assertIsNone(one(db,"select name from supplier_password_policy where name='QA-MAIL'"))
+                db.execute("delete from supplier_access_challenge")
+
     def test_undelivered_code_and_disabled_account_fail_closed(self):
         with patch.dict(os.environ,{"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}),patch("supplier_access.SmtpSender",side_effect=OSError):
             result=self.post("/api/supplier-access/request-code",{"name":"QA-MAIL","purpose":"activate"})

@@ -147,13 +147,18 @@ def _hint(row):
 def material_conditions(db, material, reports, attachments, stage, case, surveys, composition):
     """Live hints for one employee detail, never an audit result or a request to review.
 
-    The detail already has versioned readings. Only fetch the
-    submission header and account/standard flags; never open a PDF or call a model.
+    The detail already has versioned readings. Only fetch metadata and current
+    staff findings; never open a PDF or call a model.
     """
     from a17_policy import _key
+    from certification_screen import CURRENT_MISMATCH, conflict_reason
     from core import COMPANY
+    from engineer_report import declared_readings
+    from rohs_qualifiers import organic_gap
     mid, rev = material["id"], material["revision"]
-    meta = one(db, """select a.action, a.revision,
+    meta = one(db, f"""select a.action, a.revision,
+                (select e.kind from evidence e where e.material=m.id and e.revision=m.revision
+                 and {CURRENT_MISMATCH} order by e.id desc limit 1) as mismatch,
                 exists(select 1 from gate where supplier=? and frozen=1) as frozen,
                 exists(select 1 from supplier_master where code=? and active=0) as disabled,
                 exists(select 1 from standard where customer=? and version='A18' and active=1) as active
@@ -168,6 +173,8 @@ def material_conditions(db, material, reports, attachments, stage, case, surveys
 
     category = material.get("class") or ""
     key = _key(category)
+    if meta["mismatch"]:
+        add(conflict_reason(mid,meta["mismatch"]),"核对当前报告与已登记的差异，确认处理结论后再审批。")
     if not supported_category(category):
         if key in ("油漆油墨","塑胶/油墨等"):
             step = "查看 RoHS 原件中的样品描述，确认是否单独取涂层送检，以及干燥或固化后的形态是否与实际使用一致。"
@@ -205,6 +212,9 @@ def material_conditions(db, material, reports, attachments, stage, case, surveys
 
     test = latest.get("TEST")
     if test:
+        gap=organic_gap(declared_readings(test) or {},category)
+        if gap:
+            add(gap,"请核对材料类别与原件的检测项目。若缺少必测结果，请退回补充。")
         if test.get("exemptions"):
             add("RoHS 涉及豁免条款", "核实豁免条款的适用范围、证明材料及有效期。")
         reading = test.get("supplier_reading") or {}
@@ -254,6 +264,7 @@ def check_pending(db, subject, ref, revision):
 
 def summary(db, today):
     """Read-only summary. The caller must enforce employee access."""
+    from certification_auto import approval_paused
     history = _history(db, date.fromisoformat(today))
     stages = {(r["subject"],r["ref"]):r for r in db.execute("""
         select subject,ref,reviewer,started_at,case when round_token<>'' then 1 else 0 end present
@@ -292,7 +303,7 @@ def summary(db, today):
             archive_gaps.append(case)
         if len(cases) < 100:
             cases.append(case)
-    return dict(**history,pending=len(waiting),cases=cases,
+    return dict(**history,pending=len(waiting),cases=cases,approval_paused=approval_paused(),
                 missing_material_archives=len(archive_gaps),archive_cases=archive_gaps[:100],
                 owners=sorted(owners.values(),key=lambda x:(-x["pending"],x["owner"])),
                 reasons=[dict(reason=reason,count=n) for reason,n in reasons.most_common()])

@@ -19,8 +19,8 @@
 .contact-row-actions{display:flex;flex-wrap:wrap;gap:.65rem;align-items:center}
 .contact-editor fieldset{border:0;padding:0;min-width:0}
 .contact-editor .actions{margin-top:1rem}
-.contact-mail-check{display:flex;align-items:center;gap:.5rem}
-.contact-mail-check input{width:auto}
+.contact-editor .grid > .contact-mail-check{display:flex;align-items:center;gap:.5rem;white-space:nowrap}
+.contact-editor .grid > .contact-mail-check input[type=checkbox]{width:auto;flex:none}
 .contact-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1rem}
 .contact-details dt{color:var(--muted)}
 .contact-details dd{margin:.25rem 0 0;overflow-wrap:anywhere;white-space:pre-wrap}
