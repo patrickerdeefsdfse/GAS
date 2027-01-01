@@ -600,6 +600,25 @@ class MineralWorkflowTests(DatabaseCase):
         self.assertIn("未找到启用",self.get("/suppliers?q=T-MIN-A").json["items"][0]["pending"])
         self.post("/tasks",payload,code=400)
 
+    def test_explicit_shared_address_requires_own_live_registration(self):
+        from notification_worker import prepare
+        address="shared@example.test"
+        with closing(connect(self.database)) as db, db:
+            db.executemany("insert into contact(supplier,email) values(?,?)",
+                           [("T-MIN-A",address),("T-MIN-B",address)])
+        entry={"code":"T-MIN-A","factories":["M"],
+               "contact":{"name":"T-MIN-A","email":address,"confirmed":True}}
+        payload={"title":"共享收件地址","suppliers":[entry]}
+        task=self.post("/tasks",payload)["ids"][0]
+        with closing(connect(self.database)) as db, db:
+            notice=one(db,"select * from notice where kind='矿产调查下发' and ref like ?",task+"@%")
+            self.assertEqual(prepare(db,notice,date.today())["recipient"],address)
+            db.execute("""insert into contact_preference(contact_id,gender,remark,mail_enabled)
+                           select id,'','',0 from contact where supplier='T-MIN-A'""")
+            self.assertIsNone(prepare(db,notice,date.today()))
+        entry["factories"]=["N"]
+        self.post("/tasks",payload,code=400)
+
     def test_issue_with_multiple_confirmed_addresses_and_per_recipient_live_checks(self):
         from notification_worker import prepare
         from mineral_mail import notify_task, DUE

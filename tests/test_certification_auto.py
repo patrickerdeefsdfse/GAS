@@ -54,6 +54,29 @@ class AutomaticCertificationTests(WorkbenchCase):
             for worker in (run_materials,run):
                 self.assertEqual(worker(self.database,apply=True),{"PAUSED":1})
 
+    def test_pause_after_preview_does_not_close_or_advance_cursor(self):
+        self.prepare(verified=False)
+        cursor=self.marker.with_name("position")
+        def pause_after_preview(db,task_id,*,apply=False):
+            result=review_one(db,task_id,apply=apply)
+            if not apply and result["status"]=="ELIGIBLE":
+                self.marker.touch()
+            return result
+        with patch("certification_auto.review_one",side_effect=pause_after_preview):
+            self.assertEqual(run(self.database,apply=True,cursor=cursor),{"PAUSED":1})
+        self.assertFalse(cursor.exists())
+        with closing(connect(self.database)) as db,db:
+            self.assertEqual(review_one(db,self.task)["status"],"ELIGIBLE")
+            self.assert_preserved(db,"PAUSED")
+            self.marker.unlink()
+            from certification_auto import review_data
+            def pause_in_review(*args,**kwargs):
+                result=review_data(*args,**kwargs)
+                self.marker.touch()
+                return result
+            with patch("certification_auto.review_data",side_effect=pause_in_review):
+                self.assert_preserved(db,"PAUSED")
+
     def test_read_only_preview_then_automatic_closure_of_assigned_but_unstarted_task(self):
         self.prepare(verified=False)
         with closing(connect(self.database)) as db, db:

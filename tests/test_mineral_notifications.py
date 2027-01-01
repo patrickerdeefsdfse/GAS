@@ -287,6 +287,11 @@ class MineralNotificationTests(DatabaseCase):
         pending=mineral_mail.third_reminder_pending(self.db,self.now.date())
         self.assertEqual([(r["stage"],r["factory"]) for r in pending],[("移除计划","Fab-a、Fab-b")])
         with self.db:
+            self.db.execute("update notice set ref=ref||'@file-a' where kind=?",(mineral_mail.PLAN_DUE,))
+        self.assertEqual(mineral_mail.third_reminder_pending(self.db,self.now.date()),pending)
+        self.assertIn("提交冶炼厂移除计划",self.sent[0]["body"])
+        self.assertNotIn("申请异议复核",self.sent[0]["body"])
+        with self.db:
             self.db.execute("update mineral_plan_followup set due='2027-01-23'")
             self.db.execute("update mineral_file set submitted_due='2027-01-23'")
             self.db.execute("update mineral_task set correction_due='2027-01-23'")
@@ -351,6 +356,8 @@ class MineralNotificationTests(DatabaseCase):
         self.work()
         message=self.sent[-1]
         self.assertIn("关于冲突矿产调查不合规冶炼厂移除的通知",message["subject"])
+        self.assertIn("申请异议复核",message["body"])
+        self.assertNotIn("任一方式",message["body"])
         self.assertIn("2026-12-08",message["body"])
         for text in ("<table","CID111111","测试冶炼厂","测试原厂","移除计划"):
             self.assertIn(text,message["html"])

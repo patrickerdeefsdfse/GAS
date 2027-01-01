@@ -431,6 +431,10 @@ def _limits(m,rules,reports,composition,*,db=None):
 
 def review_material(db, material_id, *, apply=False, release_preview=False):
     """The applying caller holds the application write lock. Never approve against a prior preview."""
+    if apply:
+        from certification_auto import approval_paused
+        if approval_paused():
+            return dict(status="PAUSED",reasons=[])
     m = one(db,"select * from material where id=? and state='REVIEW'",material_id)
     if not m:
         return dict(status="SKIPPED",reasons=["材料不在待审核状态"])
@@ -451,6 +455,8 @@ def review_material(db, material_id, *, apply=False, release_preview=False):
         return dict(status="MANUAL",reasons=list(dict.fromkeys(holds)))
     if not apply:
         return dict(status="ELIGIBLE",reasons=[])
+    if approval_paused():
+        return dict(status="PAUSED",reasons=[])
     db.execute("savepoint material_auto_publish")
     try:
         moved = db.execute("""update flow_review_stage set reviewer=? where subject=? and ref=? and round_token=?

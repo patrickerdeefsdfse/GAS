@@ -204,7 +204,8 @@ class QualifierScreenTests(WorkbenchCase):
             self.assertIn("DBP",str(review["screen"]["reasons"]))
             self.assertTrue(review["can_approve"])
             from certification_auto import review_one
-            self.assertEqual(review_one(db,self.task,apply=True)["status"],"MANUAL")
+            with patch("certification_auto.approval_paused",return_value=False):
+                self.assertEqual(review_one(db,self.task,apply=True)["status"],"MANUAL")
             self.assertEqual(one(db,"select state from task where id=?",self.task)["state"],"REVIEW")
             total=dict(path="test",op="<=",ppm=50,substances=["Pb","Cr6+","Cd","Hg"])
             self.assertEqual(rule_detail(total,{**values,"Pb":"NA"},{},accept_rohs_nd=True,confirmed={"Pb"})["verdict"],"PENDING")

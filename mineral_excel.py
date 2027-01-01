@@ -356,6 +356,9 @@ def _template_labels(wb, sheet):
     headings, marks = {}, set()
     if "L" not in wb.sheetnames or "Declaration" not in wb.sheetnames:
         return headings, marks
+    # The EMRT 2.11.2 question 2 heading is in B41. Its saved formula
+    # value may be absent, but it still terminates the question 1 answers.
+    max_heading_row = 80 if sheet.title=="Declaration" else 40
     for title, address, caption in wb["L"].iter_rows(
             min_col=2,max_col=4,max_row=1000,values_only=True):
         if title=="Declaration" and address=="D2":
@@ -363,7 +366,7 @@ def _template_labels(wb, sheet):
         if title!=sheet.title or not _text(caption):
             continue
         match=re.fullmatch(r"([A-Z])([1-9]\d?)",_text(address))
-        if match and int(match[2])<=40:
+        if match and int(match[2])<=max_heading_row:
             headings.setdefault(int(match[2]),{})[ord(match[1])-ord("A")]=caption
     return headings, marks
 

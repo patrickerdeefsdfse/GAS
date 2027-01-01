@@ -78,13 +78,16 @@ def validate_target(db, entry, supplier, contacts):
         key=email.lower()
         require(key not in disabled,f"{code} 该联系邮箱已关闭邮件推送，请核实后再下发")
         confirmed.setdefault(key,email)
-    require(not other_supplier_addresses(db,code,confirmed),f"{code} 该邮箱已关联其他供应商，请重新核实")
+    require(not other_supplier_addresses(db,code,confirmed,contacts),f"{code} 该邮箱已关联其他供应商，请重新核实")
     return list(confirmed.values())
 
 
-def other_supplier_addresses(db, code, emails):
-    """Recheck the full notice list in one lookup, including on every delivery attempt."""
-    keys={email.lower() for email in emails}
+def other_supplier_addresses(db, code, emails, registered):
+    """A mailbox registered and enabled here may also serve other companies."""
+    own={c["email"].lower() for c in registered if c["enabled"]}
+    keys={email.lower() for email in emails} - own
+    if not keys:
+        return set()
     marks=",".join("?" for _ in keys)
     return {r["address"] for r in rows(db,f"""select distinct lower(email) address from (
         select supplier,email from contact union all

@@ -30,6 +30,8 @@ def _lock_timeout(error):
 
 def review_one(db, task_id, *, apply=False):
     """The caller must hold the application write lock when applying a decision."""
+    if apply and approval_paused():
+        return dict(status="PAUSED")
     task = one(db, "select * from task where id=? and state='REVIEW' and kind<>'环保调查'", task_id)
     stage = one(db, """select round_token,started_at from flow_review_stage
                        where subject='task' and ref=?""", str(task_id))
@@ -44,6 +46,9 @@ def review_one(db, task_id, *, apply=False):
         return dict(status="ELIGIBLE")
     note = (f"系统自动通过。关联的 {review['material_count']} 种均质材料均已通过，"
             f"{screen['report_count']} 份检测报告与填报内容核对通过，A18 判定符合，无需豁免。")
+    # Screening can take time. Recheck under the write lock immediately before closing.
+    if approval_paused():
+        return dict(status="PAUSED")
     _finish(db, task, assessment, checks, review, ACTOR, note, automatic=True)
     return dict(status="CLOSED")
 
@@ -60,6 +65,9 @@ def run_materials(path, *, apply=False, cursor=None):
                          order by case when id>? then 0 else 1 end,id limit ?""", after, 12)
         db.rollback()
         for item in batch:
+            if apply and approval_paused():
+                counts["PAUSED"] += 1
+                break
             try:
                 preview = review_material(db,item["id"],release_preview=True)
                 db.rollback()
@@ -70,6 +78,8 @@ def run_materials(path, *, apply=False, cursor=None):
                         db.execute("begin immediate")
                         preview = review_material(db,item["id"],apply=True)
                 counts[preview["status"]] += 1
+                if preview["status"] == "PAUSED":
+                    break  # Do not advance the cursor past a deferred decision.
             except Exception as error:
                 db.rollback()
                 if _lock_timeout(error):
@@ -97,6 +107,9 @@ def run(path, *, apply=False, cursor=None):
                 order by case when t.id>? then 0 else 1 end, t.id limit ?""", last, BATCH)
         db.rollback()
         for task in todo:
+            if apply and approval_paused():
+                counts["PAUSED"] += 1
+                break
             try:
                 # Do not contend with interactive writers for tasks which clearly need staff.
                 preview = review_one(db, task["id"])
@@ -108,6 +121,8 @@ def run(path, *, apply=False, cursor=None):
                         db.execute("begin immediate")
                         preview = review_one(db, task["id"], apply=True)
                 counts[preview["status"]] += 1
+                if preview["status"] == "PAUSED":
+                    break
             except Exception as error:
                 db.rollback()
                 if _lock_timeout(error):

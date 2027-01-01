@@ -3,6 +3,8 @@ import base64
 from contextlib import closing
 from datetime import date
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import a18_policy
@@ -14,6 +16,30 @@ from test_supplier_draft import text_pdf
 
 
 class MaterialAutoTests(WorkbenchCase):
+    def setUp(self):
+        super().setUp()
+        self.marker=Path(self.enterContext(TemporaryDirectory())) / "pause"
+        self.enterContext(patch("certification_auto.PAUSE_MARKER",self.marker))
+
+    def test_pause_during_recheck_prevents_material_publication(self):
+        import material_auto
+        from certification_auto import run_materials
+        self.prepare(verified=False)
+        screen=material_auto._screen
+        def pause_on_write(*args,**kwargs):
+            result=screen(*args,**kwargs)
+            if kwargs.get("cache_only"):
+                self.marker.touch()
+            return result
+        cursor=self.marker.with_name("material")
+        with patch.object(material_auto,"_screen",side_effect=pause_on_write):
+            self.assertEqual(run_materials(self.database,apply=True,cursor=cursor),{"PAUSED":1})
+        self.assertFalse(cursor.exists())
+        with closing(connect(self.database)) as db,db:
+            self.assertEqual(review_material(db,MATERIAL,apply=True)["status"],"PAUSED")
+            self.assertEqual(review_material(db,MATERIAL)["status"],"ELIGIBLE")
+            self.assertEqual(one(db,"select state from material where id=?",MATERIAL)["state"],"REVIEW")
+
     def test_page_identifiers_and_accreditation_keep_negative_and_mixed_results_manual(self):
         from material_auto import _accredited, _numbered_page, supported_category, category_reason
         for stamp in ("第 1 页，共 8 页","Page No. 1 of 8","頁碼：１／８","Page: 1/8"):

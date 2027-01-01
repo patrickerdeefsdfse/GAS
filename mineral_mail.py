@@ -41,7 +41,7 @@ def task_contacts(db, task, supplier, registered):
     addresses=[target["email"]]+[r["email"] for r in rows(db,
         "select email from mineral_notice_extra where task=? order by email",task)]
     disabled={c["email"].lower() for c in registered if not c["enabled"]}
-    disabled.update(other_supplier_addresses(db,supplier,addresses))
+    disabled.update(other_supplier_addresses(db,supplier,addresses,registered))
     return [dict(email=email,enabled=bool(target["valid"] and email.lower() not in disabled)) for email in addresses]
 
 
@@ -311,7 +311,10 @@ def _letter(db, notice, today, tasks=None):
         if issues:
             subject=f"关于冲突矿产调查不合规冶炼厂移除的通知（{name}）"
             lines.append("经核查，贵司提交的 CMRT 报告中列示的以下冶炼厂或精炼厂，不符合我司客户及相关法规的管理要求，请按要求整改。")
-            after.append("整改可选择以下任一方式：\n1. 重新上传更新后的 CMRT 报告。\n2. 提交不合规冶炼厂移除计划，说明移除时间。")
+            if any(row["verdict"]=="unlisted" for row in issues):
+                after.append("未收录的冶炼厂可选择以下任一方式整改：\n1. 重新上传更新后的 CMRT 报告。\n2. 提交冶炼厂移除计划，说明移除时间。")
+            if any(row["verdict"]=="noncompliant" for row in issues):
+                after.append("判定为不合规的冶炼厂，请更新 CMRT 报告后重新提交。如对判定有异议，请申请异议复核。此类记录不能只提交移除计划。")
         else:
             # A returned declaration can require edits unrelated to any smelter.
             # Do not call a now-cleared CMRT noncompliant.
@@ -438,6 +441,20 @@ def third_reminder_pending(db, today, year=None):
     for row in _plans(db,through=cutoff,details=True):
         plans.setdefault(row["id"],{}).setdefault(row["deadline"],set()).add(row["factory"])
     data=[]
+    # Older workers added a fourth, file-revision component to plan notices.
+    # Count such deliveries once per task and scheduled day. Ordinary reminders
+    # also have a fourth component, but it identifies the specific survey round.
+    legacy={}
+    if plans:
+        for row in db.execute("""select n.kind,n.ref,min(d.sent_at) as sent from notice n
+            join notice_delivery d on d.notice_id=n.id
+            where n.status='已投递' and n.kind in (?,?) and n.ref like ?
+            group by n.kind,n.ref""",(PLAN_DUE,PLAN_LATE,"%@%@%@%")):
+            ident,deadline,scheduled,_=row["ref"].split("@",3)
+            if deadline in plans.get(ident,{}) and row["sent"]:
+                key=(row["kind"],"@".join((ident,deadline,scheduled)))
+                day=_date(row["sent"])
+                legacy[key]=min(day,legacy.get(key,day))
     ids=list(table)
     for pos in range(0,len(ids),200):
         keys=ids[pos:pos+200]
@@ -460,7 +477,7 @@ def third_reminder_pending(db, today, year=None):
                     letters.append((kind,ident+"@"+suffix))
                 factory="、".join(sorted(factories))
                 expected[ident,deadline]=(factory,plan,letters)
-        sent={}
+        sent={key:legacy[key] for _,plan,letters in expected.values() if plan for key in letters if key in legacy}
         refs=[ref for _,_,letters in expected.values() for _,ref in letters]
         for start in range(0,len(refs),400):
             batch=refs[start:start+400]
@@ -469,7 +486,9 @@ def third_reminder_pending(db, today, year=None):
                 join notice_delivery d on d.notice_id=n.id
                 where n.status='已投递' and n.ref in ({placeholders}) group by n.kind,n.ref""",*batch):
                 if n["sent"]:
-                    sent[n["kind"],n["ref"]]=_date(n["sent"])
+                    ref_key=(n["kind"],n["ref"])
+                    day=_date(n["sent"])
+                    sent[ref_key]=min(day,sent.get(ref_key,day))
         for (ident,deadline),(factory,plan,letters) in expected.items():
             if not all(key in sent for key in letters):
                 continue

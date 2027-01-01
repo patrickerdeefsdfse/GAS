@@ -98,6 +98,19 @@ class MineralExcelTests(unittest.TestCase):
         with self.assertRaisesRegex(Problem,"上传栏"):
             parse_report(empty_declaration("CMRT"),"EMRT")
 
+    def test_emrt_uncached_question_two_heading_ends_question_one(self):
+        wb=load_workbook(BytesIO(empty_declaration("EMRT")))
+        sheet=wb["Declaration"]
+        sheet["B37"]=sheet["D38"]=None
+        dictionary=wb.create_sheet("L")
+        dictionary.append([None,"Declaration","B41","2) Does any of the specified mineral/metal remain in the product(s)?"])
+        sheet["B41"]="=L!D1"
+        sheet["D42"]="Yes"
+        self.assertEqual(parse_report(workbook_bytes(wb),"EMRT"),[])
+        sheet["D35"]="Yes"
+        with self.assertRaisesRegex(Problem,"问题 1"):
+            parse_report(workbook_bytes(wb),"EMRT")
+
     def test_emrt_scope_can_start_in_later_slot(self):
         wb=load_workbook(BytesIO(empty_declaration("EMRT")))
         sheet=wb["Declaration"]
