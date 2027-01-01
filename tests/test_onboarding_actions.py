@@ -88,9 +88,9 @@ class OnboardingActionsTest(DatabaseCase):
         self.assertEqual([m["recipient"] for m in self.outbox],row["activation_emails"])
         self.assertEqual(len({m["body"] for m in self.outbox}),1)
         for notice in self.outbox:
-            self.assertIn("其他邮件中的链接和验证码随即失效",notice["body"])
+            self.assertIn("其他邮件中的激活链接随即失效",notice["body"])
             self.assertIn("30 天内有效", notice["body"])
-            self.assertIn("10 分钟内有效", notice["body"])
+            self.assertNotIn("10 分钟内有效", notice["body"])
             self.assertIn("环保负责人、业务负责人和环保部门负责人", notice["body"])
             for address in row["activation_emails"]:
                 if address != notice["recipient"]:
@@ -100,10 +100,8 @@ class OnboardingActionsTest(DatabaseCase):
             self.assertEqual(prepare(db, item["revised_row"], self.actor)["status"], "skipped")
             self.assertEqual(registered(db,"530001"), [])
             self.assertEqual(business_mail_contacts(db,"530001"), [])
-            body = self.outbox[0]["body"]
             private = json.dumps(item["revised_row"]) + str(one(db, "select * from supplier_onboarding_pending"))
-            for secret in (self.link()["link_token"], re.search(r"验证码为 (\d{6})", body)[1]):
-                self.assertNotIn(secret,private)
+            self.assertNotIn(self.link()["link_token"], private)
         invite = one(self.db,"select created_at,expires_at from supplier_access_challenge")
         self.assertEqual(invite["expires_at"]-invite["created_at"],30*86400)
         with patch("supplier_access.time.time",return_value=invite["expires_at"]-1):

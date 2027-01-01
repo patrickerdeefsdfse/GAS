@@ -52,7 +52,7 @@ def _filters():
 
 
 def _matches(record, fields, status):
-    if status:
+    if status and record["kind"] == "CMRT":
         verdict = record["verdict"]
         if verdict=="pending" and not record["status"]:
             verdict = "unavailable"

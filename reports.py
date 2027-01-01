@@ -328,7 +328,7 @@ def _pdf_check_output(original, operation):
         result = subprocess.run(
             [sys.executable, str(Path(__file__).resolve()), operation],
             input=original, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            timeout=20 if sys.platform=="win32" else 6, check=False,
+            timeout=20 if sys.platform=="win32" else 12, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PDFValidationUnavailable("PDF 校验服务暂时繁忙，本次未保存，请稍后重试。") from exc
@@ -445,9 +445,9 @@ def _read_pdf(validate=False, count_pages=False):
     # Keep malformed or high-compression uploads out of the application worker.
     if sys.platform != "win32":
         import resource
-        memory = 256 * 1024 * 1024
+        memory = 768 * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-        resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
+        resource.setrlimit(resource.RLIMIT_CPU, (12, 12))
         file_size = 16 * 1024 * 1024
         resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
     from pypdf import PdfReader

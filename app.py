@@ -440,6 +440,9 @@ def app_for(path, ticket=None):
             name, password = d.get("name",""), d.get("password","")
             require(isinstance(name,str) and "\x00" not in name and isinstance(password,str) and 0<len(name)<=200,
                     "登录信息格式无效")
+            from supplier_access import normalize_supplier_name
+            name = normalize_supplier_name(g.db, name)
+            require(0<len(name)<=200,"登录信息格式无效")
             peer = request.remote_addr or "unknown"
             now = int(time.time())
             g.db.execute("delete from login_attempt where at_epoch<=?",(now-60,))
@@ -472,11 +475,19 @@ def app_for(path, ticket=None):
             # writer lock. Both account version and expiry are rechecked below.
             rotation=None
             if row["role"]=="supplier" and name!="QA-GPCM-SUPPLIER" and d.get("new_password"):
-                policy=one(g.db,"select changed_at from supplier_password_policy where name=?",name)
+                allowed_supplier=supplier_access(g.db,row,app.config["AUTH_MODE"]=="iam_supplier")
+                policy=one(g.db,"select changed_at from supplier_password_policy where name=?",name) if allowed_supplier else None
                 g.db.rollback()
                 if policy and policy["changed_at"]+90*86400<=now:
-                    require(d["new_password"]!=password,"新密码须与当前密码不同")
-                    rotation=password_hash(d["new_password"])
+                    try:
+                        require(d["new_password"]!=password,"新密码须与当前密码不同")
+                        rotation=password_hash(d["new_password"])
+                    except Problem:
+                        g.db.execute("begin immediate")
+                        g.db.execute("delete from login_attempt where token=?",(attempt,))
+                        g.db.execute("delete from supplier_password_attempt where owner=?",(owner,))
+                        g.db.commit()
+                        raise
             g.db.execute("begin immediate")
             current=one(g.db,"select credential_version from account where name=? and enabled=1",name)
             if not current or current["credential_version"]!=row["credential_version"]:
@@ -1316,7 +1327,12 @@ def app_for(path, ticket=None):
                     tenant=owner
                     if g.user.get("supplier"):
                         tenant=hmac.new(app.secret_key,js(["rohs-tenant",g.user["supplier"]]).encode(),hashlib.sha256).hexdigest()
-                    job=rohs_jobs.start(path,owner,raw,preflight,request_id(),tenant=tenant)
+                    try:
+                        job=rohs_jobs.start(path,owner,raw,preflight,request_id(),tenant=tenant)
+                    except rohs_jobs.QueueBusy as exc:
+                        job=None
+                        draft["vision"]["queue_busy"]=True
+                        draft["vision"]["queue_message"]=str(exc)
                 elif "draft_material" in payload:
                     job=rohs_jobs.current(path,owner,draft["source_sha"])
                 else:

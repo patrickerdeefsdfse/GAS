@@ -251,3 +251,25 @@ class BulkJobs(WorkbenchCase):
         cid = db.execute("insert into contact(supplier,name,email) values(?,'甲','other@example.test')",(SUPPLIER,)).lastrowid
         db.execute("insert into contact_preference(contact_id,gender,remark,mail_enabled) values(?,'','',0)",(cid,))
         self.assertEqual(addresses(),[])
+
+    def test_deferred_supplier_with_pending_review_or_freeze_stays_queued_and_retry_keeps_gate(self):
+        self.pending_certifications()
+        # Frozen or pending-review supplier stays queued instead of being permanently mass-skipped.
+        self.db.execute("insert into supplier_onboarding_pending values(?,'sig','{\"state\":\"review\"}','review')",(SUPPLIER,))
+        self.db.commit()
+        self.assertTrue(worker.step(self.db))
+        self.assertEqual(self.get(self.url).json["job"]["counts"]["queued"],1)
+        self.assertEqual(self.get(self.url).json["job"]["counts"]["skipped"],1)
+        # Simulating a failed deferred row while job is running: retry must keep supplier gate in result.
+        self.db.execute("update bulk_entry set state='failed',result='' where state='ready'")
+        self.db.execute("update bulk_job set counts=?,available=0",
+                        (json.dumps(dict(ready=0,skipped=1,queued=0,processing=0,success=1,failed=1,uncertain=0)),))
+        self.db.commit()
+        self.action("retry")
+        row=one(self.db,"select state,result from bulk_entry where state='ready'")
+        self.assertEqual((row["state"],row["result"]),("ready",SUPPLIER))
+        self.db.execute("delete from supplier_onboarding_pending where supplier=?",(SUPPLIER,))
+        self.db.execute("update bulk_job set available=0")
+        self.db.commit()
+        self.assertTrue(worker.step(self.db))
+        self.assertEqual(self.get(self.url).json["job"]["counts"]["success"],2)

@@ -173,7 +173,10 @@ def _report_match(db, term, today, params):
     # item and PN searches need no material detail or evidence reads.
     match = _contains(db, "l.material")
     params.append(term)
-    if "·" in term or all(c in "0123456789 -/().rohsmd已过期即将有效报告缺项失效日期待核实暂无记录发布第版未" for c in term):
+    if ("·" in term
+            or (all(c in "0123456789 -/().rohsmd已过期即将有效报告缺项失效日期待核实暂无记录发布第版未" for c in term)
+                and (any(c in "rohsmd已过期即将有效报告缺项失效日期待核实暂无记录发布第版未/()" for c in term)
+                     or bool(re.search(r"\d-\d", term))))):
         matched, after = [], ""
         # Displayed dates use YY-MM-DD. Longer digit runs outside the material
         # identifier can only be a previous publication's revision number.
@@ -278,6 +281,25 @@ def page(db, user, args):
         fields, joins, params = _fields(db, names, today)
         source += joins
         for key, value in filters.items():
+            if key == "status_name":
+                if value == "暂存（待开通或激活账号）":
+                    conditions.append("t.account_hold=1")
+                    continue
+                if value == "通过":
+                    conditions.append("t.account_hold=0 and t.state in ('CLOSED','PUBLISHED')")
+                    continue
+                if value == "已终止":
+                    conditions.append("t.account_hold=0 and t.state in ('CANCELED','CANCELLED')")
+                    continue
+                if value == "待审核":
+                    conditions.append("t.account_hold=0 and t.state='REVIEW'")
+                    continue
+                if value == "待提交":
+                    conditions.append("t.account_hold=0 and t.state in ('OPEN','DRAFT') and coalesce(sub.review_note,'')=''")
+                    continue
+                if value == "驳回":
+                    conditions.append("t.account_hold=0 and t.state in ('OPEN','DRAFT') and coalesce(sub.review_note,'')<>''")
+                    continue
             conditions.append(fields[key]+"=?")
             params.append(value)
         def matches(key, value):

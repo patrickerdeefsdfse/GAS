@@ -68,8 +68,7 @@ def organic_gap(values, category):
 def paired_dash(row, entered, category):
     from a18_policy import ORGANIC_TESTS, allows_four_metal_panel
     key=test_key(row.get("key") or "")
-    return (key in ROHS_KEYS and key!="Cr6+"
-            and (key not in ORGANIC_TESTS or allows_four_metal_panel(category))
+    return (key in ORGANIC_TESTS and allows_four_metal_panel(category)
             and not row.get("issue") and row.get("raw")=="--" and row.get("value")=="NA" and entered=="NA")
 
 

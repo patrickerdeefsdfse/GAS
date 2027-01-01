@@ -417,3 +417,28 @@ class MineralExcelTests(unittest.TestCase):
                     out.writestr(name,content,compress_type=compression)
                 with self.assertRaisesRegex(Problem,reason):
                     _validate_zip(buf.getvalue())
+
+    def test_partial_scope_emrt_empty_declaration_allows_blank_out_of_scope_minerals(self):
+        wb=Workbook()
+        decl=wb.active
+        decl.title="Declaration"
+        decl.append([None,"Company Name",None,"Example Vendor"])
+        decl.append([None,"Declaration Scope",None,"Company"])
+        decl.append([None,"Contact Name",None,"Alice"])
+        decl.append([None,"Authorizer",None,"Bob"])
+        decl.append([None,"Effective Date",None,"2026-12-01"])
+        decl.append([None,"Select Minerals/Metals in Scope",None,"Cobalt","Mica"])
+        decl.append([None,"Q1. Are any of the minerals intentionally added?",None,"Answer"])
+        decl.append([None,"Cobalt",None,"No"])
+        decl.append([None,"Mica",None,"No"])
+        decl.append([None,"Copper",None,""])
+        decl.append([None,"Lithium",None,""])
+        decl.append([None,"Nickel",None,""])
+        decl.append([None,"Natural Graphite",None,""])
+        sm=wb.create_sheet("Smelter List")
+        sm.append(HEADERS)
+        self.assertEqual(parse_report(workbook_bytes(wb),"EMRT"),[])
+        # Leaving an in-scope mineral blank must still fail!
+        decl["D9"]=""
+        with self.assertRaisesRegex(Problem,"没有可读取"):
+            parse_report(workbook_bytes(wb),"EMRT")

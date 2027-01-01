@@ -117,14 +117,14 @@ def registered_mail_contacts_for(db, suppliers):
     if not suppliers:
         return {}
     marks = ",".join("?" for _ in suppliers)
-    contacts = rows(db,f"""select supplier,coalesce(min(case when enabled=1 then email end),min(email)) email,max(enabled) enabled from (
+    contacts = rows(db,f"""select supplier,coalesce(min(case when enabled=1 then trim(email) end),min(trim(email))) email,max(enabled) enabled from (
         select c.supplier,c.email,coalesce(p.mail_enabled,1) enabled from contact c
         left join contact_preference p on p.contact_id=c.id where c.supplier in ({marks})
         union all
         select c.supplier,c.email,coalesce(p.mail_enabled,case when c.role='环保负责人' then 1 else 0 end) enabled
         from supplier_role_contact c left join supplier_role_contact_preference p on (p.supplier=c.supplier and p.role=c.role)
         where c.supplier in ({marks})) entries where email is not null and trim(email)<>''
-        group by supplier,lower(email)""", *suppliers, *suppliers)
+        group by supplier,lower(trim(email))""", *suppliers, *suppliers)
     result = {}
     for contact in contacts:
         result.setdefault(contact["supplier"], []).append({"email":contact["email"], "enabled":contact["enabled"]})

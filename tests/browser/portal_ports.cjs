@@ -74,7 +74,7 @@ async function checkInvitation(browser){
   const page=await browser.newPage({offline:true});
   try{
     const origin='http://127.0.0.1:7443',supplier='https://gpm.megmeet.com:7442';
-    const requests=[],errors=[],challenge='X'.repeat(32),token='Z'.repeat(43);
+    const requests=[],errors=[],sent=[],challenge='X'.repeat(32),token='Z'.repeat(43),codeKey='Y'.repeat(32);
     const valid=new URLSearchParams({account:'QA+Vendor',purpose:'activate',challenge,link_token:token});
     page.setDefaultTimeout(5000);
     page.on('pageerror',err=>errors.push(err.message));
@@ -86,9 +86,14 @@ async function checkInvitation(browser){
         if(u.pathname==='/api/auth/options')return route.fulfill({json:{mode:'iam_supplier',portal_mode:u.origin===supplier?'supplier':'employee',iam_configured:true}});
         if(u.pathname==='/api/overview')return route.fulfill({status:401,json:{error:'请登录'}});
       }
+      if(req.method()==='POST'&&u.origin===supplier&&['/api/supplier-access/request-code','/api/supplier-access/verify'].includes(u.pathname)){
+        sent.push(req.postDataJSON());
+        return route.fulfill({json:u.pathname.endsWith('request-code')?{challenge:codeKey,message:'Synthetic private metadata'}:{ok:true}});
+      }
       errors.push(u.pathname);return route.abort();
     });
     async function mount(){
+      await page.addStyleTag({content:files.find(f=>f.path.endsWith('.css')).text});
       await page.addScriptTag({content:files.find(f=>f.path.endsWith('.js')).text});
       await page.locator('.signin-options').waitFor();
     }
@@ -116,6 +121,69 @@ async function checkInvitation(browser){
     assert.equal(await page.locator('input[name="code"]').count(),0);
     assert.equal(await page.locator('input[name="confirmPassword"]').count(),1);
     assert.ok(!JSON.stringify(requests).includes(token));
+    const btn=name=>page.getByRole('button',{name,exact:true});
+    const form=page.locator('#login .admin-form');
+    const login=page.locator('#loginForm');
+    const nameField=form.locator('input[autocomplete=username]');
+    const password='Synthetic test only';
+    async function setPassword(){
+      await form.locator('[name=password]').fill(password);
+      await form.locator('[name=confirmPassword]').fill(password);
+    }
+    const fits=()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1);
+    await page.setViewportSize({width:360,height:620});
+    assert.equal(await login.count(),0);
+    await form.getByText(/有效期为 30 天.*无需申请验证码/).waitFor();
+    await btn('English').click();
+    await form.getByText(/valid for 30 days/).waitFor();
+    assert.ok(await fits());
+    await setPassword();
+    await btn('Use an email code instead').click();
+    assert.equal(await nameField.inputValue(),'QA+Vendor');
+    assert.ok(await nameField.isEditable());
+    assert.equal(await form.locator('[name=password]').count(),0);
+    assert.equal(sent.length,0);
+    await nameField.fill('  QA+Vendor  ');
+    await btn('Email verification code').click();
+    const code=form.locator('[name=code]');
+    await code.waitFor();
+    assert.deepEqual(sent,[{name:'QA+Vendor',purpose:'activate'}]);
+    assert.equal(await nameField.inputValue(),'QA+Vendor');
+    assert.ok(!await nameField.isEditable());
+    assert.match(await form.innerText(),/10 minutes.*does not invalidate/);
+    assert.doesNotMatch(await page.locator('body').innerText(),/Synthetic private metadata/);
+    assert.ok(await fits());
+    await code.fill('123456');
+    await setPassword();
+    await btn('Forgot password').click();
+    assert.equal(await nameField.inputValue(),'');
+    assert.equal(await code.count(),0);
+    await nameField.fill('TEST');
+    await btn('Email verification code').click();
+    await code.waitFor();
+    assert.equal(await code.inputValue(),'');
+    assert.equal(await form.locator('[name=password]').inputValue(),'');
+    await btn('Request another code').click();
+    assert.equal(await nameField.inputValue(),'TEST');
+    await btn('Cancel').click();
+    await login.waitFor();
+    assert.equal(await login.locator('[name=password]').inputValue(),'');
+    await btn('中文').click();
+    await btn('首次激活').click();
+    await nameField.fill('QA+Vendor');
+    await btn('发送邮箱验证码').click();
+    await code.fill('123456');
+    await setPassword();
+    await btn('确认设置密码').click();
+    await login.waitFor();
+    assert.deepEqual(sent.at(-1),{challenge:codeKey,name:'QA+Vendor',code:'123456',password});
+    await page.goto(supplier+'/?demo=second#'+valid);await mount();
+    await setPassword();
+    await btn('确认设置密码').click();
+    await login.waitFor();
+    assert.deepEqual(sent.at(-1),{challenge,name:'QA+Vendor',link_token:token,password});
+    assert.equal(sent.length,5);
+    assert.ok(!page.url().includes(token)&&!(await page.content()).includes(token));
     assert.deepEqual(errors,[]);
   }finally{await page.close();}
 }

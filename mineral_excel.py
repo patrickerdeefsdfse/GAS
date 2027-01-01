@@ -524,6 +524,7 @@ def _declaration_empty(wb, kind):
     single=""
     answer_column=None
     selected=0
+    selected_metals=set()
     minerals_row=None
     for line,row in enumerate(sheet.iter_rows(max_row=80,max_col=10,values_only=True),1):
         # In RMI templates the labels are multilingual formulas in B, answers
@@ -565,12 +566,28 @@ def _declaration_empty(wb, kind):
                 if choices:
                     selected+=len(choices)
                     info["申报矿种"]=choices[0]
+                    for choice in choices:
+                        ck=_key(choice)
+                        selected_metals.add(ck)
+                        for alias in (ck.removeprefix("natural"), ck.removeprefix("天然")):
+                            if alias:
+                                selected_metals.add(alias)
             continue
         metal=_METALS.get(_key(label))
         if metal:
             require(metal==kind,"Declaration 问题 1 的矿种与当前报告类型不一致。")
-        if metal or _text(row[answer_column]):
-            answers.append(_text(row[answer_column]))
+        ans=_text(row[answer_column])
+        if metal:
+            lk=_key(label)
+            in_scope=(not selected_metals or lk in selected_metals
+                      or lk.removeprefix("natural") in selected_metals
+                      or lk.removeprefix("天然") in selected_metals
+                      or ("natural"+lk) in selected_metals
+                      or ("天然"+lk) in selected_metals)
+            if in_scope or ans:
+                answers.append(ans)
+        elif ans:
+            answers.append(ans)
     missing=[k for k in required if _key(info.get(k)) in {"","na","none","null","ref","value","div0"}]
     require(not missing,"Smelter List 没有可读取的冶炼厂记录，请在 Declaration 声明页补齐"+"、".join(missing)+"。")
     if single:

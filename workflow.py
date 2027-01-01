@@ -15,7 +15,7 @@ from a17_policy import VERSION as A17_VERSION, company_standard as a17_company_s
 import a18_policy
 from a17_bounds import cr6_nd_unit, nd_applications, resolve_a17_nd, same_stored_bound, validate_nd_bounds
 
-SUPPLIER_ACTIONS = {"material","delete_material","composition","evidence","link","batch_link","submit","reconfirm_material","revise","contact","remove_contact","surveys","receive","preview"}
+SUPPLIER_ACTIONS = {"material","delete_material","composition","evidence","link","batch_link","submit","reconfirm_material","revise","contact","remove_contact","surveys","receive","batch_receive","preview"}
 INTEGRATION_ACTIONS = {"item","relation","order","change","gate_check","bom","bom_source","supplier_sync"}
 MAPPING = {"item","description","project","bom","customer","version","verdict","material","name","supplier",
            "grams","report","msds","surveys","cas","composition","test_values","material_revision","unit",
@@ -640,6 +640,31 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         result = control(db,string(d,"supplier"),string(d,"action"))
     elif action=="receive":
         result = receive(db,int(d["task"]),user["supplier"] if role=="supplier" else None)
+    elif action=="batch_receive":
+        ids = d.get("task_ids")
+        require(isinstance(ids, list) and 0 < len(ids) <= 500
+                and all(type(i) is int and 0 < i < 2**63 for i in ids),
+                "请选择 1 至 500 条待签收任务")
+        unique_ids = list(dict.fromkeys(ids))
+        supplier = user["supplier"] if role=="supplier" else None
+        marks = ",".join("?" for _ in unique_ids)
+        where = f"id in ({marks}) and account_hold=0"
+        params = list(unique_ids)
+        if supplier is not None:
+            where += " and supplier=?"
+            params.append(supplier)
+        found = rows(db, f"select id,state,received from task where {where}", *params)
+        require(len(found) == len(unique_ids), "部分任务不存在或无权签收")
+        require(all(t["received"] or t["state"] == "OPEN" for t in found), "部分任务已结束或正在审核，无法补签收")
+        to_mark = [t["id"] for t in found if not t["received"]]
+        if to_mark:
+            today = date.today().isoformat()
+            mark_sql = ",".join("?" for _ in to_mark)
+            db.execute(f"""update task set received=? where id in ({mark_sql})
+                           and state='OPEN' and account_hold=0 and received is null""",
+                       (today, *to_mark))
+        result = {"saved": True, "received_count": len(to_mark),
+                  "already_received": len(unique_ids) - len(to_mark), "task_ids": to_mark}
     elif action=="sla":
         value = number(d["days"], positive=True, ceiling=365)
         require(value.is_integer(), "任务期限须为整数天")
@@ -917,7 +942,8 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                                    (utc_now(),*flow_review.subject(m)))
                     else:
                         flow_review.resubmit(db,m,d,legacy_return=bool(user.get("require_rohs10") and
-                                                                material_returned(m,material_review_events(db,mid))))
+                                                                material_returned(m,material_review_events(db,mid))),
+                                             route=not bool(m.get("supplier")))
                     if user.get("require_rohs10") and one(db,"select 1 from composition where material=? and revision=? and cas='/'",mid,rev):
                         save_other_remark(db,mid,rev,None,required=True)
                         require(not one(db,"select 1 from composition_other_line where material=? and revision=? and trim(remark)=''",mid,rev),
@@ -1144,6 +1170,9 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
     if action in ("item","relation") and user.get("erp_legacy_archive_id"):
         return result
     audit_fields = {k:v for k,v in d.items() if k not in ("data","sample_proof")}
+    if action=="batch_receive":
+        audit_fields={"received_count":result["received_count"],"already_received":result["already_received"],
+                      "sample_ids":result["task_ids"][:20]}
     audit_fields.pop("approval_versions",None)
     if action=="approve" and result.get("approval_versions"):
         audit_fields["approval_versions"]=result["approval_versions"]

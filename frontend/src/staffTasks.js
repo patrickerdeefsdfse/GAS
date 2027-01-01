@@ -41,5 +41,6 @@ export function useStaffTasks(query,data,delay=0){
   },[key,delay]);
   if(!query)return null;
   const current=reply?.key===key;
-  return {pending:!current,result:current?reply.result:null,error:current?reply.error:null,reload:()=>retry(value=>value+1)};
+  const sameQuery=reply?.key?.query===query;
+  return {pending:!current,result:sameQuery?reply.result:null,error:current?reply.error:null,reload:()=>retry(value=>value+1)};
 }

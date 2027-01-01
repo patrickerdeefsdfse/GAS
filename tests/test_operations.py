@@ -135,6 +135,20 @@ class Metrics(DatabaseCase):
         self.assertEqual([r["total"] for r in result["buckets"]],[1,2,2,2,2])
         self.assertEqual((result["count"],result["rows"][0]["version"]),(9,1))
 
+    def test_paused_certification_is_informational_and_other_services_still_alert(self):
+        with TemporaryDirectory() as folder, patch("certification_auto.PAUSE_MARKER",Path(folder)/"pause") as marker, \
+                patch.object(checks.subprocess,"check_output",return_value=""), \
+                patch.object(checks,"backup_status",return_value={"status":"complete","message":"已完成"}):
+            marker.touch()
+            jobs=checks.service_results(NOW)
+            self.assertEqual(next(r["status"] for r in jobs if r["label"]=="自动审核"),"已暂停")
+            alerts=[r["text"] for r in checks.collect(self.db,NOW,jobs)["alerts"]]
+            self.assertFalse(any("自动审核" in t for t in alerts))
+            self.assertIn("通知投递 · 待核实",alerts)
+            marker.unlink()
+            jobs=checks.service_results(NOW)
+            self.assertIn("自动审核 · 待核实",[r["text"] for r in checks.collect(self.db,NOW,jobs)["alerts"]])
+
     def test_erp_reminder_excludes_weekend_and_uses_latest_receipt(self):
         friday=datetime(2026,12,18,9,tzinfo=checks.BEIJING)
         receipts=[dict(latest=(friday-timedelta(days=3)).isoformat()),dict(latest=friday.isoformat())]
@@ -185,7 +199,23 @@ class ScheduledHealth(unittest.TestCase):
             self.assertTrue(checks.current(NOW+timedelta(minutes=26))["stale"])
             self.assertTrue(checks.current(NOW-timedelta(minutes=6))["stale"])
 
-    def test_service_states_and_beijing_display(self):
+    def test_pause_reconciles_cached_warning_but_preserves_actual_failure_and_history(self):
+        with TemporaryDirectory() as folder, patch.object(checks,"STATUS",Path(folder)/"test.json"), \
+                patch.object(checks,"approval_paused",return_value=True):
+            for status in ("待核实","超时未更新","失败","执行中"):
+                data=sample(NOW)
+                data["services"]=[dict(label="自动审核",status=status)]
+                if status!="执行中":
+                    data["alerts"].append(dict(text="自动审核 · "+status))
+                checks.save(data)
+                view=checks.current(NOW)
+                self.assertEqual(view["services"][0]["status"],status if status in ("失败","执行中") else "已暂停")
+                self.assertEqual(view["daily"][0]["alerts"],len(data["alerts"]))
+                self.assertEqual(checks.current(NOW,brief=True)["alerts"],2 if status=="失败" else 1)
+                self.assertEqual(checks._read()["services"],data["services"])
+
+    @patch.object(checks,"approval_paused",return_value=False)
+    def test_service_states_and_beijing_display(self, unpaused):
         ts=NOW.astimezone(timezone.utc).strftime("%a %Y-%m-%d %H:%M:%S UTC")
         raw="\n\n".join(f"Id=env-workbench-{name}.service\nActiveState={state}\nResult={result}\nExecMainExitTimestamp={ts}"
               for name,state,result in [("backup","inactive","success"),("iqc","failed","exit-code"),

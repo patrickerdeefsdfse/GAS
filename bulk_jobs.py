@@ -34,8 +34,11 @@ def authorized(db, actor, version, kind):
     """Background work must stop if the employee loses their grant or their account changes."""
     from iam_auth import active_employee
     from portal import employee_administrator
-    a = one(db, "select role,supplier from account where name=? and credential_version=? and enabled=1",
-            actor, version)
+    if actor.startswith("iam:") and kind == "certification":
+        a = one(db, "select role,supplier from account where name=? and enabled=1", actor)
+    else:
+        a = one(db, "select role,supplier from account where name=? and credential_version=? and enabled=1",
+                actor, version)
     if not a or a["supplier"]:
         return False
     if actor.startswith("iam:"):
@@ -155,12 +158,22 @@ def control(db, job, action, data):
         status, message = "cancelled","已取消未执行的记录，已完成的操作和正在投递的邮件保留"
         db.execute("delete from bulk_input where job=?",(ident,))
     elif action == "retry":
-        require(current=="done" and c["failed"], "没有可安全重试的失败记录")
-        n = db.execute("""update bulk_entry set state='ready',reason='待重新核对',result=''
-                          where job=? and state='failed'""",(ident,)).rowcount
-        require(n==c["failed"],"重试清单已变化，请刷新")
-        c["queued"],c["failed"] = n,0
-        status, message = "running",f"已安排重试 {n} 条失败记录"
+        require(current in ("done","running","paused") and c["failed"], "没有可安全重试的失败记录")
+        failed = rows(db, "select line,details from bulk_entry where job=? and state='failed' order by line", ident)
+        require(len(failed)==c["failed"],"重试清单已变化，请刷新")
+        restored = []
+        for entry_row in failed:
+            entry = json.loads(entry_row["details"])
+            gate = (entry["supplier"] if job["kind"]=="certification"
+                    and (entry.get("plan") or {}).get("after_activation") else "")
+            restored.append((gate, ident, entry_row["line"]))
+        db.executemany("""update bulk_entry set state='ready',reason='待重新核对',result=?
+                          where job=? and line=? and state='failed'""", restored)
+        n = len(restored)
+        c["queued"] += n
+        c["failed"] = 0
+        status = "paused" if current == "paused" else "running"
+        message = f"已安排重试 {n} 条失败记录"
     else:
         require(False, "请选择批次操作")
     if status == "running" and job["kind"]=="onboarding" and json.loads(job["summary"]).get("activate"):

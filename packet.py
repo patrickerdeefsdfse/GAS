@@ -176,8 +176,6 @@ def stage_draft_attachments(db, payload, staged, reports, actor):
 
 
 def amend_draft_rohs(db, current, correction, actor, *, linked_submission=False):
-    from portal import material_review_events
-
     material, revision = current["id"], current["revision"]
     require(isinstance(correction,dict) and set(correction)=={"evidence_id","source_sha","values","exemptions"},
             "RoHS 检测结果修正格式无效")
@@ -188,11 +186,11 @@ def amend_draft_rohs(db, current, correction, actor, *, linked_submission=False)
     previous_values=json.loads(report["values_json"] or "{}")
     values=readings(correction["values"],"test")
     if values!=previous_values:
-        require(not linked_submission and not one(db,"select 1 from link where material=? limit 1",material),
-                "任务已关联该材料，请发起新修订后更新 RoHS 检测结果")
-        require(not any(event["action"]=="提交审核" and event["revision"] in (None,revision)
-                        for event in material_review_events(db,material)),
-                "当前版本已提交过审核，请发起新修订后更新 RoHS 检测结果")
+        require(current["state"]=="DRAFT" and not linked_submission
+                and not one(db,"""select 1 from link l join task t on t.item=l.item
+                                  where l.material=? and t.supplier=? and t.state='REVIEW' limit 1""",
+                            material,current["supplier"]),
+                "材料或关联任务正在审核中，请等待退回或撤回后再更新 RoHS 检测结果")
         values=fixed_rohs(values,current["class"],all_ten=True)
     evidence_bytes(db,report["id"])
     previous = {row["substance"]:row for row in rows(db,"select substance,code,description from evidence_exemption where evidence_id=?",report["id"])}
@@ -205,19 +203,18 @@ def amend_draft_rohs(db, current, correction, actor, *, linked_submission=False)
 
 
 def amend_draft_report(db, current, correction, actor):
-    """Correct metadata in the unsubmitted revision while retaining its stored original."""
-    from portal import material_review_events
-
+    """Correct metadata in a draft revision while retaining its stored original and archived rounds."""
     fields = {"kind", "evidence_id", "source_sha", "number", "issued", "expires", "issuer", "conclusion","supplier_note","use_notes"}
     require(isinstance(correction,dict) and set(correction) <= fields
             and correction.get("kind") in REPORT_KINDS and type(correction.get("evidence_id")) is int,
             "报告草稿信息格式无效")
     material, revision, kind = current["id"], current["revision"], correction["kind"]
-    # Only explanations may be corrected on return. Earlier rounds have immutable snapshots.
     notes_only=kind=="REACH" and set(correction)=={"kind","source_sha","evidence_id","use_notes"}
-    require(notes_only or not any(event["action"]=="提交审核" and event["revision"] in (None,revision)
-                    for event in material_review_events(db,material)),
-            "当前版本已提交过审核。补充新报告请上传对应 PDF 原件。")
+    require(notes_only or (current["state"]=="DRAFT"
+            and not one(db,"""select 1 from link l join task t on t.item=l.item
+                              where l.material=? and t.supplier=? and t.state='REVIEW' limit 1""",
+                        material,current["supplier"])),
+            "当前状态不可直接修改报告信息，请等待退回草稿或上传对应 PDF 原件。")
     report = latest(db,material,revision).get(kind)
     require(report and report["id"]==correction["evidence_id"] and report["sha"]
             and report["sha"]==correction.get("source_sha"),"已保存的报告原件已变更，请重新打开档案核对")

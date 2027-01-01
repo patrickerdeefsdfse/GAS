@@ -5,7 +5,7 @@ export function autoLookup(query,focused) {
   if(/^[1-9]\d{1,6}-\d{2}-\d$/.test(query)) {
     const digits=query.replaceAll('-','');
     const sum=[...digits.slice(0,-1)].reverse().reduce((v,n,i)=>v+Number(n)*(i+1),0);
-    return sum%10===Number(digits.at(-1));
+    return sum%10===Number(digits[digits.length-1]);
   }
   return focused&&!/^[0-9\s.\-–—]+$/.test(query);
 }

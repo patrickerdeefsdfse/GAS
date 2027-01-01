@@ -131,6 +131,10 @@ class MineralStatisticsTests(DatabaseCase):
         with closing(connect(self.database)) as db,db:
             db.execute("update mineral_file set active=0 where id='ref'")
         self.assertEqual(self.get("statistics?rmap=unavailable").json["total"],3)
+        # Filtering by rmap on dual-sheet export must NOT wipe out EMRT rows (which have no RMAP status).
+        dual=self.excel("statistics.xlsx?year=2026&rmap=unavailable")
+        self.assertGreater(len(dual[0]),3)
+        self.assertGreater(len(dual[1]),3)
 
     def test_reports_only_include_current_submissions_of_this_task(self):
         url="tasks/latest/reports.zip"

@@ -190,17 +190,27 @@ def _ready_rows(db, job):
     pending=rows(db,queue,ident,"",CHUNK)
     if pending:
         return pending
-    # Seek by company, not spreadsheet order. An inactive row must never block
-    # the remaining suppliers. All eligibility checks run again inside execute().
+    # Seek by company, not spreadsheet order. An inactive, frozen, or pending-review
+    # supplier must stay safely queued rather than being permanently mass-skipped.
     company=one(db,f"""select t.supplier from account t
         where t.role='supplier' and t.enabled=1
+        and exists(select 1 from supplier_master m where m.code=t.supplier and m.active=1)
+        and not exists(select 1 from gate g where g.supplier=t.supplier and g.frozen=1)
+        and not exists(select 1 from supplier_onboarding_pending p where p.supplier=t.supplier)
         and exists(select 1 from bulk_entry e where e.job=? and e.state='ready' and e.result=t.supplier)
         and {READY} order by t.supplier limit 1""",ident)
     return rows(db,queue,ident,company["supplier"],CHUNK) if company else []
 
 
 def _run_chunk(db, ident):
-    db.execute("begin immediate")
+    pg = not isinstance(db, sqlite3.Connection)
+    if pg:
+        db.execute("set local lock_timeout='2500ms'")
+    try:
+        db.execute("begin immediate")
+    except Exception:
+        db.rollback()
+        return
     job = one(db,"select * from bulk_job where id=? and status='running' and available<=?",ident,now())
     if not job:
         db.rollback()
@@ -295,7 +305,7 @@ def work(path, seconds=70):
             recover(db)
             limit = time.monotonic()+seconds
             while time.monotonic()<limit and step(db):
-                time.sleep(.05)
+                time.sleep(.15)
         finally:
             db.rollback()
             if postgres(path):

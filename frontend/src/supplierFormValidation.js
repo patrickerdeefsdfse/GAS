@@ -1,11 +1,13 @@
 // Match communications.contact_fields for both role contacts and other contacts.
 export function validSupplierPhone(value) {
-  const phone=value.normalize('NFKC').trim();
+  const phone=value.normalize('NFKC').trim().replace(/[–—−]/g,'-');
   let main=phone.replace(/ *(?:转(?:分机)?|分机|ext(?:ension)?\.?|x|#) *[:.]? *[0-9]{1,6}$/i,'');
-  if(main===phone)main=main.replace(/^((?:(?:\+|00)?86[ -]?)?\(?0?[1-9][0-9]{1,2}\)?[ -][0-9]{7,8})-[0-9]{1,6}$/,'$1');
-  if(!/^\+?[0-9(][0-9() .-]*[0-9]$/.test(main)||/[-.] *[-.]/.test(main))return false;
-  if(/[()]/.test(main)&&!/^[^()]*\([0-9]{1,5}\)[^()]+$/.test(main))return false;
+  if(main===phone)main=main.replace(/ *\([0-9]{1,6}\)$/,'');
+  if(main===phone)main=main.replace(/^((?:\(?(?:\+|00)?86\)?[ -]?)?\(?0?[1-9][0-9]{1,2}\)?[ -](?:[0-9]{7,8}|[0-9]{3,4}-[0-9]{4}))-[0-9]{1,6}$/,'$1');
+  if(!/^\+?[0-9(][0-9()+ .-]*[0-9]$/.test(main)||/[-.] *[-.]/.test(main))return false;
+  if(/[()]/.test(main)&&!/^[^()]*\(\+?[0-9]{1,5}\)[^()]+$/.test(main))return false;
   let number=main.replace(/[() .-]/g,'');
+  if(number.slice(1).includes('+'))return false;
   const international=/^(\+|00)/.test(number);
   if(international){
     number=number.replace(/^(\+|00)/,'');
@@ -15,6 +17,7 @@ export function validSupplierPhone(value) {
   const chinaCode=number.startsWith('86')&&(international||number.length>11);
   if(chinaCode)number=number.slice(2);
   if(/^1[3-9][0-9]{9}$/.test(number))return true;
+  if(!chinaCode&&/^[48]00[0-9]{7}$/.test(number))return new Set(number.slice(3)).size>1;
   if(!chinaCode&&/^[2-9][0-9]{6,7}$/.test(number))return new Set(number).size>1;
   if(!chinaCode&&!number.startsWith('0'))return false;
   return /^0?(?:10|[2-9][0-9]{1,2})[0-9]{7,8}$/.test(number);

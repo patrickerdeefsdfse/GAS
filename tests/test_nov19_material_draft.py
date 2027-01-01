@@ -149,10 +149,14 @@ class SupplierDraftFormTest(WorkbenchCase):
         self.assertEqual(self.get("/api/evidence/"+str(original["id"]),user="vendor").data,pdf_fixture("SYNTHETIC-TEST"))
 
         self.act("reject",{**lookup,"reason":"演练审核退回"},"review")
-        later={**submission,"request_id":"nov19-correction-repeat","rohs_correction":{
+        later={**submission,"request_id":"nov19-correction-repeat","correction_note":"按原件更正铅读数","rohs_correction":{
             **correction,"values":{**values,"Pb":130}}}
-        self.assertIn("已提交过审核",self.act("material_packet",later,"vendor",400)["error"])
-        self.assertEqual(report(),amended)
+        resubmitted=self.act("material_packet",later,"vendor")
+        self.assertEqual(resubmitted["state"],"REVIEW")
+        self.assertEqual(json.loads(report()["values_json"])["Pb"],130)
+        # While under REVIEW, in-place draft amendment must remain forbidden.
+        blocked={**later,"request_id":"nov19-while-review","rohs_correction":{**correction,"values":{**values,"Pb":140}}}
+        self.act("material_packet",blocked,"vendor",400)
 
     def test_saved_report_metadata_submits_without_reupload_and_keeps_original(self):
         source=pdf_fixture("REPORT-ORIGINAL-UNCHANGED")
@@ -182,8 +186,13 @@ class SupplierDraftFormTest(WorkbenchCase):
         self.assertIn(correction["number"],listing["report_numbers"])
         self.assertNotIn("待核实",listing["report_status"])
         self.act("reject",{**lookup,"reason":"合成审核"},"review")
-        response=self.act("material_packet",{**packet,"request_id":"nov20-after-return"},"vendor",400)
-        self.assertIn("已提交过审核",response["error"])
+        fixed={**correction,"number":"VISIBLE-REPORT-1121"}
+        resubmitted=self.act("material_packet",{**packet,"request_id":"nov20-after-return",
+            "correction_note":"修正报告编号","report_corrections":[fixed]},"vendor")
+        self.assertEqual(resubmitted["state"],"REVIEW")
+        self.assertEqual(next(r for r in self.get("/api/material",lookup,"vendor").get_json()["reports"] if r["kind"]=="TEST")["number"],"VISIBLE-REPORT-1121")
+        # Once in REVIEW, in-place report amendment is forbidden.
+        self.act("material_packet",{**packet,"request_id":"nov20-while-review","report_corrections":[{**fixed,"number":"VISIBLE-REPORT-1122"}]},"vendor",400)
 
     def test_correcting_draft_date_keeps_the_selected_report_current(self):
         today=date.today()

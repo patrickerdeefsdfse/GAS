@@ -339,6 +339,11 @@ def migrate(db, is_postgres):
             db.execute("insert into company_contact_directory(name,email,phone) values(?,?,?)",
                        tuple(previous[key] for key in ("name","email","phone")))
         db.execute("insert into workbench_migration(name) values('company_contact_directory_v1')")
+    if "scale_indexes_20270101_v1" not in applied:
+        db.execute("create index if not exists bom_bom on bom(bom)")
+        db.execute("create index if not exists task_kind_hold_id on task(kind,account_hold,id desc)")
+        db.execute("create index if not exists flow_review_archive_captured on flow_review_archive(captured_at)")
+        db.execute("insert into workbench_migration(name) values('scale_indexes_20270101_v1')")
 
 
 def initialize(path):

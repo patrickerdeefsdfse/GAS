@@ -6,6 +6,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from certification_auto import approval_paused
 from core import one, rows
 from database import Postgres
 from monitoring import backup_status
@@ -19,6 +20,20 @@ SERVICES = {
     "iqc": ("MES 来料",2), "mes-pcn": ("MES 变更",36),
     "erp-retry": ("ERP 重试",3), "iam-directory": ("IAM 同步",3),
 }
+APPROVAL_LABEL = SERVICES["certification"][0]
+
+
+def _show_approval_pause(services):
+    """Mark an intentional stop without concealing a failed or still running unit."""
+    for job in services:
+        if not isinstance(job,dict):
+            continue
+        if job.get("label") == APPROVAL_LABEL and job.get("status") in ("成功","超时未更新","待核实"):
+            if approval_paused():
+                job["status"] = "已暂停"
+                return True
+            break
+    return False
 
 
 def service_results(now):
@@ -50,6 +65,7 @@ def service_results(now):
         else:
             state = "成功"
         result.append(dict(label=label,status=state,finished=stamp.astimezone(BEIJING).strftime("%m-%d %H:%M") if stamp else None))
+    _show_approval_pause(result)
     return result
 
 
@@ -123,6 +139,8 @@ def collect(db, now, services):
     if backup["status"]!="complete":
         warn(backup["message"])
     for job in services:
+        if job["label"] == APPROVAL_LABEL and job["status"] == "已暂停":
+            continue
         if job["status"] not in ("成功","执行中"):
             warn(job["label"]+" · "+job["status"])
     if http["errors"]:
@@ -164,6 +182,11 @@ def current(now, *, brief=False):
     data = _read()
     if not data:
         return None
+    # A pause can take effect between checks. Project it on the current
+    # dashboard and home count only, preserving the daily history on disk.
+    if _show_approval_pause(data["services"]):
+        obsolete = {APPROVAL_LABEL+" · "+status for status in ("待核实","超时未更新")}
+        data["alerts"] = [r for r in data["alerts"] if not isinstance(r,dict) or r.get("text") not in obsolete]
     age = now - datetime.fromisoformat(data["checked"])
     stale = not timedelta(minutes=-5)<=age<=timedelta(minutes=25)
     if brief:

@@ -15,8 +15,16 @@ from supplier_interpretation import _spec, detection_issues, report_conclusion_s
 # Match core.latest's report per kind and the latest definitive finding on that exact file.
 # Neither a subsequent UNCONFIRMED nor an old record for replaced bytes changes the result.
 CURRENT_MISMATCH = """
-    (select v.status from evidence_verification v where v.evidence_id=e.id and v.sha=e.sha
-       and v.status in ('MATCH','MISMATCH') order by v.version desc limit 1)='MISMATCH'
+    (
+      (select v.status from evidence_verification v where v.evidence_id=e.id and v.sha=e.sha
+         and v.status in ('MATCH','MISMATCH') order by v.version desc limit 1)='MISMATCH'
+      or exists(select 1 from evidence_pdf_comparison c
+         left join evidence_stamp_confirmation s on s.evidence_id=c.evidence_id and s.sha=c.sha
+           and s.version=c.version and s.official_sha=c.official_sha
+         where c.evidence_id=e.id and c.sha=e.sha and c.status='DIFFERENT' and s.confirmed_at is null)
+      or exists(select 1 from evidence_issuer_lookup u
+         where u.evidence_id=e.id and u.sha=e.sha and u.status='PREVIEW_DIFFERENT')
+    )
     and e.id=(select f.id from evidence f where f.material=e.material and f.revision=e.revision
        and f.kind=e.kind order by f.issued desc nulls last,f.id desc limit 1)"""
 

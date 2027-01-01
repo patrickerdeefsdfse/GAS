@@ -651,6 +651,17 @@ class NotificationTests(DatabaseCase):
         self.assertEqual([call.args[0]["kind"] for call in send.call_args_list], ["任务下发","认证催办"])
         self.assertIn("今日截止", send.call_args.args[0]["body"])
 
+    def test_colleagues_sharing_same_mailbox_with_spaces_get_one_digest(self):
+        with self.db:
+            self.db.execute("insert into contact(supplier,name,email,phone) values('S1','甲','shared@example.invalid','13800138000')")
+            self.db.execute("insert into contact(supplier,name,email,phone) values('S1','乙',' SHARED@example.invalid ','13800138001')")
+        self.task()
+        self.task()
+        sent = []
+        self.assertEqual(self.worker(sent.append)["sent"], 1)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["recipient"].strip().casefold(), "shared@example.invalid")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -148,7 +148,7 @@ function ReportInputs({kind,current,previous,value,change,children,extra}) {
       <Field data-entry={kind+'-expires'} label="失效日期" type="date" value={displayed('expires')} onChange={v=>set('expires',v)}/>
       {supplemental&&<Field label="报告结论（按原件）" value={displayed('conclusion')} maxLength={500} onChange={v=>set('conclusion',v)}/>}</div>
     {error&&<ErrorText error={error}/>}
-    {reportYears[kind]&&<p className="hint">{t('有效期最长')} {reportYears[kind]} {t('年。')}</p>}{extra}{children}
+    {reportYears[kind]&&<p className="hint">{kind==='MSDS'?t('有效期最长 5 年。'):t('有效期最长 1 年（签发日起满 1 年减 1 天）。')}</p>}{extra}{children}
     {!msds&&(hasFile||current)&&<div className="report-interpretation">
       {interpretation?.preliminary&&<p><strong>{t('报告初判')}</strong> · {t(statuses[interpretation.preliminary.status]||'待核对')}
         {interpretation.sample&&<> · {t('样品')} {interpretation.sample}</>}</p>}
@@ -512,6 +512,15 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
   }
   const requestIds=useMemo(()=>({draft:newRequestId(),submit:newRequestId()}),[snapshot]);
   const total=components.reduce((sum,c)=>sum+(Number(c.percent)||0),0);
+  const exactTotal=components.reduce((sum,c)=>{
+    if(sum===null)return null;
+    const text=String(c.percent??'').trim();
+    if(!text)return sum;
+    if(!/^\+?(?:\d+\.?\d*|\.\d+)$/.test(text))return null;
+    const [whole='',frac='']=text.replace(/^\+/,'').split('.');
+    return sum+BigInt(whole||'0')*1000000000000n+BigInt((frac+'000000000000').slice(0,12));
+  },0n);
+  const totalMatches100=exactTotal!==null?exactTotal===100000000000000n:Math.abs(total-100)<=1e-9;
   const currentFor=kind=>current.find(report=>report.kind===kind);
   const returned=Boolean(m.returned||detail.rectification&&!detail.rectification.resubmitted);
   const returnReason=supplierForm&&m.returned&&(
@@ -538,7 +547,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
       issue(1,'percent-'+i,'第 '+(i+1)+' 行须填写 0 至 100 的百分比');
     if(cas==='/'&&!r.remark?.trim())issue(1,'remark-'+i,'第 '+(i+1)+' 行须填写其他成分备注');
   });
-  if(Math.abs(total-100)>1e-9)issue(1,'total','成分合计须为 100%，'+(total>100?'超出 ':'还差 ')+Number(Math.abs(100-total).toPrecision(10))+'%');
+  if(!totalMatches100)issue(1,'total','成分合计须为 100%，'+(total>100?'超出 ':'还差 ')+Number(Math.abs(100-total).toPrecision(10))+'%');
   const fileHistory=(detail.additional_files||[]).filter(r=>r.revision===m.revision);
   const reportPresent=kind=>Boolean(proof[kind].file||proof[kind].pending||currentFor(kind));
   for(const kind of ['MSDS',...reportKinds]){
@@ -650,7 +659,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
         if(cas==='/'&&!remark) throw Error('CAS 号为 / 时，请填写其他成分备注。');
         return [{cas,percent,remark,...(cas==='/'&&row.name?{name:row.name}:{})}];
       });
-      if(submit&&Math.abs(total-100)>0.000000001) throw Error('材料成分合计须等于 100%。');
+      if(submit&&!totalMatches100) throw Error('材料成分合计须等于 100%。');
       const values=rohsValues(tests,submit&&testSource);
       if(cr6Unit!=='ppm'&&values['Cr6+']!==undefined)values['Cr6+']=String(values['Cr6+'])+' µg/cm²';
       const attachments=[];
@@ -662,8 +671,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
         const savedReport=submit&&current&&!record.file&&!record.pending;
         const noteChange=savedReport&&kind==='REACH'&&changedUseNotes(record,current)?{use_notes:record.use_notes}:null;
         if(savedReport&&changedReportFields(kind,record,current)) {
-          const alreadySubmitted=detail.review_events?.some(event=>event.action==='提交审核'&&(event.revision==null||event.revision===m.revision));
-          if(data.user.role!=='supplier'||m.state!=='DRAFT'||alreadySubmitted||!current.sha) {
+          if(data.user.role!=='supplier'||m.state!=='DRAFT'||!current.sha) {
             throw Error(reportTitles[kind]+' 的原件已进入审核记录。更新报告信息时请上传对应原件。');
           }
           const correction=Object.fromEntries(reportFields(kind).map(key=>[key,(record[key]??current[key]??'').trim()]));
@@ -700,8 +708,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
       if(submit&&testReport&&!documents[0]&&!readingsChanged&&!clausesChanged&&basisChanged){
         claimUpdate={evidence_id:testReport.id,source_sha:testReport.sha,details};
       }else if(submit&&testReport&&!documents[0]&&(readingsChanged||clausesChanged)){
-        if(!supplierForm||m.state!=='DRAFT'||!testReport.sha||readingsChanged&&(task||detail.links?.length
-         ||detail.review_events?.some(event=>event.action==='提交审核'&&(event.revision==null||event.revision===m.revision)))) {
+        if(!supplierForm||m.state!=='DRAFT'||!testReport.sha) {
           throw Error('请使用新的 RoHS 报告原件，或发起新修订后更正检测结果及豁免条款。');
         }
         rohsCorrection={evidence_id:testReport.id,source_sha:testReport.sha,values,exemptions:selected,...(!supplierForm&&{claim_details:details})};
@@ -823,7 +830,7 @@ function MaterialPacketForm({detail:initialDetail={},task=null,initialReportKind
           name:replacement.cas===r.cas?replacement.name:'',remark:replacement.cas===r.cas?replacement.remark:''}:r))}
         remove={()=>setComponents(components.filter((_,i)=>i!==index))}/>)}</tbody></FlexibleTable></div>
       <div className="actions"><Btn quiet onClick={()=>setComponents([...components,{_key:newRequestId()}])}>添加成分</Btn>
-        <span tabIndex={-1} data-entry="total" className={Math.abs(total-100)>1e-9?'material-total-gap':'good'} aria-live="polite">{t('合计')} {Number(total.toPrecision(12))}% / 100%</span></div>
+        <span tabIndex={-1} data-entry="total" className={totalMatches100?'good':'material-total-gap'} aria-live="polite">{t('合计')} {Number(total.toPrecision(12))}% / 100%</span></div>
     </Group>
     <Group title={sections[2]} id={formId+'-section-2'} tabIndex={-1} disabled={busy}>
       <div className="material-report-tabs" role="group" aria-label={t('测试报告类型')}>

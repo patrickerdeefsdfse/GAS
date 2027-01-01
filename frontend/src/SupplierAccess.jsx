@@ -23,7 +23,8 @@ export function PasswordHelp({mailConfigured=true}) {
   const contacts=context?.data?.company_contacts||[];
   return <details className="password-help"><summary>{t('密码错误或收不到验证码')}</summary>
     <ol><li>{t('核对采购订单上的厂商代码和密码大小写；已达到次数上限时按登录提示等待。')}</li>
-      {mailConfigured&&<li>{t('首次使用选「首次激活」，忘记已有密码选「忘记密码」。查看登记邮箱及垃圾邮件，验证码十分钟内有效。')}</li>}
+      {mailConfigured&&<li>{t('收到首次激活邮件后，请在 30 天内打开链接直接设置密码，无需申请验证码。')}</li>}
+      {mailConfigured&&<li>{t('未激活时，验证码发往已确认的激活邮箱。已激活后找回密码，验证码发往登记的找回邮箱。请同时查看垃圾邮件。')}</li>}
       <li>{t('仍无法登录时，回复最近一封麦米采购订单或任务邀请邮件，请对接采购转环保专员核对登记邮箱。提供厂商代码和页面错误提示即可。')}</li></ol>
     {contacts.length>0&&<ul aria-label={t('麦米环保联系人')}>{contacts.map(c=><li key={c.id??c.email}>
       <a href={'mailto:'+c.email}>{c.name} · {c.email}</a></li>)}</ul>}
@@ -70,12 +71,16 @@ export function clearSupplierFragment(){
   history.replaceState(history.state,'',location.pathname+location.search+(rest?'#'+rest:''));
 }
 
-export function RecoveryForm({mailConfigured=true,invitation,clearInvitation}) {
+export function RecoveryForm({mailConfigured=true,invitation,clearInvitation,signingIn,onActiveChange}) {
   const t=useSupplierText();
-  const [mode,setMode]=useState(invitation?.purpose||''),[challenge,setChallenge]=useState(invitation?.challenge||''),
+  const [method,setMethod]=useState(''),[codeChallenge,setChallenge]=useState(''),
     [name,setName]=useState(invitation?.name||'');
+  const mode=invitation?.purpose||method,challenge=invitation?.challenge||codeChallenge;
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
-  function select(next) {clearInvitation();setMode(next);setChallenge('');setError('');setMessage('');}
+  function select(next) {
+    if(!next||next!==mode)setName('');
+    clearInvitation();onActiveChange(Boolean(next));setMethod(next);setChallenge('');setError('');setMessage('');
+  }
   async function submit(event) {
     event.preventDefault();if(busy)return;
     const fields=Object.fromEntries(new FormData(event.currentTarget));
@@ -83,24 +88,31 @@ export function RecoveryForm({mailConfigured=true,invitation,clearInvitation}) {
     try{
       if(challenge) {
         if(fields.password!==fields.confirmPassword)throw new Error('两次新密码不一致。');
-        const credential=invitation?.challenge===challenge?invitation.credential:{code:fields.code};
+        const credential=invitation?.credential||{code:fields.code};
         await api('/api/supplier-access/verify',{name,challenge,...credential,password:fields.password});
         select('');setMessage('密码设置成功，请使用厂商代码和新密码登录。');
       }else{
-        const result=await api('/api/supplier-access/request-code',{name,purpose:mode});
-        setChallenge(result.challenge);setMessage(result.message);
+        const result=await api('/api/supplier-access/request-code',{name:name.trim(),purpose:mode});
+        setName(name.trim());setChallenge(result.challenge);
       }
     }catch(err){setError(err.message)}finally{setBusy(false)}
   }
-  if(!mailConfigured&&!challenge) return <><p className="hint" role="status">{t('首次激活或找回密码请联系对接的麦米采购或环保专员，并提供厂商代码。邮箱验证码服务暂未开通。')}</p><PasswordHelp mailConfigured={false}/></>;
-  return <><div className="actions"><button className="link" type="button" disabled={busy} onClick={()=>select('recover')}>{t('忘记密码')}</button>
-    <button className="link" type="button" disabled={busy} onClick={()=>select('activate')}>{t('首次激活')}</button></div>
-    {mode&&<form onSubmit={submit} className="admin-form"><h3>{t(mode==='activate'?'首次激活':'找回密码')}</h3>
-      <label>{t('厂商代码')}<input required maxLength={200} value={name} readOnly={Boolean(challenge)} onChange={e=>setName(e.target.value)}/></label>
+  if(!mailConfigured&&!challenge) return <><p className="hint" role="status">{t(message||'首次激活或找回密码请联系对接的麦米采购或环保专员，并提供厂商代码。邮箱验证码服务暂未开通。')}</p><PasswordHelp mailConfigured={false}/></>;
+  return <>{!invitation&&<div className="actions"><button className="link" type="button" disabled={busy||signingIn||mode==='recover'} onClick={()=>select('recover')}>{t('忘记密码')}</button>
+    <button className="link" type="button" disabled={busy||signingIn||mode==='activate'} onClick={()=>select('activate')}>{t('首次激活')}</button></div>}
+    {mode&&<form key={mode+(invitation?'link':challenge?'code':'request')} onSubmit={submit} className="admin-form"><h3>{t(mode==='activate'?'首次激活':'找回密码')}</h3>
+      {invitation?<p className="hint">{t(mode==='activate'&&invitation.credential.link_token?
+        '首次激活链接有效期为 30 天。请直接设置新密码，无需申请验证码。':'请直接设置新密码，无需申请验证码。')}</p>:
+      <div className="hint" role="status">
+        {mode==='activate'&&!challenge&&<p>{t('收到首次激活邮件后，请在 30 天内打开链接直接设置密码，无需申请验证码。')}</p>}
+        <p>{t('未激活时，验证码发往已确认的激活邮箱。已激活后找回密码，验证码发往登记的找回邮箱。请同时查看垃圾邮件。')}</p>
+        <p>{t('请使用最新一次申请的验证码，10 分钟内有效。申请验证码不会使首次激活链接失效。')}</p>
+      </div>}
+      <label>{t('厂商代码')}<input required autoComplete="username" maxLength={200} value={name} readOnly={busy||Boolean(challenge)} onChange={e=>{setError('');setName(e.target.value);}}/></label>
       {challenge&&<>{!invitation&&<label>{t('邮箱验证码')}<input name="code" required pattern="[0-9]{6}" autoComplete="one-time-code" inputMode="numeric" maxLength={6}/></label>}
         <PasswordInput name="password" label="新密码（至少 12 位）" minimum={12}/><PasswordInput name="confirmPassword" label="确认新密码" minimum={12}/></>}
-      <div className="actions"><button disabled={busy}>{t(challenge?'确认设置密码':'发送邮箱验证码')}</button>
-      {challenge&&<button type="button" className="link" disabled={busy} onClick={()=>select(mode)}>{t('重新获取验证码')}</button>}
+      <div className="actions"><button disabled={busy||!name.trim()}>{t(challenge?'确认设置密码':'发送邮箱验证码')}</button>
+      {challenge&&mailConfigured&&<button type="button" className="link" disabled={busy} onClick={()=>select(mode)}>{t(invitation?'改用邮箱验证码':'重新获取验证码')}</button>}
       <button type="button" className="link" disabled={busy} onClick={()=>select('')}>{t('取消')}</button></div>
     </form>}<ErrorText error={error}/>{message&&<p role="status">{t(message)}</p>}<PasswordHelp/></>;
 }

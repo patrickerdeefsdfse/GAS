@@ -182,3 +182,23 @@ class CommunicationFeedbackTests(WorkbenchCase):
         archived,=self.get(archive).json["rows"]
         self.assertEqual((archived["content"],archived["reason"]),("撤下前","撤下"))
         self.assertEqual(self.get(archived["attachments"][0]["url"]).data,b"TEST")
+
+    def test_relaxed_supplier_phone_formats_and_batch_receive(self):
+        from communications import supplier_phone_valid
+        for valid in ("13800138000", "400-800-1234", "800-810-1234", "0755–86600500",
+                      "0755—86600500(801)", "(+86) 0755-2699-0500-801", "(+852) 2345-6789", "(+886) 2-2345-6789"):
+            self.assertTrue(supplier_phone_valid(valid), valid)
+        for bad in ("abc", "12345", "00000000", "4000000000", "+86+13800138000", "0755--86600500"):
+            self.assertFalse(supplier_phone_valid(bad), bad)
+        with closing(connect(self.database)) as db, db:
+            ids=[]
+            for code in ("BR-1","BR-2"):
+                db.execute("insert into item(code,description) values(?,?)",(code,"desc "+code))
+                tid=db.execute("""insert into task(item,supplier,mpn,brand,kind,state,issued,due,account_hold)
+                                  values(?,?,'M','B','首次认证','OPEN','2026-12-01','2027-01-31',0)""",(code,SUPPLIER)).lastrowid
+                ids.append(tid)
+        res=self.act("batch_receive",{"task_ids":ids},"vendor")
+        self.assertEqual((res["received_count"],res["already_received"]),(2,0))
+        res2=self.act("batch_receive",{"task_ids":ids},"vendor")
+        self.assertEqual((res2["received_count"],res2["already_received"]),(0,2))
+        self.act("batch_receive",{"task_ids":ids},"other",400)

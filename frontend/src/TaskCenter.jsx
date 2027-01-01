@@ -185,11 +185,11 @@ function StaffFlowExport({remote,local,convert,cols,labels,t,data}){
         if(!batch.length)return;
         parts.push(new Blob([parts.length?'\r\n':'',flowCSV(batch,cols,labels,t,!parts.length)]));
       }
-      while(n<remote.prefix){
+      while(true){
         const query=remote.criteria+'&offset=0&limit=1000'+(before?'&before='+before:'');
         const page=await readStaffTasks(query,data,controller.signal);
         if(controller.signal.aborted)return;
-        if(page.total!==remote.prefix-n)throw Error('流程数量有变化，请刷新列表后重新导出。');
+        if(!page.tasks.length)break;
         for(const task of page.tasks){
           if(!Number.isSafeInteger(task.id)||task.id<1||before&&task.id>=before)throw Error('流程顺序有变化，请刷新列表后重新导出。');
           before=task.id;
@@ -197,6 +197,7 @@ function StaffFlowExport({remote,local,convert,cols,labels,t,data}){
         append(page.tasks.map(convert));
         n+=page.tasks.length;
         show(n);
+        if(page.tasks.length<1000)break;
       }
       for(let i=0;i<local.length;i+=1000)append(local.slice(i,i+1000));
       if(!controller.signal.aborted)downloadCSV(parts,t);
@@ -220,6 +221,7 @@ export default function TaskCenter({history=false, renderTask}) {
     initialTask!=null?{id:initialTask,readOnly:history}:null);
   const [historyFilters,setHistoryFilters]=useState({});
   const [notice,setNotice]=useState(''),[editError,setEditError]=useState(''),[editing,setEditing]=useState(null);
+  const [batchReceiving,setBatchReceiving]=useState(false);
   const staffInbox=!supplier&&!history;
   const paging=!supplier&&data.task_paging;
   const memory=useRef(null);
@@ -336,6 +338,22 @@ export default function TaskCenter({history=false, renderTask}) {
       historyName:row.historyRevision?row.flow_name:undefined,flowQuery:history});
     else select({id:row.id,readOnly});
   }
+  async function batchReceive(rows) {
+    const ids=rows.filter(r=>r.state==='OPEN'&&!r.account_hold&&!r.received&&Number.isSafeInteger(r.id)).map(r=>r.id);
+    if(batchReceiving||!ids.length)return;
+    if(!window.confirm(t('确认一键批量签收当前筛选结果中的 {n} 条未签收任务？').replace('{n}',ids.length)))return;
+    setBatchReceiving(true);setNotice('');setEditError('');
+    let received=0;
+    try {
+      for(let i=0;i<ids.length;i+=500){
+        const reply=await api('/api/action/batch_receive',{task_ids:ids.slice(i,i+500)});
+        received+=reply.received_count||0;
+      }
+      await refresh();
+      setNotice(t('已批量签收 {n} 条任务。').replace('{n}',received));
+    } catch(error) {setEditError(error.message);}
+    finally {setBatchReceiving(false);}
+  }
   async function editCertification(row) {
     if(editing!==null)return;
     if(row.state==='OPEN'){view(row);return;}
@@ -414,11 +432,17 @@ export default function TaskCenter({history=false, renderTask}) {
           return <span title={t(why)}>{EMPTY_DISPLAY}</span>;
         }}
         searchLabel={searchLabel} searchPlaceholder={searchLabel} empty={history?'暂无流程记录。':'当前没有此类待办流程。'}
-        toolbarActions={!materialList?(results,pageRows,remote)=>remote?
-          <StaffFlowExport key={remote.criteria} remote={remote} local={results} convert={convert} cols={exportColumns} labels={exportLabels} t={t} data={data}/>:
-          <><Btn quiet disabled={!results.length} title={!results.length?t('当前没有可导出的流程。'):undefined}
-            aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>downloadCSV([flowCSV(results,exportColumns,exportLabels,t)],t)}>导出流程清单</Btn>
-            {!results.length&&<small id="no-flow-export" className="hint">{t('当前没有可导出的流程。')}</small>}</>:undefined}
+        toolbarActions={!materialList?(results,pageRows,remote)=>{
+          if(remote)return <StaffFlowExport key={remote.criteria} remote={remote} local={results} convert={convert} cols={exportColumns} labels={exportLabels} t={t} data={data}/>;
+          const unreceived=supplier&&!history?results.filter(r=>r.state==='OPEN'&&!r.account_hold&&!r.received):[];
+          return <>
+            {unreceived.length>0&&<Btn disabled={batchReceiving} onClick={()=>batchReceive(unreceived)}>
+              {batchReceiving?t('正在批量签收…'):t('批量签收未签收任务')+' ('+unreceived.length+')'}</Btn>}
+            <Btn quiet disabled={!results.length} title={!results.length?t('当前没有可导出的流程。'):undefined}
+              aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>downloadCSV([flowCSV(results,exportColumns,exportLabels,t)],t)}>导出流程清单</Btn>
+            {!results.length&&<small id="no-flow-export" className="hint">{t('当前没有可导出的流程。')}</small>}
+          </>;
+        }:undefined}
         actions={actions}/>
     </Panel>
   </div>;

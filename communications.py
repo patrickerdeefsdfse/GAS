@@ -129,18 +129,23 @@ def expire_announcements(db, now):
 def supplier_phone_valid(phone):
     """Validate structure only. Keep the entered formatting for display and dialing."""
     phone = unicodedata.normalize("NFKC", phone).strip()
+    phone = re.sub(r"[–—−]", "-", phone)
     main = re.sub(r" *(?:转(?:分机)?|分机|ext(?:ension)?\.?|x|#) *[:.]? *[0-9]{1,6}$", "", phone, flags=re.I)
+    if main == phone:
+        main = re.sub(r" *\([0-9]{1,6}\)$", "", main)
     # A trailing group may be an extension on an area-code landline.
     if main == phone:
-        main = re.sub(r"^((?:(?:\+|00)?86[ -]?)?\(?0?[1-9][0-9]{1,2}\)?[ -][0-9]{7,8})-[0-9]{1,6}$", r"\1", main)
-    if not re.fullmatch(r"\+?[0-9(][0-9() .-]*[0-9]", main):
+        main = re.sub(r"^((?:\(?(?:\+|00)?86\)?[ -]?)?\(?0?[1-9][0-9]{1,2}\)?[ -](?:[0-9]{7,8}|[0-9]{3,4}-[0-9]{4}))-[0-9]{1,6}$", r"\1", main)
+    if not re.fullmatch(r"\+?[0-9(][0-9()+ .-]*[0-9]", main):
         return False
     if "(" in main or ")" in main:
-        if not re.fullmatch(r"[^()]*\([0-9]{1,5}\)[^()]+", main):
+        if not re.fullmatch(r"[^()]*\(\+?[0-9]{1,5}\)[^()]+", main):
             return False
     if re.search(r"[-.] *[-.]", main):
         return False
     number = re.sub(r"[() .-]", "", main)
+    if "+" in number[1:]:
+        return False
     international = number.startswith(("+", "00"))
     if international:
         number = number[1:] if number[0] == "+" else number[2:]
@@ -153,6 +158,8 @@ def supplier_phone_valid(phone):
         number = number[2:]
     if re.fullmatch(r"1[3-9][0-9]{9}", number):
         return True
+    if not china_code and re.fullmatch(r"[48]00[0-9]{7}", number):
+        return len(set(number[3:])) > 1
     if not china_code and re.fullmatch(r"[2-9][0-9]{6,7}", number):
         return len(set(number)) > 1
     if not china_code and not number.startswith("0"):

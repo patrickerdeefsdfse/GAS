@@ -487,7 +487,7 @@ def case_info(db, record, *, internal=True):
     return case
 
 
-def resubmit(db, record, data, *, legacy_return=False):
+def resubmit(db, record, data, *, legacy_return=False, route=True):
     old = one(db,"""select cycle,baseline from flow_rectification where subject=? and ref=?
                     order by cycle desc limit 1""", *subject(record))
     if old or legacy_return:
@@ -499,7 +499,7 @@ def resubmit(db, record, data, *, legacy_return=False):
                     if before.get(k) != after.get(k)]
             db.execute("""update flow_rectification set correction_note=?,differences=? where subject=? and ref=? and cycle=?""",
                        (note.strip(), js(diff), *subject(record),old["cycle"]))
-    set_submitted(db,record,route=True)
+    set_submitted(db,record,route=route)
 
 
 def withdraw(db, record, data, user):

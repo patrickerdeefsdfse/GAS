@@ -443,7 +443,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
   const supplementing=Boolean(model?.queued||model?.loading||jobId&&!model||file&&canAuto&&view.vision.auto_approved&&!model);
   const job=jobId&&model?.job?.id===jobId?model.job:null;
   const cancelled=job?.state==='cancelled';
-  const canRestart=cancelled||model?.expired;
+  const canRestart=cancelled||model?.expired||Boolean(view?.vision?.queue_busy);
   const active=(!view&&!error)||Boolean(view&&supplementing);
   const cancellable=model?.loading&&['queued','running'].includes(job?.state);
   const jobLabel={queued:'整份报告等待识别',running:'正在自动识别整份报告',done:'整份报告已识别',
@@ -496,6 +496,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
       {needChoice&&(file||staged)&&t(`原件有多个${kind==='MSDS'?'部件':'样品列'}，请先选本次申报项再填入。`)}
     </p>}
     {error&&<p role="alert">{t(error)} <button type="button" className="link" onClick={()=>retry(n=>n+1)}>{t('重新读取')}</button></p>}
+    {view?.vision?.queue_busy&&<p className="gap-note" role="status">{t(view.vision.queue_message||'当前 AI 整份报告识别队列较忙，已保留系统本地读取结果；您可直接选择样品并手动填报，或稍后重新识别。')}</p>}
     {!supplementing&&(showLocalWarning||canRetry)&&<p className="gap-note" role="status">{t(prior?.warning)}
       {canRetry&&<> <button type="button" className="link" onClick={()=>retry(n=>n+1)}>{t('重新读取')}</button></>}</p>}
     {partial&&<p className="gap-note">{t('标注「核对」的项目会保留原件结果和页码。请按原件确认后填写对应项目。')}</p>}

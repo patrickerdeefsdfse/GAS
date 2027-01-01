@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS qa_fixture_source(
     supplier TEXT NOT NULL, PRIMARY KEY(item,supplier));
 CREATE TABLE IF NOT EXISTS bom(project TEXT NOT NULL,bom TEXT NOT NULL,item TEXT REFERENCES item, PRIMARY KEY(project,bom,item));
 CREATE INDEX IF NOT EXISTS bom_item ON bom(item);
+CREATE INDEX IF NOT EXISTS bom_bom ON bom(bom);
 CREATE TABLE IF NOT EXISTS bom_source(
     project TEXT NOT NULL,bom TEXT NOT NULL,item TEXT NOT NULL,supplier TEXT NOT NULL,
     actor TEXT NOT NULL,selected_at TEXT NOT NULL,PRIMARY KEY(project,bom,item),
@@ -106,6 +107,7 @@ CREATE TABLE IF NOT EXISTS task(id INTEGER PRIMARY KEY,item TEXT REFERENCES item
 CREATE INDEX IF NOT EXISTS task_scope ON task(supplier,state,due);
 CREATE INDEX IF NOT EXISTS task_source ON task(item,supplier,state,mpn,brand);
 CREATE INDEX IF NOT EXISTS task_state_id ON task(state,id DESC);
+CREATE INDEX IF NOT EXISTS task_kind_hold_id ON task(kind,account_hold,id DESC);
 CREATE INDEX IF NOT EXISTS task_order_no ON task(order_no) WHERE order_no IS NOT NULL;
 CREATE TABLE IF NOT EXISTS event(id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT, payload TEXT);
 CREATE TABLE IF NOT EXISTS event_order(seq INTEGER PRIMARY KEY,event_id TEXT UNIQUE NOT NULL REFERENCES event(id),
@@ -457,6 +459,7 @@ CREATE TABLE IF NOT EXISTS flow_review_archive(
   revision INTEGER, action TEXT NOT NULL, actor TEXT NOT NULL, captured_at TEXT NOT NULL,
   digest TEXT NOT NULL, snapshot TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS flow_review_archive_lookup ON flow_review_archive(subject,ref,supplier,id DESC);
+CREATE INDEX IF NOT EXISTS flow_review_archive_captured ON flow_review_archive(captured_at);
 CREATE TABLE IF NOT EXISTS flow_review_stage(
   subject TEXT NOT NULL, ref TEXT NOT NULL, round_token TEXT NOT NULL,
   reviewer TEXT, started_at TEXT, PRIMARY KEY(subject,ref));

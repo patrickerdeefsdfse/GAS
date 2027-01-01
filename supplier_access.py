@@ -1,6 +1,7 @@
 """Email-verified supplier activation and password recovery."""
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -57,7 +58,7 @@ def access_notice(db, target, name, purpose, code, key, link_token, *, multiple=
         title = f"请激活供应商账号（{title_vendor}）"
         origin = mail_line(mailbox(os.environ["ENV_SMTP_FROM"]))
         group = ("贵司多个登记邮箱会分别收到本账号的同一份邀请。请由一位负责人完成激活，"
-                 "完成后其他邮件中的链接和验证码随即失效，无需重复操作。\n" if multiple else "")
+                 "完成后其他邮件中的激活链接随即失效，无需重复操作。\n" if multiple else "")
         body = (f"{addressee}，您好！\n\n"
                 f"自2027年1月1日起，麦格米特原环保系统停止使用，环保业务正式切换至「{PLATFORM_NAME}」。"
                 "请贵司环保负责人激活账号，后续在新平台接收认证任务、提交资料和更新报告。\n\n"
@@ -65,7 +66,6 @@ def access_notice(db, target, name, purpose, code, key, link_token, *, multiple=
                 "请认准 megmeet.com 域名。原系统密码无法直接使用。\n\n"
                 f"【激活账号】\n{group}请点击以下一次性链接，设置至少 12 位的新密码。链接在 {FIRST_INVITE_DAYS} 天内有效，请勿转发。\n"
                 f"{SUPPLIER_ENTRY}#{fragment}\n\n"
-                f"本次激活账号验证码为 {code}，10 分钟内有效。通过上方链接设置密码时无需输入验证码。\n"
                 "如链接已过期或无法打开，请从上方供应商入口选择「首次激活」，输入厂商代码，"
                 "重新获取验证码，并使用最新邮件中的验证码设置密码。\n\n"
                 "【首次登录后】\n请确认环保负责人、业务负责人和环保部门负责人的联系方式，"
@@ -226,14 +226,61 @@ def reserve_challenge(db, name, purpose, invitation, now, owner, peer):
     return key,code,link_token,lifetime,target
 
 
+def normalize_supplier_name(db, name):
+    if not isinstance(name, str):
+        return name
+    cleaned = name.strip()
+    if not cleaned or len(cleaned) > 200 or "\x00" in cleaned:
+        return cleaned
+    if one(db, "select 1 from account where name=?", cleaned):
+        return cleaned
+    matches = rows(db, "select name from account where lower(name)=lower(?) and role='supplier' and supplier=name", cleaned)
+    return matches[0]["name"] if len(matches) == 1 else cleaned
+
+
+def activation_recipients(db, name, target):
+    recipients = [target["email"]]
+    if not activation_available(db, name):
+        return recipients
+    pending = one(db, "select addresses from supplier_onboarding_pending where supplier=?", name)
+    if pending:
+        try:
+            if json.loads(pending["addresses"]).get("state") == "review":
+                return recipients
+        except (TypeError, ValueError):
+            return recipients
+    from onboarding_actions import _entries
+    live = _entries(db, [name], reserved=True)[0]
+    if live["action"] == "activate" and live["activation_email"].casefold() == target["email"].casefold():
+        seen = {target["email"].casefold()}
+        for email in live["activation_emails"]:
+            if email.casefold() not in seen:
+                seen.add(email.casefold())
+                recipients.append(email)
+    return recipients
+
+
 def confirm_challenge(db, key, owner, now):
+    row = one(db, "select link_hash from supplier_access_challenge where id=? and owner=?", key, owner)
+    if not row:
+        return False
+    if row["link_hash"] is None:
+        current = db.execute("""update supplier_access_challenge set delivered=1 where id=? and owner=? and not exists
+            (select 1 from supplier_access_challenge where owner=? and link_hash is null and created_at>? and delivered=1)""",
+            (key, owner, owner, now))
+        if current.rowcount != 1:
+            return False
+        db.execute("""update supplier_access_challenge set delivered=0
+                      where owner=? and id<>? and link_hash is null and created_at<=?""",
+                   (owner, key, now))
+        return True
     current = db.execute("""update supplier_access_challenge set delivered=1 where id=? and owner=? and not exists
-        (select 1 from supplier_access_challenge where owner=? and created_at>? and delivered=1)""",
-        (key,owner,owner,now))
+        (select 1 from supplier_access_challenge where owner=? and link_hash is not null and created_at>? and delivered=1)""",
+        (key, owner, owner, now))
     if current.rowcount != 1:
         return False
     db.execute("update supplier_access_challenge set delivered=0 where owner=? and id<>? and created_at<=?",
-               (owner,key,now))
+               (owner, key, now))
     return True
 
 
@@ -256,6 +303,8 @@ def register_supplier_access(app, password_hash, manager, reauthorize):
         return issue_code(name,purpose,True)
 
     def issue_code(name,purpose,invitation=False):
+        require(isinstance(name,str),"请填写厂商代码并选择用途")
+        name = normalize_supplier_name(g.db, name) if not invitation else name
         require(isinstance(name,str) and 0<len(name)<=200 and purpose in ("activate","recover"),"请填写厂商代码并选择用途")
         if not verification_mail_configured():
             return jsonify(error="验证码邮件服务暂未配置，请联系对接的麦米采购或环保专员办理。"),503
@@ -272,15 +321,24 @@ def register_supplier_access(app, password_hash, manager, reauthorize):
             return jsonify(error="验证码请求过于频繁，请稍后再试。"),429
         # Reserve the request before mail delivery, without holding the application write lock.
         key,code,link_token,lifetime,target=reserve_challenge(db,name,purpose,invitation,now,owner,peer)
+        recipients = activation_recipients(db, name, target) if target else []
         db.commit()
         if target:
             submitting=False
             try:
-                notice=access_notice(db,target,name,purpose,code,key,link_token)
+                notice=access_notice(db,target,name,purpose,code,key,link_token,multiple=len(recipients)>1)
                 db.commit()
-                sender=SmtpSender(os.environ)
-                submitting=True
-                sender(notice)
+                if len(recipients)>1:
+                    submitting=True
+                    outcomes=deliver_activation(notice,recipients)
+                    sent_any=any(status=="sent" for status in outcomes.values())
+                    uncertain_any=any(status=="uncertain" for status in outcomes.values())
+                    if not sent_any:
+                        raise SendFailure("activation multi-recipient delivery failed",uncertain=uncertain_any)
+                else:
+                    sender=SmtpSender(os.environ)
+                    submitting=True
+                    sender(notice)
             except Exception as exc:
                 # Return the same public response for every mailbox. Only operational metadata is logged.
                 current_app.logger.warning("Supplier verification mail delivery failed (%s)",type(exc).__name__)
@@ -305,6 +363,8 @@ def register_supplier_access(app, password_hash, manager, reauthorize):
         data=request.get_json()
         name,key,code=data.get("name"),data.get("challenge"),data.get("code")
         link_token=data.get("link_token")
+        if isinstance(name,str):
+            name=normalize_supplier_name(g.db,name)
         require(isinstance(name,str) and 0<len(name)<=200 and isinstance(key,str) and len(key)<=100
                 and ((isinstance(code,str) and re.fullmatch(r"[0-9]{6}",code) and link_token is None)
                      or (isinstance(link_token,str) and re.fullmatch(r"[A-Za-z0-9_-]{43}",link_token) and not code)),

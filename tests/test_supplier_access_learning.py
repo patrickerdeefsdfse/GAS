@@ -68,13 +68,18 @@ class SupplierAccessLearningTest(DatabaseCase):
             self.assertIn("https://gpm.megmeet.com:7442/", n["body"].splitlines())
             fields={k:v[0] for k,v in parse_qs(url.fragment).items()}
             self.assertNotIn("code",fields)
-            code=re.search(r"验证码为 ([0-9]{6})",n["body"])[1]
+            self.assertNotIn("10 分钟内有效",n["body"])
+            self.assertIsNone(re.search(r"验证码为 ([0-9]{6})",n["body"]))
             verify={"challenge":fields["challenge"],"name":"QA-MAIL","password":secrets.token_urlsafe(20)}
             with patch("supplier_access.time.time",return_value=live+3610):
-                self.post("/api/supplier-access/request-code",{"name":"unused","purpose":"activate"})
-                self.post("/api/supplier-access/verify",{**verify,"code":code},400)
+                otp_req=self.post("/api/supplier-access/request-code",{"name":"QA-MAIL","purpose":"activate"})
+                otp_code=re.search(r"验证码为 ([0-9]{6})",captured.pop()["body"])[1]
+                # A 10-minute OTP request must NOT invalidate the still-valid 30-day invitation link.
                 self.post("/api/supplier-access/verify",{**verify,"link_token":fields["link_token"]})
+                self.post("/api/supplier-access/verify",{"name":"QA-MAIL","challenge":otp_req["challenge"],
+                          "code":otp_code,"password":secrets.token_urlsafe(20)},400)
                 self.post("/api/supplier-access/verify",{**verify,"link_token":fields["link_token"]},400)
+            with patch("supplier_access.time.time",return_value=live+3700):
                 sent=self.post("/api/admin/supplier-invite",{"supplier":"QA-MAIL"},client=staff)
                 self.assertEqual((sent["expires_in"],sent["purpose"]),(600,"recover"))
             n=captured.pop()
@@ -82,11 +87,11 @@ class SupplierAccessLearningTest(DatabaseCase):
             self.assertNotIn("正式切换",n["body"])
             self.assertIn("https://gpm.megmeet.com:7443/#",n["body"])
             newer=parse_qs(urlsplit(next(l for l in n["body"].splitlines() if "/#" in l)).fragment)
-            with patch("supplier_access.time.time",return_value=live+4211):
+            with patch("supplier_access.time.time",return_value=live+4301):
                 self.post("/api/supplier-access/verify",{**verify,"challenge":newer["challenge"][0],"link_token":newer["link_token"][0]},400)
             with closing(connect(self.database)) as db:
                 persisted=str(list(db.execute("select detail from audit")))+str(list(db.execute("select link_hash,code_hash from supplier_access_challenge")))
-            for value in (code,fields["link_token"],newer["link_token"][0]):
+            for value in (otp_code,fields["link_token"],newer["link_token"][0]):
                 self.assertNotIn(value,persisted)
 
     def test_migrated_code_and_first_invite_expiry(self):
@@ -272,6 +277,38 @@ class SupplierAccessLearningTest(DatabaseCase):
         self.post("/api/supplier-access/verify",{"name":"QA-MAIL","password":secrets.token_urlsafe(20),
                   "challenge":challenge,"code":re.search(r"验证码为 ([0-9]{6})",mail[0]["body"])[1]},400)
         self.login()
+
+    def test_unactivated_multi_mailbox_otp_space_trim_and_rotation_no_lockout(self):
+        from supplier_onboarding import prepare as validate, store_initial
+        with closing(connect(self.database)) as db, db:
+            db.execute("insert into supplier_master(code,name,address,source,synced_at,active) values('539901','Multi Co','','ERP','2026-01-01',1)")
+            account(db,"539901",self.secret,"supplier","539901")
+            db.execute("insert into supplier_recovery_mailbox(supplier,email) values('539901','first@example.invalid')")
+            store_initial(db, validate(db, [dict(code="539901", name="Multi Co", row=2,
+                          email="first@example.invalid；colleague@example.invalid", person="", phone="", flags=[])],
+                          "b"*64), "QA-EMPLOYEE")
+        mail=[]
+        with patch.dict(os.environ,{"ENV_SMTP_HOST":"test","ENV_SMTP_FROM":"sender@example.invalid"}),patch(
+                "supplier_access.SmtpSender",return_value=mail.append):
+            # Full-width space + lowercase vendor code should normalize and deliver OTP to all approved mailboxes.
+            req=self.post("/api/supplier-access/request-code",{"name":"　539901 ","purpose":"activate"})
+            self.assertEqual([m["recipient"] for m in mail],["first@example.invalid","colleague@example.invalid"])
+            code=re.search(r"验证码为 ([0-9]{6})",mail[1]["body"])[1]
+            new_pw=secrets.token_urlsafe(20)
+            self.post("/api/supplier-access/verify",{"name":" 539901　","challenge":req["challenge"],
+                      "code":code,"password":new_pw})
+            # Case-insensitive normalization for alphanumeric supplier code.
+            req2=self.post("/api/supplier-access/request-code",{"name":"　qa-mail ","purpose":"activate"})
+            code2=re.search(r"验证码为 ([0-9]{6})",mail[-1]["body"])[1]
+            self.post("/api/supplier-access/verify",{"name":" qa-mail　","challenge":req2["challenge"],
+                      "code":code2,"password":new_pw})
+        # Login with spaces/lowercase succeeds; expired 90-day rotation with bad new password must NOT burn 5-attempt lockout.
+        with closing(connect(self.database)) as db, db:
+            db.execute("update supplier_password_policy set changed_at=? where name='QA-MAIL'",(int(time.time())-91*86400,))
+        for _ in range(6):
+            self.post("/api/login",{"name":" qa-mail ","password":new_pw,"new_password":"short"},400)
+        final_pw=secrets.token_urlsafe(20)
+        self.post("/api/login",{"name":"　qa-mail ","password":new_pw,"new_password":final_pw})
 
     def test_role_course_guidance_and_staff_file(self):
         self.login()

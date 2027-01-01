@@ -382,7 +382,7 @@ def _unchanged_returns(db, tasks, blocked):
               (old.removal_plan<>old.submitted_plan or old.plan_due<>old.submitted_due))
             or (old.active=0 and exists(select 1 from mineral_file n
                 where n.task=old.task and n.kind=old.kind and n.factory=old.factory
-                and n.active=1 and n.submitted=0 and n.sha<>old.sha)))""",tuple(targeted.values()))}
+                and n.active=1 and n.id<>old.id and n.sha<>old.sha)))""",tuple(targeted.values()))}
         for ident in targeted.keys()-changed:
             blocked[ident]="请更新指定退回报告或对应的移除计划后再送审"
     current = _response_digests(db, list(snapshots)) if snapshots else {}

@@ -111,6 +111,9 @@ class StaffTaskPages(DatabaseCase):
             for term in ("P-001","PN-202612310009","MAT-SAMPLE","合成厂商"):
                 self.assertEqual(self.ids(q=term),[task])
             self.assertEqual(self.ids(q="R28012158"),[])
+            # Short numeric prefixes (e.g., vendor code prefix "53" or "88") must NOT trigger full material scans.
+            self.assertEqual(self.ids(q="53"),[])
+            self.assertEqual(self.ids(q="88"),[])
         self.assertEqual(self.ids(columns={"submitted_at":"2026-02-31"}),[task])
         self.assertEqual(self.ids(q="27-01-01 08:00"),[])
 

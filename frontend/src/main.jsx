@@ -95,12 +95,14 @@ function LanguageSwitch({language,onToggle}) {
 function Login({refresh,initialError,access,notice,language,onToggle,invitation,clearInvitation}) {
   const t=useSupplierText();
   const [rotate,setRotate]=useState(false);
+  const [settingPassword,setSettingPassword]=useState(false);
   const [error,setError]=useState(''),[busy,working]=useState(false);
   const separated=access?.mode==='iam_supplier';
   async function login(e) {
     e.preventDefault();if(busy)return;working(true);setError('');
     try {
       const credentials=Object.fromEntries(new FormData(e.target));
+      if(typeof credentials.name==='string')credentials.name=credentials.name.trim();
       if(rotate&&credentials.new_password!==credentials.confirm)throw Error('两次新密码不一致。');
       delete credentials.confirm;
       if(separated) credentials.entry='supplier';
@@ -120,13 +122,16 @@ function Login({refresh,initialError,access,notice,language,onToggle,invitation,
           <><button type="button" disabled>{t('IAM 登录（待配置）')}</button><p className="hint" role="status">{t('公司 IAM 接入待配置，请联系系统管理员。')}</p></>}
       </section>}
       {portal!=='employee'&&<section className={separated?'login-entry supplier-entry':undefined}>
-        {separated&&<><h2>{t('供应商')}</h2><p className="hint">{t('使用本厂的厂商代码和已开通的密码。')}</p></>}<form id="loginForm" onSubmit={login}>
+        {separated&&<h2>{t('供应商')}</h2>}
+        {(!separated||(!invitation&&!settingPassword))&&<>
+        {separated&&<p className="hint">{t('使用本厂的厂商代码和已开通的密码。')}</p>}<form id="loginForm" onSubmit={login}>
           <label>{t(separated?'厂商代码':'账号')}<input name="name" required autoComplete="username"/></label>
           <PasswordInput name="password" label="密码" autoComplete="current-password"/>
           {rotate&&<><PasswordInput name="new_password" minimum={12} label="新密码（至少 12 位）"/><PasswordInput name="confirm" minimum={12} label="确认新密码"/></>}
           <button disabled={busy}>{t(busy?'正在登录…':separated?'供应商登录':'登录')}</button>
-        </form>
-        {separated&&<RecoveryForm mailConfigured={access.supplier_verification_mail_configured} invitation={invitation} clearInvitation={clearInvitation}/>}
+        </form></>}
+        {separated&&<RecoveryForm mailConfigured={access.supplier_verification_mail_configured} invitation={invitation} clearInvitation={clearInvitation}
+          signingIn={busy} onActiveChange={active=>{setSettingPassword(active);setRotate(false);setError('');}}/>}
       </section>}</div><ErrorText error={error||initialError}/>
     {portal==='employee'&&!invitation&&<p className="hint"><a href={supplierEntry} rel="noreferrer">{t('供应商登录')}</a></p>}
     {notice&&!error&&!initialError&&<p className="good" role="status">{t(notice)}</p>}

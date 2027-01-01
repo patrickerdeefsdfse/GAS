@@ -168,7 +168,12 @@ const english={
   '账号安全':'Account Security',
   '密码错误或收不到验证码':'Incorrect password or missing verification code',
   '核对采购订单上的厂商代码和密码大小写；已达到次数上限时按登录提示等待。':'Check the supplier code on your purchase order and your password capitalization. If you have reached the attempt limit, wait for the period shown.',
-  '首次使用选「首次激活」，忘记已有密码选「忘记密码」。查看登记邮箱及垃圾邮件，验证码十分钟内有效。':'Choose First activation for a new account or Forgot password for an existing account. Check your registered inbox and spam folder. The code is valid for ten minutes.',
+  '收到首次激活邮件后，请在 30 天内打开链接直接设置密码，无需申请验证码。':'Open the link in your activation email within 30 days to set a password. No verification code is needed.',
+  '未激活时，验证码发往已确认的激活邮箱。已激活后找回密码，验证码发往登记的找回邮箱。请同时查看垃圾邮件。':'Before activation, codes go to the confirmed activation email addresses. After activation, password reset codes go to the registered recovery address. Check your spam folder too.',
+  '请使用最新一次申请的验证码，10 分钟内有效。申请验证码不会使首次激活链接失效。':'Use the most recently requested code within 10 minutes. Requesting a code does not invalidate the activation link.',
+  '首次激活链接有效期为 30 天。请直接设置新密码，无需申请验证码。':'The activation link is valid for 30 days. Set your new password below. No verification code is needed.',
+  '请直接设置新密码，无需申请验证码。':'Set your new password below. No verification code is needed.',
+  '改用邮箱验证码':'Use an email code instead',
   '仍无法登录时，回复最近一封麦米采购订单或任务邀请邮件，请对接采购转环保专员核对登记邮箱。提供厂商代码和页面错误提示即可。':'If you still cannot sign in, reply to your latest Megmeet purchase order or task invitation and ask your purchasing contact to have the compliance team verify your registered email. Include your supplier code and the error shown.',
   '创建其他联系人':'Add Another Contact',
   '更新联系人':'Update Contact',
@@ -713,6 +718,13 @@ const english={
   '发生时间':'Date and Time',
   '动作':'Action',
   '操作人':'User',
+  '有效期最长 5 年。':'Valid for up to 5 years.',
+  '有效期最长 1 年（签发日起满 1 年减 1 天）。':'Valid for up to 1 year (1 year minus 1 day from issue date).',
+  '当前 AI 整份报告识别队列较忙，已保留系统本地读取结果；您可直接选择样品并手动填报，或稍后重新识别。':'The AI whole-report recognition queue is busy. Local extraction results have been kept so you can select the sample and fill manually, or retry recognition later.',
+  '批量签收未签收任务':'Batch Receive Unreceived Tasks',
+  '正在批量签收…':'Receiving tasks…',
+  '确认一键批量签收当前筛选结果中的 {n} 条未签收任务？':'Receive all {n} unreceived tasks in the current list?',
+  '已批量签收 {n} 条任务。':'Received {n} tasks.',
 };
 
 export function supplierText(language,value) {

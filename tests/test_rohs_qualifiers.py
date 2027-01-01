@@ -73,29 +73,39 @@ class QualifierTests(unittest.TestCase):
         self.assertTrue(self.issue())
 
     def test_explicit_dashes_only_and_only_in_this_sample(self):
+        # Heavy metals (Pb, Cd, Hg, Cr6+) must NEVER pass via "--"/NA on any category.
+        for metal_key in ("Pb","Cd","Hg","Cr6+"):
+            self.assertFalse(paired_dash({**self.pb,"key":metal_key,"raw":"--","value":"NA","unit":""},"NA","金属"))
         self.pb.update(raw="--",value="NA",unit="")
         self.values["Pb"]="NA"
+        self.assertTrue(self.issue())
+        self.assertFalse(self.confirmed())
+        self.pb.update(raw="N.D.",value="ND",unit="mg/kg")
+        self.values["Pb"]="ND"
+        dbp=next(r for r in self.summary["readings"] if r["key"]=="DBP")
+        dbp.update(raw="--",value="NA",unit="")
+        self.values["DBP"]="NA"
         self.assertIsNone(self.issue())
-        self.assertEqual(self.confirmed(),{"Pb"})
+        self.assertEqual(self.confirmed(),{"DBP"})
         for k in ROHS_KEYS:
-            self.assertEqual(paired_dash({**self.pb,"key":k},"NA","金属"),k!="Cr6+")
+            self.assertEqual(paired_dash({**dbp,"key":k},"NA","金属"),k in ("PBB","PBDE","BBP","DBP","DEHP","DIBP"))
         for raw in ("NA","N/A","-","—","",None,"ND","1000"):
             with self.subTest(raw=raw):
-                self.pb.update(raw=raw)
+                dbp.update(raw=raw)
                 self.assertFalse(self.confirmed())
                 self.assertTrue(self.issue())
-        self.pb.update(raw="--",sample="008")
+        dbp.update(raw="--",sample="008")
         self.assertFalse(self.confirmed())
         self.assertTrue(self.issue())
-        self.pb.update(sample="007")
+        dbp.update(sample="007")
         self.summary.update(source_sha="another")
         self.assertFalse(self.confirmed())
         self.summary.update(source_sha="original",unread_pages=[1])
         self.assertFalse(self.confirmed())
         self.summary.update(unread_pages=[])
-        self.summary["readings"].append({**self.pb,"raw":"112","value":112,"unit":"ppm"})
+        self.summary["readings"].append({**dbp,"raw":"112","value":112,"unit":"ppm"})
         self.assertFalse(self.confirmed())
-        self.assertEqual([r["value"] for r in effective_rows(self.summary["readings"]) if r["key"]=="Pb"],[112])
+        self.assertEqual([r["value"] for r in effective_rows(self.summary["readings"]) if r["key"]=="DBP"],[112])
 
     def test_organic_dashes_need_a_confirmed_four_metal_class(self):
         for key in ("PBB","PBDE","DEHP","DBP","BBP","DIBP"):

@@ -294,6 +294,15 @@ class RohsJobs(WorkbenchCase):
         self.assertEqual(result["vision"]["block_reason"],"model_disabled")
         self.assertNotIn("job",result["vision"])
 
+    def test_queue_busy_degrades_gracefully_with_local_draft(self):
+        with (patch("report_vision.configured",return_value=True),
+              patch("rohs_jobs.start",side_effect=rohs_jobs.QueueBusy("当前队列繁忙"))):
+            result=self.post(self.endpoint,self.data(),"vendor").json
+        self.assertTrue(result["vision"]["queue_busy"])
+        self.assertIn("繁忙",result["vision"]["queue_message"])
+        self.assertNotIn("job",result["vision"])
+        self.assertEqual(result["page_count"],3)
+
     def test_parallel_pages_merge_in_document_order_and_reuse_after_job_expiry(self):
         from reports import ROHS_KEYS
         barrier=Barrier(2,timeout=6)
