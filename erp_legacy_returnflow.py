@@ -151,7 +151,34 @@ def _tasks(db,queries):
     results = []
     key,col = next(((k,c) for k,c in (("PART_CODE","item"),("_SUPPLIER","supplier"))
                     if queries and all(k in q for q in queries)),(None,None))
-    batches = _chunks(q[key] for q in queries) if key else [None]
+    if key:
+        batches = list(_chunks(q[key] for q in queries))
+    elif queries and all("PART_ID" in q for q in queries):
+        # Resolve PART_ID via erp_reference before scanning task rows.
+        expr = "json_extract(payload,'$.details.erp_id')" if isinstance(db,sqlite3.Connection) else "payload::jsonb #>> '{details,erp_id}'"
+        part_items = set()
+        for part in _chunks(q["PART_ID"] for q in queries):
+            marks = ",".join("?" for _ in part)
+            for r in db.execute(f"select payload from erp_reference where kind='items' and {expr} in ({marks})", part):
+                item_code = json.loads(r["payload"]).get("item")
+                if item_code:
+                    part_items.add(item_code)
+            m_expr = "json_extract(payload,'$.part_id')" if isinstance(db,sqlite3.Connection) else "payload::jsonb ->> 'part_id'"
+            for r in db.execute(f"select payload from erp_reference where kind='manufacturers' and {m_expr} in ({marks})", part):
+                item_code = json.loads(r["payload"]).get("item")
+                if item_code:
+                    part_items.add(item_code)
+            s_expr = "json_extract(payload,'$.details.item_id')" if isinstance(db,sqlite3.Connection) else "payload::jsonb #>> '{details,item_id}'"
+            for r in db.execute(f"select payload from erp_reference where kind='sources' and {s_expr} in ({marks})", part):
+                item_code = json.loads(r["payload"]).get("item")
+                if item_code:
+                    part_items.add(item_code)
+        if not part_items:
+            return []
+        col = "item"
+        batches = list(_chunks(part_items))
+    else:
+        batches = [None]
     for batch in batches:
         where = f"and t.{col} in ("+",".join("?" for _ in batch)+")" if batch else ""
         results.extend(dict(r) for r in db.execute(select.format(scope=where,production_source=production_source_sql("t")),batch or ()))

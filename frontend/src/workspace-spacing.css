@@ -1,6 +1,6 @@
 /* Match the reading density of the worklists while keeping touch targets large. */
 :root {font-size:112.5%;}
-#shell :is(h1,h2,h3,.panel-title) {line-height:1.42;letter-spacing:normal;text-wrap:pretty;}
+#shell h1,#shell h2,#shell h3,#shell .panel-title {line-height:1.42;letter-spacing:normal;text-wrap:pretty;}
 .workspace-header,.workbench-table,.detail-grid,.facts {font-variant-numeric:tabular-nums;}
 .workspace-page-heading p,.panel-title + p {line-height:1.65;}
 .workbench-nav button {letter-spacing:.01em;}
@@ -10,13 +10,13 @@
 .workbench-table .table-value {line-height:1.55;overflow-wrap:anywhere;}
 .workbench-table .filter-heading {gap:.24rem;}
 .workbench-table .sticky-actions button:not(.link):not(.quiet):not(.danger):not(:disabled):hover {filter:brightness(.93);}
-.workbench-table :is(.link,a):focus-visible,.filter-heading button:focus-visible {outline:2px solid #167051;outline-offset:1px;}
+.workbench-table .link:focus-visible,.workbench-table a:focus-visible,.filter-heading button:focus-visible {outline:2px solid #167051;outline-offset:1px;}
 .workbench-table .sticky-actions .link {font-weight:600;text-underline-offset:3px;}
 @media(min-width:769px) {
   .workbench-table th {padding:10px clamp(9px,.75vw,16px);line-height:1.45;font-weight:650;}
   .workbench-table td {padding:10px clamp(9px,.75vw,16px);vertical-align:middle;}
   .workbench-table td.sticky-actions {padding-block:7px;}
-  .workbench-table tbody tr:not(.changed):is(:hover,:focus-within) > td {background:#f1f8f5;}
+  .workbench-table tbody tr:not(.changed):hover > td,.workbench-table tbody tr:not(.changed):focus-within > td {background:#f1f8f5;}
   .workbench-table th.sticky-actions {white-space:nowrap;}
   .scroll[data-overflow-x] .sticky-actions {box-shadow:-1px 0 #d6e3dc,-6px 0 10px -8px #1d41293d;}
   .workbench-table .filter-heading {white-space:nowrap;}
@@ -30,13 +30,13 @@
 }
 .admin-metrics .ops-home strong {font-size:clamp(18px,1.5vw,24px);letter-spacing:0;line-height:1.35;margin-right:14px;}
 .admin-metrics:has(.ops-home) {grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));}
-#shell :is(button,a,summary,input,select,textarea):focus-visible {outline:2px solid #127453;outline-offset:2px;}
-#shell .workbench-table :is(button,a,input):focus-visible {outline-offset:-1px;}
+#shell button:focus-visible,#shell a:focus-visible,#shell summary:focus-visible,#shell input:focus-visible,#shell select:focus-visible,#shell textarea:focus-visible {outline:2px solid #127453;outline-offset:2px;}
+#shell .workbench-table button:focus-visible,#shell .workbench-table a:focus-visible,#shell .workbench-table input:focus-visible {outline-offset:-1px;}
 #shell .panel:focus-within>details>summary .panel-title {color:#115840;}
-#shell :is(.search-toolbar,.actions,.modal-actions)>button {flex-shrink:0;}
-#shell :is(.actions,.modal-actions) {row-gap:8px;}
+#shell .search-toolbar>button,#shell .actions>button,#shell .modal-actions>button {flex-shrink:0;}
+#shell .actions,#shell .modal-actions {row-gap:8px;}
 @media(max-width:768px){
-  #shell .search-toolbar :is(input,select) {min-height:40px;}
+  #shell .search-toolbar input,#shell .search-toolbar select {min-height:40px;}
   #shell .modal-actions {flex-wrap:wrap;gap:8px;}
   #shell .panel>details>summary {padding-block:7px;}
 }

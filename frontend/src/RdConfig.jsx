@@ -1,6 +1,7 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {api,fmt} from './domain';
 import {ErrorText,Field,SearchTable} from './ui';
+import {openDialog,closeDialog} from './dialogCompat';
 import './rd-config.css';
 
 const base='/api/admin/rd-config';
@@ -118,8 +119,8 @@ function Editor({action,row,data,close,saved}){
   const [item,setItem]=useState(''),[match,setMatch]=useState(null);
   useLayoutEffect(()=>{
     const el=dialog.current;
-    el.showModal();
-    return ()=>el.close();
+    openDialog(el);
+    return ()=>closeDialog(el);
   },[]);
   const title=action==='save_owner'&&!row.employee?'新增负责人':action==='save_category'&&!row.id?'新增类别':titles[action];
   const removing=action==='delete_owner'||action==='delete_category';

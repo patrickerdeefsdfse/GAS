@@ -95,11 +95,11 @@ export default function ActionForm({action,onSaved,...initial}) {
   }
   if(!can(data,action)) return <p>{t('当前账号没有此操作权限。')}</p>;
   return <form onSubmit={submit}>
-    {action==='sla'&&<p className="hint">首次认证和变更重认证默认均为 30 天。请选择任务类型，填入 1 至 365 的整数。启用提醒后，截止日未提交会提醒一次，逾期后每周一提醒，提交后停止。</p>}
-    {action==='reject'&&initial.draftSource&&<p className="hint">{initial.draftSource} · 请对照报告原件修改意见，确认后再退回给供应商。</p>}
-    {action==='revise'&&<p className="hint">发起后将为关联料号重开认证任务，原版报告保留在档案中。</p>}
-    {action==='standard'&&<p className="hint">发布后按此版本判定。请填写签批文件、版本和条款。</p>}
-    {action==='chemical'&&<p className="hint">请按资料原文填写 CAS 号、物质名称及来源。新条目标记为员工录入。同一 CAS 继续使用已登记的条目。</p>}
+    {action==='sla'&&<p className="hint">{t('首次认证和变更重认证默认均为 30 天。请选择任务类型，填入 1 至 365 的整数。启用提醒后，截止日未提交会提醒一次，逾期后每周一提醒，提交后停止。')}</p>}
+    {action==='reject'&&initial.draftSource&&<p className="hint">{initial.draftSource} · {t('请对照报告原件修改意见，确认后再退回给供应商。')}</p>}
+    {action==='revise'&&<p className="hint">{t('发起后将为关联料号重开认证任务，原版报告保留在档案中。')}</p>}
+    {action==='standard'&&<p className="hint">{t('发布后按此版本判定。请填写签批文件、版本和条款。')}</p>}
+    {action==='chemical'&&<p className="hint">{t('请按资料原文填写 CAS 号、物质名称及来源。新条目标记为员工录入。同一 CAS 继续使用已登记的条目。')}</p>}
     <div className="grid">{keys.map(k=>{
       if(k==='id' && action==='contact' && !initial.id) return null;
       if(action==='reject'&&k==='material')return null;

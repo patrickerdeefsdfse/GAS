@@ -63,6 +63,11 @@ export function ContinueInvitation({invitation}){
   </section>;
 }
 
+export function hasSupplierFragment(){
+  const params=new URLSearchParams(location.hash.slice(1));
+  return ['challenge','link_token','account'].some(k=>params.has(k));
+}
+
 export function clearSupplierFragment(){
   const params=new URLSearchParams(location.hash.slice(1));
   if(!params.has('challenge')&&!params.has('link_token'))return;
@@ -114,7 +119,7 @@ export function RecoveryForm({mailConfigured=true,invitation,clearInvitation,sig
       <div className="actions"><button disabled={busy||!name.trim()}>{t(challenge?'确认设置密码':'发送邮箱验证码')}</button>
       {challenge&&mailConfigured&&<button type="button" className="link" disabled={busy} onClick={()=>select(mode)}>{t(invitation?'改用邮箱验证码':'重新获取验证码')}</button>}
       <button type="button" className="link" disabled={busy} onClick={()=>select('')}>{t('取消')}</button></div>
-    </form>}<ErrorText error={error}/>{message&&<p role="status">{t(message)}</p>}<PasswordHelp/></>;
+    </form>}<ErrorText error={error}/>{message&&<p role="status">{t(message)}</p>}<PasswordHelp mailConfigured={mailConfigured}/></>;
 }
 
 export function AccountSecurity() {

@@ -4,6 +4,7 @@ import {FlexibleTable} from './FlexibleTable';
 import {localMinute} from './domain';
 import {useApp} from './ui';
 import SupplierFilePicker from './SupplierFilePicker';
+import {openDialog,closeDialog} from './dialogCompat';
 import {Feedback} from './MineralAdmin';
 import {base,dueDays,flagged,message,post,states,useOperation,useQuery,useWords,verdicts,
   canEditSurvey,canSubmitSurvey,planNotice,surveyDue} from './mineralUi';
@@ -110,8 +111,8 @@ function PlanDialog({reports,taskId,close,scope,saved,replaced,notice}){
   const w=useWords(),dialog=useRef(null);
   useLayoutEffect(()=>{
     const el=dialog.current;
-    el.showModal();
-    return ()=>el.close();
+    openDialog(el);
+    return ()=>closeDialog(el);
   },[]);
   return <dialog ref={dialog} className="min-plan-dialog" aria-labelledby="min-plan-title"
     onCancel={e=>{e.preventDefault();if(!scope.locked)close();}}>
@@ -254,9 +255,9 @@ function Factory({factory,task,supplier,onChange,scope,showPlan,checked,toggle})
             onClick={()=>expand(old=>({...old,[r.id]:!open}))}>{open?'收起明细':'查看明细'}</button>}
         </div></div>
         {r.return_reason&&<div className="min-return-reason" role="alert"><strong>{w('退回原因：','Reason for return: ')}</strong>{r.return_reason}
-          {editable&&task.needs_correction_note&&<div>{unlisted>0?
+          {editable&&(task.needs_correction_note||task.submit_block_reason)&&<div>{unlisted>0?
             w('请填写或修改移除计划，或在未收录明细中重新上传报告。','Provide or revise a removal plan or replace the report in the unlisted smelters dialog.'):
-            w('请删除本报告后重新上传。','Delete this report and upload a corrected file.')}</div>}</div>}
+            w('请删除本报告后重新上传更正后的 '+r.kind+' 文件。','Delete this report and upload a corrected '+r.kind+' file.')}</div>}</div>}
         {supplier&&r.removal_plan&&!(task.state==='REMEDIATION'&&trackingPlan(task))&&<div className="min-saved-plan"><strong>{w('冶炼厂移除计划','Smelter removal plan')}</strong>{r.plan_due&&<span className={r.plan_due<scope.today?'min-warning':''}>
           {' · '}{w('整改完成时间','Planned completion date')} {r.plan_due}
           {r.plan_due<scope.today&&w(' · 已逾期',' · Overdue')}</span>}<p className="min-note">{r.removal_plan}</p>
@@ -307,10 +308,15 @@ function TaskActions({task,supplier,manage,onChange,scope,pending,showPlan,submi
   const d=task.dispute;
 
   const latestCorrection=task.history?.find(h=>h.action==='整改资料复验后送审');
+  const reportKindLabel=task.return_report_kind||'CMRT / EMRT';
   const guidance=task.remaining>0?w('还有 '+task.remaining+' 个原厂未传齐 CMRT 和 EMRT 报告。',task.remaining+' manufacturer(s) still need both CMRT and EMRT reports.'):
-    blocked?'':d?.state==='PENDING'?w('异议已送审，请等待复核。','Your dispute is under review.'):
+    blocked?'':task.submit_block_reason?w(task.submit_block_reason,
+      task.submit_block_reason==='请更新指定退回报告或对应的移除计划后再送审'
+        ?'Replace the returned '+reportKindLabel+' report or update its removal plan before submitting.'
+        :task.submit_block_reason):
+    d?.state==='PENDING'?w('异议已送审，请等待复核。','Your dispute is under review.'):
     task.pending_review?w('请联系合规工程师确认生效清单和状态规则。','Contact your compliance engineer to confirm the current list and status rules.'):
-    task.plan_tracking?'':w('请更新 CMRT 报告、提交异议或联系环保专员核对。','Review the findings, update the reports, or raise a dispute.');
+    task.plan_tracking?'':w('请更新 '+reportKindLabel+' 报告、提交异议或联系环保专员核对。','Review the findings, update the '+reportKindLabel+' report(s), or raise a dispute.');
   const decision=action=>run(()=>post(route+'/decision',supplier?{action}:{action,note,
     ...(action==='return'&&returnFile?{file_id:returnFile}:{})}),()=>{
     onChange();setNote('');setReturnFile('');
@@ -474,7 +480,7 @@ function PlanSummary({task,scope,showPlan,days}){
         'The survey closes only after the due date and confirmed clearance of all unlisted entries'+(entries?' ('+entries+')':'')+'.')}</p>}
     {task.resume_required&&!task.plan_confirmed&&<p>{w('请在对应报告旁点击「按移除计划更新报告」。','Select “Update report for removal plan” next to the affected report.')}</p>}
     {editable&&!task.can_submit&&!task.remaining&&!task.needs_plan&&!task.pending_review&&task.dispute?.state!=='PENDING'&&
-      <p>{w('请更新 CMRT 报告或修改移除计划，再提交审核。','Update the CMRT or revise the removal plan before resubmitting.')}</p>}
+      <p>{w('请更新 '+(task.return_report_kind||'CMRT / EMRT')+' 报告或修改移除计划，再提交审核。','Update the '+(task.return_report_kind||'CMRT / EMRT')+' report or revise the removal plan before resubmitting.')}</p>}
     {open&&plans.map(({factory,report})=><div className="min-plan-description" key={report.id}>
       <strong>{factory} · {report.filename}</strong>{report.plan_due&&<span> · {report.plan_due}</span>}
       {editable&&report.unlisted_cids?.length>0&&<button type="button" className="link" disabled={scope.locked}

@@ -2,6 +2,7 @@ import Pager from './Pager';
 import React, {useId,useLayoutEffect,useRef,useState} from 'react';
 import {api,localMinute} from './domain';
 import {ErrorText, Field, Panel, useApp} from './ui';
+import {openDialog,closeDialog} from './dialogCompat';
 import {useSupplierText} from './SupplierLanguage';
 import './contacts.css';
 
@@ -102,8 +103,8 @@ export function AnnouncementDialog({title,onClose,children,footer}) {
   const t=useSupplierText(),headingId=useId(),dialog=useRef(null);
   useLayoutEffect(()=>{
     const node=dialog.current;
-    node.showModal();
-    return ()=>node.close();
+    openDialog(node);
+    return ()=>closeDialog(node);
   },[]);
   return <dialog className="announcement-dialog" ref={dialog} aria-labelledby={headingId}
     onCancel={event=>{event.preventDefault();onClose();}}>
@@ -181,8 +182,8 @@ export function UnreadAnnouncementGate({announcements,scope}) {
   useLayoutEffect(()=>{
     if(!dialog.current)return;
     const node=dialog.current;
-    node.showModal();
-    return ()=>node.close();
+    openDialog(node);
+    return ()=>closeDialog(node);
   },[]);
   if(closed||!notes.length)return null;
   return <dialog className="announcement-dialog" ref={dialog} aria-labelledby="new-announcements-title"
@@ -198,6 +199,7 @@ export function UnreadAnnouncementGate({announcements,scope}) {
 }
 
 export async function readAttachmentFiles(files,subject) {
+  if(files.some(file=>!file.size))throw Error(subject+'附件不能为空文件，请检查后重新选择。');
   if(files.reduce((sum,file)=>sum+file.size,0)>24*1024*1024)throw Error(subject+'每次上传附件合计最多 24 MB。');
   // Keep each original as a file part so the company gateway can process it.
   return files.map(file=>({filename:file.name,data:file}));

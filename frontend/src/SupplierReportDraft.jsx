@@ -482,6 +482,7 @@ export default function SupplierReportDraft({kind,file,staged,current,savedSampl
     {view&&file&&localPreview?.file===file&&!pageUrl&&<p className="hint">{t('本机文件暂不能直接预览。保存草稿后，可在「草稿附件」打开系统收到的 PDF 原件并对照页码。')}</p>}
     {editable&&view&&!wholeReport&&<button type="button" className="link" disabled={Boolean(model?.loading||model?.queued)} onClick={()=>{if(canAuto)readAutomatically();else retry(n=>n+1);}}>{t('重新识别报告')}</button>}
     {wholeReport&&view&&view.vision?.available&&(canRestart||staged&&!file&&!jobId)&&<button type="button" className="link" onClick={()=>{
+      working.current?.(true);
       fullRequest.current=sourceIdentity;retry(n=>n+1);
     }}>{t('自动识别整份报告')}</button>}
     {(active||job||view&&model?.pollError)&&<ReadingProgress source={sourceIdentity} stage={stage} active={active} job={job}

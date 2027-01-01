@@ -17,9 +17,10 @@
 .material-report-fields{grid-template-columns:minmax(0,1fr)}
 .material-report-fields label{min-width:0;grid-template-columns:minmax(0,1fr)}
 .material-report-fields input{box-sizing:border-box;width:100%;min-width:0;max-width:100%}
+.material-label-text{display:inline}
 .material-required{display:inline;color:#963a32;font-weight:700}
 .material-form label:has(>.material-required){display:block}
-.material-form label:has(>.material-required)>:is(input,select){display:block;margin-top:.25rem;width:100%;box-sizing:border-box}
+.material-form label:has(>.material-required)>input,.material-form label:has(>.material-required)>select{display:block;margin-top:.25rem;width:100%;box-sizing:border-box}
 .material-file{display:flex;gap:.4rem;min-width:0;align-items:end}
 .material-file label{flex:1}
 .material-file button{min-width:36px;min-height:36px;font-size:1.15rem;line-height:1}
@@ -40,9 +41,9 @@
 }
 @media(max-width:800px){
   .material-scroll-tip{display:block;color:var(--muted);font-size:var(--font-meta);margin:6px 0 0}
-  .component-grid :is(th,td):first-child,.rohs-grid :is(th,td):nth-child(2){position:sticky;left:0;z-index:1;background:#fff;box-shadow:1px 0 var(--line)}
+  .component-grid th:first-child,.component-grid td:first-child,.rohs-grid th:nth-child(2),.rohs-grid td:nth-child(2){position:sticky;left:0;z-index:1;background:#fff;box-shadow:1px 0 var(--line)}
   .component-grid th:first-child,.rohs-grid th:nth-child(2){background:#edf3f1;z-index:2}
-  .component-grid :is(th,td):first-child{width:8.5rem;max-width:8.5rem}
+  .component-grid th:first-child,.component-grid td:first-child{width:8.5rem;max-width:8.5rem}
 }
 @media(max-width:640px){
   .material-form>fieldset[id]{scroll-margin-top:var(--workspace-scroll-offset)}
@@ -63,8 +64,8 @@
 .material-form .material-additional{border-top:1px solid #dce7dc;padding-top:.6rem}
 .material-bulk textarea,.material-claim textarea{min-width:0;width:100%}
 .material-additional,.material-bulk{grid-template-columns:minmax(0,1fr)}
-.material-form :is(.material-additional,.material-bulk) label{min-width:0;max-width:100%}
-.material-form :is(.material-additional,.material-bulk) input[type=file]{width:100%;min-width:0}
+.material-form .material-additional label,.material-form .material-bulk label{min-width:0;max-width:100%}
+.material-form .material-additional input[type=file],.material-form .material-bulk input[type=file]{width:100%;min-width:0}
 .material-additional .actions>span{min-width:0;max-width:100%;overflow-wrap:anywhere}
 .material-replace{display:inline-flex!important;align-items:center;gap:.3rem}.material-replace input{max-width:13rem}
 @media (max-width:768px){.material-checklist ul{columns:1}.material-form .rohs-grid td:has(.material-claim){min-width:12rem}}
@@ -78,5 +79,5 @@
     display:block;position:static;min-width:0;width:auto;max-width:100%;box-shadow:none;padding:.25rem 0;border:0;background:transparent;overflow-wrap:anywhere}
   .material-form .material-table td[data-label]::before{content:attr(data-label);display:block;color:var(--muted);font-size:var(--font-meta);margin-bottom:2px}
   .material-form .rohs-grid td:first-child{display:none}
-  .material-form .material-table :is(input,select,textarea){min-width:0;max-width:100%}
+  .material-form .material-table input,.material-form .material-table select,.material-form .material-table textarea{min-width:0;max-width:100%}
 }

@@ -37,7 +37,7 @@
 .min-addresses>span.error{background:#fff1ed;color:#9b291b}
 .min-addresses>span button{font-size:1.2rem;text-decoration:none}
 .min-issue .min-scroll+nav{margin-top:.7rem}
-.min-issue-dialog{box-sizing:border-box;width:min(44rem,94vw);max-height:90dvh;padding:1.35rem;border:1px solid var(--line);border-radius:.8rem;color:var(--ink,#19382a);background:white;overflow:auto;overflow-wrap:anywhere}
+.min-issue-dialog{box-sizing:border-box;width:min(44rem,94vw);max-height:90vh;max-height:90dvh;padding:1.35rem;border:1px solid var(--line);border-radius:.8rem;color:var(--ink,#19382a);background:white;overflow:auto;overflow-wrap:anywhere}
 .min-issue-dialog::backdrop{background:#15352563}
 .min-issue-dialog>.min-slot-title{margin-bottom:.7rem}
 .min-issue-dialog>.min-issue-meta,.min-issue-dialog .min-form{padding:.25rem 0 1rem}

@@ -2,6 +2,7 @@ import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {useSupplierText} from './SupplierLanguage';
 import {pageTitle,staffPending,supplierPendingCount,terms} from './domain';
 import {useApp} from './ui';
+import {openDialog,closeDialog} from './dialogCompat';
 import {SuggestionButton} from './SupplierSuggestions';
 
 export const employeeSections=[
@@ -82,11 +83,16 @@ export function MobileMenu({sections,allowed,current,navigate,identity,openHelp,
   useLayoutEffect(()=>{
     const node=dialog.current;
     if(!visible)return;
-    node.showModal();
+    openDialog(node);
     const viewport=window.matchMedia('(min-width:921px)');
     const onResize=()=>{if(viewport.matches)setVisible(false);};
-    viewport.addEventListener('change',onResize);
-    return ()=>{viewport.removeEventListener('change',onResize);node.close();};
+    if(viewport.addEventListener)viewport.addEventListener('change',onResize);
+    else if(viewport.addListener)viewport.addListener(onResize);
+    return ()=>{
+      if(viewport.removeEventListener)viewport.removeEventListener('change',onResize);
+      else if(viewport.removeListener)viewport.removeListener(onResize);
+      closeDialog(node);
+    };
   },[visible]);
   return <div className="mobile-menu">
     <button type="button" ref={opener} className="menu-opener" aria-label={t('功能菜单')} aria-haspopup="dialog" aria-expanded={visible}

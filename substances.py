@@ -108,44 +108,75 @@ def list_chemicals(db, query, limit=50, *, exact_only=False, _suggestions=False)
         if len(records) == limit:
             return with_aliases(db, records, like)
         unicode_slice = isinstance(db, Postgres) and any("\u3400" <= ch <= "\u9fff" for ch in query)
-        if len(query) < 3 and not unicode_slice:
+        partial = []
+        if isinstance(db, Postgres):
+            db.execute("savepoint chemical_partial_lookup")
+        try:
             if isinstance(db, Postgres):
-                # Avoid random-IO full scans along chemical_name_key on rare 1-2 char queries over 4M+ rows.
-                numeric_query = all(ch.isdecimal() or ch == "-" for ch in query)
-                fetch_limit = min(limit * 2, limit + len(records))
-                direct_where = "cas like ? escape '!' or lower(name) like ? escape '!'" if numeric_query else "lower(name) like ? escape '!'"
-                direct_params = (like, like, fetch_limit) if numeric_query else (like, fetch_limit)
-                partial = rows(db, f"""with aliased as (
-                      select distinct cas from alias where lower(term) like ? escape '!' limit ?
-                    ), direct as (
-                      select cas from chemical where {direct_where} limit ?
-                    ), matched as (
-                      select cas from aliased union select cas from direct
-                    ) """ + sql + """ join matched m on m.cas=c.cas order by c.name,c.cas limit ?""",
-                    like, fetch_limit, *direct_params, limit)
+                db.execute("set local statement_timeout='3000ms'")
+            if len(query) < 3:
+                if isinstance(db, Postgres):
+                    # Avoid random-IO full scans along chemical_name_key on 1-2 char queries over 4M+ rows.
+                    numeric_query = all(ch.isdecimal() or ch == "-" for ch in query)
+                    fetch_limit = min(limit * 4, 200)
+                    name_slice = " and octet_length(name)>length(name)" if unicode_slice else ""
+                    alias_slice = " and octet_length(term)>length(term)" if unicode_slice else ""
+                    direct_where = (f"(cas like ? escape '!' or lower(name) like ? escape '!'{name_slice})"
+                                    if numeric_query else f"lower(name) like ? escape '!'{name_slice}")
+                    direct_params = (like, like, fetch_limit) if numeric_query else (like, fetch_limit)
+                    partial = rows(db, f"""with aliased as (
+                          select distinct cas from alias where lower(term) like ? escape '!'{alias_slice} limit ?
+                        ), direct as (
+                          select cas from chemical where {direct_where} limit ?
+                        ), matched as (
+                          select cas from aliased union select cas from direct
+                        ) """ + sql + """ join matched m on m.cas=c.cas order by c.name,c.cas limit ?""",
+                        like, fetch_limit, *direct_params, limit)
+                else:
+                    # Use the name-ordered index to stop early on common short searches.
+                    partial = rows(db, sql + """ where c.cas like ? escape '!' or lower(c.name) like ? escape '!'
+                          or exists(select 1 from alias a where a.cas=c.cas and lower(a.term) like ? escape '!')
+                          order by c.name,c.cas limit ?""", like, like, like, limit)
             else:
-                # Use the name-ordered index to stop early on common short searches.
-                partial = rows(db, sql + """ where c.cas like ? escape '!' or lower(c.name) like ? escape '!'
-                      or exists(select 1 from alias a where a.cas=c.cas and lower(a.term) like ? escape '!')
-                      order by c.name,c.cas limit ?""", like, like, like, limit)
-        else:
-            # Keep the candidate branches independent so PostgreSQL can use each text index.
-            # A row outside the first N in any branch cannot be in the union's first N.
-            # One- and two-character Chinese substrings have no complete trigram.
-            name_slice = " and octet_length(name)>length(name)" if unicode_slice else ""
-            alias_slice = " and octet_length(a.term)>length(a.term)" if unicode_slice else ""
-            numeric_query = all(ch.isdecimal() or ch == "-" for ch in query)
-            partial = rows(db, f"""with numbered as (
-                  select cas from chemical where ? and cas like ? escape '!' order by name,cas limit ?
-                ), named as (
-                  select cas from chemical where lower(name) like ? escape '!'{name_slice} order by name,cas limit ?
-                ), aliased as (
-                  select distinct a.cas,c.name from alias a join chemical c on c.cas=a.cas
-                  where lower(a.term) like ? escape '!'{alias_slice} order by c.name,a.cas limit ?
-                ), matched as (
-                  select cas from numbered union select cas from named union select cas from aliased
-                ) """ + sql + """ join matched m on m.cas=c.cas order by c.name,c.cas limit ?""",
-                numeric_query, like, limit, like, limit, like, limit, limit)
+                # Bound inner GIN candidates before sorting so common substrings (e.g. 'acid') never sort millions of rows.
+                name_slice = " and octet_length(name)>length(name)" if unicode_slice else ""
+                alias_slice = " and octet_length(a.term)>length(a.term)" if unicode_slice else ""
+                numeric_query = all(ch.isdecimal() or ch == "-" for ch in query)
+                candidate_cap = max(limit * 20, 400)
+                if isinstance(db, Postgres):
+                    partial = rows(db, f"""with numbered as (
+                          select cas from chemical where ? and cas like ? escape '!' limit ?
+                        ), named as (
+                          select cas from chemical where lower(name) like ? escape '!'{name_slice} limit ?
+                        ), aliased as (
+                          select distinct a.cas from alias a
+                          where lower(a.term) like ? escape '!'{alias_slice} limit ?
+                        ), matched as (
+                          select cas from numbered union select cas from named union select cas from aliased
+                        ) """ + sql + """ join matched m on m.cas=c.cas order by c.name,c.cas limit ?""",
+                        numeric_query, like, candidate_cap, like, candidate_cap, like, candidate_cap, limit)
+                else:
+                    partial = rows(db, f"""with numbered as (
+                          select cas from chemical where ? and cas like ? escape '!' order by name,cas limit ?
+                        ), named as (
+                          select cas from chemical where lower(name) like ? escape '!'{name_slice} order by name,cas limit ?
+                        ), aliased as (
+                          select distinct a.cas,c.name from alias a join chemical c on c.cas=a.cas
+                          where lower(a.term) like ? escape '!'{alias_slice} order by c.name,a.cas limit ?
+                        ), matched as (
+                          select cas from numbered union select cas from named union select cas from aliased
+                        ) """ + sql + """ join matched m on m.cas=c.cas order by c.name,c.cas limit ?""",
+                        numeric_query, like, limit, like, limit, like, limit, limit)
+        except Exception as exc:
+            if isinstance(db, Postgres) and getattr(exc, "sqlstate", None) == "57014":
+                db.execute("rollback to savepoint chemical_partial_lookup")
+                partial = []
+            else:
+                raise
+        finally:
+            if isinstance(db, Postgres):
+                db.execute("release savepoint chemical_partial_lookup")
+                db.execute("set local statement_timeout='0'")
         exact_cas = {record["cas"] for record in records}
         records = (records + [record for record in partial if record["cas"] not in exact_cas])[:limit]
     elif not query:

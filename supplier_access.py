@@ -384,11 +384,13 @@ def register_supplier_access(app, password_hash, manager, reauthorize):
                     and hmac.compare_digest(challenge["code_hash"],protect(key+":"+code)))
 
         challenge=one(db,"select * from supplier_access_challenge where id=?",key)
+        invalid_msg = ("激活或设密链接无效或已过期，请点击“改用邮箱验证码”重新获取验证码，或联系对接人员重发链接。"
+                       if link_token else "验证码无效或已过期，请核对或重新获取。")
         if not valid_challenge(challenge):
             if challenge:
                 db.execute("update supplier_access_challenge set attempts=attempts+1 where id=?",(key,))
                 db.commit()
-            return jsonify(error="验证码无效或已过期，请核对或重新获取。"),400
+            return jsonify(error=invalid_msg),400
         # No changes have been made. Release the shared writer lock for the
         # costly hash, then revalidate under lock before consuming the proof.
         db.rollback()
@@ -396,7 +398,7 @@ def register_supplier_access(app, password_hash, manager, reauthorize):
         db.execute("begin immediate")
         current=one(db,"select * from supplier_access_challenge where id=?",key)
         if not valid_challenge(current) or any(current[k]!=challenge[k] for k in ("version","recipient_hash","purpose")):
-            return jsonify(error="验证码无效或已过期，请核对或重新获取。"),400
+            return jsonify(error=invalid_msg),400
         from onboarding_actions import apply_pending
         first_setup=apply_pending(db,name)
         db.execute("update account set salt=?,digest=?,credential_version=credential_version+1 where name=?",(salt,digest,name))

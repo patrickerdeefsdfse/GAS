@@ -82,7 +82,8 @@ def upload_payload():
         require(marker == {"__gpm_file__": index} and type(marker["__gpm_file__"]) is int,
                 "附件与上传参数不匹配")
         if "filename" in target:
-            require(target["filename"] == upload.filename, "附件名称与上传文件不一致")
+            require(upload.filename in (target["filename"], target["filename"].replace('"', "%22")),
+                    "附件名称与上传文件不一致")
         raw = upload.stream.read(remaining + 1)
         require(0 < len(raw) <= remaining, "附件不能为空，每次上传总量限 24 MB")
         remaining -= len(raw)

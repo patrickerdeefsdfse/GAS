@@ -403,7 +403,7 @@ def _return_snapshot(note):
 
 
 def _return_details(db, task, factories):
-    task.update(return_reason="",return_filename="",report_return_reason="")
+    task.update(return_reason="",return_filename="",report_return_reason="",return_report_kind="")
     if task["state"]!="REMEDIATION":
         return
     event=one(db,"""select e.action,e.note,s.note snapshot from mineral_event e
@@ -421,6 +421,11 @@ def _return_details(db, task, factories):
         for report in f["reports"]:
             if report["id"]==snapshot["file_id"]:
                 report["return_reason"]=snapshot["reason"]
+                task["return_report_kind"]=report["kind"]
+    if not task["return_report_kind"]:
+        rec=one(db,"select kind from mineral_file where id=?",snapshot["file_id"])
+        if rec:
+            task["return_report_kind"]=rec["kind"]
 
 
 def _invalidate_dispute(db, task):
@@ -839,6 +844,7 @@ def register_minerals(app, employee, authorize_account):
         _display_plan_progress(task,_today().isoformat())
         return jsonify(**task,factories=factories,remaining=missing,pending_review=pending_review,bad_count=bad if reviewing else int(bool(bad)),can_submit=allowed and editable and not needs_note,
                        needs_correction_note=needs_note,can_submit_with_note=allowed and editable and needs_note,
+                       submit_block_reason=blocked.get(task["id"],""),
                        server_today=_today().isoformat(),can_manage=manage(), history=history,notices=notices,dispute=dispute,exception_enabled=_policy(g.db)[1])
 
     @app.post(prefix+"/tasks/<ident>/resume-plan")

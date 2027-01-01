@@ -24,7 +24,8 @@ import './style.css';
 import './studio.css';
 import './role-readability.css';
 import './workspace-spacing.css';
-import {PasswordInput,RecoveryForm,readSupplierInvitation,clearSupplierFragment,ContinueInvitation,supplierEntry} from './SupplierAccess';
+import {openDialog,closeDialog} from './dialogCompat';
+import {PasswordInput,RecoveryForm,readSupplierInvitation,hasSupplierFragment,clearSupplierFragment,ContinueInvitation,supplierEntry} from './SupplierAccess';
 
 const endedSessionKey='gpcm-ended-session';
 const Pages=lazy(()=>import('./Pages'));
@@ -177,7 +178,7 @@ function Dialog({view,openHelp}) {
   const item=kind==='item'?props.item:null, material=props.material&&['material','link','packet'].includes(kind)?props.material:null;
   const query=item?'/api/item?item='+encodeURIComponent(item):material?'/api/material?material='+encodeURIComponent(material):null;
   const detail=props.detail||loaded;
-  useLayoutEffect(()=>{const node=dialog.current;node.showModal();return ()=>node.close()},[]);
+  useLayoutEffect(()=>{const node=dialog.current;openDialog(node);return ()=>closeDialog(node)},[]);
   useEffect(()=>{
     if(!query||props.detail) return;
     const controller=new AbortController();
@@ -225,7 +226,13 @@ function clearLegacyHelpHistory() {
 }
 function App() {
   const [invitation,setInvitation]=useState(readSupplierInvitation);
+  const [mangledInvitation,setMangledInvitation]=useState(()=>!readSupplierInvitation()&&hasSupplierFragment());
   const openedInvitation=useRef(Boolean(invitation));
+  const clearInvitationState=useCallback(()=>{
+    clearSupplierFragment();
+    setInvitation(null);
+    setMangledInvitation(false);
+  },[]);
   const [data,setData]=useState(null),[ready,setReady]=useState(false),[error,setError]=useState(''),[page,setPage]=useState(pageFromUrl);
   const [access,setAccess]=useState(null);
   const [loginNotice,setLoginNotice]=useState('');
@@ -277,16 +284,26 @@ function App() {
   }
   useEffect(()=>{
     clearLegacyHelpHistory();
-    clearSupplierFragment();
     function otherTabSignedOut(event){
       if(event.key===endedSessionKey&&event.newValue&&event.newValue===activeSession.current)signedOut(event);
     }
     function resumeDocument(event){
       if(event.persisted&&activeSession.current)window.location.reload();
     }
+    function onHashChange(){
+      const next=readSupplierInvitation();
+      if(next){
+        openedInvitation.current=true;
+        setInvitation(next);
+        setMangledInvitation(false);
+      }else if(hasSupplierFragment()){
+        setMangledInvitation(true);
+      }
+    }
     window.addEventListener('storage',otherTabSignedOut);
     window.addEventListener('pageshow',resumeDocument);
     window.addEventListener('workbench-unauthorized',signedOut);
+    window.addEventListener('hashchange',onHashChange);
     (async()=>{
       const callbackError=callbackMessage();
       try {
@@ -308,6 +325,7 @@ function App() {
       window.removeEventListener('storage',otherTabSignedOut);
       window.removeEventListener('pageshow',resumeDocument);
       window.removeEventListener('workbench-unauthorized',signedOut);
+      window.removeEventListener('hashchange',onHashChange);
     };
   },[refresh]);
   const open=(kind,props={})=>{setError('');setView({kind,props,key:++serial.current});};
@@ -388,8 +406,9 @@ function App() {
   function passwordChanged() {
     signedOut();setLoginNotice('密码已修改，请使用新密码重新登录。');
   }
-  return <SupplierLanguage.Provider value={locale}><Context.Provider value={{data,refresh,passwordChanged,open,close,alert,navigate,initialTask,clearInitialTask}}>
-    {!ready?<p role="status" className="signin">{t('正在进入工作台…')}</p>:!data?<Login refresh={refresh} initialError={error} access={access} notice={loginNotice} language={language} onToggle={changeLanguage} invitation={invitation} clearInvitation={()=>setInvitation(null)}/>:<div id="shell">
+  const loginError=error||(mangledInvitation?'激活链接不完整或格式有误，请重新复制邮件中的完整链接，或点击下方「首次激活 / 忘记密码」改用邮箱验证码。':'');
+  return <SupplierLanguage.Provider value={locale}><PageContent language={locale}><Context.Provider value={{data,refresh,passwordChanged,open,close,alert,navigate,initialTask,clearInitialTask}}>
+    {!ready?<p role="status" className="signin">{t('正在进入工作台…')}</p>:!data?<Login refresh={refresh} initialError={loginError} access={access} notice={loginNotice} language={language} onToggle={changeLanguage} invitation={invitation} clearInvitation={clearInvitationState}/>:<div id="shell">
       <a href="#workspace-title" className="skip-link">{t('跳到页面内容')}</a>
       <aside><Brand/><Navigation sections={sections} allowed={allowed} current={currentPage} navigate={navigate} openHelp={openHelp} supplier={supplier} firstContacts={firstContacts}/>
         <footer><i className="identity-monogram" aria-hidden="true">{Array.from(accountLabel)[0]}</i><div><strong title={employeeName?data.user.name.replace(/^iam:/,''):undefined}>{accountLabel}</strong><span>{data.user.role==='reviewer'&&data.user.can_manage_accounts===false?'普通员工':t(fmt(data.user.role))}</span></div></footer></aside>
@@ -420,7 +439,7 @@ function App() {
         announcements={data.announcements||[]} scope={data.user.help_history_scope}/>}
       {openHelp&&helpOpen&&<ManualReader key={locale+data.user.help_history_scope}
         onClose={closeHelp}/>}</div>}
-  </Context.Provider></SupplierLanguage.Provider>;
+  </Context.Provider></PageContent></SupplierLanguage.Provider>;
 }
 const evidencePath=location.pathname.match(/^\/api\/evidence\/(\d+)$/);
 const preview=evidencePath&&new URLSearchParams(location.search).get('inline')==='1';

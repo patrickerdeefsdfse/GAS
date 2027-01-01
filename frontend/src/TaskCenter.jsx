@@ -1,5 +1,5 @@
 import {erpLabel} from './erpDisplay.js';
-import React, {useContext,useEffect,useRef,useState} from 'react';
+import React, {useContext,useEffect,useMemo,useRef,useState} from 'react';
 import {api,EMPTY_DISPLAY,isBlankValue,isStaffPending,isSupplierPending,localMinute,reportLibraryStatus,staffPending,taskFlowNumber,terms} from './domain';
 import {Actions, Btn, ErrorText, Panel, SearchTable, SupplierIdentity, Table, useApp} from './ui';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
@@ -204,10 +204,11 @@ function StaffFlowExport({remote,local,convert,cols,labels,t,data}){
     }catch(ex){if(!controller.signal.aborted)fail(ex.message);}
     finally{request.current=null;show(null);}
   }
+  const shownTotal=Math.max(total,progress??0);
   return <>
     <Btn quiet disabled={!total||progress!==null} onClick={run}>导出流程清单</Btn>
     {!total&&<small className="hint">当前没有可导出的流程。</small>}
-    {progress!==null&&<><small role="status">正在导出 {progress} / {total} 条</small>
+    {progress!==null&&<><small role="status">正在导出 {progress} / {shownTotal} 条</small>
       <Btn link onClick={()=>request.current?.abort()}>取消导出</Btn></>}
     <ErrorText error={error}/>
   </>;
@@ -221,7 +222,8 @@ export default function TaskCenter({history=false, renderTask}) {
     initialTask!=null?{id:initialTask,readOnly:history}:null);
   const [historyFilters,setHistoryFilters]=useState({});
   const [notice,setNotice]=useState(''),[editError,setEditError]=useState(''),[editing,setEditing]=useState(null);
-  const [batchReceiving,setBatchReceiving]=useState(false);
+  const [batchReceiving,setBatchReceiving]=useState(false),[batchProgress,setBatchProgress]=useState(null);
+  const batchCancelled=useRef(false);
   const staffInbox=!supplier&&!history;
   const paging=!supplier&&data.task_paging;
   const memory=useRef(null);
@@ -237,6 +239,50 @@ export default function TaskCenter({history=false, renderTask}) {
   useEffect(()=>{
     if(selected&&!available&&!detail){select(null);clearInitialTask();}
   },[selected,available,clearInitialTask,detail]);
+  const reportsBySource=useMemo(()=>{
+    const map=new Map();
+    const keyOf=(sup,item)=>JSON.stringify([sup,item]);
+    for(const m of data.materials){
+      if(!m.linked_items?.length)continue;
+      const info=[];
+      if(!m.rohs_expires||!m.msds_expires)info.push(t('报告缺项'));
+      if(m.report_status)info.push(t(m.report_status));
+      const state=info.join(' / ')||t('日期待核实');
+      const statuses=[];
+      const reports=[['rohs','RoHS'],['msds','MSDS']].map(([key,name])=>{
+        const field=key+'_expires',expiry=m[field];
+        const status=expiry?reportLibraryStatus({[field]:expiry},data.today):
+          m[key+'_expiry_revision']!=null?'失效日期待核实':'报告缺项';
+        statuses.push(status);
+        return name+' '+(expiry?t(status)+' ':'')+expiryText(m,key,t);
+      });
+      const summary=m.id+' · '+state+' ('+reports.join(' / ')+')';
+      for(const item of m.linked_items){
+        const key=keyOf(m.supplier,item.code);
+        if(!map.has(key))map.set(key,[]);
+        map.get(key).push({summary,statuses});
+      }
+    }
+    return map;
+  },[data.materials,data.today,english]);
+  const convert=useMemo(()=>row=>asTask(row,data.today,reportsBySource.get(JSON.stringify([row.supplier,row.item])),t,supplier,english),
+    [data.today,reportsBySource,supplier,english]);
+  const records=useMemo(()=>{
+    const list=[...localTasks.map(convert),
+      ...materials.map(m=>asMaterial(m,t,data.today,supplier))];
+    if(history) for(const m of data.materials) {
+      // The current version is already listed. While its replacement is pending,
+      // keep the last approval alongside it (published_flows is newest first).
+      if(m.state==='PUBLISHED')continue;
+      const revision=m.published_flows?.[0];
+      if(!revision)continue;
+      list.push({...asMaterial(m,t,data.today,supplier),flow_name:revision.name,material_model:revision.model,revision:revision.revision,
+        item:revision.items.join('、'),item_name:'',status_name:'通过',state:'PUBLISHED',review_note:'',submitted_at:'',
+        current_handler:t('已办结'),report_status:t('见该版本的报告'),
+        review_channel:supplier?'':approvalLabel(revision),historyRevision:revision.revision});
+    }
+    return list;
+  },[localTasks,materials,data.materials,data.today,history,supplier,convert,english]);
   function back(message){
     select(null);clearInitialTask();
     if(typeof message==='string')setNotice(message);
@@ -249,43 +295,6 @@ export default function TaskCenter({history=false, renderTask}) {
   </div>;
   if(available)return renderTask(selectedTask,back,selected.readOnly||Boolean(detail&&
     (data.user.role!=='reviewer'||selectedTask.state==='REVIEW'&&!isStaffPending(selectedTask,data.user))));
-  const reportsBySource=new Map();
-  const source=(supplier,item)=>JSON.stringify([supplier,item]);
-  for(const m of data.materials){
-    if(!m.linked_items?.length)continue;
-    const info=[];
-    if(!m.rohs_expires||!m.msds_expires)info.push(t('报告缺项'));
-    if(m.report_status)info.push(t(m.report_status));
-    const state=info.join(' / ')||t('日期待核实');
-    const statuses=[];
-    const reports=[['rohs','RoHS'],['msds','MSDS']].map(([key,name])=>{
-      const field=key+'_expires',expiry=m[field];
-      const status=expiry?reportLibraryStatus({[field]:expiry},data.today):
-        m[key+'_expiry_revision']!=null?'失效日期待核实':'报告缺项';
-      statuses.push(status);
-      return name+' '+(expiry?t(status)+' ':'')+expiryText(m,key,t);
-    });
-    const summary=m.id+' · '+state+' ('+reports.join(' / ')+')';
-    for(const item of m.linked_items){
-      const key=source(m.supplier,item.code);
-      if(!reportsBySource.has(key))reportsBySource.set(key,[]);
-      reportsBySource.get(key).push({summary,statuses});
-    }
-  }
-  const convert=row=>asTask(row,data.today,reportsBySource.get(source(row.supplier,row.item)),t,supplier,english);
-  const records=[...localTasks.map(convert),
-    ...materials.map(m=>asMaterial(m,t,data.today,supplier))];
-  if(history) for(const m of data.materials) {
-    // The current version is already listed. While its replacement is pending,
-    // keep the last approval alongside it (published_flows is newest first).
-    if(m.state==='PUBLISHED')continue;
-    const revision=m.published_flows?.[0];
-    if(!revision)continue;
-    records.push({...asMaterial(m,t,data.today,supplier),flow_name:revision.name,material_model:revision.model,revision:revision.revision,
-      item:revision.items.join('、'),item_name:'',status_name:'通过',state:'PUBLISHED',review_note:'',submitted_at:'',
-      current_handler:t('已办结'),report_status:t('见该版本的报告'),
-      review_channel:supplier?'':approvalLabel(revision),historyRevision:revision.revision});
-  }
   const active=supplier?records.filter(isSupplierPending):records;
   const mineralCount=(supplier?data.mineral_pending_count:data.mineral_review_count)||0;
   const badge=count=><span className={count>0?'task-count-positive':undefined}>{count}</span>;
@@ -342,17 +351,36 @@ export default function TaskCenter({history=false, renderTask}) {
     const ids=rows.filter(r=>r.state==='OPEN'&&!r.account_hold&&!r.received&&Number.isSafeInteger(r.id)).map(r=>r.id);
     if(batchReceiving||!ids.length)return;
     if(!window.confirm(t('确认一键批量签收当前筛选结果中的 {n} 条未签收任务？').replace('{n}',ids.length)))return;
-    setBatchReceiving(true);setNotice('');setEditError('');
-    let received=0;
+    batchCancelled.current=false;
+    setBatchReceiving(true);setBatchProgress({done:0,total:ids.length});setNotice('');setEditError('');
+    let received=0,skipped=0,processed=0;
     try {
       for(let i=0;i<ids.length;i+=500){
-        const reply=await api('/api/action/batch_receive',{task_ids:ids.slice(i,i+500)});
+        if(batchCancelled.current)break;
+        const chunk=ids.slice(i,i+500);
+        const reply=await api('/api/action/batch_receive',{task_ids:chunk});
         received+=reply.received_count||0;
+        skipped+=reply.skipped_count||0;
+        processed+=chunk.length;
+        setBatchProgress({done:processed,total:ids.length});
       }
       await refresh();
-      setNotice(t('已批量签收 {n} 条任务。').replace('{n}',received));
-    } catch(error) {setEditError(error.message);}
-    finally {setBatchReceiving(false);}
+      if(batchCancelled.current){
+        setNotice(t('已取消后续批量签收，已完成签收 {n} 条任务。').replace('{n}',received));
+      }else if(skipped>0){
+        setNotice(t('已批量签收 {n} 条任务（{s} 条状态已变化未签收）。').replace('{n}',received).replace('{s}',skipped));
+      }else{
+        setNotice(t('已批量签收 {n} 条任务。').replace('{n}',received));
+      }
+    } catch(error) {
+      if(received>0){
+        try{await refresh();}catch{}
+        setEditError(t('已签收 {n} 条，后续批次失败：').replace('{n}',received)+t(error.message));
+      }else{
+        setEditError(error.message);
+      }
+    }
+    finally {setBatchReceiving(false);setBatchProgress(null);}
   }
   async function editCertification(row) {
     if(editing!==null)return;
@@ -437,7 +465,8 @@ export default function TaskCenter({history=false, renderTask}) {
           const unreceived=supplier&&!history?results.filter(r=>r.state==='OPEN'&&!r.account_hold&&!r.received):[];
           return <>
             {unreceived.length>0&&<Btn disabled={batchReceiving} onClick={()=>batchReceive(unreceived)}>
-              {batchReceiving?t('正在批量签收…'):t('批量签收未签收任务')+' ('+unreceived.length+')'}</Btn>}
+              {batchReceiving&&batchProgress?t('正在批量签收…')+' '+batchProgress.done+'/'+batchProgress.total:t('批量签收未签收任务')+' ('+unreceived.length+')'}</Btn>}
+            {batchReceiving&&<Btn link onClick={()=>{batchCancelled.current=true;}}>{t('取消后续')}</Btn>}
             <Btn quiet disabled={!results.length} title={!results.length?t('当前没有可导出的流程。'):undefined}
               aria-describedby={!results.length?'no-flow-export':undefined} onClick={()=>downloadCSV([flowCSV(results,exportColumns,exportLabels,t)],t)}>导出流程清单</Btn>
             {!results.length&&<small id="no-flow-export" className="hint">{t('当前没有可导出的流程。')}</small>}

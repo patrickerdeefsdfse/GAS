@@ -101,6 +101,14 @@ def record_activity(db, task, action, user):
                       values(?,?,?,?) on conflict(task_id,action) do nothing""",
                    (task["id"], action, user["name"], utc_now()))
 
+
+def record_activities(db, task_ids, action, user):
+    if user["role"] == "supplier" and task_ids:
+        now = utc_now()
+        db.executemany("""insert into task_activity(task_id,action,actor,occurred_at)
+                          values(?,?,?,?) on conflict(task_id,action) do nothing""",
+                       [(tid, action, user["name"], now) for tid in task_ids])
+
 def _audit_field(db, key):
     return (f"json_extract(a.detail,'$.{key}')" if isinstance(db, sqlite3.Connection)
             else f"(a.detail::jsonb ->> '{key}')")
@@ -319,6 +327,12 @@ def task_flow_events(db, task):
         timeline.append(dict(occurred_at=occurred.isoformat() if occurred else None,action=label,
                              **({"automatic":True} if event["action"]=="close" and event["actor"]=="GPM自动审核" else {}),
                              actor=event["actor"],note=note,node=node,result=result,versions=data.get("approval_versions")))
+    if not any(e["action"]=="receive" for e in events) and task.get("received"):
+        receipt = one(db, "select actor,occurred_at from task_activity where task_id=? and action='确认收到需求'", task["id"])
+        if receipt:
+            occurred = audit_timestamp(receipt["occurred_at"])
+            timeline.insert(1, dict(occurred_at=occurred.isoformat() if occurred else task["received"],
+                                    action="供应商签收", actor=receipt["actor"], note="", node=None, result=None, versions=None))
     return timeline
 
 
@@ -593,13 +607,27 @@ def task_detail(db, task, user):
         from weighing_photo import photo
         evidence.update(weighing_photo=photo(db,task["id"]),weighing_photo_required=task["state"]=="OPEN")
         master = one(db,"select active from supplier_master where code=?",task["supplier"])
+        today_iso = date.today().isoformat()
+        from core import production_source_sql
+        counts = one(db, f"""select
+            sum(case when nullif(trim(t.due),'')<? then 1 else 0 end) as overdue,
+            sum(case when nullif(trim(t.due),'') is null then 1 else 0 end) as unknown_due
+            from task t where t.supplier=? and t.state in ('OPEN','REVIEW') and t.kind<>'环保调查'
+            and t.account_hold=0 and {production_source_sql('t')}""", today_iso, task["supplier"]) or {}
+        overdue_n = counts.get("overdue") or 0
+        unknown_n = counts.get("unknown_due") or 0
+        frozen = bool(one(db, "select 1 from gate where supplier=? and frozen=1", task["supplier"]))
+        grants = {r["action"]: r["until_day"] for r in rows(db, """select action, max(until_day) as until_day
+            from exception_grant where supplier=? and action in ('purchase','promise') and until_day>=?
+            group by action""", task["supplier"], today_iso)}
         for action in ("purchase","promise"):
-            gate = control(db,task["supplier"],action)
-            controls[action] = {"allowed":bool(master and master["active"] and gate["allowed"]),
+            until = grants.get(action)
+            gate_allowed = bool(until) or not (overdue_n or unknown_n or frozen)
+            controls[action] = {"allowed":bool(master and master["active"] and gate_allowed),
                                 "supplier_status":"停用" if master and not master["active"] else "" if master else "尚未同步",
-                                "frozen":bool(gate["freeze"]),
-                                "overdue":len(gate["overdue"]),"unknown_due":len(gate["unknown_due"]),
-                                "exception_until":gate["exception"]["until_day"] if gate["exception"] else None}
+                                "frozen":frozen,
+                                "overdue":overdue_n,"unknown_due":unknown_n,
+                                "exception_until":until}
     nodes = task_flow_events(db,task)
     if user["role"]=="supplier":
         hide_internal_actors(nodes,user)
@@ -712,6 +740,14 @@ def confirm_contact(db, user, peer=""):
                (secrets.token_hex(12),supplier,user["name"],now,peer))
     audit(db, user["name"], "确认供应商联系方式", {"supplier": supplier,"ip":peer})
     db.execute("update supplier_password_policy set first_contacts=0 where name=?",(user["name"],))
+    pending = one(db, "select addresses from supplier_onboarding_pending where supplier=?", supplier)
+    if pending:
+        try:
+            state = json.loads(pending["addresses"]).get("state")
+        except (TypeError, ValueError):
+            state = None
+        if state in ("sent", "retry", "uncertain"):
+            db.execute("delete from supplier_onboarding_pending where supplier=?", (supplier,))
     return contact_confirmation(db, supplier,local_day,account_name=user["name"])
 
 

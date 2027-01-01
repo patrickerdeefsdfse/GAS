@@ -11,7 +11,7 @@ from monitoring import audit_time
 
 # Supplier business operations only. Never render free text from audit.detail.
 BUSINESS = {
-    "receive":"签收任务", "material":"填写均质材料", "material_packet":"保存均质材料申报",
+    "receive":"签收任务", "batch_receive":"批量签收任务", "material":"填写均质材料", "material_packet":"保存均质材料申报",
     "composition":"填写材料成分", "evidence":"填写检测报告", "submit":"提交均质材料审核",
     "delete_material":"删除均质草稿", "revise":"更新材料版本", "link":"关联均质材料",
     "batch_link":"批量关联均质材料", "task_submit":"提交物料认证", "task_edit":"修改认证资料",

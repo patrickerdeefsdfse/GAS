@@ -185,7 +185,7 @@ def _preliminary(kind, readings, fields, incomplete, exemptions, extras=()):
     observed=set()
     for row in readings:
         key,value,unit = row["key"],row.get("value"),row.get("unit") or ""
-        if kind=="TEST" and key!="Cr6+" and not row.get("issue") and value=="NA" and row.get("raw")=="--":
+        if kind=="TEST" and key in ("PBB","PBDE","DEHP","BBP","DBP","DIBP") and not row.get("issue") and value=="NA" and row.get("raw")=="--":
             observed.add(key)
             continue
         if row.get("issue") or value in (None,"NA"):

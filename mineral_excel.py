@@ -503,7 +503,26 @@ _DECLARATION_KEYS = {_key(v):k for k,values in _DECLARATION_LABELS.items() for v
 _NOT_DECLARED = {"no","unknown","notdeclaring","否","未知","不知道","不申报","不声明","未申报","不予申报","不宣告"}
 _METALS = {**{k:"CMRT" for k in KNOWN_METALS["CMRT"] | {"黄金"}},
            **{k:"EMRT" for k in KNOWN_METALS["EMRT"] | {"graphite","naturalmica","石墨","天然云母"}}}
+_CANONICAL_METAL = {
+    "tin":"tin","锡":"tin","sn":"tin",
+    "tantalum":"tantalum","钽":"tantalum","ta":"tantalum",
+    "tungsten":"tungsten","钨":"tungsten","w":"tungsten",
+    "gold":"gold","金":"gold","黄金":"gold","au":"gold",
+    "cobalt":"cobalt","钴":"cobalt","co":"cobalt",
+    "mica":"mica","naturalmica":"mica","云母":"mica","天然云母":"mica",
+    "copper":"copper","铜":"copper","cu":"copper",
+    "naturalgraphite":"graphite","graphite":"graphite","天然石墨":"graphite","石墨":"graphite",
+    "lithium":"lithium","锂":"lithium","li":"lithium",
+    "nickel":"nickel","镍":"nickel","ni":"nickel",
+}
 _QUESTION = re.compile(r"^(?:q(?:uestion)?|问题|题目)?\s*([12])(?:\s|[.、):?]|$)",re.I)
+
+
+def _metal_canon(raw_key):
+    if raw_key in _CANONICAL_METAL:
+        return _CANONICAL_METAL[raw_key]
+    stripped = raw_key.removeprefix("natural").removeprefix("天然")
+    return _CANONICAL_METAL.get(stripped, raw_key)
 
 
 def _declaration_empty(wb, kind):
@@ -568,10 +587,8 @@ def _declaration_empty(wb, kind):
                     info["申报矿种"]=choices[0]
                     for choice in choices:
                         ck=_key(choice)
+                        selected_metals.add(_metal_canon(ck))
                         selected_metals.add(ck)
-                        for alias in (ck.removeprefix("natural"), ck.removeprefix("天然")):
-                            if alias:
-                                selected_metals.add(alias)
             continue
         metal=_METALS.get(_key(label))
         if metal:
@@ -580,10 +597,7 @@ def _declaration_empty(wb, kind):
         if metal:
             lk=_key(label)
             in_scope=(not selected_metals or lk in selected_metals
-                      or lk.removeprefix("natural") in selected_metals
-                      or lk.removeprefix("天然") in selected_metals
-                      or ("natural"+lk) in selected_metals
-                      or ("天然"+lk) in selected_metals)
+                      or _metal_canon(lk) in selected_metals)
             if in_scope or ans:
                 answers.append(ans)
         elif ans:

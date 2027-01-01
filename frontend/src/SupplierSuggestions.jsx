@@ -5,6 +5,7 @@ import {SupplierLanguage} from './SupplierLanguage';
 import {Btn,Table} from './ui';
 import Pager from './Pager';
 import SupplierFilePicker from './SupplierFilePicker';
+import {openDialog,closeDialog} from './dialogCompat';
 import './supplier-suggestions.css';
 
 const categories={platform:'系统使用',environment:'环保管理',other:'其他建议'};
@@ -18,8 +19,8 @@ function PopUp({title,children,onClose,busy,closeLabel='关闭'}){
   const id=useId(),ref=useRef(null);
   useLayoutEffect(()=>{
     const node=ref.current,trigger=document.activeElement;
-    node.showModal();
-    return ()=>{node.close();if(trigger?.isConnected)trigger.focus({preventScroll:true});};
+    openDialog(node);
+    return ()=>{closeDialog(node);if(trigger?.isConnected)trigger.focus({preventScroll:true});};
   },[]);
   return createPortal(<dialog className="suggestion-box" ref={ref} aria-labelledby={id}
     onCancel={e=>{e.preventDefault();if(!busy)onClose();}}>

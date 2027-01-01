@@ -174,7 +174,7 @@ def preview(db, d, user):
                 details=details, gaps=gaps, verdict=verdict_for(details, gaps), preliminary=True)
 
 
-def record_a17_review(db, m, data, actor, reports, key):
+def record_a17_review(db, m, data, actor, reports, key, *, page_counts=None):
     rules,versions,gaps=standards_for(db,data.get("customer") or COMPANY)
     version=versions.get(COMPANY)
     require(version in a18_policy.CONTROLLED_VERSIONS,"请重新读取当前物料认证标准")
@@ -194,7 +194,7 @@ def record_a17_review(db, m, data, actor, reports, key):
     cr6=values.get("Cr6+")
     if version==A17_VERSION and application=="普通" and is_metal_plating(m["class"]) and isinstance(cr6,str) and cr6.endswith(" µg/cm²"):
         amount=cr6.split()[0]
-        if amount not in ("ND","NA"):
+        if amount.upper() not in ("ND","NA","NEGATIVE"):
             require(Decimal(amount)<=Decimal("0.1"),"金属镀层六价铬超过 A17 表一的面积限值 0.1 µg/cm²")
     unit=cr6_nd_unit(db,report,values)
     applications,unit_notes=nd_applications(rules,m["class"],values,unit)
@@ -208,7 +208,11 @@ def record_a17_review(db, m, data, actor, reports, key):
     require(all(same_stored_bound(stored.get(k),raw_bounds[k]) for k in inactive),
             "当前用途和材料类别不使用这些项目的 ppm 检出限："+"、".join(sorted(map(str,inactive))))
     supplied={k:v for k,v in raw_bounds.items() if k in eligible}
-    page_count=document_page_count(evidence_bytes(db,report["id"])) if supplied else None
+    def pages_of(eid):
+        if page_counts is not None and eid in page_counts:
+            return page_counts[eid]
+        return document_page_count(evidence_bytes(db,eid))
+    page_count=pages_of(report["id"]) if supplied else None
     bounds=validate_nd_bounds(supplied,values,page_count=page_count,chromium_unit=unit)
     if unit=="ppm" and "Cr6+" in bounds and stored.get("Cr6+",{}).get("unit")=="ppm":
         bounds["Cr6+"]["unit"]="ppm"
@@ -220,7 +224,7 @@ def record_a17_review(db, m, data, actor, reports, key):
     scope_proofs={}
     if version==a18_policy.VERSION:
         scope_proofs=a18_policy.check_scope_proofs(data.get("scope_checks",{}),a18_policy.required_scopes(details),reports,
-                                                  lambda eid:document_page_count(evidence_bytes(db,eid)))
+                                                  pages_of)
         for row in details:
             required=row.get("required_scopes")
             if required and all(s["key"] in scope_proofs for s in required):
@@ -655,8 +659,10 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
             params.append(supplier)
         found = rows(db, f"select id,state,received from task where {where}", *params)
         require(len(found) == len(unique_ids), "部分任务不存在或无权签收")
-        require(all(t["received"] or t["state"] == "OPEN" for t in found), "部分任务已结束或正在审核，无法补签收")
-        to_mark = [t["id"] for t in found if not t["received"]]
+        to_mark = [t["id"] for t in found if not t["received"] and t["state"] == "OPEN"]
+        already = [t["id"] for t in found if t["received"]]
+        skipped = [t["id"] for t in found if not t["received"] and t["state"] != "OPEN"]
+        require(to_mark or already, "部分任务已结束或正在审核，无法补签收")
         if to_mark:
             today = date.today().isoformat()
             mark_sql = ",".join("?" for _ in to_mark)
@@ -664,7 +670,8 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                            and state='OPEN' and account_hold=0 and received is null""",
                        (today, *to_mark))
         result = {"saved": True, "received_count": len(to_mark),
-                  "already_received": len(unique_ids) - len(to_mark), "task_ids": to_mark}
+                  "already_received": len(already), "skipped_count": len(skipped),
+                  "task_ids": to_mark}
     elif action=="sla":
         value = number(d["days"], positive=True, ceiling=365)
         require(value.is_integer(), "任务期限须为整数天")
@@ -878,7 +885,8 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
         from material_policy import check_claims
         check_claims(db,reports["TEST"]["id"],m["class"],approve=True)
         check_optional_reports(db,m["id"],m["revision"])
-        record_a17_review(db,m,d,actor,reports,(task["id"],active["round_token"],customer))
+        record_a17_review(db,m,d,actor,reports,(task["id"],active["round_token"],customer),
+                          page_counts=user.get("_evidence_page_counts"))
         result["approval_versions"]=versions
     elif action in ("submit","reconfirm_material","approve","reject","revise"):
         m = get_material(db,string(d,"material"),user)
@@ -1047,9 +1055,26 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
             sample=d.get("sample")
             if sample is not None:
                 require(kind=="TEST" and isinstance(sample,str) and 0<len(sample)<=32 and sample.isprintable(),"报告样品选择无效")
+            current = latest(db,*mr).get(kind)
+            replace_id = d.get("replace_evidence_id")
+            replacing_current = False
+            if replace_id is not None:
+                require(type(replace_id) is int and current and current["id"] == replace_id and m["state"] == "DRAFT",
+                        "待替换的草稿原件已变更，请重新打开档案核对")
+                replacing_current = True
             previous = one(db,"""select id,issued,expires,filename,sha,values_json from evidence
                                 where material=? and revision=? and kind=? and number=?""",*mr,kind,report_number)
+            same_content = False
             if previous:
+                selected=one(db,"select sample from evidence_sample where evidence_id=?",previous["id"])
+                same_sample = sample is None or (selected and selected["sample"]==sample)
+                same_fields = (issued,expires,filename,digest,values)==(previous["issued"],previous["expires"],
+                        previous["filename"],previous["sha"],json.loads(previous["values_json"] or "{}"))
+                same_notes = ("use_notes" not in d) or (read_use_notes(db,previous["id"])==notes)
+                same_claims = (kind!="TEST" or "exemptions" not in d or
+                               {r["substance"]:r["code"] for r in rows(db,"select substance,code from evidence_exemption where evidence_id=?",previous["id"])}==d["exemptions"])
+                same_content = same_sample and same_fields and same_notes and same_claims
+            if previous and (same_content or not (replacing_current and previous["id"] == current["id"])):
                 selected=one(db,"select sample from evidence_sample where evidence_id=?",previous["id"])
                 require(sample is None or selected and selected["sample"]==sample,
                         "同编号报告已归档，所选样品与归档不一致")
@@ -1066,21 +1091,38 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
                 result["id"] = previous["id"]
             else:
                 if kind=="TEST":
-                    from supplier_draft import extract_draft
-                    samples=extract_draft(data,kind)["samples"]
+                    preextracted = user.get("_preextracted_samples")
+                    if preextracted is not None and digest in preextracted:
+                        samples = preextracted[digest]
+                    else:
+                        from supplier_draft import extract_draft
+                        samples=extract_draft(data,kind)["samples"]
                     require(len(samples)<=1 or sample is not None,"此报告包含多个样品，请选择本次申报的样品列")
                     if sample is not None and sample not in samples:
                         verify=user.get("verify_report_sample")
                         require(verify and verify(digest,sample,d.get("sample_proof")),
                                 "所选样品无法在本份原件中核实")
                 if not archived_sha:
-                    require(validate_pdf(data),"PDF 原件损坏、需要打开密码或无法读取，请检查后重传")
-                current = latest(db,*mr).get(kind)
-                require(not current or not current["issued"] or issued>=current["issued"],
-                        "上传报告的生效日期早于本修订当前报告，请核对后上传")
+                    validated = user.get("_validated_pdfs")
+                    if not (validated and digest in validated):
+                        require(validate_pdf(data),"PDF 原件损坏、需要打开密码或无法读取，请检查后重传")
+                if not replacing_current:
+                    require(not current or not current["issued"] or issued>=current["issued"],
+                            "上传报告的生效日期早于本修订当前报告，请核对后上传")
+                if previous and replacing_current and previous["id"] == current["id"]:
+                    # Preserve the prior draft evidence row and its immutable PDF bytes while freeing the report number.
+                    db.execute("update evidence set number=? where id=?",
+                               (f"{report_number}（已替换#{previous['id']}）", previous["id"]))
                 stored_digest = archived_sha or store_file(db, data)
                 result["id"] = db.execute("""insert into evidence(material,revision,kind,number,issued,expires,filename,sha,data,values_json)
                          values(?,?,?,?,?,?,?,?,?,?)""",(*mr,kind,report_number,issued,expires,filename,stored_digest,b"",values_json)).lastrowid
+                if replacing_current and current:
+                    db.execute("""insert into evidence_superseded(evidence_id,replaced_by,original_number,actor,superseded_at)
+                                  values(?,?,?,?,?) on conflict(evidence_id) do nothing""",
+                               (current["id"], result["id"], current["number"], actor,
+                                datetime.now(timezone.utc).isoformat(timespec="seconds")))
+                    audit(db, actor, "替换草稿报告原件", {"material":m["id"],"revision":m["revision"],"kind":kind,
+                           "replaced_evidence_id":current["id"],"evidence_id":result["id"]})
                 if "use_notes" in d and notes:
                     save_use_notes(db,result["id"],notes)
                 if kind=="TEST":
@@ -1172,6 +1214,7 @@ def apply(db, action, d, user, *, partial_material=False, archived_sha=None):
     audit_fields = {k:v for k,v in d.items() if k not in ("data","sample_proof")}
     if action=="batch_receive":
         audit_fields={"received_count":result["received_count"],"already_received":result["already_received"],
+                      "skipped_count":result.get("skipped_count",0),
                       "sample_ids":result["task_ids"][:20]}
     audit_fields.pop("approval_versions",None)
     if action=="approve" and result.get("approval_versions"):

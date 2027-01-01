@@ -22,7 +22,7 @@ from threading import Timer
 from upload_gateway import check_upload, upload_payload, upload_route
 from flask import Flask, Response, g, jsonify, request, send_file, session
 from werkzeug.exceptions import HTTPException
-from auth_sessions import LIFETIME_SECONDS, new_session, revoke_session, session_is_active
+from auth_sessions import LIFETIME_SECONDS, SLIDE_THRESHOLD_SECONDS, new_session, revoke_session, session_expiry, session_is_active, touch_session
 from portal_ports import check_entry, portal_mode, register_portals, role_allowed
 from core import (ROOT, COMPANY, Problem, assess, audit, bom_sources, catalog_links, connect, hide_internal_actors, initialize, js, one, require, rows, string)
 from workflow import apply, get_material
@@ -223,8 +223,11 @@ def app_for(path, ticket=None):
             "mineral_product_start", "bulk_preview"))
         if request.endpoint=="certification_batch" and request.view_args.get("mode")=="preview":
             writable=False
+        if request.endpoint=="action" and request.view_args.get("action") in ("material_packet","evidence","a17_review"):
+            writable=False  # Validate and extract PDFs before acquiring the global write lock.
         if request.endpoint=="leave_suggestion" and multipart_report:
             writable=False  # The receiver validates attachments before taking a write lock.
+        g._db_writable=writable
         g.db.execute("begin immediate" if writable else "begin")
         if erp_direct or request.endpoint in ("login","supplier_request_code","supplier_verify_code"):
             return
@@ -245,9 +248,25 @@ def app_for(path, ticket=None):
             session.clear()
             return jsonify(error="请从对应的登录入口重新登录"),401
         production = app.config["AUTH_MODE"] == "iam_supplier"
-        if (production or session.get("sid")) and not session_is_active(g.db,user["name"],session.get("sid")):
-            session.clear()
-            return jsonify(error="请登录"),401
+        sid = session.get("sid")
+        if production or sid:
+            now_epoch = int(time.time())
+            expiry = session_expiry(g.db, user["name"], sid, now_epoch)
+            if expiry is None:
+                session.clear()
+                return jsonify(error="请登录"),401
+            if getattr(g, "_db_writable", False):
+                if expiry <= now_epoch + LIFETIME_SECONDS - SLIDE_THRESHOLD_SECONDS:
+                    if touch_session(g.db, user["name"], sid, now_epoch):
+                        session.modified = True
+            elif expiry <= now_epoch + LIFETIME_SECONDS // 2:
+                # Active read-only browsing past halfway: refresh session in a brief write transaction.
+                g.db.rollback()
+                g.db.execute("begin immediate")
+                if touch_session(g.db, user["name"], sid, now_epoch):
+                    session.modified = True
+                g.db.commit()
+                g.db.execute("begin")
         if not supplier_access(g.db,user,app.config["AUTH_MODE"]=="iam_supplier"):
             return jsonify(error="请使用有效的厂商代码账号重新登录"),401
         iam_identity=user["name"].startswith("iam:") or user["role"]=="reviewer"
@@ -737,7 +756,7 @@ def app_for(path, ticket=None):
         if app.config["AUTH_MODE"]=="iam_supplier":
             if action in ERP_ACTIONS and g.user["role"]!="integration":
                 return jsonify(error="此业务由 ERP 接口推送，请使用对应的内部办理入口"),403
-            if action=="receive" and g.user["role"]!="supplier":
+            if action in ("receive","batch_receive") and g.user["role"]!="supplier":
                 return jsonify(error="请由供应商确认收到需求"),403
         if action=="survey_reply":
             return jsonify(portal.reply(g.db,data,g.user))
@@ -749,7 +768,99 @@ def app_for(path, ticket=None):
             return jsonify(portal.save_task_weights(g.db,data,g.user))
         if action=="task_material_detach":
             return jsonify(portal.detach_task_material(g.db,data,g.user))
-        user={**g.user,"verify_report_sample":verified_report_sample} if action in ("material_packet","evidence") else g.user
+        preextracted_samples = None
+        validated_pdfs = None
+        evidence_page_counts = None
+        if action in ("material_packet", "evidence", "a17_review") and not getattr(g, "_db_writable", False):
+            if action in ("material_packet", "evidence"):
+                from files import stored_file_bytes
+                from reports import validate_pdf
+                from supplier_draft import decode_pdf, extract_draft
+                preextracted_samples = {}
+                validated_pdfs = set()
+                if action == "evidence":
+                    if isinstance(data, dict) and isinstance(data.get("data"), str):
+                        try:
+                            raw = decode_pdf(data["data"])
+                        except Exception:
+                            raw = None
+                        if raw is not None:
+                            digest = hashlib.sha256(raw).hexdigest()
+                            if validate_pdf(raw):
+                                validated_pdfs.add(digest)
+                                if data.get("kind") == "TEST":
+                                    preextracted_samples[digest] = extract_draft(raw, "TEST")["samples"]
+                else:
+                    if isinstance(data, dict):
+                        staged_files = {}
+                        if data.get("material"):
+                            try:
+                                from packet import load_draft_form
+                                mat = get_material(g.db, string(data, "material"), g.user, draft=True)
+                                staged_files = (load_draft_form(g.db, mat) or {}).get("_files", {})
+                            except Exception:
+                                staged_files = {}
+                        for upload in (data.get("draft_uploads") or []):
+                            if isinstance(upload, dict) and isinstance(upload.get("data"), str):
+                                try:
+                                    raw = decode_pdf(upload["data"])
+                                except Exception:
+                                    raw = None
+                                if raw is not None and validate_pdf(raw):
+                                    validated_pdfs.add(hashlib.sha256(raw).hexdigest())
+                        for rep in (data.get("reports") or []):
+                            if not isinstance(rep, dict):
+                                continue
+                            raw = None
+                            digest = None
+                            try:
+                                if "staged_pdf" in rep:
+                                    from material_intake import staged_pdf
+                                    f = staged_pdf(g.db, g.user["name"], rep["staged_pdf"])
+                                    digest = f["sha"]
+                                    raw = stored_file_bytes(g.db, digest)
+                                elif "draft_source_sha" in rep:
+                                    f = staged_files.get(rep.get("kind"))
+                                    if f and f.get("sha") == rep["draft_source_sha"]:
+                                        digest = f["sha"]
+                                        raw = stored_file_bytes(g.db, digest)
+                                elif isinstance(rep.get("data"), str):
+                                    raw = decode_pdf(rep["data"])
+                                    digest = hashlib.sha256(raw).hexdigest()
+                                    if validate_pdf(raw):
+                                        validated_pdfs.add(digest)
+                            except PDFValidationUnavailable:
+                                raise
+                            except Exception:
+                                raw = None
+                            if raw is not None and digest and rep.get("kind") == "TEST" and digest not in preextracted_samples:
+                                preextracted_samples[digest] = extract_draft(raw, "TEST")["samples"]
+            elif action == "a17_review" and isinstance(data, dict) and data.get("material"):
+                try:
+                    from core import latest
+                    from reports import document_page_count
+                    mat = get_material(g.db, string(data, "material"), g.user)
+                    evidence_page_counts = {}
+                    for rep in latest(g.db, mat["id"], mat["revision"]).values():
+                        if rep.get("sha"):
+                            evidence_page_counts[rep["id"]] = document_page_count(evidence_bytes(g.db, rep["id"]))
+                except PDFValidationUnavailable:
+                    raise
+                except Exception:
+                    evidence_page_counts = None
+            g.db.rollback()
+            g._db_writable = True
+            g.db.execute("begin immediate")
+            refusal = authorize_account()
+            if refusal is not None:
+                return refusal
+        user={**g.user,"verify_report_sample":verified_report_sample} if action in ("material_packet","evidence") else dict(g.user)
+        if preextracted_samples is not None:
+            user["_preextracted_samples"] = preextracted_samples
+        if validated_pdfs is not None:
+            user["_validated_pdfs"] = validated_pdfs
+        if evidence_page_counts is not None:
+            user["_evidence_page_counts"] = evidence_page_counts
         if action=="material_packet":
             from supplier_interpretation import verify
             user["verify_supplier_reading"]=lambda reading:verify(reading,app.secret_key)
@@ -767,6 +878,8 @@ def app_for(path, ticket=None):
                 values(?,?,?,?,?)""",(string(data,"customer"),string(data,"version"),*original))
         if action=="receive":
             portal.record_activity(g.db,result,"确认收到需求",g.user)
+        elif action=="batch_receive" and result.get("task_ids"):
+            portal.record_activities(g.db,result["task_ids"],"确认收到需求",g.user)
         return jsonify(result)
 
     def employee():
@@ -991,6 +1104,7 @@ def app_for(path, ticket=None):
         if first:
             supplier = g.user["supplier"]
             g.db.rollback()
+            g._db_writable = True
             g.db.execute("begin immediate")
             refusal = authorize_account()
             if refusal is not None:
@@ -1002,6 +1116,9 @@ def app_for(path, ticket=None):
             return None,(jsonify(error="任务不存在"),404)
         if first:
             portal.record_activity(g.db,task,action,g.user)
+            g.db.commit()
+            g._db_writable = False
+            g.db.execute("begin")
         return task,None
 
     @app.get("/api/tasks/<int:task_id>")
@@ -1815,7 +1932,16 @@ def app_for(path, ticket=None):
                                  coalesce(i.issuer,'') as issuer,coalesce(i.conclusion,'') as conclusion,r.summary_json,r.supplier_note
                           from evidence e left join report_metadata i on i.evidence_id=e.id
                           left join supplier_report_reading r on r.evidence_id=e.id
-                          where e.material=? order by e.issued desc nulls last,e.id desc""",mid)
+                          where e.material=?
+                            and not exists(select 1 from evidence_superseded s where s.evidence_id=e.id)
+                          order by e.issued desc nulls last,e.id desc""",mid)
+        if m["revision"] > 1 and m["state"] == "DRAFT":
+            rev_event = one(g.db, "select payload from event where id=?",
+                            "material-revision:" + js([mid, m["revision"] - 1]))
+            if rev_event:
+                rk = json.loads(rev_event["payload"]).get("report_kind")
+                if rk:
+                    m["renewal_report_kind"] = rk
         attachments=file_history(g.db,mid)
         events=portal.material_review_events(g.db,mid)
         archived={}

@@ -266,7 +266,7 @@ def apply_pending(db, name):
     if not pending:
         return False
     data = json.loads(pending["addresses"])
-    if data.get("state") != "sent":
+    if data.get("state") not in ("sent", "retry"):
         return False
     actor = pending["actor"]
     live = _entries(db, [name], reserved=True)[0]

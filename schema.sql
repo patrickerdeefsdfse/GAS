@@ -150,6 +150,12 @@ CREATE TABLE IF NOT EXISTS composition_other_line(
  remark TEXT NOT NULL, PRIMARY KEY(material,revision,line_no),
  FOREIGN KEY(material,revision,cas) REFERENCES composition(material,revision,cas) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY,material TEXT REFERENCES material,revision INTEGER,kind TEXT,number TEXT,issued TEXT,expires TEXT, filename TEXT,sha TEXT,data BLOB,values_json TEXT,UNIQUE(material,revision,kind,number));
+CREATE TABLE IF NOT EXISTS evidence_superseded(
+    evidence_id INTEGER PRIMARY KEY REFERENCES evidence(id),
+    replaced_by INTEGER NOT NULL REFERENCES evidence(id),
+    original_number TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL,
+    superseded_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS evidence_reach_use(
     evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), use_notes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS link(id INTEGER PRIMARY KEY,item TEXT REFERENCES item,material TEXT REFERENCES material,path TEXT, quantity REAL,weight REAL,unit TEXT, valid_revision INTEGER NOT NULL,UNIQUE(item,material,path));

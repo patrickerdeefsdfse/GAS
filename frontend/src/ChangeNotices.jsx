@@ -25,8 +25,10 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
   const [note,setNote]=useState(''),[extra,setExtra]=useState(''),[customer,setCustomer]=useState(''),[receipt,setReceipt]=useState('');
   const current=list?.records.find(r=>r.id===id);
   const taskNumbers=current?.tasks?.length&&new Map((data.tasks||[]).map(task=>[String(task.id),taskFlowNumber(task,'#')]));
-  const itemList=useId(),detail=useRef(null);
+  const itemList=useId(),materialList=useId(),detail=useRef(null);
   const catalog=useCatalog('items',{q:form.item},canEdit&&!!form.item.trim());
+  const supplierItems=supplier?[...new Map((data.tasks||[]).filter(r=>r.item).map(r=>[r.item,r.item_name||''])).entries()]:[];
+  const supplierMaterials=supplier?(data.materials||[]).filter(m=>m.supplier===data.user.supplier):[];
   const evaluating=!!current&&['待评估','待重认证'].includes(current.state);
   const scope=evaluating?impact:current?.assessment;
   const needsIssue=current?.state==='待重认证';
@@ -72,9 +74,11 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
     {(supplier||canEdit)&&<details><summary>{t('申请 PCN 变更')}</summary><form className="admin-form" onSubmit={e=>{e.preventDefault();save('create',form)}}>
       <div className="grid"><Field label="变更类型" value={form.kind} options={list?.types||[initial.kind]} onChange={v=>field('kind',v)}/>
         <Field label="计划生效日" type="date" value={form.effective} required onChange={v=>field('effective',v)}/>
-        <Field label="受影响料号（或填写均质材料编码）" list={canEdit?itemList:undefined} value={form.item} onChange={v=>field('item',v)}/>
+        <Field label="受影响料号（或填写均质材料编码）" list={canEdit||supplier?itemList:undefined} value={form.item} onChange={v=>field('item',v)}/>
         {canEdit&&<datalist id={itemList}>{catalog.rows.map(r=><option key={r.code} value={r.code}>{r.description}</option>)}</datalist>}
-        <Field label="均质材料编码" value={form.material} onChange={v=>field('material',v)}/>
+        {supplier&&<datalist id={itemList}>{supplierItems.map(([code,desc])=><option key={code} value={code}>{desc}</option>)}</datalist>}
+        <Field label="均质材料编码" list={supplier?materialList:undefined} value={form.material} onChange={v=>field('material',v)}/>
+        {supplier&&<datalist id={materialList}>{supplierMaterials.map(m=><option key={m.id} value={m.id}>{m.name} · {m.model}</option>)}</datalist>}
         <Field required label="变更内容及原因" value={form.reason} onChange={v=>field('reason',v)}/>
         <Field required label="客户通知要求或计划" value={form.customer_plan} onChange={v=>field('customer_plan',v)}/></div>
       <button disabled={busy}>{t('提交变更申请')}</button></form></details>}
@@ -83,6 +87,13 @@ export default function ChangeNotices({requested,mesVersion=0,onUpdated}){
       cols={['id',...(!supplier?['origin','supplier']:[]),'kind','item','material','effective','state']}
       columnLabels={{id:'PCN 编号',origin:'流程来源',effective:'计划生效日',state:'办理阶段'}} renderCell={(key,r)=>key==='state'?flowState(r.state):undefined} actions={r=><Btn link disabled={busy} onClick={()=>select(r.id)}>{t('查看变更单')}</Btn>}/>
     {current&&<section className="workspace-detail"><h3 ref={detail} tabIndex={-1}>{id} · {flowState(current.state)}</h3><p>{current.reason}</p>
+      {supplier&&<dl className="supplier-facts">
+        <div><dt>{t('变更类型')}</dt><dd>{t(current.kind)}</dd></div>
+        <div><dt>{t('计划生效日')}</dt><dd>{current.effective||'—'}</dd></div>
+        {current.item&&<div><dt>{t('物料编码')}</dt><dd>{current.item}</dd></div>}
+        {current.material&&<div><dt>{t('均质材料编码')}</dt><dd>{current.material}</dd></div>}
+        {current.customer_plan&&<div><dt>{t('客户通知要求或计划')}</dt><dd>{current.customer_plan}</dd></div>}
+      </dl>}
       {!supplier&&<><p>流程来源　{sourceLabel(current)}</p>
         {current.customer_plan&&<p>通知要求　{current.customer_plan}</p>}
         {scope?.mes_summary&&<p style={{whiteSpace:'pre-wrap'}}>{scope.mes_summary}</p>}

@@ -62,7 +62,7 @@ function SupplierTasks({history=false}) {
 }
 
 function SupplierTaskDetail({task, done, readOnly, history}) {
-  const {data, open, refresh} = useApp();
+  const {data, open, refresh, navigate} = useApp();
   const t = useSupplierText();
   const id = task.id;
   const url = '/api/tasks/' + encodeURIComponent(id);
@@ -301,6 +301,11 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
       {loadError&&<Btn quiet disabled={loading} onClick={()=>{unavailable.current=false;retryTask(n=>n+1);}}>重新读取流程</Btn>}
       {notice && <p className="supplier-success" role="status">{notice}</p>}
       {editable && !record.received && <p className="hint"><a href={'#receive-'+id}>{t('请先签收，再填写资料或调查反馈。')}</a></p>}
+      {!survey && editable && detail?.training_required && <div className="gap-note" role="status">
+        <strong>{t('首单提交前需完成供应商填报员测验')}</strong>{' '}
+        {t('（仅 3 道选择题，约 1 分钟）。建议在新标签页完成测验后返回提交，避免丢失已填内容。')}{' '}
+        <a href={'?page='+encodeURIComponent('培训与知识库')} target="_blank" rel="noopener noreferrer">{t('新窗口打开培训测验')}</a>
+      </div>}
     </Panel>
     {survey && editable && record.received && <Panel title="填写调查反馈">
       <form className="supplier-reply" onSubmit={submitReply}>
@@ -365,7 +370,11 @@ function SupplierTaskDetail({task, done, readOnly, history}) {
         <label>{t('认证反馈（可选）')}<textarea rows={4} value={reply} onChange={event => setReply(event.target.value)} maxLength={12000}/></label>
         {correctionHint}
         {certIssues.length>0&&<ul className="hint" id={'cert-issues-'+id}>{certIssues.map(issue=><li key={issue.text}>
-          <a href={issue.page?'?page='+encodeURIComponent(issue.page):'#'+issue.target}>{issue.text}</a></li>)}</ul>}
+          {issue.page?<button type="button" className="link" onClick={()=>{
+            if(!dirty||window.confirm(t('重量修改尚未保存，确定离开？')))navigate(issue.page);
+          }}>{issue.text}</button>:<a href={'#'+issue.target}>{issue.text}</a>}
+          {issue.page==='培训与知识库'&&<> · <a href={'?page='+encodeURIComponent(issue.page)} target="_blank" rel="noopener noreferrer">{t('新窗口打开')}</a></>}
+        </li>)}</ul>}
         <button type="submit" disabled={Boolean(working)||correctionMissing||certIssues.length>0}
           aria-describedby={[correctionMissing&&'missing-'+correctionId,certIssues.length>0&&'cert-issues-'+id].filter(Boolean).join(' ')||undefined}
           title={correctionMissing?t('请填写本次整改说明，再提交审核。'):certIssues[0]?.text}>{t(working === 'certification' ? '正在提交…' : terms.itemSubmit)}</button>
@@ -402,7 +411,9 @@ function SupplierLibrary({materials}) {
   const isSelected=row=>row.can_delete&&selected.has(row.id)&&selected.get(row.id)===row.revision;
   function clearSelection(){if(selected.size)setSelected(new Map());}
   async function deleteDrafts(drafts) {
-    if(busy||!drafts.length||!window.confirm(t('确认删除所选草稿？已发布版本和原件会保留。')+'\n'+drafts.map(row=>row.id+' · '+row.name).join('\n')))return;
+    const hasRenewal=drafts.some(row=>row.revision>1);
+    const promptText=t(hasRenewal?'确认删除所选草稿？已发布版本和原件会保留，但已触发的变更重认证待办仍会保留。':'确认删除所选草稿？已发布版本和原件会保留。');
+    if(busy||!drafts.length||!window.confirm(promptText+'\n'+drafts.map(row=>row.id+' · '+row.name).join('\n')))return;
     setBusy(true);setError('');setNotice(null);
     const done=[],errors=[];
     try {

@@ -649,8 +649,10 @@ def catalog_links(db, item, supplier=None):
 
 def latest(db, material, revision):
     found = {}
-    for r in rows(db, """select id,kind,number,issued,expires,filename,sha,values_json from evidence
-                         where material=? and revision=? order by issued desc nulls last,id desc""", material, revision):
+    for r in rows(db, """select e.id,e.kind,e.number,e.issued,e.expires,e.filename,e.sha,e.values_json from evidence e
+                         where e.material=? and e.revision=?
+                           and not exists(select 1 from evidence_superseded s where s.evidence_id=e.id)
+                         order by e.issued desc nulls last,e.id desc""", material, revision):
         if r["kind"] not in found:
             r["expires"] = effective_expiry(r)
             found[r["kind"]] = r

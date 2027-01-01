@@ -2,7 +2,7 @@
   flex: 1 1 18rem;
   max-width: 34rem;
 }
-.flow-list :is(.row-more, .column-options) > summary {
+.flow-list .row-more > summary, .flow-list .column-options > summary {
   width: fit-content;
   padding-block: .35rem;
 }
@@ -12,7 +12,7 @@
 .flow-list .workbench-tabs button { min-height: 44px; }
 .flow-list .workbench-tabs button span { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .flow-list .workbench-tabs button .task-count-positive { color: #b42318; background: #ffebe8; font-weight: 700; }
-.flow-list .sticky-actions :is(button, summary) { white-space: nowrap; }
+.flow-list .sticky-actions button, .flow-list .sticky-actions summary { white-space: nowrap; }
 
 .review-basis {
   display: grid;
@@ -39,7 +39,7 @@
 
 .rohs-value input { width: 100%; min-width: 0; }
 .rohs-unit select { width: min(100%, 5rem); min-width: 0; padding-inline: .3rem; }
-.material-form :is(.material-report-tabs, .material-jumps, .material-file, .packet-actions) button { min-height: 44px; }
+.material-form .material-report-tabs button, .material-form .material-jumps button, .material-form .material-file button, .material-form .packet-actions button { min-height: 44px; }
 .material-form .material-file button { min-width: 44px; }
 .material-form .packet-actions { padding: .4rem .5rem; }
 .material-form .packet-actions [role=status] { flex: 1 1 14rem; }
@@ -50,7 +50,7 @@
   .rohs-grid th:nth-child(3) { width: 20%; }
   .rohs-grid th:nth-child(4) { width: 19%; }
   .rohs-grid th:nth-child(5) { width: 6.25rem; }
-  .rohs-grid :is(th, td) { box-sizing: border-box; }
+  .rohs-grid th, .rohs-grid td { box-sizing: border-box; }
   .rohs-grid td { vertical-align: middle; }
   .rohs-grid td:last-child > select { min-width: 0; width: 100%; max-width: none; }
 }
@@ -76,6 +76,7 @@
 
 .announcement-dialog[open] {
   width: min(60rem, calc(100% - 1.5rem));
+  max-height: min(92vh, 52rem);
   max-height: min(92dvh, 52rem);
   overflow: hidden;
 }

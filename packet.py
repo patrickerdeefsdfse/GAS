@@ -150,7 +150,7 @@ def supplier_draft_attachment(db, material, kind, user):
     return file,form.get("reports",{}).get(kind,{})
 
 
-def stage_draft_attachments(db, payload, staged, reports, actor):
+def stage_draft_attachments(db, payload, staged, reports, actor, *, validated_pdfs=None):
     from supplier_draft import decode_pdf
 
     uploads, removals = payload.get("draft_uploads",[]), payload.get("draft_remove_files",[])
@@ -170,7 +170,9 @@ def stage_draft_attachments(db, payload, staged, reports, actor):
         filename=string(upload,"filename")
         require(filename.isprintable() and filename.lower().endswith(".pdf"),"仅接受文件名有效的 PDF 原件")
         data=decode_pdf(upload["data"])
-        require(validate_pdf(data),"PDF 原件损坏、需要打开密码或无法读取，请检查后重传")
+        digest=hashlib.sha256(data).hexdigest()
+        if not (validated_pdfs and digest in validated_pdfs):
+            require(validate_pdf(data),"PDF 原件损坏、需要打开密码或无法读取，请检查后重传")
         staged[upload["kind"]]={"filename":filename,"sha":store_file(db,data)}
     return staged
 
@@ -186,10 +188,7 @@ def amend_draft_rohs(db, current, correction, actor, *, linked_submission=False)
     previous_values=json.loads(report["values_json"] or "{}")
     values=readings(correction["values"],"test")
     if values!=previous_values:
-        require(current["state"]=="DRAFT" and not linked_submission
-                and not one(db,"""select 1 from link l join task t on t.item=l.item
-                                  where l.material=? and t.supplier=? and t.state='REVIEW' limit 1""",
-                            material,current["supplier"]),
+        require(current["state"]=="DRAFT" and not linked_submission,
                 "材料或关联任务正在审核中，请等待退回或撤回后再更新 RoHS 检测结果")
         values=fixed_rohs(values,current["class"],all_ten=True)
     evidence_bytes(db,report["id"])
@@ -203,25 +202,34 @@ def amend_draft_rohs(db, current, correction, actor, *, linked_submission=False)
 
 
 def amend_draft_report(db, current, correction, actor):
-    """Correct metadata in a draft revision while retaining its stored original and archived rounds."""
-    fields = {"kind", "evidence_id", "source_sha", "number", "issued", "expires", "issuer", "conclusion","supplier_note","use_notes"}
+    """Correct metadata or supplemental readings in a draft revision while retaining its stored original."""
+    fields = {"kind", "evidence_id", "source_sha", "number", "issued", "expires", "issuer", "conclusion","supplier_note","use_notes","values"}
     require(isinstance(correction,dict) and set(correction) <= fields
             and correction.get("kind") in REPORT_KINDS and type(correction.get("evidence_id")) is int,
             "报告草稿信息格式无效")
     material, revision, kind = current["id"], current["revision"], correction["kind"]
     notes_only=kind=="REACH" and set(correction)=={"kind","source_sha","evidence_id","use_notes"}
-    require(notes_only or (current["state"]=="DRAFT"
-            and not one(db,"""select 1 from link l join task t on t.item=l.item
-                              where l.material=? and t.supplier=? and t.state='REVIEW' limit 1""",
-                        material,current["supplier"])),
+    values_only=kind in ("HALOGEN","REACH") and set(correction) <= {"kind","source_sha","evidence_id","values","use_notes"} and "values" in correction
+    require(notes_only or current["state"]=="DRAFT",
             "当前状态不可直接修改报告信息，请等待退回草稿或上传对应 PDF 原件。")
     report = latest(db,material,revision).get(kind)
     require(report and report["id"]==correction["evidence_id"] and report["sha"]
             and report["sha"]==correction.get("source_sha"),"已保存的报告原件已变更，请重新打开档案核对")
     evidence_bytes(db,report["id"])
+    current_values = json.loads(report["values_json"] or "{}")
+    if "values" in correction:
+        require(kind in ("HALOGEN","REACH") and current["state"]=="DRAFT",
+                "仅可在草稿状态下修正卤素或 REACH 报告的检测值")
+        from supplemental_results import values_for
+        updated_values = values_for(kind, correction["values"])
+        if updated_values != current_values:
+            db.execute("update evidence set values_json=? where id=?", (js(updated_values), report["id"]))
+            audit(db, actor, "修正草稿附加报告结果", {"material":material,"revision":revision,"evidence":report["id"],
+                  "kind":kind,"before":current_values,"after":updated_values})
+            current_values = updated_values
     if "use_notes" in correction:
         from supplemental_results import read_use_notes, use_notes_for, save_use_notes
-        notes=use_notes_for(kind,correction["use_notes"],json.loads(report["values_json"] or "{}"))
+        notes=use_notes_for(kind,correction["use_notes"],current_values)
         previous_notes=read_use_notes(db,report["id"])
         if notes!=previous_notes:
             save_use_notes(db,report["id"],notes)
@@ -229,6 +237,8 @@ def amend_draft_report(db, current, correction, actor):
                     evidence=report["id"],before=previous_notes,after=notes))
         if notes_only:
             return
+    if values_only:
+        return
     issued = day(string(correction,"issued"))
     if "supplier_note" in correction:
         from supplier_interpretation import save
@@ -244,6 +254,7 @@ def amend_draft_report(db, current, correction, actor):
         require(expires >= date.today().isoformat(), f"{LAB_REPORT_LABELS[kind]}已过期，请上传有效的报告原件")
     # Keep the selected original current under latest()'s ordering by date and id.
     superseding = one(db,"""select id from evidence where material=? and revision=? and kind=? and id<>?
+                            and not exists(select 1 from evidence_superseded s where s.evidence_id=evidence.id)
                             and (issued>? or (issued=? and id>?)) limit 1""",
                       material,revision,kind,report["id"],issued,issued,report["id"])
     require(not superseding,"这个生效日期会使另一份报告成为本版的送审原件。请核对两份报告的日期，确认本次要提交的原件。")
@@ -257,7 +268,11 @@ def amend_draft_report(db, current, correction, actor):
         require(isinstance(value,str) and len(value.strip())<=limit and (not value.strip() or value.strip().isprintable()),
                 "请填写有效的检测机构或报告结论")
         metadata[key] = value.strip()
+    require(kind not in ("TEST","MSDS") or not metadata["conclusion"],"RoHS 和 MSDS 请按项目填写")
     db.execute("update evidence set number=?,issued=?,expires=? where id=?",(number_value,issued,expires,report["id"]))
+    if number_value != report["number"] or issued != report["issued"]:
+        db.execute("""delete from evidence_stamp_confirmation
+                      where evidence_id=? and sha=? and actor='GPM自动审核'""", (report["id"], report["sha"]))
     db.execute("""insert into report_metadata(evidence_id,issuer,conclusion) values(?,?,?)
                    on conflict(evidence_id) do update set issuer=excluded.issuer,conclusion=excluded.conclusion""",
                (report["id"],metadata["issuer"],metadata["conclusion"]))
@@ -387,7 +402,8 @@ def save_packet(db, payload, user):
         staged={kind:file for kind,file in staged.items() if kind not in removals}
     if "draft_uploads" in payload or ("draft_remove_files" in payload and not submit):
         require(user["role"]=="supplier" and not submit and form is not None,"仅供应商保存草稿时可上传暂存附件")
-        staged=stage_draft_attachments(db,payload,staged,report_kinds,user["name"])
+        staged=stage_draft_attachments(db,payload,staged,report_kinds,user["name"],
+                                       validated_pdfs=user.get("_validated_pdfs"))
     elif not submit:
         staged={kind:file for kind,file in staged.items() if kind not in report_kinds}
     if form:

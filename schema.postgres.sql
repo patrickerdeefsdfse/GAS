@@ -150,6 +150,12 @@ CREATE TABLE IF NOT EXISTS composition_other_line(
  remark TEXT NOT NULL, PRIMARY KEY(material,revision,line_no),
  FOREIGN KEY(material,revision,cas) REFERENCES composition(material,revision,cas) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS evidence(id BIGSERIAL PRIMARY KEY,material TEXT REFERENCES material,revision INTEGER,kind TEXT,number TEXT,issued TEXT,expires TEXT, filename TEXT,sha TEXT,data BYTEA,values_json TEXT,UNIQUE(material,revision,kind,number));
+CREATE TABLE IF NOT EXISTS evidence_superseded(
+    evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id),
+    replaced_by BIGINT NOT NULL REFERENCES evidence(id),
+    original_number TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL,
+    superseded_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS evidence_reach_use(
     evidence_id BIGINT PRIMARY KEY REFERENCES evidence(id), use_notes TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS link(id BIGSERIAL PRIMARY KEY,item TEXT REFERENCES item,material TEXT REFERENCES material,path TEXT, quantity DOUBLE PRECISION,weight DOUBLE PRECISION,unit TEXT, valid_revision INTEGER NOT NULL,UNIQUE(item,material,path));
@@ -294,7 +300,7 @@ CREATE TABLE IF NOT EXISTS supplier_login_device(id TEXT PRIMARY KEY,name TEXT N
 CREATE INDEX IF NOT EXISTS supplier_login_device_name ON supplier_login_device(name,at_time);
 CREATE INDEX IF NOT EXISTS audit_supplier_activity ON audit(actor,action,created,id);
 CREATE INDEX IF NOT EXISTS audit_supplier_invitation ON audit(created) WHERE action='发送供应商密码设置链接';
-CREATE INDEX IF NOT EXISTS supplier_last_business ON audit(actor,created DESC,id DESC) WHERE action IN ('receive','material','material_packet','composition','evidence','submit','delete_material','revise','link','batch_link','task_submit','task_edit','task_material_detach','contact','remove_contact','提交调查反馈','提交认证审核','修正草稿报告信息','修正草稿 RoHS 结果','更新报告补充件','撤回材料审核','撤回认证审核','撤回调查审核','维护供应商负责人','确认供应商联系方式','PCN 申请');
+CREATE INDEX IF NOT EXISTS supplier_last_business ON audit(actor,created DESC,id DESC) WHERE action IN ('receive','batch_receive','material','material_packet','composition','evidence','submit','delete_material','revise','link','batch_link','task_submit','task_edit','task_material_weights','task_material_detach','contact','remove_contact','提交调查反馈','提交认证审核','修正草稿报告信息','修正草稿 RoHS 结果','更新报告补充件','撤回材料审核','撤回认证审核','撤回调查审核','维护供应商负责人','确认供应商联系方式','PCN 申请');
 CREATE INDEX IF NOT EXISTS supplier_member_account ON account(supplier,name) WHERE role='supplier';
 CREATE TABLE IF NOT EXISTS supplier_password_policy(name TEXT PRIMARY KEY REFERENCES account(name), changed_at BIGINT NOT NULL, first_contacts INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS contact_confirmation_event(id TEXT PRIMARY KEY,supplier TEXT NOT NULL,actor TEXT NOT NULL,at_time TEXT NOT NULL,peer TEXT NOT NULL);

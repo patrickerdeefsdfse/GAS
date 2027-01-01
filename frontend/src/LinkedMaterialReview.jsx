@@ -3,6 +3,7 @@ import {api,taskFlowNumber} from './domain';
 import {Btn,ErrorText,useApp} from './ui';
 import {ReviewOwner,useReviewClaim} from './FlowReview';
 import {reviewerLabel} from './ReviewActor';
+import {openDialog,closeDialog} from './dialogCompat';
 import AutomaticReviewHint from './AutomaticReviewHint';
 
 function heldByOther(stage,user) {
@@ -42,8 +43,8 @@ export function LinkedMaterialDecision({intent,task,close,done}) {
   const [error,fail]=useState(null),[busy,working]=useState(false);
   const {available,stage,ensureReview}=useReviewClaim({material,revision},loaded?.review_stage);
   useLayoutEffect(()=>{
-    const node=dialog.current;node.showModal();
-    return ()=>node.close();
+    const node=dialog.current;openDialog(node);
+    return ()=>closeDialog(node);
   },[]);
   useEffect(()=>{
     const controller=new AbortController();

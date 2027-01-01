@@ -179,6 +179,21 @@ const messages = {
   '当前账号无法使用操作问答':'This account does not have access to the help chat.',
   '当前账号无法查看操作手册':'This account does not have access to the operations manual.',
   '未找到该手册章节':'This manual section could not be found.',
+  '服务器收到的仍是公司加密文件，IP-guard 尚未放行可读内容。请联系 IT 核对本机和 GPM 上传地址的解密授权，生效后重新上传原文件':'The uploaded file is still encrypted by IP-guard. Ask IT to verify decryption permissions for your device and the GPM upload URL, then upload again.',
+  '激活或设密链接无效或已过期，请点击“改用邮箱验证码”重新获取验证码，或联系对接人员重发链接':'The activation or password-setup link is invalid or has expired. Choose "Use email verification code" below, or ask your Megmeet contact to resend the link.',
+  '请输入厂商代码和六位验证码，或重新打开邮件中的完整链接':'Enter your supplier code and six-digit verification code, or reopen the full link from your email.',
+  '请选择 1 至 500 条待签收任务':'Select between 1 and 500 tasks to acknowledge.',
+  '部分任务不存在或无权签收':'Some selected tasks do not exist or cannot be acknowledged by this account.',
+  '部分任务已结束或正在审核，无法补签收':'Some selected tasks are already closed or under review and cannot be acknowledged.',
+  '请由供应商确认收到需求':'Only the assigned supplier can acknowledge tasks.',
+  '材料或关联任务正在审核中，请等待退回或撤回后再更新 RoHS 检测结果':'This material or a linked task is under review. Wait for it to be returned or withdrawn before updating RoHS results.',
+  '当前状态不可直接修改报告信息，请等待退回草稿或上传对应 PDF 原件':'Report details cannot be edited in the current state. Wait for the draft to be returned or upload a new PDF.',
+  '仅可在草稿状态下修正卤素或 REACH 报告的检测值':'Halogen or REACH readings can only be corrected while the material is in Draft state.',
+  '待替换的草稿原件已变更，请重新打开档案核对':'The draft original being replaced has changed. Reopen the record and check it.',
+  '识别队列繁忙，请稍后重试，仍可对照原件手动填写':'The AI recognition queue is busy. Retry shortly or enter values manually from the original PDF.',
+  '请填写有效的手机号或座机号码，国际号码请加国家区号':'Enter a valid mobile or landline phone number (include country code for international numbers).',
+  '调查反馈附件不能为空文件，请检查后重新选择':'Survey response attachments cannot be empty. Choose a non-empty file.',
+  '公告附件不能为空文件，请检查后重新选择':'Announcement attachments cannot be empty. Choose a non-empty file.',
 };
 
 const reportNames={'RoHS 测试报告':'RoHS report','MSDS 文件':'MSDS','卤素报告':'halogen report','REACH 报告':'REACH report'};

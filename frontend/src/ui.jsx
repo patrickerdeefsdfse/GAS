@@ -293,6 +293,6 @@ export function Result({result}) {
   if('allowed' in result) return <><h3>{result.allowed?'允许该动作':'业务动作已阻断'}</h3>{result.overdue?.length>0&&<Table rows={result.overdue} cols={['id','due']}/>}
     {result.unknown_due?.length>0&&<Panel title="历史办理期限待核实"><Table rows={result.unknown_due.map(r=>({...r,issued_on:r.issued}))} cols={['id','issued_on']}/></Panel>}
     {result.freeze&&<p>冻结原因 {result.freeze.reason}</p>}{result.exception&&<p>放行责任人 {result.exception.actor}</p>}</>;
-  if(result.diff)return <><p>重开的认证任务 {fmt(result.tasks)}</p><Table rows={result.diff} cols={['field','before','after']}/></>;
+  if(result.diff)return <><p>{t('重开的认证任务')} {fmt(result.tasks)}</p><Table rows={result.diff} cols={['field','before','after']}/></>;
   return result.saved?<p className="good">{t('已保存')}</p>:<Table rows={[result]} cols={Object.keys(result)}/>;
 }

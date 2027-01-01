@@ -2,6 +2,7 @@ import Pager from './Pager';
 import React,{useState} from 'react';
 import {FlexibleTable} from './FlexibleTable';
 import {Panel,SupplierIdentity,useApp} from './ui';
+import {openDialog,closeDialog} from './dialogCompat';
 import './mineral-issuance.css';
 import {base,kinds,post,useOperation,useQuery} from './mineralUi';
 import {localMinute} from './domain';
@@ -112,8 +113,8 @@ function FactorySelection({supplier:s,edit}){
 function Editor({title,children,close}){
   const el=React.useRef();
   React.useEffect(()=>{
-    const dialog=el.current;dialog.showModal();
-    return ()=>dialog.close();
+    const dialog=el.current;openDialog(dialog);
+    return ()=>closeDialog(dialog);
   },[]);
   return <dialog ref={el} className="min-issue-dialog" aria-label={title} onCancel={close}>
     <div className="min-slot-title"><h3>{title}</h3><button type="button" className="quiet" aria-label="关闭" onClick={close}>×</button></div>

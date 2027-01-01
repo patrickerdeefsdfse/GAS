@@ -5,7 +5,7 @@
 .flexible-grid .column-grip::after {
   content:"";position:absolute;top:23%;bottom:23%;right:3px;border-right:1px solid #aec8bf;
 }
-.flexible-grid .column-grip:is(:hover,:focus-visible,:active)::after {top:0;bottom:0;border-right:3px solid #1c805e;}
+.flexible-grid .column-grip:hover::after,.flexible-grid .column-grip:focus-visible::after,.flexible-grid .column-grip:active::after {top:0;bottom:0;border-right:3px solid #1c805e;}
 .flexible-grid.resizing-column {cursor:col-resize;user-select:none;}
 .full-cell-preview {
   position:fixed;z-index:2147483646;padding:9px 13px;background:#153c33;color:white;border:1px solid #3b645c;
@@ -14,7 +14,7 @@
 }
 .full-cell-preview.scrollable-preview {pointer-events:auto;overflow:auto;max-height:calc(100vh - 16px);overscroll-behavior:contain;}
 .flexible-grid[data-fixed] {table-layout:fixed;min-width:0;max-width:none;}
-.flexible-grid[data-fixed] :is(th,td) {box-sizing:border-box;max-width:none;min-width:0;}
+.flexible-grid[data-fixed] th,.flexible-grid[data-fixed] td {box-sizing:border-box;max-width:none;min-width:0;}
 .flexible-grid th:not([data-keep]):not(.sticky-actions) {padding-right:14px;}
 .flexible-grid th .filter-heading {max-width:100%;}
 .flexible-grid th .filter-trigger {flex:none;}
@@ -36,7 +36,7 @@
   .flexible-grid.workbench-table td .status {white-space:nowrap;}
   .flexible-grid.workbench-table td .row-more:not([open]) {display:inline-block;vertical-align:middle;margin-left:.4rem;}
   .flexible-grid.workbench-table .table-value:has(.flow-report-status) {display:block;min-width:0;}
-  .flexible-grid td:not(.sticky-actions,[data-keep]):not(:has(input,select,textarea,button,details)) {
+  .flexible-grid td:not(.sticky-actions):not([data-keep]):not(:has(input,select,textarea,button,details)) {
     white-space:nowrap;text-overflow:ellipsis;overflow:hidden;
   }
   .flexible-grid td:not([data-keep])>.table-value:not(:has(input,select,textarea,button,details)) {
@@ -44,9 +44,9 @@
   }
   .flexible-grid td .supplier-identity:has(.supplier-full-name) {display:inline;white-space:nowrap;}
   .flexible-grid td .supplier-full-name {margin-left:.55rem;}
-  .flexible-grid td:not([data-keep],.sticky-actions) a {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;vertical-align:middle;}
+  .flexible-grid td:not([data-keep]):not(.sticky-actions) a {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;vertical-align:middle;}
   .flexible-grid td.sticky-actions {white-space:nowrap;}
-  .flexible-grid td.sticky-actions :is(dl,details[open],p) {white-space:normal;}
+  .flexible-grid td.sticky-actions dl,.flexible-grid td.sticky-actions details[open],.flexible-grid td.sticky-actions p {white-space:normal;}
   .flexible-grid td.sticky-actions:has(.cert-list-actions) {white-space:normal;}
 }
 @media(max-width:768px) {

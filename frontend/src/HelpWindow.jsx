@@ -1,6 +1,7 @@
 import React,{useContext,useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {api} from './domain';
 import {SupplierLanguage} from './SupplierLanguage';
+import {openDialog,closeDialog} from './dialogCompat';
 import './help-window.css';
 
 function highlight(text,term) {
@@ -76,8 +77,8 @@ export default function ManualReader({onClose}) {
   const [query,setQuery]=useState(''),[anchor,setAnchor]=useState('');
   useLayoutEffect(()=>{
     const element=dialog.current;
-    element.showModal();
-    return ()=>element.close();
+    openDialog(element);
+    return ()=>closeDialog(element);
   },[]);
   useEffect(()=>{
     const controller=new AbortController();

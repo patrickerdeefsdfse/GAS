@@ -110,21 +110,26 @@ def _actions(db, snapshot, counts):
 
 
 class StopIndex:
-    """Rebuild if new ERP source messages arrived, even when not projected yet."""
+    """Incrementally append new ERP source messages without rescanning historical payloads."""
     def __init__(self):
-        self.head=None
+        self.head=0
         self.stops=set()
 
     def refresh(self, db):
         head=one(db,"select coalesce(max(id),0) n from erp_legacy_message where kind='syncpartsupplierrel'")["n"]
         if self.head==head:
             return
-        stops=set()
-        for row in db.execute("select raw_payload from erp_legacy_message where kind='syncpartsupplierrel'"):
+        if head < self.head:
+            self.head = 0
+            self.stops = set()
+        for row in db.execute(
+            "select id,raw_payload from erp_legacy_message where kind='syncpartsupplierrel' and id>? order by id",
+            (self.head,),
+        ):
             for r in json.loads(row["raw_payload"].lstrip(chr(65279)))["REQUESTS"]:
                 if isinstance(r,dict) and str(r.get("SUPPLIER_STATUS")).strip()!="1":
-                    stops.add(tuple(str(r.get(k) or "").strip() for k in ("PART","SUPPLIER","MPN")))
-        self.head, self.stops = head, stops
+                    self.stops.add(tuple(str(r.get(k) or "").strip() for k in ("PART","SUPPLIER","MPN")))
+        self.head = head
 
 
 def _change(db, snapshot, entry, stops, write):
@@ -250,9 +255,23 @@ def reconcile(db, snapshot, *, apply=False, stop_index=None):
         cache.refresh(db)
         db.rollback()
     for pos in range(0,len(actions),30):
-        # Re-resolve after acquiring the same lock used by ERP writers.
+        # Refresh incrementally before taking the writer lock.
+        cache.refresh(db)
+        db.rollback()
+        # Re-resolve after acquiring the same lock used by ERP writers, bounded by lock_timeout.
         if apply:
-            db.execute("begin immediate")
+            for attempt in range(4):
+                try:
+                    if not isinstance(db, sqlite3.Connection):
+                        db.execute("set local lock_timeout='2500ms'")
+                    db.execute("begin immediate")
+                    break
+                except Exception as exc:
+                    db.rollback()
+                    if getattr(exc, "sqlstate", None) == "55P03" and attempt < 3:
+                        time.sleep(0.5)
+                        continue
+                    raise
         supplier=reference_record(db,"suppliers",dict(code=s))
         r=supplier["record"] if supplier else {}
         d=r.get("details",{})

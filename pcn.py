@@ -215,7 +215,7 @@ def register_pcn(app, employee, path):
             hide_internal_actors(result,g.user)
         for r in result:
             if supplier:
-                for key in ("assessment","notifications","tasks","customer_plan"):
+                for key in ("assessment","notifications","tasks"):
                     r.pop(key,None)
             else:
                 for key in ("assessment","notifications","tasks"):

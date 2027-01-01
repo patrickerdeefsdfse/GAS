@@ -17,7 +17,7 @@
 #shell {grid-template-columns:clamp(240px,17vw,264px) minmax(0,1fr);}
 #shell > aside {
   background:var(--rail);color:var(--ink);border-right:1px solid var(--line);
-  padding:14px 15px 12px;gap:12px;height:100dvh;overflow:hidden;
+  padding:14px 15px 12px;gap:12px;height:100vh;height:100dvh;overflow:hidden;
 }
 .brand {font:700 1.1rem/1.4 var(--heading-font);color:#153f30;gap:10px;}
 .signin-heading h1.brand {white-space:normal;overflow-wrap:anywhere;}
@@ -86,8 +86,11 @@
   border-radius:7px;padding:4px 6px;font-size:var(--font-meta);}
 .page {padding:clamp(18px,2vw,28px) clamp(16px,2vw,36px) 36px;max-width:1900px;margin:0 auto;}
 @media(min-width:641px){
-  #modal:is([data-workspace-view="task"],[data-workspace-view="material"],[data-workspace-view="packet"],
-    [data-workspace-view="item"],[data-workspace-view="link"]) {width:calc(100% - 40px);}
+  #modal[data-workspace-view="task"],
+  #modal[data-workspace-view="material"],
+  #modal[data-workspace-view="packet"],
+  #modal[data-workspace-view="item"],
+  #modal[data-workspace-view="link"] {width:calc(100% - 40px);}
 }
 .workspace-page-heading {margin-bottom:clamp(14px,1.2vw,22px);}
 .workspace-page-heading h1,.signin h1 {font-family:var(--heading-font);font-size:clamp(1.4rem,2.2vw,1.7rem);
@@ -155,7 +158,7 @@ th,th.sticky-actions {background:#edf4ef;color:#334f40;}td {border-color:#e1e9e3
 .menu-opener {background:var(--paper);color:#344f37;border:1px solid #cdd9c2;display:flex;align-items:center;gap:8px;padding:7px 12px;}
 .menu-lines {position:relative;width:14px;height:10px;border-top:1.5px solid;border-bottom:1.5px solid;}
 .menu-lines::before {content:"";position:absolute;top:3px;left:0;right:0;border-top:1.5px solid;}
-.mobile-menu-drawer {margin:0 auto 0 0;width:min(320px,90vw);max-width:none;height:100dvh;max-height:100dvh;
+.mobile-menu-drawer {margin:0 auto 0 0;width:min(320px,90vw);max-width:none;height:100vh;height:100dvh;max-height:100vh;max-height:100dvh;
   border:0;border-right:1px solid #c4d1b7;border-radius:0 15px 15px 0;background:var(--rail);padding:11px 16px;overscroll-behavior:contain;}
 .drawer-heading {display:flex;align-items:center;justify-content:space-between;gap:10px;}
 .drawer-heading h2 {font-family:var(--heading-font);}

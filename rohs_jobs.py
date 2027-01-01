@@ -49,12 +49,61 @@ def queue_path(database):
     return directory / "queue.sqlite"
 
 
+def _original_path(store, job_id):
+    return store.parent / "originals" / f"{job_id}.pdf"
+
+
+def _write_original(store, job_id, raw):
+    folder = store.parent / "originals"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = folder / f"{job_id}.pdf"
+    tmp = folder / f".{job_id}.{secrets.token_hex(4)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _read_original(store, job):
+    if job["original"] is not None:
+        return bytes(job["original"])
+    target = _original_path(store, job["id"])
+    if target.is_file():
+        return target.read_bytes()
+    return None
+
+
+def _unlink_original(store, job_id):
+    try:
+        _original_path(store, job_id).unlink()
+    except OSError:
+        pass
+
+
+def _is_sqlite_busy(exc):
+    return isinstance(exc, sqlite3.OperationalError) and (
+        (getattr(exc, "sqlite_errorcode", 0) & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        or "locked" in str(exc).lower()
+        or "busy" in str(exc).lower()
+    )
+
+
+def init_queue(database):
+    _create(queue_path(database))
+
+
 @contextmanager
 def connection(store):
     with closing(sqlite3.connect(store, timeout=12)) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        db.execute("PRAGMA secure_delete=ON")
         with db:
             yield db
 
@@ -199,7 +248,21 @@ def read_automatically(database, owner, raw, kind, local):
     return result
 
 
-def _reserve(db, tenant, pages, extra_bytes=0):
+def _originals_bytes(store):
+    folder = store.parent / "originals"
+    if not folder.is_dir():
+        return 0
+    total = 0
+    for entry in folder.iterdir():
+        try:
+            if entry.is_file():
+                total += entry.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def _reserve(db, tenant, pages, extra_bytes=0, *, store=None):
     # Serialised by the same SQLite transaction as enqueue/retry, across all workers.
     count,active=db.execute("""SELECT count(*),count(CASE WHEN tenant=? THEN 1 END)
         FROM jobs WHERE state IN ('queued','running')""",(tenant,)).fetchone()
@@ -207,7 +270,8 @@ def _reserve(db, tenant, pages, extra_bytes=0):
         raise QueueBusy
     if extra_bytes:
         used=db.execute("PRAGMA page_count").fetchone()[0]-db.execute("PRAGMA freelist_count").fetchone()[0]
-        if used*db.execute("PRAGMA page_size").fetchone()[0]+extra_bytes>MAX_QUEUE_BYTES:
+        disk_used = _originals_bytes(store) if store is not None else 0
+        if used*db.execute("PRAGMA page_size").fetchone()[0]+disk_used+extra_bytes>MAX_QUEUE_BYTES:
             raise QueueBusy
     used=db.execute("SELECT coalesce(sum(pages),0) FROM page_usage WHERE tenant=?",(tenant,)).fetchone()[0]
     if used+pages>TENANT_HOURLY_PAGES:
@@ -218,34 +282,54 @@ def _reserve(db, tenant, pages, extra_bytes=0):
 def start(database, owner, raw, local, request_id, *, tenant=None):
     tenant=tenant or owner
     store = queue_path(database)
-    _create(store)
+    try:
+        _create(store)
+    except sqlite3.OperationalError as exc:
+        if _is_sqlite_busy(exc):
+            raise QueueBusy from None
+        raise
     digest = sha256(raw).hexdigest()
     if digest!=local["source_sha"]:
         raise ValueError("原件已变更，请重新读取。")
     cache_key = _cache_key(owner, digest)
-    with connection(store) as db:
-        db.execute("BEGIN IMMEDIATE")
-        _purge(db)
-        cached = _get_cached(db,cache_key,digest,"TEST")
-        previous=db.execute("""SELECT id,state,result FROM jobs
-                               WHERE cache_key=? AND owner=? AND state<>'cancelled'""",(cache_key,owner)).fetchone()
-        if previous and previous["state"]=="done" and not cached and not complete_reading(json.loads(previous["result"]),"TEST"):
-            # All pages were visited but a sample or analyte remained unreadable.
-            db.execute("DELETE FROM jobs WHERE id=?",(previous["id"],))
-            previous=None
-        if previous:
-            key=previous["id"]
-        else:
-            # A cached document and an individual run have different lifetimes.
-            # Never let an old tab's cancel URL target a later run.
-            key=secrets.token_hex(32)
-            encoded="{}" if cached else json.dumps(local,ensure_ascii=False)
-            if not cached:
-                _reserve(db,tenant,local["page_count"],len(raw)+len(encoded.encode()))
-            db.execute("""INSERT INTO jobs(id,cache_key,owner,tenant,state,local,original,total,stamp,request_id,result)
-                          VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                       (key,cache_key,owner,tenant,"done" if cached else "queued",encoded,
-                        None if cached else raw,local["page_count"],time.time(),request_id,json.dumps(cached,ensure_ascii=False) if cached else None))
+    written_key = None
+    try:
+        with connection(store) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _purge(db, store)
+            cached = _get_cached(db,cache_key,digest,"TEST")
+            previous=db.execute("""SELECT id,state,result FROM jobs
+                                   WHERE cache_key=? AND owner=? AND state<>'cancelled'""",(cache_key,owner)).fetchone()
+            if previous and previous["state"]=="done" and not cached and not complete_reading(json.loads(previous["result"]),"TEST"):
+                # All pages were visited but a sample or analyte remained unreadable.
+                db.execute("DELETE FROM jobs WHERE id=?",(previous["id"],))
+                _unlink_original(store, previous["id"])
+                previous=None
+            if previous:
+                key=previous["id"]
+            else:
+                # A cached document and an individual run have different lifetimes.
+                # Never let an old tab's cancel URL target a later run.
+                key=secrets.token_hex(32)
+                encoded="{}" if cached else json.dumps(local,ensure_ascii=False)
+                if not cached:
+                    _reserve(db,tenant,local["page_count"],len(raw)+len(encoded.encode()),store=store)
+                    _write_original(store, key, raw)
+                    written_key = key
+                db.execute("""INSERT INTO jobs(id,cache_key,owner,tenant,state,local,original,total,stamp,request_id,result)
+                              VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                           (key,cache_key,owner,tenant,"done" if cached else "queued",encoded,
+                            None,local["page_count"],time.time(),request_id,json.dumps(cached,ensure_ascii=False) if cached else None))
+    except sqlite3.OperationalError as exc:
+        if written_key:
+            _unlink_original(store, written_key)
+        if _is_sqlite_busy(exc):
+            raise QueueBusy from None
+        raise
+    except Exception:
+        if written_key:
+            _unlink_original(store, written_key)
+        raise
     wake(database)
     state = status(database, owner, key, include_result=False)
     if cached and state and state["state"]=="done":
@@ -257,10 +341,17 @@ def start(database, owner, raw, local, request_id, *, tenant=None):
     return state
 
 
-def _purge(db):
+def _purge(db, store=None):
     db.execute("DELETE FROM page_usage WHERE stamp<=?",(time.time()-3600,))
     db.execute("DELETE FROM service_turn WHERE last_start<=?",(time.time()-86400,))
-    db.execute("DELETE FROM jobs WHERE state IN ('done','partial','failed','cancelled') AND stamp<=?", (time.time()-RETENTION,))
+    cutoff = time.time()-RETENTION
+    expired_ids = [r[0] for r in db.execute(
+        "SELECT id FROM jobs WHERE state IN ('done','partial','failed','cancelled') AND stamp<=?", (cutoff,))]
+    if expired_ids:
+        db.execute("DELETE FROM jobs WHERE state IN ('done','partial','failed','cancelled') AND stamp<=?", (cutoff,))
+        if store is not None:
+            for jid in expired_ids:
+                _unlink_original(store, jid)
     db.execute("DELETE FROM recognized WHERE expires<=?",(time.time(),))
 
 
@@ -299,25 +390,30 @@ def status(database, owner, key, *, include_result=True, by_document=False):
     store = queue_path(database)
     if not store.exists():
         return None
-    _create(store)
-    with connection(store) as db:
-        db.execute("BEGIN")
-        match = "cache_key=? AND state<>'cancelled'" if by_document else "id=?"
-        row = db.execute(f"""SELECT id,state,total,stamp,result,stopped_pages FROM jobs
-                             WHERE {match} AND owner=?""", (key,owner)).fetchone()
-        if not row or (row["state"] in ("partial","failed","done","cancelled") and row["stamp"] <= time.time()-RETENTION):
-            return None
-        key = row["id"]
-        terminal = row["result"] is not None
-        if terminal:
-            result = json.loads(row["result"])
-            failed = result["model_failed_pages"]
-            done = row["total"]
-        elif row["state"]=="cancelled":
-            done,failed = row["stopped_pages"],[]
-        else:
-            done = db.execute("SELECT count(*) FROM pages WHERE job=?", (key,)).fetchone()[0]
-            failed = [p[0] for p in db.execute("SELECT page FROM pages WHERE job=? AND error IS NOT NULL ORDER BY page",(key,))]
+    try:
+        _create(store)
+        with connection(store) as db:
+            db.execute("BEGIN")
+            match = "cache_key=? AND state<>'cancelled'" if by_document else "id=?"
+            row = db.execute(f"""SELECT id,state,total,stamp,result,stopped_pages FROM jobs
+                                 WHERE {match} AND owner=?""", (key,owner)).fetchone()
+            if not row or (row["state"] in ("partial","failed","done","cancelled") and row["stamp"] <= time.time()-RETENTION):
+                return None
+            key = row["id"]
+            terminal = row["result"] is not None
+            if terminal:
+                result = json.loads(row["result"])
+                failed = result["model_failed_pages"]
+                done = row["total"]
+            elif row["state"]=="cancelled":
+                done,failed = row["stopped_pages"],[]
+            else:
+                done = db.execute("SELECT count(*) FROM pages WHERE job=?", (key,)).fetchone()[0]
+                failed = [p[0] for p in db.execute("SELECT page FROM pages WHERE job=? AND error IS NOT NULL ORDER BY page",(key,))]
+    except sqlite3.OperationalError as exc:
+        if _is_sqlite_busy(exc):
+            raise QueueBusy from None
+        raise
     return dict(id=key, state=row["state"], pages_done=done, pages_total=row["total"], failed_pages=failed,
                 **({"result":result} if terminal and include_result else {}))
 
@@ -327,15 +423,21 @@ def cancel(database, owner, key):
     store = queue_path(database)
     if not store.is_file():
         return None
-    _create(store)
-    with connection(store) as db:
-        db.execute("BEGIN IMMEDIATE")
-        stopped=db.execute("""UPDATE jobs SET state='cancelled', original=NULL, local='{}',
-                stopped_pages=(SELECT count(*) FROM pages WHERE job=jobs.id),
-                lease=NULL, lease_until=NULL, stamp=? WHERE id=? AND owner=? AND state IN ('queued','running')""",
-                (time.time(),key,owner)).rowcount
-        if stopped:
-            db.execute("DELETE FROM pages WHERE job=?",(key,))
+    try:
+        _create(store)
+        with connection(store) as db:
+            db.execute("BEGIN IMMEDIATE")
+            stopped=db.execute("""UPDATE jobs SET state='cancelled', original=NULL, local='{}',
+                    stopped_pages=(SELECT count(*) FROM pages WHERE job=jobs.id),
+                    lease=NULL, lease_until=NULL, stamp=? WHERE id=? AND owner=? AND state IN ('queued','running')""",
+                    (time.time(),key,owner)).rowcount
+            if stopped:
+                db.execute("DELETE FROM pages WHERE job=?",(key,))
+                _unlink_original(store, key)
+    except sqlite3.OperationalError as exc:
+        if _is_sqlite_busy(exc):
+            raise QueueBusy from None
+        raise
     return status(database,owner,key)
 
 
@@ -343,20 +445,25 @@ def retry(database, owner, key, request_id):
     store = queue_path(database)
     if not store.exists():
         return None
-    _create(store)  # Also upgrades a queue opened before the recognition cache existed.
-    with connection(store) as db:
-        db.execute("BEGIN IMMEDIATE")
-        _purge(db)
-        row = db.execute("SELECT state,tenant,total FROM jobs WHERE id=? AND owner=?", (key,owner)).fetchone()
-        if not row:
-            return None
-        if row["state"] in ("partial","failed"):
-            remaining=db.execute("SELECT count(*) FROM pages WHERE job=? AND error IS NOT NULL",(key,)).fetchone()[0]
-            _reserve(db,row["tenant"] or owner,remaining or row["total"])
-            failed_calls = db.execute("SELECT sum(calls) FROM pages WHERE job=? AND error IS NOT NULL",(key,)).fetchone()[0] or 0
-            db.execute("DELETE FROM pages WHERE job=? AND error IS NOT NULL", (key,))
-            db.execute("""UPDATE jobs SET result=NULL,state='queued',stamp=?,request_id=?,prior_calls=prior_calls+?
-                          WHERE id=?""",(time.time(),request_id,failed_calls,key))
+    try:
+        _create(store)  # Also upgrades a queue opened before the recognition cache existed.
+        with connection(store) as db:
+            db.execute("BEGIN IMMEDIATE")
+            _purge(db, store)
+            row = db.execute("SELECT state,tenant,total FROM jobs WHERE id=? AND owner=?", (key,owner)).fetchone()
+            if not row:
+                return None
+            if row["state"] in ("partial","failed"):
+                remaining=db.execute("SELECT count(*) FROM pages WHERE job=? AND error IS NOT NULL",(key,)).fetchone()[0]
+                _reserve(db,row["tenant"] or owner,remaining or row["total"],store=store)
+                failed_calls = db.execute("SELECT sum(calls) FROM pages WHERE job=? AND error IS NOT NULL",(key,)).fetchone()[0] or 0
+                db.execute("DELETE FROM pages WHERE job=? AND error IS NOT NULL", (key,))
+                db.execute("""UPDATE jobs SET result=NULL,state='queued',stamp=?,request_id=?,prior_calls=prior_calls+?
+                              WHERE id=?""",(time.time(),request_id,failed_calls,key))
+    except sqlite3.OperationalError as exc:
+        if _is_sqlite_busy(exc):
+            raise QueueBusy from None
+        raise
     wake(database)
     return status(database,owner,key)
 
@@ -374,10 +481,10 @@ def wake(database):
         Thread(target=_drain,args=(database,store,signal),name="rohs-page-reader",daemon=True).start()
 
 
-def _claim(db):
+def _claim(db, store=None):
     now = time.time()
     db.execute("BEGIN IMMEDIATE")
-    _purge(db)
+    _purge(db, store)
     job = db.execute("""SELECT j.id,j.cache_key,j.original,j.local,j.total,j.request_id,j.prior_calls,
                         coalesce(j.tenant,j.owner) AS group_id FROM jobs j
                         LEFT JOIN service_turn t ON t.tenant=coalesce(j.tenant,j.owner)
@@ -399,7 +506,7 @@ def _renew(store, key, lease):
                           (time.time()+LEASE_SECONDS,key,lease)).rowcount
 
 
-def _read_page(database, store, job, lease, page):
+def _read_page(database, store, job, lease, page, raw_bytes):
     key = job["id"]
     if not _renew(store,key,lease):
         return False
@@ -407,7 +514,7 @@ def _read_page(database, store, job, lease, page):
     with capture_ai_calls(database, linked_request_id=job["request_id"]) as activity:
         try:
             try:
-                answer = report_vision.extract_vision(job["original"],"TEST",page,automatic=True)
+                answer = report_vision.extract_vision(raw_bytes,"TEST",page,automatic=True)
             except AIUnavailable:
                 transient = (activity.get("last_outcome") in ("TIMEOUT","NETWORK_ERROR","RATE_LIMITED","INVALID_RESPONSE")
                              or (activity.get("last_http_status") or 0)>=500)
@@ -416,7 +523,7 @@ def _read_page(database, store, job, lease, page):
                 time.sleep(2)
                 if not _renew(store,key,lease):
                     return False
-                answer = report_vision.extract_vision(job["original"],"TEST",page,automatic=True)
+                answer = report_vision.extract_vision(raw_bytes,"TEST",page,automatic=True)
             data = json.dumps(answer,ensure_ascii=False)
         except report_vision.RenderError as exc:
             error,unrendered = str(exc),True
@@ -438,6 +545,9 @@ def _read_page(database, store, job, lease, page):
 
 def _read(database, store, job, lease):
     key = job["id"]
+    if not _renew(store, key, lease):
+        return
+    raw_bytes = _read_original(store, job)
     with connection(store) as db:
         completed = {r[0] for r in db.execute("SELECT page FROM pages WHERE job=?",(key,))}
     remaining = (page for page in range(1,job["total"]+1) if page not in completed)
@@ -446,7 +556,7 @@ def _read(database, store, job, lease):
     with ThreadPoolExecutor(max_workers=2) as workers:
         pending = set()
         while True:
-            pending.update(workers.submit(_read_page,database,store,job,lease,page)
+            pending.update(workers.submit(_read_page,database,store,job,lease,page,raw_bytes)
                            for page in islice(remaining, 2-len(pending)))
             if not pending:
                 break
@@ -470,6 +580,7 @@ def _read(database, store, job, lease):
         if updated and state=="done":
             _remember(db,job["cache_key"],result,"TEST")
             db.execute("DELETE FROM pages WHERE job=?",(key,))
+            _unlink_original(store, key)
 
 
 def _drain(database,store,signal):
@@ -478,14 +589,14 @@ def _drain(database,store,signal):
         while store.is_file():
             try:
                 with connection(store) as db:
-                    claim = _claim(db)
+                    claim = _claim(db, store)
                 if claim:
                     _read(database,store,*claim)
                     continue
                 _maintain_idle(store)
             except Exception as exc:
                 LOG.warning("RoHS queue processing interrupted (%s)",type(exc).__name__)
-            signal.wait(30)
+            signal.wait(2)
             signal.clear()
     finally:
         with _guard:

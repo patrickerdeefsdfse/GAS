@@ -2,6 +2,7 @@ import {tableValue} from './erpDisplay.js';
 import React,{useContext,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {api,fmt,tableDateValue} from './domain';
 import {SupplierLanguage,supplierText} from './SupplierLanguage';
+import {openDialog,closeDialog} from './dialogCompat';
 import './column-search.css';
 
 export const supplierKeys=['supplier','supplier_code','vendor_code','supplier_no','供应商','厂商代码'];
@@ -74,7 +75,7 @@ export function ColumnDialog({current,editors,header,filters,apply,close}) {
   const popup=useRef(null);
   useLayoutEffect(()=>{
     const el=popup.current;
-    el.showModal();
+    openDialog(el);
     function place(){
       const box=current.button.getBoundingClientRect();
       const top=box.bottom+8+el.offsetHeight<innerHeight?box.bottom+8:box.top-el.offsetHeight-8;
@@ -82,9 +83,9 @@ export function ColumnDialog({current,editors,header,filters,apply,close}) {
       el.style.left=Math.max(8,Math.min(innerWidth-el.offsetWidth-8,box.left-18))+'px';
     }
     place();window.addEventListener('resize',place);
-    const observer=new ResizeObserver(place);
-    observer.observe(el);
-    return ()=>{observer.disconnect();window.removeEventListener('resize',place);el.close()};
+    const observer=typeof ResizeObserver==='function'?new ResizeObserver(place):null;
+    observer?.observe(el);
+    return ()=>{observer?.disconnect();window.removeEventListener('resize',place);closeDialog(el)};
   },[current]);
   function set(term){
     const next={...filters};

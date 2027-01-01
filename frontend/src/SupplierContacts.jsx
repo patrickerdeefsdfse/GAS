@@ -22,6 +22,7 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
   const roleRecords=(data.role_contacts||[]).filter(r=>r.supplier===supplier);
   const ordered=supplierContactRoles.flatMap(role=>roleRecords.filter(r=>r.role===role));
   const rows=[...ordered,...contacts].map((r,i)=>({...r,seq:i+1,job:r.role?t(roleTitle(r.role)):r.job,
+    mail_enabled:Boolean(r.mail_enabled??mailDefault(r.role)),
     responsible:r.role?'是':'否',push:(r.mail_enabled??mailDefault(r.role))?'已开启':'已关闭'}));
   const sameMailbox=rows.filter(r=>draft?.email?.trim()&&
     (r.email||'').trim().toLowerCase()===draft.email.trim().toLowerCase()&&
@@ -126,6 +127,10 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
         empty="尚未登记联系人。"
         actions={row=><div className="contact-row-actions"><Btn link disabled={busy} onClick={()=>show('view',row)}>查看</Btn>
           <Btn link disabled={busy} onClick={()=>edit(row)}>修改</Btn>
+          <Btn link disabled={busy} onClick={()=>update('/api/supplier/contact-preference',
+            row.role?{role:row.role,mail_enabled:!row.mail_enabled}:{id:row.id,mail_enabled:!row.mail_enabled},
+            row.mail_enabled?'已关闭该联系人邮件推送。':'已开启该联系人邮件推送。')}>
+            {row.mail_enabled?'关闭推送':'开启推送'}</Btn>
           {!row.role&&<Btn link disabled={busy} onClick={()=>show('delete',row)}>删除</Btn>}</div>}/>
     </div></Panel>
     {!onboarding&&<Panel title="联系方式确认">
@@ -166,9 +171,12 @@ export default function SupplierContacts({contacts,confirmation,onboarding}){
         <Btn quiet disabled={busy} onClick={close}>取消</Btn></div></fieldset></form>}
       {dialog.mode==='view'&&<dl className="contact-details">{detailFields.map(k=><div key={k}><dt>{t(headings[k])}</dt>
         <dd>{isBlankValue(dialog.row[k])?EMPTY_DISPLAY:['gender','push','responsible'].includes(k)?t(dialog.row[k]):dialog.row[k]}</dd></div>)}</dl>}
-      {dialog.mode==='delete'&&<><p>{t('确认删除联系人')}「{dialog.row.name}」？</p>
-        <ErrorText error={error}/><div className="actions"><Btn disabled={busy} onClick={()=>update('/api/action/remove_contact',{supplier,id:dialog.row.id},'联系人已删除。')}>确认删除</Btn>
-          <Btn quiet disabled={busy} onClick={close}>取消</Btn></div></>}
+      {dialog.mode==='delete'&&(()=>{
+        const contactLabel=dialog.row.name||dialog.row.email||EMPTY_DISPLAY;
+        return <><p>{t('确认删除联系人「{name}」？').replace('{name}',contactLabel)}</p>
+        <ErrorText error={error}/><div className="actions"><Btn disabled={busy} onClick={()=>update('/api/action/remove_contact',{supplier,id:dialog.row.id},'联系人已删除。')}>{t('确认删除')}</Btn>
+          <Btn quiet disabled={busy} onClick={close}>{t('取消')}</Btn></div></>;
+      })()}
     </ContactDialog>}
   </div>;
 }

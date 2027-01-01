@@ -45,11 +45,11 @@
 .announcement-dialog .dialog-head h2 {overflow-wrap:anywhere;}
 .announcement-pages {display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:.65rem; margin-top:.75rem;}
 .announcement-pages select {width:auto;}
-.announcement-dialog { width: min(52rem, calc(100% - 1.5rem)); max-height: min(90dvh, 46rem); padding: 0; overflow:auto; }
+.announcement-dialog { width: min(52rem, calc(100% - 1.5rem)); max-height: min(90vh, 46rem); max-height: min(90dvh, 46rem); padding: 0; overflow:auto; }
 .announcement-dialog .announcement-content p {font-size:1.0625rem; line-height:1.65;}
 .announcement-dialog-body { padding: .75rem 1rem 1rem; }
 .announcement-dialog::backdrop { background: #1c2e24a1; }
-.supplier-guide-dialog[open] { width:min(35rem,calc(100vw - 1.5rem)); max-height:90dvh; overflow:auto; padding:clamp(1rem,3vw,1.65rem); gap:.7rem; align-items:flex-start; }
+.supplier-guide-dialog[open] { width:min(35rem,calc(100vw - 1.5rem)); max-height:90vh; max-height:90dvh; overflow:auto; padding:clamp(1rem,3vw,1.65rem); gap:.7rem; align-items:flex-start; }
 .supplier-guide-dialog h2,.supplier-guide-dialog ol,.supplier-guide-dialog p { margin:0; }
 .supplier-guide-dialog li { padding:.18rem 0; }
 .supplier-guide-dialog > button:last-of-type { align-self:flex-end; }

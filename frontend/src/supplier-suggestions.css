@@ -1,6 +1,6 @@
 .workbench-nav button.suggestion-nav {color:var(--primary);font-weight:650;}
 .suggestion-nav svg {flex:none;}
-dialog.suggestion-box {width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 32px);}
+dialog.suggestion-box {width:min(520px,calc(100vw - 24px));max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);}
 .suggestion-box .suggestion-content {padding:18px 21px;overflow:auto;overflow-wrap:anywhere;}
 .suggestion-box fieldset {margin:0 0 16px;padding:0;border:0;min-width:0;}
 .suggestion-box legend {font-weight:600;padding:0;margin-bottom:7px;}

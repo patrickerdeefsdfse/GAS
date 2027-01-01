@@ -1,6 +1,7 @@
 import React,{useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {api} from './domain';
+import {openDialog,closeDialog} from './dialogCompat';
 import './employee-downloads.css';
 
 function sizeText(size){
@@ -84,14 +85,14 @@ export default function EmployeeDownloads({files,lease,warnings,warningText='资
   }
   useLayoutEffect(()=>{
     const node=dialog.current;
-    node.showModal();
+    openDialog(node);
     if(count===1&&!started.current){
       started.current=true;
       node.querySelector('a[download]').click();
       setSent(1);
     }
     if(!permanent)schedule(lease);
-    return ()=>{clearTimeout(timer.current);clearTimeout(expiry.current);request.current?.abort();node.close();};
+    return ()=>{clearTimeout(timer.current);clearTimeout(expiry.current);request.current?.abort();closeDialog(node);};
   },[count,permanent,lease?.batch,lease?.seconds]);
 
   return createPortal(<dialog className="employee-downloads" ref={dialog} aria-labelledby={heading}

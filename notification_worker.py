@@ -520,20 +520,47 @@ def current_task_notices(db, owner, claimed, today):
     return current
 
 
+def _release_claim_batch(db, notices):
+    """Restore a batch of claimed notices to their pre-claim state without single-row lock loops."""
+    for pos in range(0, len(notices), 400):
+        chunk = notices[pos:pos + 400]
+        marks = ",".join("?" for _ in chunk)
+        active = {r["id"] for r in rows(db, f"select id from notice where status='投递中' and id in ({marks})",
+                                        *(n["id"] for n in chunk))}
+        if not active:
+            continue
+        restoring = [n for n in chunk if n["id"] in active]
+        db.executemany("update notice set status=? where id=? and status='投递中'",
+                       [(n["status"], n["id"]) for n in restoring])
+        fresh_ids = [n["id"] for n in restoring if n["attempts"] is None]
+        if fresh_ids:
+            fmarks = ",".join("?" for _ in fresh_ids)
+            db.execute(f"delete from notice_delivery where notice_id in ({fmarks})", tuple(fresh_ids))
+        retried = [(n["attempts"], n["claimed_at"], n["retry_at"], n["last_error"], n["id"])
+                   for n in restoring if n["attempts"] is not None]
+        if retried:
+            db.executemany("""update notice_delivery set attempts=?,claimed_at=?,retry_at=?,last_error=?
+                              where notice_id=?""", retried)
+
+
 def restore_unsent(db, claimed, delivery_id, completed):
     from mail_ledger import finish_delivery
     # Connection failed before submission to the relay. Preserve each original retry budget.
     # Release the corresponding attempt key in the same transaction as the notices.
     with db:
         db.execute("begin immediate")
-        for n in claimed:
-            _release_claim(db,n)
+        _release_claim_batch(db, claimed)
         finish_delivery(db, delivery_id, stamp(completed), "未投递")
 
 
-def _set_lock_timeout(db, timeout="3s"):
-    if not isinstance(db, sqlite3.Connection):
+def _begin_locked(db, timeout="3s"):
+    if timeout and not isinstance(db, sqlite3.Connection):
         db.execute(f"set local lock_timeout='{timeout}'")
+    db.execute("begin immediate")
+
+
+def _is_lock_timeout(exc):
+    return getattr(exc, "sqlstate", None) == "55P03"
 
 
 def _fixture_task_ids(db, task_ids, supplier_by_id):
@@ -548,27 +575,86 @@ def _fixture_task_ids(db, task_ids, supplier_by_id):
 
 def claim_notices(db, owner, notice_ids, now, clock, demo_contacts, *, preview=False):
     claimed = []
-    for pos in range(0, len(notice_ids), 400):
-        ids = notice_ids[pos:pos+400]
-        marks = ",".join("?" for _ in ids)
-        with db:
-            db.execute("begin immediate")
-            _set_lock_timeout(db)
-            candidates = rows(db, f"""select n.*,d.attempts,d.claimed_at,d.retry_at,d.last_error
-                from notice n left join notice_delivery d on n.id=d.notice_id
-                where n.id in ({marks}) and ({DUE_NOTICE}) order by n.id""", *ids, stamp(now))
-            if not candidates:
-                continue
-            today = clock().astimezone(SHANGHAI).date()
-            if prepare is not _DEFAULT_PREPARE:
+    try:
+        for pos in range(0, len(notice_ids), 400):
+            ids = notice_ids[pos:pos+400]
+            marks = ",".join("?" for _ in ids)
+            with db:
+                _begin_locked(db, "3s")
+                candidates = rows(db, f"""select n.*,d.attempts,d.claimed_at,d.retry_at,d.last_error
+                    from notice n left join notice_delivery d on n.id=d.notice_id
+                    where n.id in ({marks}) and ({DUE_NOTICE}) order by n.id""", *ids, stamp(now))
+                if not candidates:
+                    continue
+                today = clock().astimezone(SHANGHAI).date()
+                if prepare is not _DEFAULT_PREPARE:
+                    chunk_claimed = []
+                    for notice in candidates:
+                        message = prepare(db, notice, today, demo_contacts)
+                        if message and message["supplier"] == owner:
+                            chunk_claimed.append(message)
+                    if not preview and chunk_claimed:
+                        claimed_stamp = stamp(clock())
+                        cmarks = ",".join("?" for _ in chunk_claimed)
+                        db.execute(f"update notice set status='投递中' where id in ({cmarks})",
+                                   tuple(n["id"] for n in chunk_claimed))
+                        db.executemany("""insert into notice_delivery(notice_id,attempts,claimed_at) values(?,?,?)
+                            on conflict(notice_id) do update set attempts=excluded.attempts,
+                            claimed_at=excluded.claimed_at,retry_at=null,last_error=null""",
+                            [(n["id"], (n["attempts"] or 0)+1, claimed_stamp) for n in chunk_claimed])
+                    claimed.extend(chunk_claimed)
+                    continue
+                live = _source_batch(db, candidates, today)
+                resolved = {n["id"]: source(db, n, today, **live) for n in candidates}
+                suppliers = {pair[0] for pair in resolved.values() if pair}
+                contacts_map = business_mail_contacts_for(db, suppliers) if suppliers else {}
+                task_supplier = {}
+                for n in candidates:
+                    pair = resolved[n["id"]]
+                    if pair and n["kind"] in TASK_NOTICES:
+                        key = notice_ref_id(n["ref"].partition("@")[0])
+                        if key is not None:
+                            task_supplier[key] = pair[0]
+                fixture_tasks = _fixture_task_ids(db, list(task_supplier), task_supplier)
+                status_updates = []
                 chunk_claimed = []
+                claimed_stamp = stamp(clock())
                 for notice in candidates:
-                    message = prepare(db, notice, today, demo_contacts)
-                    if message and message["supplier"] == owner:
-                        chunk_claimed.append(message)
-                claimed.extend(chunk_claimed)
+                    current = resolved[notice["id"]]
+                    if not current:
+                        status_updates.append(("已失效", notice["id"]))
+                        continue
+                    supplier, body = current
+                    contacts = contacts_map.get(supplier, [])
+                    if notice["kind"] in mineral_mail.KINDS:
+                        contacts = mineral_mail.task_contacts(db, notice["ref"].partition("@")[0], supplier, contacts)
+                    if notice["kind"] != "新公告" and contacts:
+                        if notice["kind"] in TASK_NOTICES:
+                            tid = notice_ref_id(notice["ref"].partition("@")[0])
+                            is_fixture = tid in fixture_tasks
+                        else:
+                            is_fixture = bool(fixture_notice(db, notice["kind"], notice["ref"], supplier))
+                        if is_fixture:
+                            status_updates.append(("仅站内演练", notice["id"]))
+                            continue
+                    recipient = (notice["recipient"] or "").strip().casefold()
+                    enabled_emails = {c["email"].strip().casefold() for c in contacts if c["enabled"]}
+                    if notice["kind"] != "新公告" and (not recipient or enabled_emails != {recipient}):
+                        notify(db, notice["kind"], notice["ref"], supplier, contacts=contacts)
+                    if (supplier, recipient) in demo_contacts:
+                        status_updates.append(("仅站内演练", notice["id"]))
+                        continue
+                    if recipient and recipient in enabled_emails:
+                        if supplier == owner:
+                            chunk_claimed.append({**notice, "supplier": supplier, "body": body})
+                        continue
+                    if notice["recipient"]:
+                        status_updates.append(("联系人已变更", notice["id"]))
+                    elif enabled_emails:
+                        status_updates.append(("已补联系人", notice["id"]))
+                if status_updates:
+                    db.executemany("update notice set status=? where id=?", status_updates)
                 if not preview and chunk_claimed:
-                    claimed_stamp = stamp(clock())
                     cmarks = ",".join("?" for _ in chunk_claimed)
                     db.execute(f"update notice set status='投递中' where id in ({cmarks})",
                                tuple(n["id"] for n in chunk_claimed))
@@ -576,87 +662,43 @@ def claim_notices(db, owner, notice_ids, now, clock, demo_contacts, *, preview=F
                         on conflict(notice_id) do update set attempts=excluded.attempts,
                         claimed_at=excluded.claimed_at,retry_at=null,last_error=null""",
                         [(n["id"], (n["attempts"] or 0)+1, claimed_stamp) for n in chunk_claimed])
-                continue
-            live = _source_batch(db, candidates, today)
-            resolved = {n["id"]: source(db, n, today, **live) for n in candidates}
-            suppliers = {pair[0] for pair in resolved.values() if pair}
-            contacts_map = business_mail_contacts_for(db, suppliers) if suppliers else {}
-            task_supplier = {}
-            for n in candidates:
-                pair = resolved[n["id"]]
-                if pair and n["kind"] in TASK_NOTICES:
-                    key = notice_ref_id(n["ref"].partition("@")[0])
-                    if key is not None:
-                        task_supplier[key] = pair[0]
-            fixture_tasks = _fixture_task_ids(db, list(task_supplier), task_supplier)
-            status_updates = []
-            chunk_claimed = []
-            claimed_stamp = stamp(clock())
-            for notice in candidates:
-                current = resolved[notice["id"]]
-                if not current:
-                    status_updates.append(("已失效", notice["id"]))
-                    continue
-                supplier, body = current
-                contacts = contacts_map.get(supplier, [])
-                if notice["kind"] in mineral_mail.KINDS:
-                    contacts = mineral_mail.task_contacts(db, notice["ref"].partition("@")[0], supplier, contacts)
-                if notice["kind"] != "新公告" and contacts:
-                    if notice["kind"] in TASK_NOTICES:
-                        tid = notice_ref_id(notice["ref"].partition("@")[0])
-                        is_fixture = tid in fixture_tasks
-                    else:
-                        is_fixture = bool(fixture_notice(db, notice["kind"], notice["ref"], supplier))
-                    if is_fixture:
-                        status_updates.append(("仅站内演练", notice["id"]))
-                        continue
-                recipient = (notice["recipient"] or "").strip().casefold()
-                enabled_emails = {c["email"].strip().casefold() for c in contacts if c["enabled"]}
-                if notice["kind"] != "新公告" and (not recipient or enabled_emails != {recipient}):
-                    notify(db, notice["kind"], notice["ref"], supplier, contacts=contacts)
-                if (supplier, recipient) in demo_contacts:
-                    status_updates.append(("仅站内演练", notice["id"]))
-                    continue
-                if recipient and recipient in enabled_emails:
-                    if supplier == owner:
-                        chunk_claimed.append({**notice, "supplier": supplier, "body": body})
-                    continue
-                if notice["recipient"]:
-                    status_updates.append(("联系人已变更", notice["id"]))
-                elif enabled_emails:
-                    status_updates.append(("已补联系人", notice["id"]))
-            if status_updates:
-                db.executemany("update notice set status=? where id=?", status_updates)
-            claimed.extend(chunk_claimed)
-            if not preview and chunk_claimed:
-                cmarks = ",".join("?" for _ in chunk_claimed)
-                db.execute(f"update notice set status='投递中' where id in ({cmarks})",
-                           tuple(n["id"] for n in chunk_claimed))
-                db.executemany("""insert into notice_delivery(notice_id,attempts,claimed_at) values(?,?,?)
-                    on conflict(notice_id) do update set attempts=excluded.attempts,
-                    claimed_at=excluded.claimed_at,retry_at=null,last_error=null""",
-                    [(n["id"], (n["attempts"] or 0)+1, claimed_stamp) for n in chunk_claimed])
+                claimed.extend(chunk_claimed)
+    except Exception:
+        if not preview and claimed:
+            try:
+                with db:
+                    db.execute("begin immediate")
+                    _release_claim_batch(db, claimed)
+            except Exception:
+                LOG.warning("释放已分块抢占的 %d 条通知失败，将在超时后核实", len(claimed))
+        raise
     return claimed
 
 
 def defer_group(db, notice_ids, now):
     """Preparation rolled back before SMTP. Back off only notices still due."""
-    with db:
-        db.execute("begin immediate")
-        for pos in range(0,len(notice_ids),400):
-            ids=notice_ids[pos:pos+400]
-            marks=",".join("?" for _ in ids)
-            pending=rows(db,f"""select n.id,coalesce(d.attempts,0)+1 attempts from notice n
+    for pos in range(0, len(notice_ids), 400):
+        ids = notice_ids[pos:pos+400]
+        marks = ",".join("?" for _ in ids)
+        with db:
+            db.execute("begin immediate")
+            pending = rows(db, f"""select n.id,coalesce(d.attempts,0)+1 attempts from notice n
                 left join notice_delivery d on d.notice_id=n.id where n.id in ({marks}) and ({DUE_NOTICE})""",
-                *ids,stamp(now))
+                *ids, stamp(now))
+            if not pending:
+                continue
+            notice_updates = []
+            delivery_updates = []
             for notice in pending:
-                attempts=notice["attempts"]
-                retry=stamp(now+timedelta(minutes=15*2**(attempts-1))) if attempts<8 else None
-                db.execute("update notice set status=? where id=?",("待重试" if retry else "投递失败",notice["id"]))
-                db.execute("""insert into notice_delivery(notice_id,attempts,retry_at,last_error)
-                    values(?,?,?,'邮件内容准备失败') on conflict(notice_id) do update set
-                    attempts=excluded.attempts,retry_at=excluded.retry_at,last_error=excluded.last_error""",
-                    (notice["id"],attempts,retry))
+                attempts = notice["attempts"]
+                retry = stamp(now+timedelta(minutes=15*2**(attempts-1))) if attempts<8 else None
+                notice_updates.append(("待重试" if retry else "投递失败", notice["id"]))
+                delivery_updates.append((notice["id"], attempts, retry))
+            db.executemany("update notice set status=? where id=?", notice_updates)
+            db.executemany("""insert into notice_delivery(notice_id,attempts,retry_at,last_error)
+                values(?,?,?,'邮件内容准备失败') on conflict(notice_id) do update set
+                attempts=excluded.attempts,retry_at=excluded.retry_at,last_error=excluded.last_error""",
+                delivery_updates)
 
 
 def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
@@ -708,6 +750,9 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
                     needs_check=False
                 claimed = claim_notices(db,owner,notice_ids,now,clock,demo_contacts,preview=not sender)
             except Exception as exc:
+                if _is_lock_timeout(exc):
+                    LOG.warning("锁竞争，本组供应商通知延后至下轮，涉及 %d 条", len(notice_ids))
+                    continue
                 LOG.warning("一组供应商通知准备失败 %s，涉及 %d 条",type(exc).__name__,len(notice_ids))
                 if sender:
                     defer_group(db,notice_ids,now)
@@ -722,9 +767,13 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
                     db.execute("begin immediate")
                     snapshot = clock().astimezone(SHANGHAI)
                     current = current_task_notices(db,owner,claimed,snapshot.date())
-                    if not current:
-                        continue
+                if not current:
+                    continue
+                with db:
+                    db.execute("begin")
                     message = digest_message(owner,current,db=db,snapshot=snapshot)
+                with db:
+                    db.execute("begin immediate")
                     delivery_id = begin_delivery(db,owner,current,message,stamp(snapshot))
                 claimed = current
                 submitting = True
@@ -744,7 +793,6 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
             completed_iso = stamp(completed)
             with db:
                 db.execute("begin immediate")
-                _set_lock_timeout(db)
                 statuses = set()
                 if outcome is None:
                     status = "已投递"

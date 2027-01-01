@@ -3,6 +3,7 @@ import {api,localMinute} from './domain';
 import {Btn,ErrorText,Panel,useApp} from './ui';
 import {PasswordHelp} from './SupplierAccess';
 import {SupplierLanguage,useSupplierText} from './SupplierLanguage';
+import {openDialog,closeDialog,isDialogOpen} from './dialogCompat';
 import {ManualContent,matchesChapter} from './HelpWindow';
 
 const moment=v=>localMinute(v)||'—';
@@ -71,10 +72,10 @@ export function SupplierGuide({navigate,home=false,popup=true}) {
   },[scope,home,popup]);
   useEffect(()=>{
     if(!open)return;
-    const show=()=>{if(dialog.current&&!dialog.current.open&&!document.querySelector('dialog[open]'))dialog.current.showModal()};
+    const show=()=>{if(dialog.current&&!isDialogOpen(dialog.current)&&!document.querySelector('dialog[open]'))openDialog(dialog.current)};
     const timer=setTimeout(show,0);
     document.addEventListener('close',show,true);
-    return()=>{clearTimeout(timer);document.removeEventListener('close',show,true)};
+    return()=>{clearTimeout(timer);document.removeEventListener('close',show,true);closeDialog(dialog.current)};
   },[open]);
   async function dismiss(page){
     if(open){try{

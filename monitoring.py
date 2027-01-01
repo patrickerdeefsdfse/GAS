@@ -38,6 +38,7 @@ BUSINESS_KEYS = set("""item supplier material kind number issued expires filenam
     frozen until days email phone job address retry notices count customers reports ready gaps issue
     verdict assessment task_id result status supplier_code seq updated created approved_at fingerprint
     grams percent total_g group survey received due issue_source selected_at selected_supplier
+    received_count already_received skipped_count task_ids sample_ids replaced_evidence_id evidence_id
     retention retention_policy delete_after original_immutable expiry_deletes_original history_retained
 """.split())
 
