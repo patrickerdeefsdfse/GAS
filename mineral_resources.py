@@ -28,7 +28,7 @@ class GatewayContentError(Problem):
         self.upload_format = upload_format
 
 
-def _check_upload_header(name, header, *, allow_pdf):
+def _check_upload_header(name, header, *, allow_pdf, allow_xls=False):
     if not header:
         return  # The regular size check handles empty files.
     name = name.lower()
@@ -38,6 +38,8 @@ def _check_upload_header(name, header, *, allow_pdf):
     if header.startswith(TSD):
         raise GatewayContentError(TSD_MESSAGE, upload_format="tsd")
     if header.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        if allow_xls and name.endswith(".xls"):
+            return  # The isolated BIFF reader validates the OLE contents before storage.
         # Old XLS and password-protected Office documents share an OLE container.
         raise Problem("检测到旧版 XLS 或设置了打开密码的 Office 文件。请使用获准的、不含打开密码的标准 XLSX 文件。")
     if pdf and not header.lstrip().startswith(b"%PDF-"):
@@ -48,6 +50,7 @@ def _check_upload_header(name, header, *, allow_pdf):
 
 def read_mineral_upload(file_storage, *, allow_pdf=False, report=False):
     binary=has_request_context() and request.mimetype=="application/octet-stream"
+    allow_xls=report and has_request_context() and request.endpoint=="mineral_upload"
     if binary:
         require(request.endpoint in ("mineral_suppliers_preview","mineral_resource_upload") and
                 file_storage is None, "该入口不接受单文件上传")
@@ -71,8 +74,8 @@ def read_mineral_upload(file_storage, *, allow_pdf=False, report=False):
         stream=file_storage.stream
         header=stream.read(1024)
         stream.seek(0)
-        _check_upload_header(name, header, allow_pdf=allow_pdf)
-    return validate_upload(file_storage,allow_pdf=allow_pdf,report=report)
+        _check_upload_header(name, header, allow_pdf=allow_pdf,allow_xls=allow_xls)
+    return validate_upload(file_storage,allow_pdf=allow_pdf,report=report,allow_xls=allow_xls)
 
 
 def supplier_template():

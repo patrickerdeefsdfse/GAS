@@ -4,6 +4,9 @@ import unicodedata
 import zipfile
 from contextlib import contextmanager
 from io import BytesIO
+import json
+import subprocess
+import sys
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 from xml.parsers import expat
@@ -22,6 +25,7 @@ MAX_BYTES = 20 * 1024 * 1024
 MAX_EXPANDED = 160 * 1024 * 1024
 MAX_ROWS = 30000
 MAX_COLUMNS = 80
+OLE_HEADER = bytes.fromhex("d0cf11e0a1b11ae1")
 CID = re.compile(r"CID\d{6}", re.ASCII)
 LINK_HELP = "请在副本中将冶炼厂清单粘贴为值，再到「数据 → 工作簿链接」断开链接，另存为 XLSX 后上传。"
 LINK_HINT = "工作簿含不支持的外部引用。" + LINK_HELP
@@ -197,15 +201,19 @@ def _validate_zip(data, *, report=False):
         raise Problem("无法读取 XLSX，请确认文件完整、未加密") from exc
 
 
-def read_mineral_upload(file_storage, *, allow_pdf=False, report=False):
+def read_mineral_upload(file_storage, *, allow_pdf=False, report=False, allow_xls=False):
     require(file_storage is not None, "请先选择要上传的文件")
     name = (file_storage.filename or "").strip()
     require(0 < len(name) <= 240 and not re.search(r'[<>:"/\\|?*\x00-\x1f\x7f]', name), "上传文件名无效")
     pdf = allow_pdf and name.lower().endswith(".pdf")
-    require(pdf or name.lower().endswith(".xlsx"), "请选择 XLSX 或 PDF 文件" if allow_pdf else "请选择 XLSX 文件")
+    xls = report and allow_xls and name.lower().endswith(".xls")
+    require(pdf or xls or name.lower().endswith(".xlsx"), "请选择 XLS 或 XLSX 文件" if allow_xls
+            else "请选择 XLSX 或 PDF 文件" if allow_pdf else "请选择 XLSX 文件")
     data = file_storage.stream.read(MAX_BYTES + 1)
     require(0 < len(data) <= MAX_BYTES, "单个文件须有内容且不超过 20 MB")
-    if not pdf:
+    if xls:
+        require(data.startswith(OLE_HEADER), "文件内容与 XLS 扩展名不一致，请在 Excel 中另存为标准 XLSX 后再上传。")
+    elif not pdf:
         _validate_zip(data,report=report)
     if pdf:
         require(validate_pdf(data), "PDF 损坏或无法打开")
@@ -317,7 +325,7 @@ def _table(sheet, required, cell_objects=False, reference=False, headings=None, 
                 values = [v if _text(v) else labels.get(i) for i,v in enumerate(values)]
         fields = _columns(values, reference)
         if all(any(k in fields for k in alternatives) for alternatives in required):
-            if check_cid_cache:
+            if check_cid_cache and not isinstance(sheet, _LegacySheet):
                 _check_cid_cache(sheet, values, fields["cid"], line)
             return fields, enumerate(rows, start=line + 1)
     return {}, ()
@@ -383,6 +391,18 @@ def _report_table(wb, kind, template):
         require(marks == {kind}, "空白模板需在 Declaration 标题或 Smelter List 页名中标明 CMRT 或 EMRT")
     fields, rows = _table(sheets[0], (("cid",), ("metal",), ("name", "lookup")),
                           headings=headings, check_cid_cache=not template)
+    if not fields and not template:
+        # An explicitly blank sheet may accompany a declaration. A populated
+        # sheet with unreadable headings or uncached formulas must still fail.
+        sheet=sheets[0]
+        if isinstance(sheet,_LegacySheet):
+            blank=not sheet.book.sheet_by_name(sheet.title).nrows
+        else:
+            with sheet._get_source() as raw:
+                blank=not any(cell.tag.rsplit("}",1)[-1] in {"v","f","is"}
+                              for _,cell in safe_xml.iterparse(raw,events=("start",),forbid_dtd=True))
+        if blank:
+            return {},()
     require(fields, "Smelter List 缺少金属、冶炼厂名称或 CID 列；若表头由公式生成，请用 Excel 重新计算并保存")
     return fields, rows
 
@@ -464,22 +484,177 @@ def _complete_declared_ids(wb, records):
                 rec[k]=rec[k] or info[k]
 
 
+_DECLARATION_LABELS = {
+    "公司名称": ("Company Name", "公司名称", "企业名称"),
+    "申报范围": ("Declaration Scope or Class", "Declaration Scope", "Scope", "申报范围或种类", "申报范围或类别", "申报范围", "声明范围"),
+    "联系人": ("Contact Name", "Contact", "联系人姓名", "联系人"),
+    "联系人邮箱": ("Email Contact", "Contact Email", "电子邮件联系人", "联系人电邮地址", "联系人电子邮件", "联系人邮箱"),
+    "联系人电话": ("Phone Contact", "Contact Phone", "电话联系人", "联系人电话"),
+    "授权人": ("Authorizer", "Authorizer Name", "Authorized Signatory", "授权人", "授权人姓名", "签署人"),
+    "授权人邮箱": ("Email Authorizer", "Authorizer Email", "电子邮件授权人", "授权人电邮地址", "授权人电子邮件", "授权人邮箱"),
+    "生效日期": ("Effective Date", "生效日期", "授权日期"),
+    "公司地址": ("Address", "Company Address", "地址", "公司地址"),
+    "申报矿种": ("Select Minerals/Metals in Scope", "选择贵公司的矿产申报范围"),
+}
+_DECLARATION_KEYS = {_key(v):k for k,values in _DECLARATION_LABELS.items() for v in values}
+_NOT_DECLARED = {"no","unknown","notdeclaring","否","未知","不知道","不申报","不声明","未申报","不予申报","不宣告"}
+_METALS = {**{k:"CMRT" for k in KNOWN_METALS["CMRT"] | {"黄金"}},
+           **{k:"EMRT" for k in KNOWN_METALS["EMRT"] | {"graphite","naturalmica","石墨","天然云母"}}}
+_QUESTION = re.compile(r"^(?:q(?:uestion)?|问题|题目)?\s*([12])(?:\s|[.、):?]|$)",re.I)
+
+
+def _declaration_empty(wb, kind):
+    """An empty table requires a positive indication that no facilities are to be declared.
+
+    Use only the saved answers in the declaration. Instructions, Q2, comments and
+    the lists of possible answers at the end of the worksheet are not answers.
+    """
+    sheets=[s for s in wb.worksheets if _key(s.title) in {"declaration","声明","宣告","申报",kind.lower()}]
+    require(len(sheets)==1,"Smelter List 没有可读取的冶炼厂记录，请补齐 Declaration 声明页。")
+    sheet=sheets[0]
+    sheet.reset_dimensions()
+    headings,_=_template_labels(wb,sheet)
+    required=["公司名称","申报范围","联系人","授权人","生效日期"]
+    info={}
+    answers=[]
+    question=False
+    single=""
+    answer_column=None
+    selected=0
+    minerals_row=None
+    for line,row in enumerate(sheet.iter_rows(max_row=80,max_col=10,values_only=True),1):
+        # In RMI templates the labels are multilingual formulas in B, answers
+        # are in D. Also allow the two-column layout of simplified exports.
+        captions=headings.get(line,{})
+        label=""
+        for i in range(3):
+            label=_text(row[i]) or _text(captions.get(i))
+            if label:
+                break
+        if not label and line!=minerals_row:
+            if question and _text(row[answer_column]):
+                answers.append(_text(row[answer_column]))
+            continue
+        value_column=3 if i==1 and (row[2] is None or _text(row[3])) else i+1
+        value=_text(row[value_column])
+        location=_QUESTION.match(unicodedata.normalize("NFKC",label))
+        if location:
+            if location[1]=="2":
+                break
+            require(not question,"Declaration 存在多个问题 1，请核对声明页。")
+            question=True
+            answer_column=value_column
+            if _key(value) not in {"answer","answers","回答","答复","答案","回复","回答answer","answer回答"}:
+                single=value
+            continue
+        field=_DECLARATION_KEYS.get(_key(label))
+        if not question:
+            if field:
+                info[field]=value
+                if field not in required and ("*" in label or field=="申报矿种"):
+                    required.append(field)
+            if field=="申报矿种":
+                minerals_row=line+1
+            if field=="申报矿种" or line==minerals_row:
+                # EMRT lets the supplier leave the first slot blank and
+                # declare only minerals in the other columns or second row.
+                choices=[_text(v) for v in row[3:10] if _text(v)]
+                if choices:
+                    selected+=len(choices)
+                    info["申报矿种"]=choices[0]
+            continue
+        metal=_METALS.get(_key(label))
+        if metal:
+            require(metal==kind,"Declaration 问题 1 的矿种与当前报告类型不一致。")
+        if metal or _text(row[answer_column]):
+            answers.append(_text(row[answer_column]))
+    missing=[k for k in required if _key(info.get(k)) in {"","na","none","null","ref","value","div0"}]
+    require(not missing,"Smelter List 没有可读取的冶炼厂记录，请在 Declaration 声明页补齐"+"、".join(missing)+"。")
+    if single:
+        answers.append(single)
+    require(question and answers and len(answers)>=selected and
+            all(value and all(_key(v) in _NOT_DECLARED for v in re.split(r"[/／\n]+",value)) for value in answers),
+            "Smelter List 没有可读取的冶炼厂记录。请填写冶炼厂清单，或核对 Declaration 问题 1，"
+            "范围内每个矿种都需回答 No、Unknown 或 Not declaring 才能提交空清单。")
+
+
+def _parse_workbook(wb, kind):
+    fields, rows = _report_table(wb, kind, False)
+    other_metals = KNOWN_METALS["EMRT" if kind == "CMRT" else "CMRT"]
+    result = []
+    for line, row in rows:
+        require(line <= MAX_ROWS, "冶炼厂清单超出可解析行数")
+        record = _record(row, fields, line)
+        if record is not None:
+            metal = _key(record["metal"])
+            require(metal not in other_metals, f"Smelter List 第 {line} 行的矿种与所选报告类型不符")
+            result.append(record)
+    if not result:
+        _declaration_empty(wb,kind)
+        return []
+    _complete_declared_ids(wb,result)
+    require(all(_key(r["metal"]) not in other_metals for r in result),"冶炼厂清单中的 CID 对应矿种与所选报告类型不符")
+    return result
+
+
+class _LegacySheet:
+    """Read only stored BIFF values using the same report parser as XLSX."""
+    def __init__(self,book,title):
+        self.book,self.title=book,title
+
+    def reset_dimensions(self):
+        pass
+
+    def iter_rows(self, *, max_col, values_only, min_col=1, max_row=None):
+        import xlrd
+        sheet=self.book.sheet_by_name(self.title)
+        require(sheet.nrows<=MAX_ROWS or max_row,"冶炼厂清单超出可解析行数")
+        for i in range(min(sheet.nrows,max_row or MAX_ROWS)):
+            row=[]
+            for j in range(min_col-1,min(sheet.row_len(i),max_col)):
+                cell=sheet.cell(i,j)
+                if cell.ctype==xlrd.XL_CELL_ERROR:
+                    raise Problem(f"工作表「{self.title}」的 {get_column_letter(j+1)}{i+1} 有错误值，请重新计算并保存。")
+                row.append(cell.value)
+            yield row+[None]*(max_col-min_col+1-len(row))
+
+
+def _read_legacy(data, kind):
+    import io
+    from types import SimpleNamespace
+    import xlrd
+    from template_original import inspect_workbook
+    # Includes the same OLE macro, controls, embedded object and sheet checks
+    # as customer workbooks. Keep the original bytes; never execute formulas.
+    inspect_workbook(data,"xls")
+    book=xlrd.open_workbook(file_contents=data,on_demand=True,ragged_rows=True,logfile=io.StringIO())
+    try:
+        class LegacyBook(SimpleNamespace):
+            def __getitem__(self,name):
+                return self.worksheets[self.sheetnames.index(name)]
+        names=book.sheet_names()
+        return _parse_workbook(LegacyBook(sheetnames=names,worksheets=[_LegacySheet(book,n) for n in names]),kind)
+    finally:
+        book.release_resources()
+
+
+def _legacy_report(data,kind):
+    require(kind in KINDS and 0<len(data)<=MAX_BYTES,"请上传有效的 CMRT 或 EMRT 文件。")
+    try:
+        proc=subprocess.run([sys.executable,"-B",__file__,"--read-xls",kind],input=data,capture_output=True,timeout=18)
+    except (OSError,subprocess.TimeoutExpired):
+        raise Problem("无法及时读取 XLS 文件，请在 Excel 中另存为标准 XLSX 后再上传。") from None
+    if proc.returncode:
+        message=proc.stdout.decode("utf8","replace")[:500] if proc.returncode==2 else ""
+        raise Problem(message or "无法读取 XLS 文件，请核对文件完整性、打开密码、宏或嵌入对象，并另存为标准 XLSX 后再上传。")
+    return json.loads(proc.stdout)
+
+
 def parse_report(data, kind):
+    if data.startswith(OLE_HEADER):
+        return _legacy_report(data,kind)
     with _workbook(data,report=True) as wb:
-        fields, rows = _report_table(wb, kind, False)
-        other_metals = KNOWN_METALS["EMRT" if kind == "CMRT" else "CMRT"]
-        result = []
-        for line, row in rows:
-            require(line <= MAX_ROWS, "冶炼厂清单超出可解析行数")
-            record = _record(row, fields, line)
-            if record is not None:
-                metal = _key(record["metal"])
-                require(metal not in other_metals, f"Smelter List 第 {line} 行的矿种与所选报告类型不符")
-                result.append(record)
-        require(result, "Smelter List 没有可读取的冶炼厂记录，请在冶炼厂清单中填写数据，重新计算并保存后上传。")
-        _complete_declared_ids(wb,result)
-        require(all(_key(r["metal"]) not in other_metals for r in result),"冶炼厂清单中的 CID 对应矿种与所选报告类型不符")
-        return result
+        return _parse_workbook(wb,kind)
 
 
 def parse_reference(data):
@@ -563,3 +738,18 @@ def _export_sheet(wb, title, columns, rows):
                 values.append(value)
         sheet.append(values)
     sheet.auto_filter.ref = "A1:"+get_column_letter(len(columns))+str(row_no)
+
+
+if __name__=="__main__" and len(sys.argv)==3 and sys.argv[1]=="--read-xls" and sys.argv[2] in KINDS:
+    if sys.platform!="win32":
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS,(768*1024*1024,768*1024*1024))
+        resource.setrlimit(resource.RLIMIT_CPU,(12,12))
+    try:
+        result=_read_legacy(sys.stdin.buffer.read(MAX_BYTES+1),sys.argv[2])
+    except Problem as error:
+        sys.stdout.buffer.write(str(error).encode("utf8"))
+        sys.exit(2)
+    except Exception:
+        sys.exit(1)
+    sys.stdout.buffer.write(json.dumps(result,ensure_ascii=False).encode("utf8"))

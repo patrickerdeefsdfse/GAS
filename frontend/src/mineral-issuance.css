@@ -50,6 +50,12 @@
 .min-manual-factories{border:1px dashed #b2d1c0;border-radius:.45rem;padding:.65rem}
 .min-manual-factories textarea{box-sizing:border-box;width:100%;margin-top:.55rem}
 .min-editor-actions{justify-content:flex-end;margin-top:.9rem;padding-top:.8rem;border-top:1px solid var(--line)}
+.min-factory-add{display:flex;gap:.6rem;align-items:center}
+.min-factory-add textarea{flex:1;min-width:0;resize:vertical}
+.min-issue-dialog .min-fixed-actions{position:sticky;bottom:-1.35rem;z-index:2;background:white;padding:.8rem 0 1.2rem;margin-bottom:-1.35rem}
+@media(max-width:680px){
+ .min-issue-dialog .min-fixed-actions{bottom:-.85rem;margin-bottom:-.85rem;padding-bottom:.85rem}
+}
 @media(max-width:710px){
  .min-issue-fields,.min-issue .min-search-option{grid-template-columns:1fr}
  .min-issue-step header,.min-issue-body,.min-issue-dialog{padding:.85rem}

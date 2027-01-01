@@ -77,7 +77,7 @@ function reply(route){
       const row={supplier:'S1',supplier_name:'Synthetic Co',factory:page===1?'Alpha':'Beta',classification:'电容类',
         kind:correct?'CMRT':kind,cid:'CID001234',metal:kind==='EMRT'?'Copper':'Tin',name:'Smelter '+page,
         year:2026,...(kind==='EMRT'?{}:{verdict:correct?'noncompliant':'compliant',status:correct?'Non-Conformant':'Conformant',list_version:'Q4'})};
-      return ok({items:[row],page,page_size:1,total:counts[kind],years:[2026],version:'Q4',counts});
+      return ok({items:[row],page,page_size:1,total:counts[kind],years:[2026],metals:['Copper','Tin'],version:'Q4',counts});
     }
     if(routePath==='/boms'){
       assert.equal(url.searchParams.get('q'),'QA 产品');
@@ -247,6 +247,22 @@ async function filteredRecipients(page){
   assert.deepEqual(requests.at(-1).body.suppliers,[{code:'QA-101',factories:['Bulk']}]);
   assert.equal(await selection.count(),12,'unchecked suppliers should stay in the list');
   assert.ok(await send.isDisabled());
+  const target=selection.filter({hasText:'QA-102'});
+  const another=page.getByLabel('勾选供应商 QA-103',{exact:true});
+  await another.check();
+  await target.getByRole('checkbox').check();
+  await button(target,'编辑').click();
+  const issueOne=button(page.getByRole('dialog'),'保存并下发');
+  const previouslySent=requests.length;
+  dismissNext=true;
+  await issueOne.click();
+  assert.match(lastConfirmation,/确认仅向 QA-102 /);
+  assert.equal(requests.length,previouslySent);
+  await issueOne.click();
+  await target.waitFor({state:'detached'});
+  assert.deepEqual(requests.at(-1).body.suppliers,[{code:'QA-102',factories:['Bulk']}]);
+  assert.ok(await another.isChecked(),'the other marked recipient is retained without being sent');
+  await another.uncheck();
   await page.getByLabel('搜索原厂').fill('Chip');
   await page.locator('.min-search-results').getByText(/等 37 家/).waitFor();
   await button(page,'加入待发名单').click();
@@ -296,6 +312,9 @@ async function employeeIqc(page){
   assert.ok(await button(page,/^下发调查/).isDisabled(),'a selected supplier still needs a factory');
   await button(page.locator('.min-selected tbody tr').filter({hasText:'RECEIVED'}),'编辑').click();
   await page.getByLabel('RECEIVED 的其他原厂').fill('Manually verified');
+  await page.getByLabel('RECEIVED 的其他原厂').press('Enter');
+  assert.equal(await page.getByLabel('RECEIVED 的其他原厂').inputValue(),'');
+  assert.ok(await page.getByRole('dialog').getByRole('checkbox',{name:'Manually verified'}).isChecked());
   await button(page,'保存并返回名单').click();
   const row=page.locator('.min-selected tbody tr').first();
   await row.getByText('已选 5 / 共 5 家原厂').waitFor();
@@ -308,6 +327,11 @@ async function employeeIqc(page){
   await button(recent,'反选').click();
   await page.getByRole('dialog').locator('summary').click();
   await page.getByLabel('S1 的其他原厂').fill('TDK、onsemi\ntdk\nalpha');
+  await button(page.getByRole('dialog'),'添加').click();
+  assert.equal(await page.getByLabel('S1 的其他原厂').inputValue(),'');
+  assert.ok(await recent.getByRole('checkbox',{name:'TDK',exact:true}).isChecked());
+  await page.getByRole('dialog').getByText('已选 7 / 共 7 家').waitFor();
+  await button(page.getByRole('dialog'),'保存并下发').waitFor();
   await button(page,'保存并返回名单').click();
   await row.getByText('已选 7 / 共 7 家原厂').waitFor();
   await row.getByText('TDK',{exact:true}).waitFor();
@@ -342,7 +366,8 @@ async function employee(page){
   assert.equal(filter,'REVIEW');
   await button(page,'发起调查').click();
   await page.locator('[name=title]').fill('Test survey');
-  await page.getByText(uploadHint+'也可手动输入编码。',{exact:true}).waitFor();
+  assert.equal(await page.getByText(uploadHint+'也可手动输入编码。',{exact:true}).count(),0);
+  await button(page,'手动输入编码').waitFor();
   assert.equal(await page.getByText('下载供应商编码模板').getAttribute('href'),'/api/minerals/supplier-template.xlsx');
   await page.locator('input[type=file]').setInputFiles(file);
   await page.getByText('无匹配记录').waitFor();
@@ -518,16 +543,27 @@ async function statistics(page){
   assert.doesNotMatch(await page.locator('.min-stat-table').innerText(),/供应商分类|电容类/);
   assert.equal(await page.locator('.min-stat-table').getByRole('columnheader',{name:/RMAP 状态|判定|清单版本/}).count(),0);
   assert.equal(await page.getByRole('cell',{name:'Synthetic Co',exact:true}).count(),1);
-  await page.locator('.min-stat-filters select').selectOption('2026');
-  await page.locator('.min-stat-filters input').fill('Alpha & Beta');
+  await page.getByLabel('调查年度',{exact:true}).selectOption('2026');
+  await page.getByLabel('原厂',{exact:true}).fill('Alpha & Beta');
+  await page.getByLabel('供应商编码 / 名称',{exact:true}).fill('S1');
+  await page.getByRole('button',{name:/供应商编码 .*模糊匹配/}).click();
+  await page.getByLabel('冶炼厂 CID',{exact:true}).fill('CID001234');
+  await page.getByLabel('金属',{exact:true}).selectOption('Copper');
+  assert.ok(await page.getByLabel('RMAP 状态',{exact:true}).isDisabled());
   await button(page,'查询统计').click();
   const links=page.locator('.min-stat-links a');
   await links.first().waitFor();
-  const query='?year=2026&q=Alpha+%26+Beta';
+  const query='?year=2026&supplier=S1&supplier_mode=exact&factory=Alpha+%26+Beta&cid=CID001234&cid_mode=exact&metal=Copper';
   assert.equal(await links.first().getAttribute('href'),'/api/minerals/statistics.xlsx'+query);
   assert.equal(await links.last().getAttribute('href'),'/api/minerals/corrections.xlsx'+query);
   await button(page,/^整改清单 /).click();
   await page.getByRole('cell',{name:'不合规',exact:true}).waitFor();
+  await page.getByLabel('RMAP 状态',{exact:true}).selectOption('noncompliant');
+  await button(page,'查询统计').click();
+  await page.getByRole('button',{name:'移除筛选 RMAP'}).click();
+  await button(page,'重置').click();
+  await links.first().waitFor();
+  assert.equal(await links.first().getAttribute('href'),'/api/minerals/statistics.xlsx');
   assert.doesNotMatch(await page.locator('.min-stat-table').innerText(),/供应商分类|电容类/);
   assert.equal(await page.locator('.min-product-export').count(),0);
   await button(page,'项目 / BOM 冶炼厂清单').click();
@@ -596,13 +632,27 @@ async function employeeReports(page){
       if(state==='OPEN'){
         assert.equal(await page.locator('.min-slot a').count(),0);
         assert.equal(await page.getByText('导出本次比对明细').count(),0);
+        assert.equal(await page.getByText('批量下载报告').count(),0);
         continue;
       }
+      assert.equal(await page.getByText(/Internal test instructions|下载模板、填写指南与合规清单/).count(),0);
+      assert.equal(await page.locator('.min-task-info,.min-correction-card').count(),0);
+      const bundle='/api/minerals/tasks/'+detail.id+'/reports.zip';
+      const selection=page.locator('.min-slot input[type=checkbox]');
+      const batch=name=>page.getByRole('link',{name,exact:true}).getAttribute('href');
+      assert.equal(await batch('批量下载报告'),bundle);
+      assert.equal(await selection.count(),2);
+      await selection.last().check();
+      assert.equal(await batch('下载已选 1 份'),bundle+'?ids=e');
+      await selection.first().check();
+      assert.equal(await batch('下载已选 2 份'),bundle+'?ids=c,e');
+      await selection.first().uncheck();
+      await selection.last().uncheck();
+      assert.equal(await batch('批量下载报告'),bundle);
       const comparison=page.locator('.min-report-toolbar').getByRole('link',{name:'导出本次比对明细'});
       assert.equal(await comparison.getAttribute('href'),'/api/minerals/export.xlsx?mode=detail&task='+detail.id);
       if(state==='SUBMITTED'){
-        assert.equal(await page.getByText(/Internal test instructions|下载模板、填写指南与合规清单/).count(),0);
-        assert.match(await page.locator('.min-task-info').innerText(),/Synthetic Co[\s\S]*Alpha[\s\S]*已超期[\s\S]*报告 2 份/);
+        assert.match(await page.locator('.min-task-panel>.min-report-toolbar').innerText(),/已提交报告[\s\S]*2 份/);
         const note=page.getByLabel('审核意见',{exact:true}),scope=page.getByLabel('退回范围',{exact:true});
         const send=button(page,'退回整改');
         assert.ok(await send.isDisabled());
@@ -719,26 +769,21 @@ async function correctionDeadlines(page){
     await invitation.getByTitle(tasks[0].issuance_warning).waitFor();
     await button(invitation,'查看').click();
     await page.getByText(/无启用账号.*下发邮件缺联系人.*避免重复下发/).waitFor();
-    for(const [dates,deadline,remaining] of [
-      [{due:'2027-01-24',plan_tracking:true,plan_due:'2026-12-13',plan_overdue:true},'26-12-13','逾期 1 天'],
-      [{due:'2026-12-10',correction_due:'2026-12-17',plan_due:'2026-12-12',plan_overdue:true},'26-12-17','剩余 3 天'],
-      [{due:'2026-12-10',plan_tracking:true,plan_confirmed:true,plan_due:'2026-12-17'},'26-12-17',''],
+    for(const [dates,planStatus,remaining] of [
+      [{due:'2027-01-24',plan_tracking:true,plan_due:'2026-12-13',plan_overdue:true},'移除计划逾期 1 天','逾期 1 天'],
+      [{due:'2026-12-10',correction_due:'2026-12-17',plan_due:'2026-12-12',plan_overdue:true},'移除计划逾期 2 天','剩余 3 天'],
+      [{due:'2026-12-10',plan_tracking:true,plan_confirmed:true,plan_due:'2026-12-17'},'已确认清零',''],
     ]){
       tasks[0]={...original,...dates,state:'REMEDIATION'};
-      detail={...tasks[0],factories:[{name:'Alpha',reports:[]}]};
+      detail={...tasks[0],factories:[{name:'Alpha',reports:[{kind:'CMRT',id:'dated',filename:'Old.xlsx',removal_plan:'plan content',plan_due:dates.plan_due}]}]};
       await page.evaluate(()=>window.show(['reviewer']));
       const row=page.locator('.min-surveys tr').filter({hasText:'Alpha'});
       if(remaining)await row.getByText(remaining,{exact:true}).waitFor();
       else await row.getByText(/已确认清零/).waitFor();
       await button(row,'查看').click();
-      const info=await page.locator('.min-task-info').innerText();
-      assert.ok(info.includes('调查截止日期 '+dates.due));
-      assert.ok(info.includes('整改截止日期 20'+deadline));
-      assert.equal(info.includes('已超期'),remaining.startsWith('逾期'));
-      assert.equal(info.includes('未超期'),remaining.startsWith('剩余'));
-      const card=await page.locator('.min-correction-card').innerText();
-      assert.equal(card.includes('逾期 1 天'),remaining.startsWith('逾期'));
-      if(!remaining)assert.match(card,/已确认清零/);
+      const status=await page.locator('.min-file-plan').innerText();
+      assert.equal(await page.locator('.min-task-info,.min-correction-card').count(),0);
+      assert.ok(status.includes(planStatus));
     }
   }finally{tasks[0]=original;detail=null;}
 }
@@ -821,7 +866,7 @@ async function trackedPlan(page,en){
     await row.getByText(en?'Corrective action':'整改中',{exact:true}).waitFor();
     await row.getByText(en?'7 days left':'剩余 7 天',{exact:true}).waitFor();
     assert.doesNotMatch(await row.innerText(),/移除计划|Removal plan/);
-    assert.match(await page.locator('.min-supplier-alert').innerText(),/7/);
+    assert.equal(await page.locator('.min-supplier-alert').count(),0);
     assert.ok(await row.getByRole('checkbox').isDisabled());
     await button(row,en?'Respond':'办理').click();
     assert.equal(await page.locator('.min-saved-plan').count(),0);
@@ -859,7 +904,10 @@ async function planLayout(page){
       const reports=staff?[...submitted,{id:'private',filename:'secret-draft.xlsx',removal_plan:'秘密草稿',draft:true,kind:'CMRT'}]:
         submitted.map(({rows,...report})=>({...report,unlisted_cids:rows.filter(r=>r.verdict==='unlisted').map(r=>r.cid)}));
       detail={...tasks[0],factories:[{name:'Alpha',reports}],history:[{at:'2026-12-08T08:52:00Z',actor:'S1',action:'供应商送审'}],
-        notices:staff?[{id:'notice',status:'待投递',kind:'矿产调查退回'}]:[]};
+        notices:staff?[{id:'notice',status:'待投递',kind:'矿产调查退回'},
+          {id:'upcoming',status:'已投递',kind:'到期前提醒',reminder:false},
+          ...['first','copy'].map(id=>({id,status:'已投递',kind:'矿产调查催办',reminder:true,round:1})),
+          {id:'retry',status:'发送失败',kind:'矿产调查催办',reminder:true,round:2}]:[]};
       await page.evaluate(role=>window.show([role]),role);
       const row=page.locator('.min-surveys tr').filter({hasText:'Alpha'});
       await row.getByText('整改中',{exact:true}).waitFor();
@@ -867,17 +915,20 @@ async function planLayout(page){
       await button(row,staff?'查看':'办理').click();
       await page.locator('.min-task-heading h2').getByText('冲突矿产调查演练',{exact:true}).waitFor();
       const plan=page.locator('.min-correction-card');
-      await plan.waitFor();
-      assert.equal(await plan.count(),1);
+      assert.equal(await plan.count(),staff?0:1);
       assert.equal(await page.locator('.min-saved-plan').count(),0);
       assert.equal(await page.locator('.min-document').count(),3);
       assert.equal(await page.locator('.min-report-unlisted').count(),2);
       const logs=page.locator('.min-task-logs');
       assert.equal(await logs.locator('details[open]').count(),0);
       if(staff){
-        assert.match(await plan.innerText(),/2 份[\s\S]+3 条[\s\S]+26-12-08 16:52/);
+        assert.equal(await page.locator('.min-file-plan').filter({hasText:'移除计划今日到期'}).count(),2);
+        assert.equal(await button(page,'查看计划').count(),2);
         assert.equal(await button(page,'查看明细').count(),3);
         await logs.getByText('1 条待投递').waitFor();
+        await logs.getByText('通知记录').click();
+        await logs.getByText(/已发送催办 1 次/).waitFor();
+        await logs.getByText('通知记录').click();
       }else{
         assert.equal(await button(page,'删除').count(),3);
         assert.equal(await button(page,'修改移除计划').count(),0);
@@ -886,8 +937,15 @@ async function planLayout(page){
       }
       await page.setViewportSize({width:390,height:820});
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-      await button(plan,staff?'查看计划明细':'查看或修改计划').click();
-      await plan.getByText('整改内容 2').waitFor();
+      if(staff){
+        await button(page,'查看计划').last().click();
+        await page.locator('.min-document').nth(1).getByText('整改内容 2').waitFor();
+        await page.getByText('提交时间 26-12-08 16:52').waitFor();
+        assert.equal(await page.getByText('整改内容 1').count(),0);
+      }else{
+        await button(plan,'查看或修改计划').click();
+        await plan.getByText('整改内容 2').waitFor();
+      }
       if(!staff){
         await button(plan,'修改移除计划').last().click();
         const dialog=page.locator('.min-plan-dialog');
@@ -991,14 +1049,77 @@ async function removalPlans(page,en){
     detail.state='SUBMITTED';report.draft=false;report.rows=rows;
     await page.evaluate(()=>window.show(['reviewer']));
     await button(page.locator('tr').filter({hasText:'Alpha'}),'查看').click();
+    await button(article,'查看计划').click();
     await article.getByText(plan).waitFor();
-    await article.getByText(/2027-01-05/).waitFor();
+    await article.getByText('整改完成时间 2027-01-05').waitFor();
     await button(article,'查看明细').click();
     await article.locator('tr.min-overdue').first().waitFor();
     await button(article,'第 2 页').click();
     assert.equal(await article.locator('tr.min-overdue').count(),en?2:3);
     assert.equal(await dialog.count(),0);
   }finally{detail=null;delete tasks[0].needs_plan;}
+}
+
+async function replaceUnlisted(page){
+  const previousSize=page.viewportSize(),dialog=page.locator('.min-plan-dialog');
+  const uploads=[],uploadPattern='**/api/minerals/tasks/'+tasks[0].id+'/upload*',listPattern='**/api/minerals/tasks?*';
+  const list=route=>route.fulfill({json:{items:tasks,total:3,page:1,state_counts:{all:3,REMEDIATION:1}}});
+  const reports=[{kind:'CMRT',id:'old',filename:'old.xlsx',draft:true,needs_plan:true,unlisted_scope:'old',
+    unlisted_cids:Array.from({length:9},(_,i)=>'CID10000'+i)},
+    {kind:'CMRT',id:'other',filename:'unchanged.xlsx'},{kind:'EMRT',id:'e',filename:'EMRT.xlsx',not_applicable:true,smelter_count:0}];
+  detail={...tasks[0],server_today:'2026-12-15',can_submit:false,needs_plan:true,factories:[{name:'Alpha',reports}]};
+  const upload=route=>{
+    uploads.push(route.request().postDataBuffer().toString());
+    if(uploads.length===1)return route.fulfill({status:400,json:{error:'invalid file'}});
+    const clean=uploads.length===3;
+    reports[0]={...reports[0],id:clean?'clean':'rev',filename:clean?'clean.xlsx':'a.xls',unlisted_scope:clean?'clean':'rev',
+      unlisted_cids:clean?[]:['CID200001'],not_applicable:clean,needs_plan:!clean};
+    detail.can_submit=clean;
+    detail.needs_plan=!clean;
+    return route.fulfill({json:{id:reports[0].id}});
+  };
+  async function replace(name){
+    const [picker]=await Promise.all([page.waitForEvent('filechooser'),button(dialog,'重新上传报告').click()]);
+    await picker.setFiles({...file,name});
+  }
+  await page.route(listPattern,list);
+  await page.route(uploadPattern,upload);
+  try{
+    await page.setViewportSize({width:390,height:550});
+    await page.evaluate(()=>window.show(['supplier']));
+    await page.locator('.min-correction-count').filter({hasText:'1'}).waitFor();
+    await button(page.locator('tr').filter({hasText:'Alpha'}),'办理').click();
+    await button(dialog,'提供不合规冶炼厂移除计划').click();
+    const save=button(dialog,'保存移除计划');
+    await save.scrollIntoViewIfNeeded();
+    assert.ok(await dialog.locator('.min-plan-body').evaluate(el=>el.scrollHeight>el.clientHeight));
+    const box=await save.boundingBox(),bounds=await dialog.boundingBox();
+    assert.ok(box.y>=bounds.y&&box.y+box.height<=bounds.y+bounds.height);
+    assert.equal(await dialog.locator('input[type=file]').getAttribute('accept'),'.xls,.xlsx');
+    await replace('bad.xls');
+    await dialog.getByRole('alert').waitFor();
+    assert.equal(await dialog.locator('li').count(),9);
+    await replace('a.xls');
+    await dialog.getByText('CID200001').waitFor();
+    assert.equal(await dialog.locator('li').count(),1);
+    assert.match(uploads[1],/name="replace_id"\r\n\r\nold\r\n/);
+    assert.match(uploads[1],/name="factory"\r\n\r\nAlpha\r\n/);
+    assert.match(uploads[1],/name="kind"\r\n\r\nCMRT\r\n/);
+    assert.match(uploads[1],/filename="a.xls"/);
+    assert.ok(await button(page,'提交审核').isDisabled());
+    await replace('clean.xlsx');
+    await dialog.waitFor({state:'hidden'});
+    await page.getByText(/可提交审核/).waitFor();
+    assert.match(uploads[2],/name="replace_id"\r\n\r\nrev\r\n/);
+    assert.equal(await page.locator('.min-status-tag').filter({hasText:'无（不涉及） · 0 条'}).count(),2);
+    assert.equal(await page.locator('.min-document').filter({hasText:'unchanged.xlsx'}).count(),1);
+    assert.ok(await button(page,'提交审核').isEnabled());
+  }finally{
+    detail=null;
+    await page.unroute(uploadPattern,upload);
+    await page.unroute(listPattern,list);
+    await page.setViewportSize(previousSize);
+  }
 }
 
 async function resizeSurveyTable(page){
@@ -1075,6 +1196,7 @@ async function resizeSurveyTable(page){
     await overdueReport(page,true);
     await removalPlans(page,false);
     await removalPlans(page,true);
+    await replaceUnlisted(page);
     await resizeSurveyTable(page);
     assert.deepEqual(errors,[]);
     console.log('Mineral survey browser checks passed');

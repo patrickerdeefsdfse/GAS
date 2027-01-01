@@ -50,6 +50,22 @@ class MineralNotificationTests(DatabaseCase):
     def work(self):
         return run_once(self.db,self.sent.append,clock=lambda:self.now)
 
+    def test_mineral_letter_is_not_folded_into_ordinary_task_digest(self):
+        from core import task_new
+        self.contact()
+        self.task(title="原厂年度调查")
+        with self.db:
+            self.db.execute("insert into item values('P1','合成料号')")
+            ident=task_new(self.db,"P1",self.code,"首次认证","",{})
+            self.db.execute("update task set due='2027-01-01' where id=?",(ident,))
+        self.work()
+        self.assertEqual(len(self.sent),2)
+        letter,ordinary=sorted(self.sent,key=lambda m:m["kind"]!=mineral_mail.ISSUED)
+        self.assertIn("原厂年度调查",letter["body"])
+        self.assertNotIn("P1",letter["body"])
+        self.assertIn("P1",ordinary["body"])
+        self.assertNotIn("原厂年度调查",ordinary["body"])
+
     def test_survey_specific_recipient_rechecked_before_digest(self):
         self.contact()
         key=self.task(due="2027-01-31")
@@ -141,13 +157,15 @@ class MineralNotificationTests(DatabaseCase):
 
     def test_issue_copy_tracks_current_templates_and_is_sent_only_once(self):
         resources=[dict(kind="CMRT",version="obsolete",active=0),dict(kind="CMRT",version="7.2",active=1),
-                   dict(kind="EMRT",version="3.9",active=1)]
+                   dict(kind="CMRT",version="CMRT-6.6",active=1),dict(kind="EMRT",version="3.9",active=1)]
         template=mineral_mail.issue_defaults(resources,2027,"2027-02-05")
         self.assertIn("2027 年",template["title"])
         text=template["requirements"]
         for token in ("CMRT 7.2","EMRT 3.9","2027-02-05","2027 年",mineral_mail.PORTAL):
             self.assertIn(token,text)
         self.assertNotIn("obsolete",text)
+        self.assertIn("CMRT 7.2 或 CMRT-6.6",text)
+        self.assertNotIn("CMRT CMRT",text)
         task=self.task(due="2027-02-05",title=template["title"])
         with self.db:
             self.db.execute("update mineral_task set requirements=?,year=2027 where id=?",(text,task))
@@ -197,30 +215,118 @@ class MineralNotificationTests(DatabaseCase):
         second=self.task(title="调查乙")
         self.work()
         self.assertEqual(len(self.sent),1)
-        for value in ("2 项通知","调查甲","调查乙","逐个原厂完成","矿产调查到期提醒","7442/","resources.zip"):
+        for value in ("2 项通知","调查甲","调查乙","逐个原厂完成","一、提交要求","7442/","resources.zip"):
             self.assertIn(value,self.sent[0]["body"])
+        self.assertEqual(self.sent[0]["body"].count("一、提交要求"),1)
+        self.assertNotIn("催办",self.sent[0]["subject"])
+        self.assertNotIn("7443/",self.sent[0]["body"])
         self.work()
         self.assertEqual(len(self.sent),1)
         with self.db:
             self.db.execute("update mineral_task set state='SUBMITTED' where id=?",(first,))
-        self.now+=timedelta(days=8)   # five days overdue
+        self.now+=timedelta(days=2)
         self.work()
         self.assertEqual(len(self.sent),1)
-        self.now+=timedelta(days=2)   # first full seven days
+        self.now+=timedelta(days=1)
         self.work()
         self.work()
         self.assertEqual(len(self.sent),2)
         self.assertIn("调查乙",self.sent[-1]["body"])
         self.assertNotIn("调查甲",self.sent[-1]["body"])
-        self.assertIn("催办",self.sent[-1]["subject"])
-        self.now+=timedelta(days=7)
+        self.assertEqual(self.sent[-1]["subject"],"催办（第1次）｜2026 年度冲突矿产（CMRT / EMRT）调查填报（合成调查厂商）")
+        for text in ("2026-12-01","2026-12-11","DECLARATION","待办任务","绩效评价"):
+            self.assertIn(text,self.sent[-1]["body"])
+        self.now+=timedelta(days=14)
+        self.work()
+        self.assertEqual(len(self.sent),2)
+        self.now+=timedelta(days=1)
         self.work()
         self.assertEqual(len(self.sent),3)
+        self.assertIn("第2次",self.sent[-1]["subject"])
         with self.db:
             self.db.execute("update mineral_task set state='COMPLETE' where id=?",(second,))
-        self.now+=timedelta(days=7)
+        self.now+=timedelta(days=15)
         self.work()
         self.assertEqual(len(self.sent),3)
+
+    def test_three_delivered_rounds_not_three_mailboxes_and_no_fourth(self):
+        self.contact()
+        key=self.task()
+        with self.db:
+            self.db.execute("insert into mineral_factory(task,name) values(?,'Factory <A>')",(key,))
+            self.db.executemany("insert into contact(supplier,email) values(?,?)",
+                                [(self.code,x+"@example.invalid") for x in ("qa2","qa3")])
+        self.work()
+        self.assertIn("Factory &lt;A&gt;",self.sent[0]["html"])
+        self.assertNotIn("Factory <A>",self.sent[0]["html"])
+        for n,day in enumerate((3,18,33,48),1):
+            self.now=datetime(2026,12,1,5,tzinfo=timezone.utc)+timedelta(days=day)
+            self.work()
+            self.work()
+            self.assertEqual(len(self.sent),3+3*min(n,3))
+            self.assertIn(f"第{min(n,3)}次",self.sent[-1]["subject"])
+            pending=mineral_mail.third_reminder_pending(self.db,self.now.date(),2026)
+            self.assertEqual(len(pending),int(n>=3))
+            if pending:
+                self.assertEqual(pending[0]["id"],key)
+                self.assertEqual(pending[0]["factory"],"Factory <A>")
+                self.assertEqual(pending[0]["reply_by"],"2027-01-10")
+                self.assertEqual(pending[0]["stage"],"首次填报")
+                self.assertEqual(mineral_mail.third_reminder_pending(self.db,self.now.date(),2027),[])
+        with self.db:
+            self.db.execute("update mineral_task set state='SUBMITTED' where id=?",(key,))
+        self.assertFalse(mineral_mail.third_reminder_pending(self.db,self.now.date()))
+
+    def test_plan_three_chasers_exclude_headsup_and_stop_after_deadline_changes(self):
+        key=self.same_day_plans()
+        for day in (0,7,22,37,52):
+            self.now=datetime(2026,12,1,5,tzinfo=timezone.utc)+timedelta(days=day)
+            self.work()
+        self.assertEqual(len(self.sent),4)
+        self.assertEqual(sum(r["reminder"] for r in mineral_mail.notification_history(self.db,key)),3)
+        pending=mineral_mail.third_reminder_pending(self.db,self.now.date())
+        self.assertEqual([(r["stage"],r["factory"]) for r in pending],[("移除计划","Fab-a、Fab-b")])
+        with self.db:
+            self.db.execute("update mineral_plan_followup set due='2027-01-23'")
+            self.db.execute("update mineral_file set submitted_due='2027-01-23'")
+            self.db.execute("update mineral_task set correction_due='2027-01-23'")
+        self.assertFalse(mineral_mail.third_reminder_pending(self.db,self.now.date()))
+        self.now+=timedelta(days=1)
+        self.work()
+        self.assertEqual(len(self.sent),5)
+        self.assertIn("第 1 次催办",self.sent[-1]["body"])
+
+    def test_each_plan_deadline_independent_of_later_survey_deadline(self):
+        key=self.same_day_plans()
+        with self.db:
+            self.db.execute("update mineral_plan_followup set due='2026-12-09' where file_id='b'")
+            self.db.execute("update mineral_file set submitted_due='2026-12-09' where id='b'")
+            self.db.execute("update mineral_task set correction_due='2027-01-31' where id=?",(key,))
+        for day in (7,8,22,23,37,38):
+            self.now=datetime(2026,12,1,5,tzinfo=timezone.utc)+timedelta(days=day)
+            self.work()
+            pending=mineral_mail.third_reminder_pending(self.db,self.now.date(),2026)
+            expected=[("Fab-a","2026-12-08"),("Fab-b","2026-12-09")]
+            self.assertEqual([(r["factory"],r["deadline"]) for r in pending],expected[:max(0,day-36)])
+
+    def test_repeated_return_same_deadline_invalidates_previous_round_and_disputes_pause(self):
+        self.contact()
+        key=self.task()
+        self.work()
+        self.now+=timedelta(days=3)
+        with self.db:
+            mineral_mail.generate(self.db,self.now.date())
+            previous=one(self.db,"select * from notice where kind=?",mineral_mail.DUE)
+            self.db.execute("update mineral_task set state='REMEDIATION',correction_due='2026-12-04'")
+        self.event(key,correction=True)
+        self.assertIsNone(mineral_mail.source(self.db,previous,self.now.date()))
+        self.work()
+        self.assertEqual(one(self.db,"select count(*) n from notice where kind=? and status='已投递'",mineral_mail.DUE)["n"],1)
+        with self.db:
+            self.db.execute("update mineral_task set dispute_state='PENDING'")
+        self.now+=timedelta(days=15)
+        self.work()
+        self.assertIsNone(one(self.db,"select * from notice where kind=?",mineral_mail.OVERDUE))
 
     def test_missing_recipient_reconciled_and_correction_file_attached(self):
         task=self.task(due="2027-01-01")
@@ -244,6 +350,12 @@ class MineralNotificationTests(DatabaseCase):
         self.event(task,correction=True)
         self.work()
         message=self.sent[-1]
+        self.assertIn("关于冲突矿产调查不合规冶炼厂移除的通知",message["subject"])
+        self.assertIn("2026-12-08",message["body"])
+        for text in ("<table","CID111111","测试冶炼厂","测试原厂","移除计划"):
+            self.assertIn(text,message["html"])
+        for text in ("CID222222","private-draft.xlsx","EMRT.xlsx"):
+            self.assertNotIn(text,message["html"])
         self.assertEqual(len(message["attachments"]),1)
         book=load_workbook(io.BytesIO(message["attachments"][0]["data"]),read_only=True)
         with closing(book):

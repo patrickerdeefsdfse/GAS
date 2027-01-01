@@ -121,17 +121,30 @@ function Editor({title,children,close}){
   </dialog>;
 }
 
-function FactoryEditor({supplier:s,save,close}){
+function FactoryEditor({supplier:s,save,close,issue}){
   const [term,setTerm]=useState(''),[manual,setManual]=useState(''),[checked,setChecked]=useState(s.checked);
-  const groups=[['手工补充',s.extraFactories],['IQC 近一年候选',s.iqc_factories]];
+  const [extras,setExtras]=useState(s.extraFactories),[message,setMessage]=useState('');
+  const field=React.useRef(null),choices=React.useRef(null);
+  const groups=[['手工补充',extras],['IQC 近一年候选',s.iqc_factories]];
   const hasCandidates=groups.some(([,names])=>names.length);
+  const [adding,setAdding]=useState(!hasCandidates);
   const query=factoryKey(term);
   const matching=groups.map(([source,names])=>[source,names.filter(name=>factoryKey(name).includes(query))]);
   const visible=matching.flatMap(([,names])=>names);
   const additions=distinctFactories(manual.split(/[\n；;、]+/));
-  const all=distinctFactories([...s.iqc_factories,...s.extraFactories,...additions]);
+  const all=distinctFactories([...s.iqc_factories,...extras,...additions]);
   const keys=new Set([...checked,...additions].map(factoryKey));
   const selected=all.filter(name=>keys.has(factoryKey(name))),invalid=selected.some(name=>name.length>180);
+  function addManual(){
+    if(!additions.length||invalid)return;
+    const appended=all.slice(s.iqc_factories.length+extras.length);
+    setExtras([...appended,...extras]);
+    setChecked(selected);
+    setMessage(appended.length?'已添加并勾选 '+appended.length+' 家原厂。':'已勾选已有原厂，未重复添加。');
+    setTerm('');setManual('');
+    field.current?.focus();
+    if(choices.current)choices.current.scrollTop=0;
+  }
   function change(mode){
     const marked=new Set(checked);
     for(const name of visible){
@@ -149,7 +162,7 @@ function FactoryEditor({supplier:s,save,close}){
           <button type="button" className="link" key={mode} disabled={!visible.length} onClick={()=>change(mode)}>{text}</button>)}
       </div>
       {term&&<small>匹配 {visible.length} 家，仅操作匹配项</small>}
-      <div className="min-issue-choices">{matching.map(([source,matches])=>matches.length>0&&<div key={source} role="group" aria-label={source}>
+      <div className="min-issue-choices" ref={choices}>{matching.map(([source,matches])=>matches.length>0&&<div key={source} role="group" aria-label={source}>
           <h4>{source}</h4>
           {matches.map(name=>{
             const stats=s.observations?.[name];
@@ -159,15 +172,21 @@ function FactoryEditor({supplier:s,save,close}){
           })}
         </div>)}</div>
     </div>}
-    <details open={!hasCandidates||undefined} className="min-manual-factories"><summary>手工补充原厂</summary>
-      <textarea aria-label={s.code+' 的其他原厂'} rows="3" placeholder="每行一家，请填写实际原厂全称" value={manual}
-        onChange={e=>setManual(e.target.value)}/><small>保存后自动加入候选并勾选，可再次编辑取消勾选。</small></details>
+    <details open={adding} onToggle={e=>setAdding(e.currentTarget.open)} className="min-manual-factories"><summary>手工补充原厂</summary>
+      <div className="min-factory-add"><textarea ref={field} aria-label={s.code+' 的其他原厂'} rows="2"
+        placeholder="输入原厂全称，支持粘贴多行" value={manual}
+        onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.keyCode!==229){e.preventDefault();addManual();}}}
+        onChange={e=>{setManual(e.target.value);setMessage('');}}/>
+        <button type="button" disabled={!additions.length||invalid} onClick={addManual}>添加</button></div>
+      <small role="status">{message||'按回车添加并勾选，Shift + 回车换行。'}</small></details>
     {s.pending&&<p className="min-warning">{s.pending}。可编辑原厂，核实后方可下发。</p>}
     <p className="hint">{s.iqc_factories.length?'候选来自 MES 近一年 IQC 来料检验记录，请按实际供货情况核对。':'暂无 MES 原厂候选，请手工填写实际原厂名称。'}</p>
     {invalid&&<p role="alert">每家原厂名称不超过 180 字。</p>}
-    <div className="min-issue-tools min-editor-actions"><span>本次将下发 {selected.length} 条原厂调查</span>
+    <div className="min-issue-tools min-editor-actions min-fixed-actions"><span>已选 {selected.length} 家原厂</span>
       <button type="button" className="quiet" onClick={close}>取消</button>
-      <button type="button" disabled={invalid} onClick={()=>save({extraFactories:all.slice(s.iqc_factories.length),checked:selected})}>保存并返回名单</button></div>
+      <button type="button" className="quiet" disabled={invalid} onClick={()=>save({extraFactories:all.slice(s.iqc_factories.length),checked:selected})}>保存并返回名单</button>
+      <button type="button" title="仅下发当前供应商已选原厂" disabled={!issue||!selected.length||invalid||selected.length>2000}
+        onClick={()=>issue({extraFactories:all.slice(s.iqc_factories.length),checked:selected})}>保存并下发</button></div>
   </Editor>;
 }
 
@@ -234,13 +253,14 @@ function EmailCell({s,edit}){
 
 function SurveyStep({number,title,hint,actions,children}){
   return <section className="min-issue-step">
-    <header><span className="min-step-index">{number}</span><h3>{title}</h3><small>{hint}</small><div className="min-issue-tools">{actions}</div></header>
+    <header><span className="min-step-index">{number}</span><h3>{title}</h3>{hint&&<small>{hint}</small>}<div className="min-issue-tools">{actions}</div></header>
     <div className="min-issue-body">{children}</div>
   </section>;
 }
 
 function NewSurvey({today,onIssued}){
   const {data}=useApp();
+  const formRef=React.useRef(null);
   const draftKey='mineral-copy-'+data.user.name;
   const [editor,edit]=useState(null),[status,setStatus]=useState('all');
   const [marked,mark]=useState([]),[saved,setSaved]=useState('');
@@ -323,8 +343,9 @@ function NewSurvey({today,onIssued}){
   const pending=suppliers.filter(s=>s.pending);
   const markedCodes=new Set(marked);
   const recipients=suppliers.filter(s=>markedCodes.has(s.code)&&!s.pending);
-  const groups=recipients.map(s=>({code:s.code,factories:s.checked,
-    ...(s.source==='IQC'?{iqc_name:s.name}:{}),...(s.contact?{contact:s.contact}:{})}));
+  const recipientGroup=s=>({code:s.code,factories:s.checked,
+    ...(s.source==='IQC'?{iqc_name:s.name}:{}),...(s.contact?{contact:s.contact}:{})});
+  const groups=recipients.map(recipientGroup);
   const missing=groups.filter(s=>!s.factories.length||s.factories.some(v=>v.length>180));
   const count=groups.reduce((n,s)=>n+s.factories.length,0);
   const ready=s=>!s.pending&&s.checked.length>0&&s.checked.every(v=>v.length<=180);
@@ -354,7 +375,22 @@ function NewSurvey({today,onIssued}){
       (skipped?'已勾选但收件身份待核实的 '+skipped+' 家不会收到本次调查。\n':'')+
       (noMail.length?noMail.length+' 家暂无可用收件邮箱，仅下发站内任务。\n':'');
     if(blocked||busy||!window.confirm('确认向已勾选的 '+groups.length+' 家供应商下发 '+count+' 条原厂调查？每个原厂独立填报。\n'+reminder))return;
-    const body=Object.fromEntries(new FormData(e.currentTarget));
+    issueGroups(groups);
+  }
+  function issueFactory(patch){
+    if(!active||active.pending||!markedCodes.has(active.code)||busy||!defaults||preview||codes.trim())return;
+    if(!formRef.current.checkValidity()){
+      update(patch);
+      requestAnimationFrame(()=>formRef.current?.reportValidity());
+      return;
+    }
+    const text='确认仅向 '+active.code+' '+active.name+' 下发 '+patch.checked.length+' 条原厂调查？其他供应商将保留在名单中。';
+    if(!window.confirm(text+(!active.contact&&!active.emails?.length?'\n暂无可用邮箱，仅下发站内任务。':'')))return;
+    update(patch);
+    issueGroups([recipientGroup({...active,...patch})]);
+  }
+  function issueGroups(groups){
+    const body=Object.fromEntries(new FormData(formRef.current));
     body.year=Number(body.year);body.suppliers=groups;
     body.template_ids={};
     for(const kind of ['CMRT','EMRT']){
@@ -365,7 +401,7 @@ function NewSurvey({today,onIssued}){
       setIssued(true);
       const sent=new Set(groups.map(s=>s.code));
       setSuppliers(previous=>previous.filter(s=>!sent.has(s.code)));
-      mark([]);setFocus('');setStatus('all');setSearch('');
+      mark(prev=>prev.filter(code=>!sent.has(code)));setFocus('');setStatus('all');setSearch('');
       if(sent.size===suppliers.length)try{sessionStorage.removeItem(draftKey);}catch{/* Storage is optional. */}
       return '已向 '+groups.length+' 家供应商下发 '+result.count+' 条调查，邮件发送情况可在调查详情查看。';
     });
@@ -376,11 +412,11 @@ function NewSurvey({today,onIssued}){
   return <div className="min-issue">
     {issued&&!suppliers.length?<><Feedback value={feedback}/>
       <button type="button" onClick={onIssued}>查看调查台账</button></>:
-    <form onSubmit={submit} className="min-form"><fieldset disabled={busy}>
-      <div className="min-issue-tools min-issue-intro"><span>向供应商发起 CMRT / EMRT 调查，按原厂分别填报。{saved}</span>
+    <form ref={formRef} onSubmit={submit} className="min-form"><fieldset disabled={busy}>
+      <div className="min-issue-tools min-issue-intro"><span role="status">{saved}</span>
         <button type="button" className="quiet" disabled={!defaults} onClick={saveCopy}>保存文案草稿</button>
         <button type="button" className="quiet" disabled={!defaults} onClick={()=>edit({mode:'preview'})}>预览通知</button></div>
-      <SurveyStep number="01" title="调查信息" hint="将随通知一起下发给供应商" actions={
+      <SurveyStep number="01" title="调查信息" actions={
         <button type="button" className="link" onClick={()=>{setTitle(null);setRequirements(null);setRev(n=>n+1);}}>恢复最新默认文案</button>}>
         <div className="min-issue-fields"><label>调查主题<input name="title" required maxLength={200} value={defaultsTitle} onChange={e=>setTitle(e.target.value)}/></label>
           <label>调查年度<input name="year" type="number" min="2000" max="2100" value={year} onChange={e=>syncText('year',e.target.value)} required/></label>
@@ -390,7 +426,7 @@ function NewSurvey({today,onIssued}){
         <small>共 {instructions.length} 字</small>
         {resources.error&&<p role="alert">{resources.error}</p>}
       </SurveyStep>
-      <SurveyStep number="02" title="选择调查对象" hint="按编码、名称或原厂定位，也可批量导入名单" actions={<>
+      <SurveyStep number="02" title="选择调查对象" actions={<>
         <a href={base+'/supplier-template.xlsx'} download>下载供应商编码模板</a>
         <label className="min-upload-pick">Excel 批量导入<input type="file" accept=".xlsx" aria-label="上传名单，预览匹配结果" onChange={e=>{if(e.target.files.length){clearPreview();setManual(false);importList(e);}}}/></label>
       </>}>
@@ -402,7 +438,6 @@ function NewSurvey({today,onIssued}){
             placeholder={byFactory?'输入原厂名称，查找相关供应商':'输入供应商编码或名称'} aria-label={byFactory?'搜索原厂':'搜索供应商'}/>
           <button type="button" className="quiet" aria-expanded={manual} onClick={()=>setManual(!manual)}>手动输入编码</button>
         </div>
-        <p className="hint">{uploadHint}也可手动输入编码。</p>
         {manual&&<><label>供应商编码（每行一个，最多 2000 行）
           <textarea rows="4" value={codes} placeholder={'000123\n000456'} spellCheck={false}
             onChange={e=>{setCodes(e.target.value);setPreview(null);}}/></label>
@@ -466,7 +501,8 @@ function NewSurvey({today,onIssued}){
       </SurveyStep>
     </fieldset></form>}
     {editor?.mode==='preview'&&<Editor title="预览通知" close={()=>edit(null)}><strong>{defaultsTitle}</strong><p className="min-note">{instructions}</p></Editor>}
-    {active&&editor.mode==='factory'&&<FactoryEditor supplier={active} save={update} close={()=>edit(null)}/>}
+    {active&&editor.mode==='factory'&&<FactoryEditor supplier={active} save={update} close={()=>edit(null)}
+      issue={!active.pending&&markedCodes.has(active.code)&&!busy&&defaults&&!preview&&!codes.trim()?issueFactory:null}/>}
     {active&&editor.mode==='mail'&&<ContactEditor supplier={active} save={update} close={()=>edit(null)}/>}
   </div>;
 }

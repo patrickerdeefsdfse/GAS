@@ -1,5 +1,6 @@
 """Exercise supplier workbook layouts and file validation without external data or services."""
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -38,6 +39,42 @@ def report(kind, rows):
     return workbook_bytes(wb)
 
 
+def empty_declaration(kind, *, answers=None, missing=None, blank_sheet=False):
+    """A synthetic bilingual RMI-style declaration with no smelters."""
+    wb=Workbook()
+    s=wb.active
+    s.title="Declaration"
+    s["D2"]=kind+" Reporting Template"
+    extra=4 if kind=="EMRT" else 0
+    fields={8:("Company Name (*):","QA"),9:("申报范围或种类 (*)：","A. Company"),
+            15+extra:("联系人姓名 (*)","Alice"),16+extra:("Email – Contact (*)","aa@example.invalid"),
+            17+extra:("Phone - Contact (*)","555-0001"),18+extra:("Authorizer (*)","Lee"),
+            20+extra:("Email - Authorizer (*)","bb@example.invalid"),
+            22+extra:("生效日期 (*)","2027-01-01")}
+    for line,(label,value) in fields.items():
+        s["B"+str(line)]=label
+        if missing!=line:
+            s["D"+str(line)]=value
+    metals=["Cobalt","Copper","Graphite","Lithium","Mica","Nickel"] if extra else ["钽","Tin","Gold","Tungsten"]
+    if extra:
+        s["B12"]="Select Minerals/Metals in Scope (*)"
+        for key,value in zip(("D12","E12","G12","D13","E13","G13"),metals):
+            s[key]=value
+    line=25+extra
+    s["B"+str(line)]="1) Is any mineral intentionally added?"
+    s["D"+str(line)]="Answer"
+    for i,metal in enumerate(metals):
+        s["B"+str(line+1+i)]=metal+" (*)"
+        s["D"+str(line+1+i)]=(answers or {}).get(i,"No")
+        s["G"+str(line+1+i)]="Yes is only a comment"
+    s["B"+str(line+len(metals)+2)]="2) Next question"
+    s["D"+str(line+len(metals)+3)]="Yes"
+    declared=wb.create_sheet("Smelter List")
+    if not blank_sheet:
+        declared.append(HEADERS)
+    return workbook_bytes(wb)
+
+
 def table(title, rows):
     wb = Workbook()
     wb.active.title = title
@@ -47,6 +84,45 @@ def table(title, rows):
 
 
 class MineralExcelTests(unittest.TestCase):
+    def test_empty_declaration_requires_explicit_complete_question_one(self):
+        for kind in ("CMRT","EMRT"):
+            with self.subTest(kind=kind):
+                self.assertEqual(parse_report(empty_declaration(kind,answers={0:"否",1:"Unknown",2:"Not declaring"}),kind),[])
+                self.assertEqual(parse_report(empty_declaration(kind,blank_sheet=True),kind),[])
+                for value in ("Yes","是","No / Yes",None,""):
+                    with self.assertRaisesRegex(Problem,"问题 1"):
+                        parse_report(empty_declaration(kind,answers={2:value}),kind)
+                for line in (8,9,16,20,22) if kind=="CMRT" else (8,9,19,22,26):
+                    with self.assertRaisesRegex(Problem,"声明页补齐"):
+                        parse_report(empty_declaration(kind,missing=line),kind)
+        with self.assertRaisesRegex(Problem,"上传栏"):
+            parse_report(empty_declaration("CMRT"),"EMRT")
+
+    def test_emrt_scope_can_start_in_later_slot(self):
+        wb=load_workbook(BytesIO(empty_declaration("EMRT")))
+        sheet=wb["Declaration"]
+        for addr in ("D12","E12","G12","D13","E13"):
+            sheet[addr]=None
+        for row in range(30,35):
+            sheet[f"B{row}"]=sheet[f"D{row}"]=None
+        self.assertEqual(parse_report(workbook_bytes(wb),"EMRT"),[])
+        sheet["G13"]=None
+        with self.assertRaisesRegex(Problem,"申报矿种"):
+            parse_report(workbook_bytes(wb),"EMRT")
+
+    def test_legacy_biff_only_allowed_for_supplier_reports(self):
+        content=(Path(__file__).parent/"fixtures"/"synthetic-mineral.xls").read_bytes()
+        def file(data):
+            return SimpleNamespace(filename="old.xls",stream=BytesIO(data))
+        with self.assertRaises(Problem):
+            read_mineral_upload(file(content),report=True)
+        with self.assertRaises(Problem):
+            read_mineral_upload(file(empty_declaration("CMRT")),report=True,allow_xls=True)
+        self.assertEqual(read_mineral_upload(file(content),report=True,allow_xls=True)[1],content)
+        self.assertEqual(parse_report(content,"CMRT")[0]["cid"],"CID000013")
+        with self.assertRaises(Problem):
+            parse_report(content[:72],"CMRT")
+
     def test_saved_workbook_reference_in_returned_reports_is_not_followed(self):
         def workbook(target="file:///C:/Templates/Tables%20v2.xlsx",tag="externalBook",extra="",unlink=False,missing=False):
             buf = BytesIO()

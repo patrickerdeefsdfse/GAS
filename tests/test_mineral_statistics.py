@@ -1,6 +1,8 @@
 """Employee statistics and BOM exports, with submitted and draft rows kept separate."""
 from contextlib import closing
+from hashlib import sha256
 from io import BytesIO
+from zipfile import ZipFile
 import time
 from unittest.mock import patch
 
@@ -105,6 +107,57 @@ class MineralStatisticsTests(DatabaseCase):
                              ("","not_applicable","不检查",""))
             self.assertNotIn("classification",row)
         self.get("statistics?kind=unknown",400)
+
+    def test_independent_filters_exact_and_contains_match_export(self):
+        params="year=2026&supplier=华南&factory=Factory+One&factory_mode=exact&name=melter&cid=cid000003&metal=gold&rmap=compliant"
+        data=self.get("statistics?"+params).json
+        self.assertEqual(data["counts"],dict(CMRT=1,EMRT=0,corrections=0))
+        self.assertEqual(data["metals"],["Cobalt","Gold"])
+        self.assertEqual(data["items"][0]["cid"],"CID000003")
+        sheets=self.excel("statistics.xlsx?"+params)
+        self.assertEqual(len(sheets[0]),4)
+        self.assertEqual(len(sheets[1]),3)
+        self.assertIn("CID000003",sheets[0][-1])
+        self.assertEqual(self.get("statistics?"+params+"&supplier_mode=exact").json["total"],0)
+        self.assertEqual(self.get("statistics?cid=003").json["total"],0)
+        self.assertEqual(self.get("statistics?cid=003&cid_mode=contains").json["total"],1)
+        self.assertEqual(self.get("statistics?supplier=MIN-a&supplier_mode=exact&factory=Two").json["total"],1)
+        self.assertEqual(self.get("statistics?name=Smelter&name_mode=exact").json["total"],0)
+        self.get("statistics?name_mode=bad",400)
+        self.get("statistics.xlsx?rmap=bad",400)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update mineral_file set evaluated='[]' where id='ref'")
+        self.assertEqual(self.get("statistics?rmap=unlisted").json["total"],3)
+        with closing(connect(self.database)) as db,db:
+            db.execute("update mineral_file set active=0 where id='ref'")
+        self.assertEqual(self.get("statistics?rmap=unavailable").json["total"],3)
+
+    def test_reports_only_include_current_submissions_of_this_task(self):
+        url="tasks/latest/reports.zip"
+        self.get(url,403,vendor=True)
+        self.get(url+"?ids=report-3,report-5",400)
+        self.get(url+"?ids=report-7",400)
+        self.get(url+"?ids=",400)
+        self.get(url+"?ids=report-3&ids=report-4",400)
+        self.get(url,400)  # Fixture digest intentionally does not match.
+        with closing(connect(self.database)) as db,db:
+            digest=sha256(b"synthetic").hexdigest()
+            db.execute("insert into mineral_blob(sha,data) values(?,?)",(digest,b"synthetic"))
+            db.execute("update mineral_file set sha=?,filename='../test.xlsx' where task='latest'",(digest,))
+        for suffix,n in [("",2),("?ids=report-4",1)]:
+            response=self.get(url+suffix)
+            self.assertTrue(response.cache_control.no_store)
+            with ZipFile(BytesIO(response.data)) as z:
+                self.assertEqual(len(set(z.namelist())),n)
+                for name in z.namelist():
+                    self.assertEqual(name.split("/")[:-1],["华南试点-Factory One"])
+                    self.assertEqual(z.read(name),b"synthetic")
+            response.close()
+
+    def test_three_reminders_export_employee_only(self):
+        self.get("reminders.xlsx",403,vendor=True)
+        self.get("reminders.xlsx?year=abc",400)
+        self.assertIn("供应商",str(self.excel("reminders.xlsx?year=2026")[0][0]))
 
     def test_download_statistics_corrections_and_product(self):
         sheets=self.excel("statistics.xlsx?year=2026&q=MIN-A")

@@ -2,6 +2,7 @@
 from io import BytesIO
 import json
 import re
+from unicodedata import normalize
 
 from flask import g, jsonify, request, send_file
 from openpyxl import Workbook
@@ -27,14 +28,44 @@ CORRECTIONS = [("supplier","供应商编码"),("supplier_name","供应商名称"
                *DETAIL,("year","调查年度"),("list_version","清单版本")]
 
 
+def _key(value):
+    return normalize("NFKC", value or "").strip().casefold()
+
+
 def _filters():
     year = request.args.get("year","")
     require(not year or re.fullmatch("[1-9][0-9]{3}",year), "请检查调查年度")
     q = _text(request.args.get("q",""),"关键词",200,optional=True)
-    return int(year) if year else None, q.casefold()
+    fields = {}
+    for key, title in (("supplier","供应商"),("factory","原厂"),("name","冶炼厂名称"),("cid","冶炼厂 CID")):
+        value = _key(_text(request.args.get(key,""),title,200,optional=True))
+        mode = request.args.get(key+"_mode", "exact" if key=="cid" else "contains")
+        require(mode in ("exact","contains"), "请检查"+title+"的匹配方式")
+        if value:
+            fields[key] = (value,mode)
+    metal = _key(_text(request.args.get("metal",""),"金属",200,optional=True))
+    if metal:
+        fields["metal"] = (metal,"exact")
+    status = request.args.get("rmap","")
+    require(status in ("","unavailable","compliant","noncompliant","unlisted","pending"), "请检查 RMAP 状态")
+    return int(year) if year else None, q.casefold(), fields, status
 
 
-def _records(db, reference, year=None, term=""):
+def _matches(record, fields, status):
+    if status:
+        verdict = record["verdict"]
+        if verdict=="pending" and not record["status"]:
+            verdict = "unavailable"
+        if verdict!=status:
+            return False
+    for key, (value,mode) in fields.items():
+        names = ("supplier","supplier_name") if key=="supplier" else (key,)
+        if not any((_key(record[k])==value if mode=="exact" else value in _key(record[k])) for k in names):
+            return False
+    return True
+
+
+def _records(db, reference, year=None, term="",fields=None,status="",*,metals=None):
     query = latest_submissions(year) + """
         select l.year,l.supplier,s.name supplier_name,l.factory,f.kind,f.evaluated
         from latest l join supplier_master s on s.code=l.supplier
@@ -59,8 +90,12 @@ def _records(db, reference, year=None, term=""):
             seen.add(identity)
             if not matched and not any(term in (row.get(k) or "").casefold() for k in ("cid","metal","name")):
                 continue
-            yield dict(base, **{k:row.get(k,"") for k in ("cid","name","metal","status","verdict","list_version")},
-                       verdict_text=VERDICT_TEXT[row["verdict"]])
+            record = dict(base, **{k:row.get(k,"") for k in ("cid","name","metal","status","verdict","list_version")},
+                          verdict_text=VERDICT_TEXT[row["verdict"]])
+            if metals is not None and row.get("metal"):
+                metals.setdefault(_key(row["metal"]),row["metal"].strip())
+            if _matches(record,fields or {},status):
+                yield record
 
 
 def _download(data,title):
@@ -138,7 +173,8 @@ def register_mineral_statistics(app,staff):
         page = int(page)
         ref = reference()
         items = []
-        for row in _records(g.db,ref,*_filters()):
+        metals = {}
+        for row in _records(g.db,ref,*_filters(),metals=metals):
             counts[row["kind"]] += 1
             correction = row["verdict"]=="noncompliant"
             if correction:
@@ -150,7 +186,18 @@ def register_mineral_statistics(app,staff):
                  join mineral_file f on f.task=t.id where f.submitted=1 and f.kind in ('CMRT','EMRT')
                  order by t.year desc""")]
         return jsonify(items=items,total=counts[kind],page=page,page_size=PAGE_SIZE,years=years,
-                       counts=counts,version=ref[1])
+                       counts=counts,version=ref[1],metals=sorted(metals.values(),key=_key))
+
+    @app.get("/api/minerals/reminders.xlsx")
+    def mineral_third_reminders():
+        staff()
+        from mineral_mail import PENDING_COLUMNS, third_reminder_pending
+        from mineral_survey import _today
+        year = _filters()[0]
+        outstanding = third_reminder_pending(g.db,_today(),year=year)
+        response=_download(export_rows("三次催办未提交",PENDING_COLUMNS,outstanding),"矿产调查三次催办未提交名单")
+        response.cache_control.no_store=True
+        return response
 
     @app.get("/api/minerals/statistics.xlsx")
     def mineral_statistics_excel():

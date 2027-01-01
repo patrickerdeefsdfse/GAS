@@ -12,8 +12,24 @@
 .min-stat-tabs,.min-stat-links {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem}
 .min-stat-tabs {margin:1rem 0 .6rem}
 .min-stat-tabs button span {font-variant-numeric:tabular-nums;margin-left:.35em;font-size:.93em}
-.min-stat-filters label,.min-product-export label {min-width:0}
-.min-stat-filters input,.min-product-export input {width:19rem;max-width:100%}
+.min-product-export label {min-width:0}
+.min-product-export input {width:19rem;max-width:100%}
+.min-stat-toolbar,.min-stat-buttons,.min-stat-chips {display:flex;align-items:center;gap:.6rem;flex-wrap:wrap}
+.min-stat-filters {display:grid;grid-template-columns:minmax(6rem,1fr) 1.65fr 1.3fr 1.6fr 1.35fr 1fr 1fr auto;gap:.65rem;align-items:end;margin:.5rem 0 .75rem}
+.min-stat-filters>*,.min-stat-filters select {min-width:0}
+.min-stat-filters label {display:grid;gap:.32rem;font-size:.91em}
+.min-stat-filters select {width:100%}
+.min-stat-filters .min-match-field {display:flex;border:1px solid #a2bbae;border-radius:.45rem;margin-top:.32rem;align-items:center;background:white}
+.min-match-field:focus-within {outline:2px solid var(--primary);outline-offset:1px}
+.min-stat-filters .min-match-field input {min-width:0;width:100%;padding-right:.25rem;border:0;outline:0;box-shadow:none}
+.min-stat-filters .min-match-field button {background:transparent;color:#47685d;box-shadow:none;padding:.1rem .5rem;min-height:1.7rem;border:0;border-left:1px solid var(--line);border-radius:0}
+.min-stat-filters .min-match-field button[aria-pressed=true] {color:var(--primary);background:#e6f5ec}
+.min-stat-chips {font-size:.92em;color:var(--muted);border-top:1px solid var(--line);padding-top:.6rem}
+.min-stat-chips button {font-size:inherit;min-height:1.75rem;padding:.18rem .55rem;overflow-wrap:anywhere}
+.min-stat-chips span {margin-left:auto}
+@media(max-width:1550px){.min-stat-filters {grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:900px){.min-stat-filters {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.min-stat-filters {grid-template-columns:minmax(0,1fr)}}
 .min-stat-links {margin-left:auto;min-height:var(--control-height)}
 .min-stat-links a {font-weight:600;text-underline-offset:.18rem}
 @media(max-width:860px){

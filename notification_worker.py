@@ -19,7 +19,9 @@ from supplier_digest import render_digest
 LOG = logging.getLogger(__name__)
 SHANGHAI = timezone(timedelta(hours=8))
 PLATFORM_NAME = "麦格米特绿色产品GPM管理平台"
-SUPPLIER_PORTAL_URL = mineral_mail.PORTAL
+# Recovery links still respect installations without a separate supplier entry.
+SUPPLIER_PORTAL_URL = (mineral_mail.SUPPLIER_ENTRY if os.environ.get("ENV_GPM_SPLIT_PORTS")=="1"
+                       else "https://gpm.megmeet.com:7443/")
 
 
 class SendFailure(Exception):
@@ -198,10 +200,16 @@ def notice_owners(db,notices):
             continue
         marks=",".join("?" for _ in targets)
         sql=("select e.id,m.supplier from evidence e join material m on m.id=e.material where e.id in"
-             if table=="evidence" else f"select id,supplier from {table} where id in")
+             if table=="evidence" else "select id,supplier,year,state from mineral_task where id in"
+             if table=="mineral_task" else f"select id,supplier from {table} where id in")
         for found in rows(db,sql+" ("+marks+")",*targets):
             for notice in targets[found["id"]]:
                 notice["supplier"]=found["supplier"]
+                if table=="mineral_task":
+                    # Keep the dedicated mineral email and its attachments together,
+                    # separate from the general digest and other reminder cycles.
+                    notice["letter_group"]=(notice["kind"],found["year"],found["state"],
+                        mineral_mail.reminder_number(notice["kind"],notice["ref"]))
 
 
 OPEN_TASK_SQL = """select t.*,n.flow_no,b.title as survey_title from task t left join survey_task s on s.task_id=t.id
@@ -422,7 +430,8 @@ def delivery_groups(db, cutoff, batch):
             notice_owners(db,notices[start:start+400])
     groups = {}
     for notice in notices:
-        groups.setdefault((notice.get("supplier"), notice["recipient"].strip().casefold()), []).append(notice["id"])
+        groups.setdefault((notice.get("supplier"),notice["recipient"].strip().casefold(),
+                           notice.get("letter_group")),[]).append(notice["id"])
     return groups
 
 
@@ -430,6 +439,19 @@ def digest_message(owner, notices, *, db=None, today=None, snapshot=None):
     if snapshot is not None or today is None:
         snapshot = snapshot.astimezone(SHANGHAI) if snapshot else datetime.now(SHANGHAI)
         today = snapshot.date()
+    if all("mineral_letter" in n for n in notices):
+        letters=[n["mineral_letter"] for n in notices]
+        recipient=notices[0]["recipient"]
+        if any(n["supplier"]!=owner or n["recipient"].strip().casefold()!=recipient.strip().casefold()
+               for n in notices):
+            raise ValueError("矿产邮件必须属于同一供应商及收件人")
+        subjects=list(dict.fromkeys(letter["subject"] for letter in letters))
+        body,html=mineral_mail.render_letters(letters)
+        attachment=mineral_mail.correction_attachment(letters)
+        ids=",".join(str(n["id"]) for n in notices)
+        return dict(subject=" / ".join(subjects),kind=notices[0]["kind"],recipient=recipient,
+                    ref=notices[0]["ref"] if len(notices)==1 else hashlib.sha256(ids.encode()).hexdigest(),
+                    body=body,html=html,attachments=[attachment] if attachment else [])
     count, body, html = render_digest(db, owner, notices, today, PLATFORM_NAME, snapshot=snapshot)
     if len(notices) == 1:
         message = dict(notices[0])
@@ -468,7 +490,12 @@ def current_task_notices(db, owner, claimed, today):
         for notice in batch:
             if notice["id"] not in queued:
                 continue
-            result = source(db,notice,today,**live)
+            letter=None
+            if notice["kind"] in mineral_mail.KINDS:
+                letter=mineral_mail.delivery(db,notice,today,live["mineral_tasks"])
+                result=(letter["supplier"],letter["body"]) if letter else None
+            else:
+                result = source(db,notice,today,**live)
             if result and result[0] != owner:
                 # Regroup under the new supplier even when the two mailboxes coincide.
                 _release_claim(db,notice)
@@ -485,7 +512,7 @@ def current_task_notices(db, owner, claimed, today):
                     notify(db,notice["kind"],notice["ref"],owner,contacts=contacts)
                 db.execute("update notice set status='联系人已变更' where id=? and status='投递中'",(notice["id"],))
                 continue
-            current.append({**notice,"body":result[1]})
+            current.append({**notice,"body":result[1],**(letter or {})})
     return current
 
 
@@ -514,12 +541,6 @@ def claim_notices(db, owner, notice_ids, now, clock, demo_contacts, *, preview=F
                 message = prepare(db, notice, clock().astimezone(SHANGHAI).date(), demo_contacts)
                 if not message or message["supplier"] != owner:
                     continue
-                if not preview and notice["kind"] in mineral_mail.KINDS:
-                    message["subject"]=mineral_mail.subject(db,notice)
-                if not preview and notice["kind"]==mineral_mail.CORRECTION:
-                    detail=mineral_mail.correction_attachment(db,notice["ref"].partition("@")[0])
-                    if detail:
-                        message["attachments"]=[detail]
                 claimed.append(message)
                 if preview:
                     continue
@@ -587,7 +608,7 @@ def run_once(db, sender=None, clock=None, batch=100, *, demo_contacts=()):
     groups = delivery_groups(db, stamp(now), batch)
     needs_check = isinstance(sender, SmtpSender)
     with (sender.batch_session() if needs_check else nullcontext()):
-        for (owner, _), notice_ids in groups.items():
+        for (owner, _, _), notice_ids in groups.items():
             try:
                 if needs_check:
                     if not claim_notices(db,owner,notice_ids,now,clock,demo_contacts,preview=True):

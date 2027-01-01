@@ -265,6 +265,9 @@ def migrate(db, is_postgres):
     applied = {row["name"] for row in db.execute("select name from workbench_migration")}
     if "contact_person_mailbox_v1" not in applied:
         migrate_contact_mailboxes(db, is_postgres)
+    if "mineral_empty_declaration_v1" not in applied:
+        add_columns(db,is_postgres,{"mineral_file":{"declared_empty":"INTEGER NOT NULL DEFAULT 0"}})
+        db.execute("insert into workbench_migration(name) values('mineral_empty_declaration_v1')")
     if "mineral_removal_plan_v1" not in applied:
         add_columns(db,is_postgres,{"mineral_file":{
             name:"TEXT NOT NULL DEFAULT ''" for name in ("removal_plan","submitted_plan","plan_scope")}})

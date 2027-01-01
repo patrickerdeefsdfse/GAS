@@ -509,6 +509,7 @@ CREATE TABLE IF NOT EXISTS mineral_file(
  id TEXT PRIMARY KEY, task TEXT REFERENCES mineral_task(id), factory TEXT NOT NULL, kind TEXT NOT NULL, version TEXT NOT NULL,
  filename TEXT NOT NULL, sha TEXT NOT NULL REFERENCES mineral_blob(sha), created TEXT NOT NULL, active INTEGER NOT NULL,
  evaluated TEXT NOT NULL DEFAULT '', list_version TEXT NOT NULL DEFAULT '',
+ declared_empty INTEGER NOT NULL DEFAULT 0,
  submitted INTEGER NOT NULL DEFAULT 0, replaces TEXT NOT NULL DEFAULT '', retired_at TEXT NOT NULL DEFAULT '',
  removal_plan TEXT NOT NULL DEFAULT '', submitted_plan TEXT NOT NULL DEFAULT '', plan_scope TEXT NOT NULL DEFAULT '',
  plan_due TEXT NOT NULL DEFAULT '', submitted_due TEXT NOT NULL DEFAULT '');

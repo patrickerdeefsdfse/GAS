@@ -99,34 +99,84 @@ function StatisticsTable({rows,corrections,kind}){
   </FlexibleTable></div>;
 }
 
+const statFields=[
+  ['supplier','供应商编码 / 名称','如 530001 或名称'],
+  ['factory','原厂','输入原厂名称'],
+  ['name','冶炼厂名称','输入冶炼厂名称'],
+  ['cid','冶炼厂 CID','如 CID003190']
+];
+const statusOptions={compliant:'合规',unavailable:'未获取',unlisted:'未收录',noncompliant:'不合规',pending:'待核对'};
+const initialStats={year:'',supplier:'',factory:'',name:'',cid:'',metal:'',rmap:'',cid_mode:'exact'};
+const fieldLabels={year:'年度',...Object.fromEntries(statFields.map(([key,label])=>[key,label])),metal:'金属',rmap:'RMAP'};
+function statsParams(values){
+  const fields={};
+  for(const key of Object.keys(fieldLabels)){
+    const value=values[key].trim();
+    if(!value)continue;
+    fields[key]=value;
+    if(values[key+'_mode'])fields[key+'_mode']=values[key+'_mode'];
+  }
+  return fields;
+}
 export default function MineralStatistics(){
-  const [kind,setKind]=useState('CMRT'),[year,setYear]=useState(''),[page,setPage]=useState(1);
-  const [term,setTerm]=useState(''),[q,setQuery]=useState(''),[revision,reload]=useState(0);
-  const {data,error}=useQuery('/statistics?'+query({kind,year,q,page}),revision);
-  const years=data?.years||[],filters=query({year,q});
+  const [kind,setKind]=useState('CMRT'),[page,setPage]=useState(1);
+  const [draft,setDraft]=useState(initialStats),[selected,setSelected]=useState(initialStats),[revision,reload]=useState(0);
+  const fields=statsParams(selected),filters=query(fields),changed=query(statsParams(draft))!==filters;
+  const {data,error}=useQuery('/statistics?'+query({kind,...fields,page}),revision);
+  const years=data?.years||[],metals=data?.metals||[];
   const pages=data?Math.max(1,Math.ceil(data.total/(data.page_size||50))):1;
   const corrections=kind==='corrections';
-  function apply(text){setQuery(text.trim());setPage(1);}
+  function patch(key,value){setDraft(prev=>({...prev,[key]:value}));}
+  function apply(next){setDraft(next);setSelected(next);setPage(1);}
+  function reset(){apply(initialStats);}
+  const chips=Object.keys(fieldLabels).filter(key=>fields[key]);
   return <Panel title="冶炼厂统计">
-    <div className="min-stat-tabs" role="group" aria-label="统计范围">{reports.map(([key,label])=>
-      <button key={key} type="button" className={key===kind?'':'quiet'} aria-pressed={key===kind}
-        onClick={()=>{setKind(key);apply(term);}}>{label} <span>{data?.counts?.[key]??'—'}</span></button>)}</div>
-    <form className="min-filters min-stat-filters" onSubmit={e=>{e.preventDefault();apply(term);reload(v=>v+1);}}>
-      <label>调查年度<select value={year} onChange={e=>{setYear(e.target.value);apply(term);}}>
-        <option value="">全部年度</option>
-        {year&&!years.some(y=>String(y)===year)&&<option value={year}>{year}</option>}
-        {years.map(y=><option key={y} value={y}>{y}</option>)}
-      </select></label>
-      <label>关键词<input type="search" value={term} maxLength={200} placeholder="供应商、原厂、冶炼厂或 CID"
-        onChange={e=>{setTerm(e.target.value);if(!e.target.value)apply('');}}/></label>
-      <button type="submit">查询统计</button>
-      <button type="button" className="quiet" onClick={()=>{setYear('');setTerm('');apply('');}}>重置</button>
-      {data&&term.trim()===q&&<div className="min-stat-links">
+    <div className="min-stat-toolbar">
+      <div className="min-stat-tabs" role="group" aria-label="统计范围">{reports.map(([key,label])=>
+        <button key={key} type="button" className={key===kind?'':'quiet'} aria-pressed={key===kind}
+          onClick={()=>{setKind(key);apply(key==='EMRT'?{...draft,rmap:''}:draft);}}>{label} <span>{data?.counts?.[key]??'—'}</span></button>)}</div>
+      {data&&!changed&&<div className="min-stat-links">
         <a download href={base+'/statistics.xlsx'+(filters?'?'+filters:'')}>导出统计表（CMRT、EMRT）</a>
         <a download href={base+'/corrections.xlsx'+(filters?'?'+filters:'')}>导出整改清单</a>
       </div>}
+    </div>
+    <form className="min-stat-filters" onSubmit={e=>{e.preventDefault();apply(draft);reload(v=>v+1);}}>
+      <label>调查年度<select aria-label="调查年度" value={draft.year} onChange={e=>patch('year',e.target.value)}>
+        <option value="">全部年度</option>
+        {draft.year&&!years.some(y=>String(y)===draft.year)&&<option value={draft.year}>{draft.year}</option>}
+        {years.map(y=><option key={y} value={y}>{y}</option>)}
+      </select></label>
+      {statFields.map(([key,label,placeholder])=>{
+        const exact=draft[key+'_mode']==='exact';
+        const rule=label+' · '+(exact?'精确匹配':'模糊匹配')+'，点击切换';
+        return <div key={key}><label htmlFor={'min-stat-'+key}>{label}</label>
+          <div className="min-match-field">
+            <input type="search" id={'min-stat-'+key} value={draft[key]} maxLength={200} placeholder={placeholder}
+              onChange={e=>patch(key,e.target.value)}/>
+            <button type="button" title={rule} aria-label={rule} aria-pressed={exact}
+              onClick={()=>patch(key+'_mode',exact?'contains':'exact')}>{exact?'=':'≈'}</button>
+          </div></div>;
+      })}
+      <label>金属<select aria-label="金属" value={draft.metal} onChange={e=>patch('metal',e.target.value)}>
+        <option value="">全部</option>
+        {draft.metal&&!metals.includes(draft.metal)&&<option>{draft.metal}</option>}
+        {metals.map(m=><option key={m}>{m}</option>)}
+      </select></label>
+      <label>RMAP 状态<select aria-label="RMAP 状态" disabled={kind==='EMRT'} value={draft.rmap} onChange={e=>patch('rmap',e.target.value)}>
+        <option value="">全部</option>
+        {Object.entries(statusOptions).map(([value,text])=><option key={value} value={value}>{text}</option>)}
+      </select></label>
+      <div className="min-stat-buttons"><button type="submit">查询统计</button>
+        <button type="button" className="quiet" onClick={reset}>重置</button></div>
     </form>
-    <p className="hint">{term.trim()!==q?'关键词已修改，请点「查询统计」更新结果后再导出。':
+    <div className="min-stat-chips">
+      {!!chips.length&&<>已选条件 {chips.map(key=><button key={key} className="quiet" type="button" aria-label={'移除筛选 '+fieldLabels[key]}
+        onClick={()=>{setSelected(prev=>({...prev,[key]:''}));patch(key,'');setPage(1);}}>
+        {fieldLabels[key]} {statFields.some(([k])=>k===key)?(fields[key+'_mode']==='exact'?'=':'≈'):''} {key==='rmap'?statusOptions[fields[key]]:fields[key]} ×</button>)}
+        <button type="button" className="link" onClick={reset}>清除全部</button></>}
+      {data&&<span>共 {data.total} 条 · 已筛选 {chips.length} 个条件</span>}
+    </div>
+    <p className="hint">{changed?'筛选条件已修改，请点「查询统计」更新结果后再导出。':
       '每家供应商按原厂统计所选年度内最近一次正式提交的报告。'}{kind==='EMRT'?'EMRT 仅统计申报信息，不做合规判定。':data?.version&&'当前合规清单为 '+data.version+'。'}</p>
     {error?<p role="alert">{error}</p>:!data?<p role="status">正在汇总冶炼厂…</p>:<>
       {data.items.length?<StatisticsTable kind={kind} rows={data.items} corrections={corrections}/>:

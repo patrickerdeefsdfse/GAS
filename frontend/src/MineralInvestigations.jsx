@@ -3,7 +3,7 @@ import React,{useState} from 'react';
 import {api} from './domain';
 import {FlexibleTable} from './FlexibleTable';
 import {Panel,SupplierIdentity,useApp} from './ui';
-import {base,states,useQuery,useWords,dateText,dueDays,post,useOperation,canSubmitSurvey,surveyDue,planNotice} from './mineralUi';
+import {base,states,useQuery,useWords,dateText,dueDays,post,useOperation,canSubmitSurvey,surveyDue} from './mineralUi';
 import MineralAdmin,{Feedback} from './MineralAdmin';
 import MineralTask from './MineralTask';
 import MineralStatistics,{ProductExport} from './MineralStatistics';
@@ -64,7 +64,7 @@ function SupplierFilters({list,filters,apply}){
   return <div className="min-supplier-filters">
     <div role="group" aria-label={w('调查状态','Survey status')}>
       {groups.map(([key,name])=><button type="button" key={key} aria-pressed={filters.state===key} onClick={()=>apply('state',key)}>
-        {name}{list?.state_counts&&<span>{list.state_counts[key||'all']||0}</span>}</button>)}
+        {name}{list?.state_counts&&<span className={key==='REMEDIATION'&&list.state_counts[key]>0?'min-correction-count':undefined}>{list.state_counts[key||'all']||0}</span>}</button>)}
     </div>
     <label><input type="search" aria-label={w('搜索原厂','Search by manufacturer')} value={filters.q}
       onChange={e=>apply('q',e.target.value)} placeholder={w('搜索原厂名称','Search by manufacturer')}/></label>
@@ -151,14 +151,10 @@ export default function MineralInvestigations(){
   }
   if(id)return <div className={'minerals min-task-view'+(supplier?' min-supplier':'')}><div className="actions min-task-nav"><button type="button" className="link" onClick={back}>{w('返回调查台账','Back to surveys')}</button></div>
     <MineralTask key={id} id={id} supplier={supplier} manage={manage} today={data.today}/></div>;
-  const flagged=supplier&&list?.items?.find(r=>!r.plan_confirmed&&(r.needs_plan||r.plan_reminder)&&['OPEN','REMEDIATION'].includes(r.state));
   return <div className={supplier?'minerals min-supplier':'minerals'}>
     {supplier&&<header className="min-supplier-head"><div><h2>{w('我的矿产调查','My mineral surveys')}</h2>
       <span>{data.user.supplier&&data.user.supplier+' · '}{w('按原厂提交 CMRT / EMRT 报告','Submit CMRT and EMRT reports by manufacturer')}</span>
     </div><SurveyResources/></header>}
-    {flagged&&<aside className="min-supplier-alert"><div><strong>{flagged.factories.join(' / ')}</strong>
-      <span>{planNotice(flagged,list.server_today||data.today,w)||w('请核对 CMRT 中未收录的冶炼厂，更新报告或填写移除计划。','Check unlisted smelters in the CMRT and update the report or provide a removal plan.')}</span></div>
-      <button type="button" onClick={()=>setId(flagged.id)}>{w('去处理','Resolve')}</button></aside>}
     {!supplier&&<nav className="min-tabs" aria-label="调查工作区">{[['list','调查台账'],...(manage?[['new','发起调查'],['resources','模板与合规清单']]:[]),['statistics','冶炼厂统计'],['product','项目 / BOM 冶炼厂清单']].map(([k,v])=><button type="button" aria-current={tab===k?'page':undefined} key={k} onClick={()=>setTab(k)}>{v}</button>)}</nav>}
     {tab==='product'?<ProductExport/>:tab==='statistics'?<MineralStatistics/>:tab!=='list'?<MineralAdmin tab={tab} today={data.today} onIssued={()=>{setTab('list');refresh(n=>n+1);}}/>:
     <Panel title={supplier?w('调查列表','Surveys'):'供应商调查台账'}>
@@ -172,7 +168,8 @@ export default function MineralInvestigations(){
           {supplier&&<option value="PENDING">{w('我的待办','My pending surveys')}</option>}
           {Object.entries(states).map(([k,v])=><option key={k} value={!supplier&&k==='SUBMITTED'?'REVIEW':k}>{w(...v)}</option>)}</select></label>
         <label>{w('截止日期不晚于','Due on or before')}<input type="date" value={filters.due} onChange={e=>apply('due',e.target.value)}/></label>
-        {!supplier&&<><a href={base+'/export.xlsx?'+query} download>导出台账</a><a href={base+'/export.xlsx?mode=detail&'+query} download>导出冶炼厂明细</a></>}
+        {!supplier&&<><a href={base+'/export.xlsx?'+query} download>导出台账</a><a href={base+'/export.xlsx?mode=detail&'+query} download>导出冶炼厂明细</a>
+          <a href={base+'/reminders.xlsx'} download>导出三次催办未提交名单</a></>}
       </div>}
       {notice&&<p role="status" className="supplier-success">{notice}</p>}
       {error?<p role="alert">{error}</p>:!list?<p role="status">{w('正在加载调查…','Loading surveys…')}</p>:

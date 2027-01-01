@@ -1,7 +1,7 @@
-.min-supplier-head,.min-supplier-alert,.min-supplier-filters,.min-supplier-filters [role=group],.min-supplier-filters label {
+.min-supplier-head,.min-supplier-filters,.min-supplier-filters [role=group],.min-supplier-filters label {
   display:flex; align-items:center; gap:.75rem; flex-wrap:wrap; min-width:0;
 }
-.min-supplier-head,.min-supplier-alert {justify-content:space-between}
+.min-supplier-head {justify-content:space-between}
 .min-supplier-head h2 {margin:0 0 .25rem}
 .min-supplier-head span {color:var(--muted,#5c7067)}
 .min-package {max-width:100%}
@@ -12,10 +12,6 @@
 }
 .minerals.min-supplier .min-package a.min-template-button:hover {background:#084837}
 .min-package svg {flex:none}
-.min-supplier-alert {padding:.7rem 1rem;border:1px solid #efd39b;background:#fff9ee;color:#774905;border-radius:.65rem}
-.min-supplier-alert div {flex:1 1 15rem;overflow-wrap:anywhere}
-.min-supplier-alert span {display:block;margin-top:.15rem}
-.min-supplier-alert button {background:#945200;color:#fff}
 .min-supplier-filters {margin:.9rem 0}
 .min-supplier-filters [role=group] {margin-inline-end:auto;gap:.2rem}
 .min-supplier-filters [role=group] button {
@@ -27,6 +23,7 @@
   padding:0 .3rem;text-align:center;font-size:.92em;
 }
 .min-supplier-filters button[aria-pressed=true] span {color:white;background:#15644c}
+.min-supplier-filters [role=group] span.min-correction-count {color:#fff;background:#b52218;font-weight:700}
 .min-supplier-filters label {gap:.4rem}
 .min-supplier-filters input {max-width:100%;width:auto}
 .min-supplier .min-batch {border:0;border-radius:0;padding:.65rem 0;background:transparent;border-top:1px solid var(--line)}
